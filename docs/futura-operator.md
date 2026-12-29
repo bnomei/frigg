@@ -197,7 +197,7 @@ they override an aggregate inference when they are present:
 | `snapshot=ready`, `dirty_scope=clean` | Use the snapshot on HTTP **or** stdio. Do not wait. |
 | Ready, known changed paths, leased `debouncing` / `refreshing` | `post_edit=wait_for_refresh`: wait briefly, then recheck `workspace`. |
 | Ready, dirty, `mode_off`, `no_lease`, `retry_backoff`, `blocked`, or `notify_degraded` | `can_converge_by_waiting=false`: direct-read touched paths; snapshot remains useful for untouched paths. |
-| `snapshot=missing`, `uninitialized`, or `error` | Run CLI/operator `frigg index`; this is not a public MCP request. |
+| `snapshot=missing`, `uninitialized`, or `error` | Call `workspace` with the path of the repository, which writes a missing index. If the state stays, run `frigg index`. |
 | `snapshot=detached` | Adopt the repository. |
 | `snapshot=unavailable` | Restore Frigg/service state before retrying. |
 

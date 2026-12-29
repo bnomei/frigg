@@ -53,6 +53,8 @@ pub enum ResultIncompleteReason {
     WalkFailure,
     /// The first index of the repository, or a large update of it, is still being written.
     IndexIsBeingWritten,
+    /// The repository has no index, and none is being written.
+    RepositoryIsNotIndexed,
     BackendFailure,
     BackendSemanticsUnsupported,
     NavigationPartialCoverage,

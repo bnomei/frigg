@@ -930,6 +930,98 @@ async fn workspace_answers_before_the_embeddings_and_search_uses_them_once_they_
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
+/// Frigg writes nothing into a repository that nobody asked it to index, so an answer that lacks
+/// results has to name the call that indexes it.
+#[tokio::test]
+async fn answers_without_an_index_propose_the_call_that_writes_one() {
+    let root = std::env::temp_dir().join(format!("frigg-unindexed-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(root.join(".git")).expect("fixture repository marker");
+    std::fs::write(
+        root.join("app.rs"),
+        "fn alpha() {}\nfn beta() {\n    alpha();\n}\n",
+    )
+    .expect("fixture source");
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![root.clone()]).expect("fixture configuration"),
+    );
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let service = server.serve(server_transport).await.expect("server starts");
+        service.waiting().await
+    });
+    let client = ().serve(client_transport).await.expect("client starts");
+    let call = async |tool: String, arguments: Value| {
+        let arguments = arguments.as_object().expect("an object").clone();
+        let request = CallToolRequestParams::new(tool).with_arguments(arguments);
+        let result = client.call_tool(request).await.expect("the call succeeds");
+        result.structured_content.expect("an answer")
+    };
+    let says_not_indexed = |answer: &Value| {
+        let message = answer["message"].as_str().unwrap_or_default();
+        message.contains("has no index")
+    };
+    let probe = |id, kind| json!({ "id": id, "kind": kind, "query": "alpha" });
+    let lacking = [
+        ("search_hybrid", json!({ "query": "alpha" })),
+        (
+            "search_batch",
+            json!({ "probes": [probe("a", "hybrid"), probe("b", "text")] }),
+        ),
+        ("go_to_definition", json!({ "symbol": "alpha" })),
+        ("find_references", json!({ "symbol": "alpha" })),
+        ("incoming_calls", json!({ "symbol": "alpha" })),
+        ("outgoing_calls", json!({ "symbol": "alpha" })),
+        ("impact_bundle", json!({ "symbol": "alpha" })),
+    ];
+    let complete = [
+        ("search_text", json!({ "query": "alpha" })),
+        ("search_symbol", json!({ "query": "alpha" })),
+        (
+            "search_batch",
+            json!({ "probes": [probe("a", "symbol"), probe("b", "text")] }),
+        ),
+    ];
+
+    let mut proposed = Vec::new();
+    for (tool, arguments) in &lacking {
+        let answer = call((*tool).to_owned(), arguments.clone()).await;
+        assert!(says_not_indexed(&answer), "{tool}: {answer}");
+        let actions = answer["next_actions"].as_array().expect("next actions");
+        let mut actions = actions
+            .iter()
+            .filter(|action| action["tool"] == "workspace");
+        proposed.push(actions.next().expect("a call that indexes")["arguments"].clone());
+        assert_eq!(actions.next(), None, "{tool}: {answer}");
+    }
+    for (tool, arguments) in &complete {
+        let answer = call((*tool).to_owned(), arguments.clone()).await;
+        assert!(!says_not_indexed(&answer), "{tool}: {answer}");
+    }
+    for tool in ["search_text", "search_symbol"] {
+        let answer = call(tool.to_owned(), json!({ "query": "missing" })).await;
+        let reason = &answer["zero_hit_reason"];
+        assert_eq!(reason, "indexed_search_complete", "{tool}: {answer}");
+    }
+    let status = call("workspace".to_owned(), json!({})).await;
+    let hint = status["gate_hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("`workspace` with the path"), "{status}");
+    assert!(!root.join(".frigg").exists(), "nobody asked for an index");
+
+    proposed.dedup();
+    let [arguments] = proposed.as_slice() else {
+        panic!("one call indexes the repository, got: {proposed:?}");
+    };
+    let status = call("workspace".to_owned(), arguments.clone()).await;
+    assert_eq!(status["recommended_action"], "ready", "{status}");
+    for (tool, arguments) in &lacking {
+        let answer = call((*tool).to_owned(), arguments.clone()).await;
+        assert!(!says_not_indexed(&answer), "{tool}: {answer}");
+    }
+
+    client.cancel().await.expect("client should cancel");
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
 #[tokio::test]
 async fn rmcp_clients_get_an_error_from_a_tool_that_panics_and_can_go_on() {
     for lifecycle in [

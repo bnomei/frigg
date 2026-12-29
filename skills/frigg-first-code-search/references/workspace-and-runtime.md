@@ -106,10 +106,17 @@ binary/version and endpoint. If both allow it but the host omits it, investigate
 `Session not found` (MCP `2025-11-25` or older) prevents server comparison: reconnect the expired session through the host;
 it does not prove that the server has fewer tools. Do not restart shared services as a diagnostic.
 
-**`post_edit=run_cli_index` is not an MCP tool.** Public Frigg MCP has no reindex/write tool. It
-means the snapshot is missing, uninitialized, or erroneous: run CLI `frigg index` (or operator
-lifecycle / attach-side ensure). Do not invent `workspace_reindex` or shell-grep the repo as a
-trust patch.
+**`post_edit=run_cli_index` means that the repository has no usable index.** Call
+`workspace(path=<repo root>)`: it writes a missing index. If the snapshot is still not ready, it is
+broken: run CLI `frigg index`. There is no MCP tool `workspace_reindex`, and shell-grepping the repo
+is no trust patch.
+
+Frigg indexes a repository when a client opens it by its path, when `workspace` is the first call
+over stdio, or when `frigg index` runs. No other call writes the first index. Without one,
+`search_text`, `list_files`, `search_symbol` and `read_file` are complete, but `search_hybrid` ranks
+worse, and references, implementations and calls are heuristic and can lack rows. Such an answer
+says "This repository has no index" and has the `workspace` call in `next_actions`. Make that call,
+then repeat the first one before you conclude anything from what is missing.
 
 ### Closing repositories
 
@@ -173,8 +180,8 @@ For explicit semantic troubleshooting only, inspect `workspace.runtime`.
 - Do not reuse a pre-edit `result_handle` / `read_match` pair for touched paths after a freshness transition; re-run the originating search/navigation tool for a new pair. `read_match` also fail-closes with `STALE_PROOF_ANCHOR` (and no bytes) if its revision-bound source changed, was deleted, or cannot be verified. Watch may drop only dirty-path anchors; reindex and unknown dirty sets wipe the repo's session handles.
 - `read_file` is the explicit current-live-content path. It is appropriate when historical proof is not needed, but it does not refresh a stale proof pair.
 - Branch on `freshness.post_edit`: `use_snapshot` → Frigg; `use_live_disk_for_touched_files` →
-  touched paths only; `wait_for_refresh` → brief wait then recheck; `run_cli_index` → CLI
-  `frigg index` / operator (not MCP). Prefer exact returned `next_actions` where available.
+  touched paths only; `wait_for_refresh` → brief wait then recheck; `run_cli_index` →
+  `workspace(path=<repo root>)`, then CLI `frigg index` if it is still not ready. Prefer exact returned `next_actions` where available.
 - Health vocab: prefer `recommended_action` + recovery zeros; use `lexical_ready`/`semantic_ready` only as secondary substrate signals (never full generator scorecards mid-task).
 - Progressive disclosure: skill scenarios are agent SSOT; `frigg://policy/*` resources are machine/host secondary surfaces — keep aligned but not a second full skill.
 - **Transport dual mode (hosts choose):**

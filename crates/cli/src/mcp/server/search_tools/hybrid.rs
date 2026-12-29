@@ -124,9 +124,9 @@ impl FriggMcpServer {
                     let (scoped_config, scoped_search_repository_ids) =
                         server.scoped_search_config(&scoped_workspaces);
                     // Asked before the search, because the index can be done before the search is.
-                    let ranks_without_index = scoped_workspaces
+                    let index_gap = scoped_workspaces
                         .iter()
-                        .any(|workspace| server.first_index_is_being_written(workspace));
+                        .find_map(|workspace| Some((workspace, server.index_gap(workspace)?)));
 
                     let weights = {
                         let mut weights = HybridChannelWeights::default();
@@ -339,9 +339,10 @@ impl FriggMcpServer {
                     let returned = matches.len();
                     let ranked_truncated = ranked_candidate_count > returned;
                     let mut incomplete_reasons = vec![ResultIncompleteReason::RankedDiscovery];
-                    if ranks_without_index {
-                        incomplete_reasons.push(ResultIncompleteReason::IndexIsBeingWritten);
-                    }
+                    incomplete_reasons.extend(index_gap.map(|(_, gap)| match gap {
+                        IndexGap::BeingWritten => ResultIncompleteReason::IndexIsBeingWritten,
+                        IndexGap::NotIndexed => ResultIncompleteReason::RepositoryIsNotIndexed,
+                    }));
                     let response = SearchHybridResponse {
                         matches,
                         completeness: ResultCompleteness::try_new(
@@ -400,9 +401,16 @@ impl FriggMcpServer {
                         Some(params_for_blocking.query.as_str()),
                         Some(&params_for_blocking),
                     );
-                    if ranks_without_index {
-                        let is_empty = response.matches.is_empty();
-                        response.recovery.announce_index(is_empty);
+                    let is_empty = response.matches.is_empty();
+                    match index_gap {
+                        Some((_, IndexGap::BeingWritten)) => {
+                            response.recovery.announce_index(is_empty);
+                        }
+                        Some((workspace, IndexGap::NotIndexed)) => {
+                            let root = workspace.root.display().to_string();
+                            response.recovery.announce_missing_index(&root, is_empty);
+                        }
+                        None => {}
                     }
                     Ok(Json(response))
                 })();

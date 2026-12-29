@@ -397,6 +397,8 @@ const INDEX_MESSAGE: &str = "Frigg is still writing the index of this repository
      it is empty.";
 /// Goes with every answer and error that lacks symbols that an index run is still to store.
 pub(crate) const INDEX_HINT: &str = "Repeat the same call in a moment. It can find more then. `search_text` already searches all files.";
+const NOT_INDEXED_MESSAGE: &str =
+    "This repository has no index. This answer can lack results, also when it is empty.";
 
 /// Embeddable recovery grammar for empty/failed search, nav, and read paths. Flatten onto responses; all fields optional.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
@@ -473,6 +475,37 @@ impl RecoveryFields {
 
     pub fn announces_index(&self) -> bool {
         self.message.as_deref() == Some(INDEX_MESSAGE)
+    }
+
+    /// Says that the repository at `root` has no index, and which call writes one. Frigg does not
+    /// write into a repository before somebody opens it.
+    pub fn announce_missing_index(&mut self, root: &str, is_empty: bool) {
+        if is_empty {
+            self.error_code = Some("INDEX_NOT_READY".to_owned());
+            self.zero_hit_reason = Some(ZeroHitReason::IndexNotReady);
+        }
+        self.message = Some(NOT_INDEXED_MESSAGE.to_owned());
+        self.correction_hint = Some(format!(
+            "Call `workspace` with path {root:?} to index it, then repeat the same call. \
+             `search_text` already searches all files."
+        ));
+        let mut actions = std::mem::take(&mut self.next_actions);
+        actions.retain(|action| !matches!(action.target, NextActionTarget::Workspace(_)));
+        actions.push(canonical_next_action(
+            "index-repository",
+            NextActionRole::Diagnose,
+            0,
+            NextActionTarget::Workspace(WorkspaceParams {
+                path: Some(root.to_owned()),
+                ..WorkspaceParams::default()
+            }),
+            "index the repository, then repeat the same call",
+        ));
+        self.set_next_actions(actions);
+    }
+
+    pub fn announces_missing_index(&self) -> bool {
+        self.message.as_deref() == Some(NOT_INDEXED_MESSAGE)
     }
 
     /// Normalizes canonical actions and regenerates the deprecated compatibility projection.
@@ -632,9 +665,6 @@ impl RecoveryFields {
                 WorkspacePostEditStrategy::AdoptRepo => {
                     return Self::detached_session().attach_scope_index(scope, index);
                 }
-                WorkspacePostEditStrategy::RunCliIndex => {
-                    return Self::index_not_ready().attach_scope_index(scope, index);
-                }
                 WorkspacePostEditStrategy::FriggUnavailable => {
                     return Self::frigg_unavailable(tool).attach_scope_index(scope, index);
                 }
@@ -645,7 +675,10 @@ impl RecoveryFields {
                     return Self::stale_dirty_paths(&freshness.changed_paths_since_snapshot)
                         .attach_scope_index(scope, index);
                 }
-                WorkspacePostEditStrategy::UseSnapshot
+                // Without an index, tools that read the files miss nothing. The others say what they
+                // lack with `announce_missing_index`.
+                WorkspacePostEditStrategy::RunCliIndex
+                | WorkspacePostEditStrategy::UseSnapshot
                 | WorkspacePostEditStrategy::WaitForRefresh
                 | WorkspacePostEditStrategy::UseLiveDiskForTouchedFiles => {}
             }
@@ -1053,15 +1086,12 @@ impl RecoveryFields {
     pub fn index_not_ready() -> Self {
         let suggested_next = vec![
             legacy_suggestion("workspace")
-                .with_reason("recheck repository state after CLI/operator index repair"),
+                .with_reason("index the repository by its path, or check its state"),
         ];
         Self {
             error_code: Some("INDEX_NOT_READY".to_owned()),
-            message: Some("No matches cannot be classified because the index snapshot is not ready.".to_owned()),
-            correction_hint: Some(
-                "Run CLI `frigg index` (or the operator lifecycle) to repair the snapshot; there is no public MCP reindex tool."
-                    .to_owned(),
-            ),
+            message: Some(NOT_INDEXED_MESSAGE.to_owned()),
+            correction_hint: Some(super::INDEX_REPAIR_HINT.to_owned()),
             related_tools: vec!["workspace".to_owned()],
             zero_hit_reason: Some(ZeroHitReason::IndexNotReady),
             scope: None,
@@ -2256,7 +2286,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_hit_uses_authoritative_freshness_for_stale_and_repair_recovery() {
+    fn zero_hit_doubts_stale_files_but_not_a_missing_index() {
         let stale_freshness = WorkspaceFreshnessSummary {
             snapshot: WorkspaceSnapshotSummary {
                 state: WorkspaceSnapshotFreshnessState::Ready,
@@ -2291,7 +2321,7 @@ mod tests {
             NextActionTarget::ReadFile(ref params) if params.path == "src/changed.rs"
         )));
 
-        let repair = RecoveryFields::for_zero_hit(ZeroHitInput {
+        let not_indexed = RecoveryFields::for_zero_hit(ZeroHitInput {
             tool: "search_text",
             query: Some("needle"),
             index: Some(ZeroHitIndex {
@@ -2309,18 +2339,9 @@ mod tests {
             }),
             ..ZeroHitInput::default()
         });
-        assert_eq!(repair.zero_hit_reason, Some(ZeroHitReason::IndexNotReady));
-        assert!(
-            repair
-                .correction_hint
-                .as_deref()
-                .is_some_and(|hint| hint.contains("frigg index"))
-        );
-        assert!(
-            repair
-                .next_actions
-                .iter()
-                .all(|action| !matches!(action.target, NextActionTarget::ReadFile(_)))
+        assert_eq!(
+            not_indexed.zero_hit_reason,
+            Some(ZeroHitReason::IndexedSearchComplete)
         );
     }
 

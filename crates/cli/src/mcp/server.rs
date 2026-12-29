@@ -827,16 +827,37 @@ impl FriggMcpServer {
             )
     }
 
-    /// Whether an index run is active and no earlier one left an index that `search_hybrid` can use
-    /// meanwhile.
-    fn first_index_is_being_written(&self, workspace: &AttachedWorkspace) -> bool {
-        [
+    /// Why `search_hybrid` and navigation have no index to use, not even an earlier one.
+    fn index_gap(&self, workspace: &AttachedWorkspace) -> Option<IndexGap> {
+        // Asked first, because a run that ends in between leaves an index.
+        let is_being_written = [
             RuntimeTaskKind::WorkspaceIndex,
             RuntimeTaskKind::ChangedIndex,
         ]
         .into_iter()
-        .any(|kind| self.has_active_task(workspace, kind))
-            && Self::newest_searchable_snapshot(workspace).is_none()
+        .any(|kind| self.has_active_task(workspace, kind));
+        match Self::newest_searchable_snapshot(workspace) {
+            Some(_) => None,
+            None if is_being_written => Some(IndexGap::BeingWritten),
+            None => Some(IndexGap::NotIndexed),
+        }
+    }
+
+    /// Adds the notice to an answer that had to do without an index, if one of its repositories has
+    /// none and none is being written.
+    fn announce_if_not_indexed<'a>(
+        &self,
+        recovery: &mut RecoveryFields,
+        repository_ids: impl IntoIterator<Item = &'a str>,
+        is_empty: bool,
+    ) {
+        let not_indexed = repository_ids
+            .into_iter()
+            .filter_map(|id| self.workspace_by_repository_id(id))
+            .find(|workspace| self.index_gap(workspace) == Some(IndexGap::NotIndexed));
+        if let Some(workspace) = not_indexed {
+            recovery.announce_missing_index(&workspace.root.display().to_string(), is_empty);
+        }
     }
 
     fn has_active_task(&self, workspace: &AttachedWorkspace, kind: RuntimeTaskKind) -> bool {
@@ -848,6 +869,9 @@ impl FriggMcpServer {
     }
 
     fn newest_searchable_snapshot(workspace: &AttachedWorkspace) -> Option<String> {
+        if !workspace.db_path.exists() {
+            return None;
+        }
         Storage::new(&workspace.db_path)
             .load_newest_searchable_snapshot_id(
                 &workspace.runtime_repository_id,
@@ -2604,6 +2628,14 @@ impl FriggMcpServer {
 /// Frigg version and its settings, so this bounds how long a client uses the lists of a server that
 /// was replaced.
 const LIST_TTL_MS: u64 = 5 * 60 * 1000;
+
+/// Why a repository has no index that an answer can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndexGap {
+    BeingWritten,
+    /// Nobody asked for one, or the run failed.
+    NotIndexed,
+}
 
 /// Whether a request stands alone. Over stdio, one process serves one client in every version. Over
 /// HTTP, versions without `initialize` have no sessions.

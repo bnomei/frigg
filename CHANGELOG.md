@@ -191,6 +191,14 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   next `workspace` call or the first call of the next server. Without a watcher, as over stdio, it
   used to stay unfinished until someone ran `frigg index` or opened the repository by its path, and
   `search_hybrid` ranked worse without a word about it.
+- Answers say when the repository has no index and none is being written: `search_hybrid`, a batch
+  with it, `impact_bundle` and navigation answers that are heuristic. They can lack results then, and
+  `next_actions` has the `workspace` call that indexes the repository. `incomplete_reasons` of
+  `search_hybrid` has `repository_is_not_indexed`. Frigg still indexes nothing that nobody asked for.
+  An empty `search_text` or `search_symbol` answer no longer blames a missing index, because both read
+  the files.
+- The `gate_hint` of `workspace` names the `workspace` call that writes a missing index. It said that
+  only `frigg index` can.
 - Searches and navigation return a `continuation` also while an index run or embeddings are active,
   and when files have changed since the last index run. Answers said that rows were left out but gave
   no way to get them. An answer has none only when it asks to repeat the same call, because symbols or

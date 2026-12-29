@@ -125,12 +125,26 @@ impl FriggMcpServer {
         // already merged rows unstable. Continue that known, snapshot-bound merged page rather
         // than forcing callers to lose rows solely because the underlying query was bounded.
         // The symbols that an index run is still to store would move the rows of later pages.
-        let index_is_being_written = probe_summaries.iter().any(|summary| {
-            summary
-                .completeness
-                .incomplete_reasons
-                .contains(&ResultIncompleteReason::IndexIsBeingWritten)
-        });
+        let lacks = |reason| {
+            let mut summaries = probe_summaries.iter();
+            summaries.any(|summary| summary.completeness.incomplete_reasons.contains(&reason))
+        };
+        let index_is_being_written = lacks(ResultIncompleteReason::IndexIsBeingWritten);
+        let not_indexed = if lacks(ResultIncompleteReason::RepositoryIsNotIndexed) {
+            let probes = params.probes.iter();
+            let hints = probes.map(|probe| probe.repository_id.as_ref());
+            hints
+                .map(|hint| hint.or(params.repository_id.as_ref()))
+                .filter_map(|hint| {
+                    self.attached_workspaces_for_repository(hint.map(String::as_str))
+                        .ok()
+                })
+                .flatten()
+                .map(|workspace| workspace.repository_id)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let continuation =
             (merge_page_omitted && !index_is_being_written && continuation_binding.is_some())
                 .then(|| {
@@ -276,6 +290,9 @@ impl FriggMcpServer {
             }
             if index_is_being_written {
                 response.recovery.announce_index(all_zero);
+            } else {
+                let ids = not_indexed.iter().map(String::as_str);
+                server.announce_if_not_indexed(&mut response.recovery, ids, all_zero);
             }
             server.validate_recovery_actions(&mut response.recovery);
 

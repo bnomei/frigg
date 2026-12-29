@@ -545,7 +545,8 @@ Freshness decision tree (authoritative; branch here before legacy fields):
      brief wait, then re-check workspace
   3. ready + dirty + continuous=mode_off|no_lease|retry_backoff|blocked|notify_degraded →
      can_converge_by_waiting=false; live-disk reads for touched paths only, snapshot for untouched
-  4. snapshot=missing|uninitialized|error → run_cli_index (operator/CLI)
+  4. snapshot=missing|uninitialized|error → run_cli_index: workspace(path=<repo root>) writes a missing
+     index; still not ready → CLI `frigg index`
   5. snapshot=detached → adopt_repo; snapshot=unavailable → frigg_unavailable/recover service
   6. Use exact canonical next_actions when returned; legacy recommended_action is compatibility only
 
@@ -554,10 +555,12 @@ Stdio is valid; default stdio often reports `mode_off`, so use live disk for tou
 for shared freshness. `read_match` is handle-generation-bound: after a touched edit, rerun its
 producer and use its new pair before citation proof.
 
-run_cli_index means index substrate not Ready:
-  - NOT a public MCP tool (tools/list has no reindex / workspace_reindex)
-  - operator/CLI: `frigg index` (or attach-side ensure / operator lifecycle)
-  - read gate_hint when present; do not invent a write tool or shell-grep the repo "to fix" it
+run_cli_index means that the repository has no usable index:
+  - workspace(path=<repo root>) writes a missing one. workspace() without a path only reports
+  - a broken one needs CLI `frigg index`; tools/list has no reindex / workspace_reindex
+  - an answer whose message says "This repository has no index" can lack results; its next_actions
+    has the workspace call. Index first, then repeat the same call
+  - search_text searches all files without an index
 
 Tool surface honesty:
   - Trust runtime.tools_exposed (or live tools/list) for this process
@@ -621,7 +624,7 @@ Several open repositories (common on HTTP):
 4. If post_edit=wait_for_refresh → only leased debouncing/refreshing work can converge; wait
    briefly, then re-check workspace. mode_off/no_lease/retry_backoff/blocked/notify_degraded do
    not wait: use touched-path live disk or HTTP/operator recovery.
-5. If post_edit=run_cli_index → CLI `frigg index` / operator lifecycle (not an MCP tool); optional path-scoped live reads while index rebuilds
+5. If post_edit=run_cli_index → workspace(path=<repo root>); still not ready → CLI `frigg index`; optional path-scoped live reads while index rebuilds
 6. **Handles after freshness:** do not `read_match` a pre-edit result_handle for touched paths.
      Re-run the originating search_text / search_symbol / navigation tool after ready (or after
      watch commits dirty paths) and use its new paired IDs. `STALE_PROOF_ANCHOR` is a
@@ -634,7 +637,7 @@ BAD: mode_off / no_lease → wait as if watch could converge
 BAD: post-edit → read_match(old_handle) for a file you just changed
 GOOD: workspace dirty → read_file(edited/path.rs) or wait for hot-path watch refresh
 GOOD: wait_for_refresh only for leased debouncing/refreshing work; otherwise path-scoped live read
-GOOD: recommended_action=reindex → frigg index (CLI) or wait for operator; read gate_hint
+GOOD: recommended_action=reindex → workspace(path=<repo root>); still not ready → frigg index (CLI)
 GOOD: after ready → new search → new result_handle → read_match
 ```
 

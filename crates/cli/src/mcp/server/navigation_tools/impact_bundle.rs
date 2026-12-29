@@ -756,6 +756,11 @@ impl FriggMcpServer {
             recovery.announce_precise_data(false);
         }
         recovery.set_next_actions(actions);
+        if used.iter().any(|used| used.announces_missing_index()) {
+            let symbols = symbols_response.matches.iter();
+            let ids = symbols.map(|symbol| symbol.repository_id.as_str());
+            self.announce_if_not_indexed(&mut recovery, ids, false);
+        }
         self.validate_recovery_actions(&mut recovery);
 
         let symbols_completeness = symbols_response.completeness.clone();

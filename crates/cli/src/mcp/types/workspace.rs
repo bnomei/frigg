@@ -70,16 +70,13 @@ pub enum WorkspaceGateAction {
     FriggUnavailable,
 }
 
+/// Which call writes an index that is missing. A broken one stays as it is until `frigg index` runs.
+pub(crate) const INDEX_REPAIR_HINT: &str = "Call `workspace` with the path of the repository to index it. If the index is still not ready then, run `frigg index` in the repository.";
+
 /// Operator/agent-facing copy for non-obvious [`WorkspaceGateAction`] values.
-///
-/// Public MCP has no reindex/write tool (`PUBLIC_WRITE_TOOL_NAMES` is empty). When the gate
-/// returns `reindex`, agents must use CLI `frigg index` / operator lifecycle — not invent an MCP tool.
 pub fn workspace_gate_hint(action: WorkspaceGateAction) -> Option<String> {
     match action {
-        WorkspaceGateAction::Reindex => Some(
-            "Index not ready. Run CLI `frigg index` (or operator lifecycle); there is no public MCP reindex tool."
-                .to_owned(),
-        ),
+        WorkspaceGateAction::Reindex => Some(format!("Index not ready. {INDEX_REPAIR_HINT}")),
         WorkspaceGateAction::Ready
         | WorkspaceGateAction::AdoptRepo
         | WorkspaceGateAction::WaitWatch
@@ -567,7 +564,7 @@ pub struct WorkspaceResponse {
     /// What the agent should do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recommended_action: Option<WorkspaceGateAction>,
-    /// Short explanation of recommended_action when non-obvious. For reindex: use CLI `frigg index`, not an MCP tool.
+    /// Short explanation of recommended_action when non-obvious.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_hint: Option<String>,
     /// Present while the index is being written: symbol search and navigation can lack results, and
@@ -1088,12 +1085,12 @@ mod tests {
     }
 
     #[test]
-    fn reindex_gate_hint_points_at_cli_not_mcp_tool() {
+    fn reindex_gate_hint_names_the_call_that_indexes() {
         let hint = workspace_gate_hint(WorkspaceGateAction::Reindex)
             .expect("reindex must carry a gate_hint");
         assert!(
-            hint.contains("frigg index") && hint.contains("no public MCP"),
-            "reindex gate_hint should point at CLI, not an MCP tool: {hint}"
+            hint.contains("`workspace` with the path") && hint.contains("frigg index"),
+            "{hint}"
         );
         assert!(workspace_gate_hint(WorkspaceGateAction::Ready).is_none());
         assert!(workspace_gate_hint(WorkspaceGateAction::AdoptRepo).is_none());
