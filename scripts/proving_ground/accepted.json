@@ -5471,14 +5471,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:target:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "82e6178a7965658d"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "28c7e8956c986cee"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:target:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "579f5b11e4315ccb"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "ab8303d4921e36ed"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5951,14 +5951,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "39d828d268666e3d"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "c19e2a7be1e6ee91"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "b4fa9ebf1d98612e"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "e8051983bef77f8c"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5981,14 +5981,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "383cb0eeba66409c"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "ed48471200eb3306"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "2ceced904f60f38c"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "ab117aa5dcb1e41d"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5999,26 +5999,26 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "3f484b711790699d"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "3bdb0c4d408377b7"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "4cddd956cbfcef6e"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "bdc1149c910ef7a8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "d3ffc2a50eacc2b4"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "a31fba4c6f50fab9"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "bb1a60e0ea269394"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "3840589974182dc7"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6029,26 +6029,26 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "8028219f2c7da00f"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "490b1946815ffa8a"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "84ee23de3195efc5"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "a04812786bd1e14d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "dd5c45729be9b80c"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "93288ea945926054"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "c06edd72baf6c875"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "16c91de2271fa999"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6059,14 +6059,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ef0147be0acc3c2e"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "3fa42850f1d4488c"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "05a24f8547dc787a"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "84e8535354d6a771"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6077,14 +6077,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "fc67b792c6b0c595"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "1fd2d3c6f6a8f534"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "01f3a4a7da8b2c91"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "53a84d5f288f2335"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6095,14 +6095,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "0ad324f4a934cd7f"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "70f978b229106893"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "b343bd9056db03cf"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "e5b15feae278d696"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6119,8 +6119,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:find_declarations/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "b4fa9ebf1d98612e"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "e8051983bef77f8c"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6149,8 +6149,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:go_to_definition/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "84ee23de3195efc5"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "a04812786bd1e14d"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6167,8 +6167,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:outgoing_calls/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "b343bd9056db03cf"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "e5b15feae278d696"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6275,8 +6275,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:impact_bundle/nim:symbol:fcSignNonFin",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "31d469b6e711b104"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "95fd2185dcce44ec"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6293,32 +6293,32 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "impact_bundle/nim:symbol:fcSignNonFin",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "31d469b6e711b104"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "95fd2185dcce44ec"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "impact_bundle/nim:symbol:requireSep",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "c022e0c441dff153"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "4f86e509c42c1c60"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "impact_bundle/nim:symbol:srcPath",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "7e40db092b8492cf"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "dbc1ccdb944b444b"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:impact_bundle/nim:symbol:fcSignNonFin",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "31d469b6e711b104"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "95fd2185dcce44ec"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:impact_bundle/nim:symbol:srcPath",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "7e40db092b8492cf"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "dbc1ccdb944b444b"
   },
   {
     "corpus": "fatedier/frp",
@@ -9737,92 +9737,92 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:incoming_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "59b0e075c66054f8"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "23a3ce9c3e900f11"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:location:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "3f9d2754e6e34ffe"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "dc6627c44410bebd"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:location:srcPath",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "3624c5df2bf7deab"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "37d67a0fb2cf23e5"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "89db88d4025b32f6"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "9c1adeb48f059d3f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:variable",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "1618938f39720452"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "3fdd9405b1031342"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:location:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "2e4f64b0319c282e"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "74501f9ea2976799"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:variable",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "56d0b76673fc15a5"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "ef7ad5cb26a04873"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "397f3bb118d0cbbc"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "d9ae8992e3ea0428"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:variable",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "75e6cf70299cb9a8"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. A question that names a column no longer gets the hint to pass one. No row changes. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "0b911391bc6d6777"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "impact_bundle/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "91428bb4c9321a05"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "1daa4bc92553c340"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "59b0e075c66054f8"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "23a3ce9c3e900f11"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "c2a8056604d47aab"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "1576b859420b8597"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:find_declarations/nim:variable",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "1618938f39720452"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "3fdd9405b1031342"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:find_references/nim:variable",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "56d0b76673fc15a5"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "ef7ad5cb26a04873"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:incoming_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "59b0e075c66054f8"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "23a3ce9c3e900f11"
   },
   {
     "corpus": "fatedier/frp",
@@ -10823,14 +10823,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:symbol:fcSignNonFin",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "6a3dfb940ccb868d"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "b832edc74b091be9"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:symbol:fcSignNonFin",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "9db78c5ee44a3c4d"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "d165442218659d5e"
   },
   {
     "corpus": "c-blake/cligen",
@@ -11201,20 +11201,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:go_to_definition/nim:field",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "f64f1a9a4d87a5dd"
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "6299df59e7ef0886"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:field",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "f64f1a9a4d87a5dd"
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "6299df59e7ef0886"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:go_to_definition/nim:field",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "f64f1a9a4d87a5dd"
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes. Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "6299df59e7ef0886"
   },
   {
     "corpus": "fatedier/frp",
@@ -11665,5 +11665,83 @@
     "answer": "search_hybrid/named:go:tests:fileExists",
     "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
     "differences": "13ce67cade52879c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_declarations/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "27ea96ccedef209b"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_references/nim:field",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "aaf99247b58f34c3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_references/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "898a57db57746ad8"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:go_to_definition/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "27ea96ccedef209b"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:field",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "a792b0a53ad45976"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "27ea96ccedef209b"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:field",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "aaf99247b58f34c3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "898a57db57746ad8"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "27ea96ccedef209b"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_declarations/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "27ea96ccedef209b"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_references/nim:field",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "aaf99247b58f34c3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_references/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "898a57db57746ad8"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:go_to_definition/nim:symbol:fcSignNonFin",
+    "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
+    "differences": "27ea96ccedef209b"
   }
 ]
