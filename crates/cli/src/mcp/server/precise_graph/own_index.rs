@@ -39,6 +39,8 @@ const PANIC: &str = "index.panic";
 /// because they could declare what it does not find. This is not the limit of the command line,
 /// because all processes have to agree on what the index is made from.
 const MAX_SOURCE_BYTES: u64 = DEFAULT_MAX_FILE_BYTES as u64;
+/// How long a run waits for the clock of the file system.
+const LONGEST_STEP: Duration = Duration::from_millis(20);
 
 /// What requests found out about the indexes of a repository, by the name of the resolver.
 pub(in crate::mcp::server) type OwnIndexChecks = BTreeMap<&'static str, OwnIndexCheck>;
@@ -133,6 +135,14 @@ fn digest_of_regular_file(path: PathBuf) -> Option<FileMetadataDigest> {
         size_bytes: found.len(),
         mtime_ns: modified.and_then(FriggMcpServer::system_time_to_unix_nanos),
     })
+}
+
+/// The files that an index covers, as they are now.
+struct Sources {
+    files: Vec<frigg_scip::File>,
+    /// Of their paths, sizes and last changes.
+    signature: String,
+    latest_change: Option<(i64, i64)>,
 }
 
 /// The index of a language in a repository.
@@ -490,7 +500,7 @@ impl<'a> OwnIndex<'a> {
     /// Whether the index was made from the files as they are now.
     pub(super) fn is_current(&self, files: &RepositoryFiles<'_>) -> bool {
         self.complete_signature()
-            .is_some_and(|written| self.sources(files).1 == written)
+            .is_some_and(|written| self.sources(files).signature == written)
     }
 
     /// Whether there is anything to make an index of.
@@ -582,13 +592,14 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// The files that the index covers, and a signature of their paths, sizes and last changes.
-    ///
     /// An edit can keep the date of a file, and `chmod` always does. Both are a change.
-    fn sources(&self, files: &RepositoryFiles<'_>) -> (Vec<frigg_scip::File>, String) {
+    fn sources(&self, files: &RepositoryFiles<'_>) -> Sources {
         let mut sources = Vec::new();
+        let mut latest = None;
         for (path, file) in self.covered(files) {
-            let state = format!("{} {:?}", file.size_bytes, last_change(&file.path));
+            let changed = last_change(&file.path);
+            latest = latest.max(changed);
+            let state = format!("{} {changed:?}", file.size_bytes);
             let hash = blake3::hash(state.as_bytes());
             let (first, _) = hash
                 .as_bytes()
@@ -606,7 +617,33 @@ impl<'a> OwnIndex<'a> {
             signature.write_str(&file.path);
             signature.write_u64(file.signature);
         }
-        (sources, signature.finish_hex())
+        Sources {
+            files: sources,
+            signature: signature.finish_hex(),
+            latest_change: latest,
+        }
+    }
+
+    /// Waits until every further change of a source gets a later time than `latest_change`.
+    ///
+    /// File systems count time in steps, on Linux often of 4 ms. If a file was read and changed again
+    /// in the step of its last change, nobody could tell. Where the steps are longer than
+    /// [`LONGEST_STEP`], that stays so.
+    fn wait_for_later_times(
+        &self,
+        lock: &fs::File,
+        latest_change: Option<(i64, i64)>,
+    ) -> io::Result<()> {
+        let start = Instant::now();
+        loop {
+            // Only the file system knows its own time.
+            lock.set_modified(SystemTime::now())?;
+            let now = last_change(&self.unfinished("lock"));
+            if now > latest_change || start.elapsed() > LONGEST_STEP {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Brings the index up to date.
@@ -639,21 +676,23 @@ impl<'a> OwnIndex<'a> {
             // Whoever had it can know about later edits than this run.
             forget_file_checks(self.root);
         }
-        let files = RepositoryFiles::new(self.root);
-        if self.is_current(&files) {
+        // An edit during the run must not count as one that the run has seen, so nobody looks again.
+        let sources = self.sources(&RepositoryFiles::new(self.root));
+        if self.complete_signature().as_ref() == Some(&sources.signature) {
             return Ok("already up to date".to_owned());
         }
         let panicked = self.directory().join(PANIC);
-        let sources = || format!("{} {}\n", self.program(), self.sources(&files).1);
+        let made_from = format!("{} {}\n", self.program(), sources.signature);
         if is_regular_file(&panicked)
             && let Ok(last) = fs::read_to_string(&panicked)
-            && let Some(message) = last.strip_prefix(&sources())
+            && let Some(message) = last.strip_prefix(&made_from)
         {
             return Err(FriggError::Internal(message.to_owned()));
         }
+        self.wait_for_later_times(&lock, sources.latest_change)?;
         let run = |earlier| {
             catch_unwind(AssertUnwindSafe(|| {
-                self.continue_from(threads, &files, earlier)
+                self.continue_from(threads, &sources, earlier)
             }))
         };
         // What the last run left can be damaged.
@@ -676,7 +715,7 @@ impl<'a> OwnIndex<'a> {
                 let name = self.resolver.name();
                 let message = format!("the {name} resolver panicked: {}", text.unwrap_or("?"));
                 let written = self.create_unfinished(PANIC).and_then(|mut file| {
-                    file.write_all((sources() + &message).as_bytes())?;
+                    file.write_all((made_from + &message).as_bytes())?;
                     fs::rename(self.unfinished(PANIC), &panicked)
                 });
                 if let Err(error) = written {
@@ -699,11 +738,10 @@ impl<'a> OwnIndex<'a> {
     fn continue_from(
         &self,
         threads: usize,
-        files: &RepositoryFiles<'_>,
+        sources: &Sources,
         mut earlier: Option<OpenIndex>,
     ) -> FriggResult<String> {
         let directory = self.directory();
-        let (files, signature) = self.sources(files);
         let state = earlier.as_ref().map(|_| fs::read(directory.join(STATE)));
         let state = state.transpose()?;
 
@@ -736,7 +774,7 @@ impl<'a> OwnIndex<'a> {
 
         let (state, summary) = self.resolver.update(
             threads,
-            &files,
+            &sources.files,
             &|path| {
                 let path = self.root.join(path);
                 let is_too_large = fs::metadata(&path).ok()?.len() > MAX_SOURCE_BYTES;
@@ -797,7 +835,7 @@ impl<'a> OwnIndex<'a> {
             fs::rename(self.unfinished(name), directory.join(name))?;
         }
         let _ = fs::remove_file(self.unfinished(INDEX));
-        let mut sources = format!("{}\n{list}", self.stamp(&signature)?);
+        let mut sources = format!("{}\n{list}", self.stamp(&sources.signature)?);
         let hash = blake3::hash(sources.as_bytes()).to_hex();
         sources.push_str(&format!("{hash}\n"));
         self.create_unfinished(SOURCES)?
@@ -969,7 +1007,7 @@ impl FriggMcpServer {
             };
             changed_paths.iter().any(|path| {
                 concerns(own, path)
-                    && last_change(&root.join(path)).is_none_or(|changed| changed > written)
+                    && last_change(&root.join(path)).is_none_or(|changed| changed >= written)
             })
         };
         let mut outdated = OwnIndex::all(root).filter(is_outdated).collect::<Vec<_>>();
@@ -1182,6 +1220,21 @@ mod tests {
         fs::remove_file(repository.0.join("other/one.toy")).expect("the file exists");
         repository.run();
         assert!(!has_open_name());
+    }
+
+    /// Several of these edits happen in the same step of the clock that dates files.
+    #[test]
+    fn quick_edits_that_keep_the_size_are_all_seen() {
+        let repository = Repository::new("quick");
+        repository.run();
+        for round in 0..30 {
+            let name = ["six", "two"][round % 2];
+            repository.write("one.toy", &format!("type One\n  {name} : One\n"));
+            assert!(!repository.is_current(), "{round}");
+            let detail = repository.run();
+            assert!(detail.starts_with("files=2 read=1 "), "{round}: {detail}");
+        }
+        assert!(repository.has_same_documents_as_a_new_index());
     }
 
     #[test]
@@ -1486,7 +1539,6 @@ mod tests {
         assert_eq!(repository.run(), "files=2 read=1 resolved=2 unfinished=1");
         assert!(repository.is_current());
 
-        std::thread::sleep(Duration::from_millis(20));
         allow(0o644);
         assert!(!repository.is_current());
         assert_eq!(repository.run(), "files=2 read=1 resolved=2");

@@ -2779,7 +2779,6 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         // stays as it is.
         let before = states();
         let report = server.repository_cache_invalidation_callback();
-        std::thread::sleep(Duration::from_millis(20));
         write("toys/app.toy", &format!("\n{app}"));
         for paths in [["src/lib.rs"], ["toys/app.toy"]] {
             let paths = paths.map(str::to_owned);
@@ -2893,7 +2892,6 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             assert_eq!(load().parts.len(), 3);
         };
         fs::create_dir(&in_the_way).expect("failed to create a directory");
-        std::thread::sleep(Duration::from_millis(20));
         write("toys/app.toy", &format!("\n{app}"));
         expect_one_failure();
         fs::remove_dir(&in_the_way).expect("failed to remove a directory");
@@ -2902,7 +2900,6 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         // A resolver that panics does no more harm, whoever starts it: a request, the watcher or the
         // command line.
         let broken = |line: &str| write("toys/app.toy", &format!("{app}{line}\npanic\n"));
-        std::thread::sleep(Duration::from_millis(20));
         broken("");
         expect_one_failure();
         write("toys/app.toy", &format!("{app}more()\n"));
@@ -3022,7 +3019,6 @@ fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
             };
             assert_eq!(known(), [3]);
 
-            std::thread::sleep(Duration::from_millis(20));
             fs::write(&app, &known_last).expect("failed to edit fixture");
             let file = fs::File::options().write(true).open(&app);
             file.and_then(|file| file.set_modified(written))
