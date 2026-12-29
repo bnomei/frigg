@@ -17,7 +17,9 @@
 //!
 //! *A name is linked only if it is certain.* A wrong link is worse than an open name, about which
 //! Frigg tells the user. Say something about every name: [`Writer::refer`], [`Writer::open`], or
-//! [`Writer::outside`] if the project cannot declare it.
+//! [`Writer::outside`] if the project cannot declare it. If it is also known which package does,
+//! Frigg can list all uses of the same thing: see [`Writer::outside_in`] and
+//! [`Symbols::outside_package`]. Then a name that could be a further use must not be left out.
 //!
 //! *Files learn about each other only from answers.* `resolve` gets the path and the text of its
 //! file, and a [`View`] that it can ask questions. The view notes the questions, and compares all
@@ -76,7 +78,9 @@ pub use document::{
 };
 pub use state::{File, Summary, update, version};
 pub use stored::{In, Mixer, Name, Out, Stored, Written};
-pub use symbols::{Key, OPEN_PREFIX, OUTSIDE_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_symbol};
+pub use symbols::{
+    Key, OPEN_PREFIX, OUTSIDE_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_symbol, outside_symbol,
+};
 pub use view::View;
 
 /// A programming language, or several whose files refer to each other.

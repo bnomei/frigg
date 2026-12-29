@@ -74,6 +74,8 @@ pub enum Suffix {
 struct Entry {
     /// `None` for a package.
     around: Option<Key>,
+    /// Whether this is a package that does not belong to the project.
+    is_outside: bool,
     suffix: Suffix,
     /// How many others with the same name come before this one.
     position: u32,
@@ -101,8 +103,21 @@ pub fn open_symbol<L: crate::Language>(language: &L, name: &str) -> String {
 /// The symbol of all places where this name cannot mean anything in the project.
 ///
 /// They do not mean the same thing. It says nothing about where the name comes from.
-pub(crate) fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
+pub fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OUTSIDE_PREFIX, language, name)
+}
+
+/// The symbol of a package that does not belong to the project, or of a name in it. All places
+/// with this symbol mean the same thing.
+pub(crate) fn symbol_in_package(language: &str, package: &str, name: Option<&str>) -> String {
+    let mut symbol = format!("{OUTSIDE_PREFIX}{language} . ");
+    write_name(&mut symbol, shortened(package), 0);
+    symbol.push('/');
+    if let Some(name) = name {
+        write_name(&mut symbol, shortened(name), 0);
+        symbol.push('.');
+    }
+    symbol
 }
 
 fn undeclared_symbol<L: crate::Language>(prefix: &str, language: &L, name: &str) -> String {
@@ -143,6 +158,7 @@ impl Entry {
     fn key(&self) -> Key {
         let mut mixer = Mixer::new(self.around.map_or(0, |around| around.0));
         mixer.number(self.around.map_or(0, |_| self.suffix as u64 + 1));
+        mixer.number(u64::from(self.is_outside));
         mixer.number(u64::from(self.position));
         mixer.bytes(self.name.as_bytes());
         Key(mixer.finish())
@@ -184,6 +200,20 @@ impl Symbols {
         self.insert(None, Suffix::Namespace, name, 0)
     }
 
+    /// A package that does not belong to the project, such as one of the standard library. A file
+    /// can [refer](crate::Writer::refer) to what is in it, and Frigg lists such places as uses of the
+    /// same thing. It tells the user that the project does not declare it.
+    pub fn outside_package(&mut self, name: &str) -> Key {
+        let entry = Entry {
+            around: None,
+            is_outside: true,
+            suffix: Suffix::Namespace,
+            position: 0,
+            name: shortened(name).into(),
+        };
+        self.add_entry(entry)
+    }
+
     /// Something new. Another one with the same name gets another symbol, so add what the project
     /// declares in an order that does not change without need: by file, and then as written.
     pub fn add(&mut self, around: Key, suffix: Suffix, name: &str) -> Key {
@@ -206,12 +236,16 @@ impl Symbols {
     }
 
     fn insert(&mut self, around: Option<Key>, suffix: Suffix, name: &str, position: u32) -> Key {
-        let entry = Entry {
+        self.add_entry(Entry {
             around,
+            is_outside: false,
             suffix,
             position,
             name: shortened(name).into(),
-        };
+        })
+    }
+
+    fn add_entry(&mut self, entry: Entry) -> Key {
         let key = entry.key();
         self.entries.entry(key).or_insert(entry);
         key
@@ -225,6 +259,9 @@ impl Symbols {
         let mut text = loop {
             let entry = self.entries.get(&at)?;
             let Some(around) = entry.around else {
+                if entry.is_outside {
+                    break symbol_in_package(self.language, &entry.name, None);
+                }
                 let name = match &*entry.name {
                     "" => ".",
                     name => &name.replace(' ', "  "),
@@ -272,6 +309,16 @@ mod tests {
 
         let none = symbols.package("");
         assert_eq!(symbols.text(none).as_deref(), Some("frigg go . . "));
+
+        let outside = symbols.outside_package("net/http");
+        let handler = symbols.add(outside, Suffix::Type, "Handler");
+        let start = "frigg outside go . `net/http`/";
+        assert_eq!(symbols.text(outside).as_deref(), Some(start));
+        assert_eq!(symbols.text(handler), Some(format!("{start}Handler#")));
+        assert_ne!(symbols.package("net/http"), outside);
+        assert_eq!(symbol_in_package("go", "net/http", None), start);
+        let name = symbol_in_package("go", "net/http", Some("Handler"));
+        assert_eq!(name, format!("{start}Handler."));
     }
 
     /// The code decides how often a name is repeated and how deep and long names are.

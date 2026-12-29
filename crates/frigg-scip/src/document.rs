@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
-use crate::symbols::{Key, Symbols, file_symbol, outside_symbol};
-use crate::{Budget, Language, open_symbol};
+use crate::symbols::{Key, Symbols, file_symbol, outside_symbol, symbol_in_package};
+use crate::{Budget, Language, Name, open_symbol};
 
 /// One file. Symbols are numbers in `symbols`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -159,6 +159,8 @@ pub struct Writer<'a, L> {
     /// The symbols of names that are open or from outside.
     open: FxHashMap<&'a str, u32>,
     outside: FxHashMap<&'a str, u32>,
+    /// The symbols of packages that are outside, and of names in them.
+    packages: FxHashMap<(Name, Option<Name>), u32>,
     /// How many bytes the document can still get.
     left: usize,
 }
@@ -189,6 +191,7 @@ impl<'a, L: Language> Writer<'a, L> {
             numbers: FxHashMap::default(),
             open: FxHashMap::default(),
             outside: FxHashMap::default(),
+            packages: FxHashMap::default(),
             left: (64 << 10) + text.len() * 64,
         }
     }
@@ -240,6 +243,24 @@ impl<'a, L: Language> Writer<'a, L> {
         let symbol = self.outside.get(name).copied().or_else(|| {
             let symbol = self.push(outside_symbol(self.language, name))?;
             self.outside.insert(name, symbol);
+            Some(symbol)
+        });
+        if let Some(symbol) = symbol {
+            self.add(at, symbol, false);
+        }
+    }
+
+    /// Like [`Self::outside`], if it is known what the name here means: a package that is not in the
+    /// project, or what it declares with this name. Frigg lists all such places together. For what the
+    /// [library](Language::library) declares there is [`Symbols::outside_package`].
+    pub fn outside_in(&mut self, at: Range<usize>, package: &str, name: Option<&str>) {
+        if !self.is_certain() {
+            return self.open(at);
+        }
+        let key = (Name::of(package), name.map(Name::of));
+        let symbol = self.packages.get(&key).copied().or_else(|| {
+            let symbol = self.push(symbol_in_package(L::NAME, package, name))?;
+            self.packages.insert(key, symbol);
             Some(symbol)
         });
         if let Some(symbol) = symbol {

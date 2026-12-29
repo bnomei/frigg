@@ -94,7 +94,7 @@ impl Ids {
         builder.ids
     }
 
-    /// The symbol that a target has, unless it is outside of the project or not known.
+    /// The symbol that a target has, if it is known what declares it.
     pub(crate) fn symbol(&self, target: Target) -> Option<frigg_scip::Target> {
         let key = match target {
             Target::Def(def) => self.defs[def.0 as usize],
@@ -173,10 +173,8 @@ impl IdBuilder<'_> {
         };
         let key = self.project.name_def(self.symbols, around, id);
         self.ids.defs[id.0 as usize] = Some(key);
-        if !self.project.is_std(id) {
-            let parts = &mut self.ids.parts;
-            self.project.name_parts(self.symbols, key, id, parts);
-        }
+        let parts = &mut self.ids.parts;
+        self.project.name_parts(self.symbols, key, id, parts);
         key
     }
 

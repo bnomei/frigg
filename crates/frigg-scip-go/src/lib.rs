@@ -193,7 +193,7 @@ static LIBRARY: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
 
 impl Language for Go {
     const NAME: &'static str = "go";
-    const VERSION: u64 = 2;
+    const VERSION: u64 = 3;
 
     type Facts = Facts;
     type Project = Project;

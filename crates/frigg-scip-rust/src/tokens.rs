@@ -1045,7 +1045,7 @@ fn is_literal(token: &Token<'_>) -> bool {
 }
 
 /// Keywords that cannot be a name in a path.
-fn is_keyword(name: &str) -> bool {
+pub(crate) fn is_keyword(name: &str) -> bool {
     matches!(
         name,
         "as" | "async"

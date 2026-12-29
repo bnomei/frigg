@@ -1,6 +1,7 @@
 //! Goes through a file and writes down what its names refer to.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use frigg_scip::{Definition, Key, SymbolKind, Writer};
 use rustc_hash::FxHashMap;
@@ -10,7 +11,7 @@ use crate::ast::{Decl, DeclData, File, ImportKind, Params};
 use crate::lexer::{Tok, Token};
 use crate::names::Name;
 use crate::parser;
-use crate::project::{Answer, DeclInfo, Found, Imported, Kind, Picked, Question};
+use crate::project::{Answer, DeclInfo, Found, Imported, Kind, Picked, Question, Text};
 use crate::resolver::{Resolver, Target, View};
 use crate::scope::Scope;
 use crate::types::{Form, Ty, Tys};
@@ -192,7 +193,8 @@ impl Imported {
         match self {
             Self::Package(package) => package.target(Target::Key(package.key)),
             Self::Unclear => Target::Open,
-            Self::Missing(_) | Self::Outside(_) | Self::Unnamed { .. } => Target::Outside,
+            Self::Missing(path) | Self::Outside(path) => Target::Foreign(path),
+            Self::Unnamed { .. } => Target::Outside,
         }
     }
 }
@@ -249,6 +251,23 @@ pub(crate) fn write(
         }
     }
 
+    let paths = file.imports.iter().map(|import| &*import.path);
+    let paths = paths.map(|path| (Text::of(path), path));
+    let paths = paths.collect::<FxHashMap<_, _>>();
+    let mut write = |place: Range<usize>, target| match target {
+        Target::Key(key) | Target::Std(key) => out.refer(place, key),
+        Target::Local(number) => out.refer(place, frigg_scip::Target::Local(number)),
+        Target::Open | Target::Member => out.open(place),
+        Target::Outside => out.outside(place),
+        Target::Foreign(package) | Target::InForeign(package) => {
+            let is_name = matches!(target, Target::InForeign(_));
+            let name = is_name.then(|| &text[place.clone()]);
+            match paths.get(&package) {
+                Some(path) => out.outside_in(place, path, name),
+                None => out.outside(place),
+            }
+        }
+    };
     // Whether a name could be a field or method of something in the project.
     let mut members = FxHashMap::<Name, bool>::default();
     let mut links = std::mem::take(&mut resolver.links);
@@ -274,31 +293,20 @@ pub(crate) fn write(
                 }
                 target => target,
             };
-            match target {
-                Target::Key(key) => out.refer(place.clone(), key),
-                Target::Local(number) => {
-                    out.refer(place.clone(), frigg_scip::Target::Local(number));
-                }
-                Target::Open | Target::Member => out.open(place.clone()),
-                Target::Outside => out.outside(place.clone()),
-            }
+            write(place.clone(), target);
         }
         while defined.next_if(|definition| definition.at <= at).is_some() {
             is_known = true;
         }
         // It is in text that could not be read, or in code that is nested too deeply.
         if !is_known {
-            out.open(place);
+            write(place, Target::Open);
         }
     }
     for (import, imported) in file.imports.iter().zip(&own.imports) {
         let start = import.at as usize;
         let place = start..start + import.path.len();
-        match imported.target() {
-            Target::Key(key) => out.refer(place, key),
-            Target::Open => out.open(place),
-            _ => out.outside(place),
-        }
+        write(place, imported.target());
     }
 
     // The next run must not take the document for a complete one.

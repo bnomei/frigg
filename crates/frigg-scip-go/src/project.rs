@@ -579,12 +579,8 @@ fn packages<'a, 'w>(
     let packages = packages.map(|(number, (key, name, files))| {
         let (rank, main) = mains.get(key.dir).copied().unwrap_or_default();
         let is_main = main == Some(number);
-        let around = PackageInfo {
-            package: Package {
-                // No symbol of it is ever written, and no module can have this name.
-                key: symbols.package("the standard library"),
-                is_std: key.is_std,
-            },
+        let info = |package| PackageInfo {
+            package,
             name: key.name,
             dir: key.dir,
             files,
@@ -594,9 +590,8 @@ fn packages<'a, 'w>(
             is_alone: key.file.is_some(),
         };
         if key.is_std {
-            let key = symbols.share(around.package.key, Suffix::Namespace, key.dir);
-            let package = Package { key, is_std: true };
-            return PackageInfo { package, ..around };
+            let key = symbols.outside_package(key.dir);
+            return info(Package { key, is_std: true });
         }
         let module = module(key.dir).map(|number| &modules.all[number]);
         let module = module.filter(|module| !module.path.is_empty());
@@ -623,11 +618,10 @@ fn packages<'a, 'w>(
         if !seen.insert((module, path.clone())) {
             path = format!("{path} [{}]", key.dir);
         }
-        let package = Package {
+        info(Package {
             key: symbols.share(module, Suffix::Namespace, &path),
             is_std: false,
-        };
-        PackageInfo { package, ..around }
+        })
     });
     packages.collect()
 }

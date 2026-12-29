@@ -11,14 +11,15 @@ use crate::cfg::Removal;
 use crate::lower::Lower;
 use crate::project::{DefId, FileId, ModuleId, Res, Space, is_std_derive};
 use crate::syntax::{Field, Kind, NodeExt, parse, parse_file};
-use crate::tokens::{Origin, TokenKind, inside, split_tokens, tokenize};
+use crate::tokens::{Origin, TokenKind, inside, is_keyword, split_tokens, tokenize};
 use crate::types::{DefTypes, NO_VARIANT, Signature, Target, Ty, View};
 
 #[derive(Debug, Default)]
 pub(crate) struct FileLinks {
     /// Places that declare something, sorted.
     pub definitions: Vec<(Span, Target)>,
-    /// Places that refer to something, sorted, without what is outside of the repository.
+    /// Places that refer to something, sorted. If that is outside of the repository, there is no
+    /// other target for the place.
     pub references: Vec<(Span, Target)>,
 }
 
@@ -349,14 +350,6 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         let mut references = Vec::<(Span, Target)>::with_capacity(links.len());
         let mut seen = FxHashSet::default();
         seen.extend(definitions.iter().map(|(span, _)| *span));
-        let is_outside = |target: &Target| match target {
-            Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => {
-                view.is_std(*def)
-            }
-            Target::Module(module) => view.is_std_module(*module),
-            Target::Outside => true,
-            _ => false,
-        };
         for group in links.chunk_by(|one, other| one.0 == other.0) {
             let span = group[0].0;
             let is_new = seen.insert(span);
@@ -365,22 +358,28 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                 false => *target,
             });
             let mut targets = targets
-                .filter(|target| !is_outside(target))
+                .filter(|target| !view.is_outside(*target))
                 .collect::<Vec<_>>();
             targets.dedup();
             if targets.is_empty() && is_new {
-                references.push((span, Target::Outside));
+                let target = match group {
+                    [(_, only)] => *only,
+                    _ => Target::Outside,
+                };
+                references.push((span, target));
             }
             let has_open = targets.contains(&Target::Open);
+            let is_only = targets.len() == 1;
             for target in targets {
                 match target {
                     Target::Local(number) if self.out.locals[number as usize] == span => {
                         definitions.push((span, target));
                     }
                     Target::Open => {
-                        let name = text.get(span.start as usize..span.end as usize);
-                        if is_new && name.is_some_and(|name| self.is_declared(name)) {
-                            references.push((span, target));
+                        let written = &text[span.start as usize..span.end as usize];
+                        let is_asked = is_only || self.is_declared(written);
+                        if is_new && is_asked && can_be_asked(written) {
+                            references.push((span, self.not_understood(text, span)));
                         }
                     }
                     _ if has_open && !matches!(target, Target::Field(..) | Target::Local(_)) => {}
@@ -397,13 +396,24 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         }
     }
 
+    /// What is known about a name if nobody found out what it means.
+    fn not_understood(&mut self, text: &str, span: Span) -> Target {
+        let (before, written) = text[..span.end as usize].split_at(span.start as usize);
+        let before = before.trim_end();
+        // No variable can stand here.
+        let is_member = before.ends_with("::") || before.ends_with('.') && !before.ends_with("..");
+        match is_member && !self.is_declared(written) {
+            true => Target::Outside,
+            false => Target::Open,
+        }
+    }
+
     fn is_declared(&mut self, name: &str) -> bool {
         // `const _` declares nothing that code can name.
-        if name == "_" {
-            return false;
+        name != "_" && {
+            let name = self.names.intern(name.strip_prefix("r#").unwrap_or(name));
+            self.view.declares(name)
         }
-        let name = self.names.intern(name.strip_prefix("r#").unwrap_or(name));
-        self.view.declares(name)
     }
 
     fn add_unseen(
@@ -416,7 +426,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         if node.k().is_name() {
             let span = node.place();
             let is_lifetime = text[..span.start as usize].ends_with('\'');
-            if !is_lifetime && !seen.contains(&span) && self.is_declared(node.text(text)) {
+            if !is_lifetime && !seen.contains(&span) && can_be_asked(node.text(text)) {
                 references.push((span, Target::Open));
             }
             return;
@@ -432,7 +442,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         if node.k() == Kind::TokenTree {
             // This name is a keyword to the grammar where it does not know better.
             for token in node.children().filter(|token| token.kind() == "default") {
-                if !seen.contains(&token.place()) && self.is_declared("default") {
+                if !seen.contains(&token.place()) {
                     references.push((token.place(), Target::Open));
                 }
             }
@@ -463,4 +473,9 @@ fn is_plain_attribute(node: Node<'_>, text: &str) -> bool {
     });
     !has_arguments && name.k() == Kind::Identifier
         || crate::lower::is_plain_attribute(name.text(text))
+}
+
+/// Whether a word stands for something that has a declaration with a name of its own.
+fn can_be_asked(name: &str) -> bool {
+    !matches!(name, "_" | "Self") && !is_keyword(name)
 }

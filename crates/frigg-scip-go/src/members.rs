@@ -33,9 +33,10 @@ const MAX_FOR_METHOD: usize = 1_000;
 impl Package {
     /// What something that the package declares is to the project.
     pub(crate) fn target(self, target: Target) -> Target {
-        match self.is_std {
-            true => Target::Outside,
-            false => target,
+        match (self.is_std, target) {
+            (false, target) => target,
+            (true, Target::Key(key)) => Target::Std(key),
+            (true, _) => Target::Outside,
         }
     }
 }

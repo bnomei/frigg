@@ -50,6 +50,12 @@ pub(crate) enum Target {
     Local(u32),
     /// Something that the project does not declare.
     Outside,
+    /// The same, as far as the standard library is known.
+    Std(Key),
+    /// A package that is not in the repository, by its path.
+    Foreign(Text),
+    /// What such a package calls like the name at this place.
+    InForeign(Text),
     /// The code does not settle it.
     Open,
     /// The code does not settle it, but it is a field or method. So it only is open if anything in
@@ -1303,7 +1309,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
             return Value::UNKNOWN;
         };
         let target = match found.is_std {
-            true => Target::Outside,
+            true => Target::Std(found.key),
             false => Target::Key(found.key),
         };
         self.link(ident, target);
@@ -1344,7 +1350,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
                 };
             }
         };
-        self.link(ident, Target::Outside);
+        self.link(ident, Target::InForeign(path));
         let ty = self.make_own(Form::Foreign(path, name, Tys::NONE), is_own);
         Value::of_kind(ValueKind::Foreign, ty)
     }

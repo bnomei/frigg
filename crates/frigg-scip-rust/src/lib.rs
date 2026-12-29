@@ -23,6 +23,9 @@
 //! Nothing in the code that can be read tells these cases, and to guard against either of the first
 //! two would open more than a thousand right links in ruff alone.
 //!
+//! Uses without a name are not mentioned, neither of the project nor of the standard library: `a[i]`
+//! uses `Index::index`, and `..` uses `RangeFull`. In `use std::io::{self}`, only `io` is a use.
+//!
 //! The work for what all files share has a limit, and the work for each file too, so that no
 //! repository can occupy the machine. Real projects stay far below. After the first limit all names
 //! are open, and after the second those in the rest of the file.

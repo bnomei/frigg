@@ -617,8 +617,14 @@ impl<'p> View<'p> {
         self.project.names.text(self.project.module(id).name)
     }
 
-    pub(crate) fn is_std_module(&self, id: ModuleId) -> bool {
-        self.project.module(id).krate == STD
+    /// Whether the project does not declare a target.
+    pub(crate) fn is_outside(&self, target: Target) -> bool {
+        match target {
+            Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => self.is_std(def),
+            Target::Module(module) => self.project.module(module).krate == STD,
+            Target::Outside => true,
+            _ => false,
+        }
     }
 
     pub(crate) fn crate_at(&self, id: ModuleId) -> &'p Crate {

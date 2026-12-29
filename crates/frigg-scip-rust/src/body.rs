@@ -1298,6 +1298,12 @@ impl<'b, 'p> Body<'b, 'p> {
             return Ty::Unknown;
         };
         let (name, span) = self.name(s, name_node);
+        let number = self.infer.method_of_a_number(&receiver, name, self.scope);
+        if let Some(result) = number.filter(|_| given.is_none()) {
+            self.out.add(span, Target::Outside);
+            self.call_value(s, &Ty::Unknown, arguments, 0, expected);
+            return result;
+        }
         let found = match is_certain {
             true => self.infer.find_method(&receiver, name, self.scope),
             false => self.infer.find_method_behind(&receiver, name, self.scope),

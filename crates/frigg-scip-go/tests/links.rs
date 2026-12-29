@@ -161,6 +161,48 @@ fn names_of_packages_are_what_the_package_calls_itself() {
     assert_eq!(found, expected);
 }
 
+/// All places with one of these symbols count as uses of the same thing.
+#[test]
+fn a_name_from_outside_has_the_symbol_of_its_package() {
+    let (texts, wanted) = project(&[(
+        "main.go",
+        "package main\n\
+         import (\n\
+         \t\"net\"\n\
+         \tsame \"net\"\n\
+         \t\"example.org/far/v2\"\n\
+         )\n\
+         type own struct { net.<<Conn>> }\n\
+         func f(a <<net>>.<<Conn>>, b <<same>>.<<Conn>>, c *<<far>>.<<Conn>>) {\n\
+         \ta.<<Close>>(); c.<<Close>>(); <<len>>(\"\")\n\
+         }\n",
+    )]);
+    let run = run(&Go, &texts, None);
+    let document = &run.documents["main.go"];
+    let found = wanted.iter().map(|(_, line, column)| {
+        let is_here = |one: &&Occurrence| {
+            (one.place.start_line, one.place.start_column) == (*line, *column) && !one.is_definition
+        };
+        let occurrence = document.occurrences.iter().find(is_here);
+        let occurrence = occurrence.expect("each place refers to something");
+        document.symbols[occurrence.symbol as usize].as_str()
+    });
+    let expected = [
+        "frigg outside go . net/Conn#",
+        "frigg outside go . net/",
+        "frigg outside go . net/Conn#",
+        "frigg outside go . net/",
+        "frigg outside go . net/Conn#",
+        "frigg outside go . `example.org/far/v2`/",
+        "frigg outside go . `example.org/far/v2`/Conn.",
+        "frigg outside go . net/Conn#Close().",
+        // What its type is, nobody can look up.
+        "frigg outside go . Close.",
+        "frigg outside go . len.",
+    ];
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+}
+
 #[test]
 fn a_name_means_the_innermost_declaration_before_it() {
     let found = links(&[

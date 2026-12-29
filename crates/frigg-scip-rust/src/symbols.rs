@@ -12,7 +12,7 @@ use crate::Rust;
 use crate::ast::{Ast, Field, Item, ItemData, List, Name, SelfKind, Span, Type, TypeId};
 use crate::cargo::TargetKind;
 use crate::cfg::Removal;
-use crate::project::{CrateId, DefId, Head, ModuleId, Project, Space};
+use crate::project::{CrateId, DefId, Head, ModuleId, Project, STD, Space};
 use crate::resolve::FileLinks;
 use crate::stable::Ids;
 use crate::types::{NO_VARIANT, Target, View};
@@ -31,6 +31,9 @@ impl Project {
     /// What everything in a crate is inside of, such as `bat . bin/bat/`.
     pub(crate) fn name_crate(&self, symbols: &mut Symbols, id: CrateId) -> Key {
         let krate = &self.crates[id as usize];
+        if id == STD {
+            return symbols.outside_package(&krate.name);
+        }
         let package = self.workspace.packages.get(krate.package);
         let package = symbols.package(package.map_or("", |package| &package.name));
         let kind = krate.kind.name();
@@ -275,7 +278,7 @@ pub(crate) fn write_links(
     for (span, target) in &links.references {
         match ids.symbol(*target) {
             Some(symbol) => out.refer(range(*span), symbol),
-            None if *target == Target::Outside => out.outside(range(*span)),
+            None if view.is_outside(*target) => out.outside(range(*span)),
             // A field that has a number instead of a name.
             None if matches!(target, Target::Field(..)) => {}
             None => out.open(range(*span)),

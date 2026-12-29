@@ -10,6 +10,18 @@ const MANIFEST: (&str, &str) = (
 
 /// What the names between `<<` and `>>` lead to, in the order of the files.
 fn links(files: &[(&str, &str)]) -> Vec<String> {
+    let short = |symbol: String| match symbol.strip_prefix("frigg rust demo . ") {
+        Some(symbol) => symbol.to_owned(),
+        None => symbol
+            .split(['/', ' '])
+            .find(|part| ["open", "outside", "nothing"].contains(part))
+            .expect("other symbols say what they stand for")
+            .to_owned(),
+    };
+    symbols(files).into_iter().map(short).collect()
+}
+
+fn symbols(files: &[(&str, &str)]) -> Vec<String> {
     let mut wanted = Vec::new();
     let mut texts = Texts::from([(MANIFEST.0.to_owned(), MANIFEST.1.to_owned())]);
     for (path, marked) in files {
@@ -44,15 +56,7 @@ fn links(files: &[(&str, &str)]) -> Vec<String> {
             found.next().is_none(),
             "two links at {path}:{line}:{column}"
         );
-        let symbol = &document.symbols[occurrence.symbol as usize];
-        match symbol.strip_prefix("frigg rust demo . ") {
-            Some(symbol) => symbol.to_owned(),
-            None => symbol
-                .split(['/', ' '])
-                .find(|part| ["open", "outside"].contains(part))
-                .expect("other symbols say what they stand for")
-                .to_owned(),
-        }
+        document.symbols[occurrence.symbol as usize].clone()
     };
     wanted.iter().map(target).collect()
 }
@@ -89,7 +93,7 @@ fn names_follow_imports_types_and_signatures() {
         "lib/shapes/traits/Area#",
         "lib/shapes/traits/Area#area().",
         // Nothing in the project has this name.
-        "nothing",
+        "outside",
     ];
     assert_eq!(found, expected);
 }
@@ -458,6 +462,45 @@ fn a_derived_impl_does_not_hide_those_that_are_written_for_other_types() {
     let written = |other| format!("lib/impl#[`PartialEq<{other}> for C`]eq().");
     let expected = [&written("A"), &written("B"), "outside", "open", "outside"];
     assert_eq!(found, expected);
+}
+
+/// All places with one of these symbols count as uses of the same thing.
+#[test]
+fn a_name_of_the_standard_library_has_the_symbol_of_what_it_means() {
+    let found = symbols(&[(
+        "src/lib.rs",
+        "use std::collections::{<<HashMap>> as Map, HashSet};\n\
+         fn run(a: &mut <<Map>><u8, u8>, b: &mut HashSet<u8>) {\n\
+         a.<<insert>>(1, 2); b.<<insert>>(1); outside::get().<<insert>>(1);\n\
+         let any = 1; any.<<pow>>(2); any.<<pow>>(2);\n\
+         let one: Option<u8> = <<None>>; outside::call!(<<HashSet>> other);\n}\n",
+    )]);
+    let expected = [
+        "outside rust . std/HashMap#",
+        "outside rust . std/HashMap#",
+        "outside rust . std/impl#[`HashMap<K, V, S>`]insert().",
+        "outside rust . std/impl#[`HashSet<T, S>`]insert().",
+        "outside rust . insert.",
+        // Something else than what is here tells of which type the number is.
+        "outside rust . pow.",
+        "outside rust . pow.",
+        "outside rust . std/Option#None#",
+        // Nobody knows what the macro does with it, so the uses are not all known.
+        "open rust . HashSet.",
+    ];
+    // A number tells the impls of one type apart.
+    let found = found.iter().map(|symbol| symbol.replace("[2]`", "`"));
+    let expected = expected.map(|symbol| format!("frigg {symbol}"));
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn every_name_that_is_not_understood_is_open() {
+    let found = links(&[(
+        "src/lib.rs",
+        "use outside::*;\nfn run(a: <<Unknown>>) { outside::call!(<<move>> || <<other>>); }\n",
+    )]);
+    assert_eq!(found, ["open", "nothing", "open"]);
 }
 
 #[test]

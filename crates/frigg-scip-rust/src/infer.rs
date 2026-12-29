@@ -1533,6 +1533,39 @@ impl<'v, 'p> Infer<'v, 'p> {
         Lookup::Found(found)
     }
 
+    /// What `receiver.name()` is if the receiver is a number and nobody knows of which type. It is
+    /// `None` if the method is no method of numbers themselves.
+    ///
+    /// Rust does not compile this, so the type follows from something that was not understood here.
+    pub(crate) fn method_of_a_number(
+        &mut self,
+        receiver: &Ty,
+        name: Name,
+        scope: ModuleId,
+    ) -> Option<Ty> {
+        let receiver = self.shallow(receiver);
+        if !matches!(receiver, Ty::Var(_)) || !self.is_number(&receiver) {
+            return None;
+        }
+        let mark = self.mark();
+        let found = self.find_method(&receiver, name, scope);
+        self.undo(mark);
+        let Lookup::Found(found) = found else {
+            return None;
+        };
+        let container = self.view.def(found.item).container?;
+        if self.view.header(container)?.is_trait {
+            return None;
+        }
+        Some(match &self.view.types(found.item).signature {
+            Signature::Function {
+                result: Ty::Primitive(Primitive::I32 | Primitive::F64),
+                ..
+            } => receiver,
+            _ => Ty::Unknown,
+        })
+    }
+
     /// Without work left, other candidates were not looked at any more.
     fn unless_spent(&self, found: Lookup) -> Lookup {
         match self.view.is_spent() {
