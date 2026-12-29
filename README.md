@@ -640,7 +640,7 @@ Precedence is `CLI flag > environment variable > default`.
 | `--semantic-runtime-strict-mode` / `FRIGG_SEMANTIC_RUNTIME_STRICT_MODE` | `false` | Convert semantic provider failures into user-visible errors instead of graceful fallback. |
 | `--semantic-runtime-openai-compat-endpoint` / `FRIGG_SEMANTIC_RUNTIME_OPENAI_COMPAT_ENDPOINT` | (required for `openai_compat`) | Full embeddings POST URL for OpenAI-compatible servers. |
 
-Built-in watch mode runs behind `frigg serve` and refreshes a repository while an MCP session has adopted it, or for 15 minutes after the last request without a session. It updates `.frigg/storage.sqlite3`; it does not create a separate sidecar index.
+Built-in watch mode runs behind `frigg serve` and refreshes a repository while an MCP session has adopted it, or for 15 minutes after the last request without a session. It updates `.frigg/storage.sqlite3`; it does not create a separate sidecar index. Frigg opens this database by its path and trusts what is in it, so whoever can change or replace `.frigg` or the database can make `search_hybrid` show text from elsewhere.
 
 ## Semantic search
 
