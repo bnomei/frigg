@@ -61,6 +61,8 @@ pub(in crate::mcp::server) struct OwnIndexCheck {
     is_being_written: bool,
     /// The signature of the symbol corpus when a request last found the index outdated.
     outdated_since: Option<String>,
+    /// Whether the watcher reported an edit since the last request. It also started the run for it.
+    is_reported: bool,
 }
 
 type Answered<Q> = Option<(Q, bool)>;
@@ -926,6 +928,7 @@ impl FriggMcpServer {
                 }
                 None => check(),
             };
+            let is_reported = corpus_signature.is_some() && std::mem::take(&mut last.is_reported);
             match is_current {
                 true => usable.push(ScipFileSet {
                     resolver: Some(own.resolver.name()),
@@ -939,7 +942,7 @@ impl FriggMcpServer {
                     outdated.push(own);
                     if let Some(signature) = corpus_signature {
                         let last = last.outdated_since.replace(signature.to_owned());
-                        is_edited |= last.as_deref() != Some(signature);
+                        is_edited |= !is_reported && last.as_deref() != Some(signature);
                     }
                 }
             }
@@ -1026,6 +1029,7 @@ impl FriggMcpServer {
             let last = checks.entry(own.resolver.name()).or_default();
             // The symbol corpus can have the same signature as before the edit.
             last.is_current = None;
+            last.is_reported = true;
             !remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted())
         });
         drop(checks);

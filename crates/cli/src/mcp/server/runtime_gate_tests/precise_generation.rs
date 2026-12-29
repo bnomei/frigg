@@ -2976,9 +2976,15 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         expect_one_failure();
         write("toys/app.toy", &format!("{app}more()\n"));
         expect_success_without_a_watcher();
-        broken("more()");
-        report_edit();
-        expect_one_failure();
+        // The first request can come during the run that the watcher started, or after it.
+        for (line, is_over) in [("more()", false), ("again()", true)] {
+            broken(line);
+            report_edit();
+            if is_over {
+                runs();
+            }
+            expect_one_failure();
+        }
         for threads in [1, 2] {
             broken(&format!("more{threads}()"));
             let changed = ["toys/app.toy".to_owned()];
