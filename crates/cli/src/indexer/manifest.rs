@@ -9,7 +9,7 @@ use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::WalkState;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 impl ManifestBuilder {
     /// Walks the workspace, hashes every discovered file, and returns a sorted manifest snapshot.
@@ -21,7 +21,7 @@ impl ManifestBuilder {
             )));
         }
 
-        let (paths, _diagnostics) = collect_manifest_walk_paths(root, self.follow_symlinks);
+        let (paths, _diagnostics) = walk_manifest_files(root, self.follow_symlinks, Ok);
         let mut out = paths
             .into_par_iter()
             .map(hash_manifest_path)
@@ -42,7 +42,7 @@ impl ManifestBuilder {
             )));
         }
 
-        let (paths, mut diagnostics) = collect_manifest_walk_paths(root, self.follow_symlinks);
+        let (paths, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, Ok);
         let mut entries = Vec::new();
         for result in paths
             .into_par_iter()
@@ -90,29 +90,20 @@ impl ManifestBuilder {
             )));
         }
 
-        let (paths, mut diagnostics) = collect_manifest_walk_paths(root, self.follow_symlinks);
-        let mut entries = Vec::new();
-
-        for path in paths {
-            let metadata = match path.metadata() {
-                Ok(metadata) => metadata,
-                Err(err) => {
-                    diagnostics.push(ManifestBuildDiagnostic {
-                        path: Some(path),
-                        kind: ManifestDiagnosticKind::Read,
-                        message: err.to_string(),
-                    });
-                    continue;
-                }
-            };
-            let mtime_ns = metadata.modified().ok().and_then(system_time_to_unix_nanos);
-            entries.push(FileMetadataDigest {
+        let read = |path: PathBuf| match path.metadata() {
+            Ok(metadata) => Ok(FileMetadataDigest {
                 path,
                 size_bytes: metadata.len(),
-                mtime_ns,
-            });
-        }
-        entries.sort_by(file_metadata_digest_order);
+                mtime_ns: metadata.modified().ok().and_then(system_time_to_unix_nanos),
+            }),
+            Err(err) => Err(ManifestBuildDiagnostic {
+                path: Some(path),
+                kind: ManifestDiagnosticKind::Read,
+                message: err.to_string(),
+            }),
+        };
+        let (mut entries, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, read);
+        entries.par_sort_by(file_metadata_digest_order);
         entries.dedup_by(|left, right| left.path == right.path);
         diagnostics.sort_by(manifest_build_diagnostic_order);
 
@@ -257,63 +248,50 @@ fn hash_manifest_metadata(
     })
 }
 
-fn collect_manifest_walk_paths(
+/// Calls `read` with the path of every file of a manifest, on the threads of the walk. Neither the
+/// files nor the diagnostics are in order.
+fn walk_manifest_files<T: Send>(
     root: &Path,
     follow_symlinks: bool,
-) -> (Vec<PathBuf>, Vec<ManifestBuildDiagnostic>) {
-    let root = Arc::new(root.to_path_buf());
-    let paths = Arc::new(Mutex::new(Vec::new()));
-    let diagnostics = Arc::new(Mutex::new(Vec::new()));
-
-    frigg_walk_builder(root.as_ref(), follow_symlinks)
+    read: impl Fn(PathBuf) -> Result<T, ManifestBuildDiagnostic> + Sync,
+) -> (Vec<T>, Vec<ManifestBuildDiagnostic>) {
+    let files = Mutex::new(Vec::new());
+    let diagnostics = Mutex::new(Vec::new());
+    frigg_walk_builder(root, follow_symlinks)
         .build_parallel()
         .run(|| {
-            let root = Arc::clone(&root);
-            let paths = Arc::clone(&paths);
-            let diagnostics = Arc::clone(&diagnostics);
-            Box::new(move |dent| {
-                match dent {
-                    Ok(entry) => {
-                        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                            return WalkState::Continue;
-                        }
-
-                        let path = entry.path().to_path_buf();
-                        if hard_excluded_runtime_path(root.as_ref(), &path) {
-                            return WalkState::Continue;
-                        }
-                        paths
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .push(path);
+            Box::new(|entry| {
+                let file = match entry {
+                    Ok(entry) if !entry.file_type().is_some_and(|kind| kind.is_file()) => {
+                        return WalkState::Continue;
                     }
-                    Err(err) => {
-                        diagnostics
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .push(ManifestBuildDiagnostic {
-                                path: None,
-                                kind: ManifestDiagnosticKind::Walk,
-                                message: err.to_string(),
-                            });
+                    Ok(entry) if hard_excluded_runtime_path(root, entry.path()) => {
+                        return WalkState::Continue;
                     }
+                    Ok(entry) => read(entry.into_path()),
+                    Err(err) => Err(ManifestBuildDiagnostic {
+                        path: None,
+                        kind: ManifestDiagnosticKind::Walk,
+                        message: err.to_string(),
+                    }),
+                };
+                match file {
+                    Ok(file) => lock(&files).push(file),
+                    Err(diagnostic) => lock(&diagnostics).push(diagnostic),
                 }
                 WalkState::Continue
             })
         });
+    let files = files.into_inner();
+    let diagnostics = diagnostics.into_inner();
+    (
+        files.unwrap_or_else(PoisonError::into_inner),
+        diagnostics.unwrap_or_else(PoisonError::into_inner),
+    )
+}
 
-    let mut paths = paths
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let mut diagnostics = diagnostics
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    paths.sort();
-    paths.dedup();
-    diagnostics.sort_by(manifest_build_diagnostic_order);
-    (paths, diagnostics)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(super) fn normalize_repository_relative_path(

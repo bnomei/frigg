@@ -3,7 +3,7 @@
 //! Rebuilds lightweight metadata digests for candidate paths and caches validated snapshots so
 //! hybrid search can trust manifest-backed universes without repeating full content walks.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -750,22 +750,29 @@ pub(crate) fn changes_since_snapshot(
             loaded
         }
     };
-    let indexed = entries
-        .iter()
-        .filter_map(|entry| {
-            let path = normalize_manifest_path_for_root(root, Path::new(&entry.path))?;
-            Some((path, entry))
-        })
-        .collect::<HashMap<_, _>>();
+    let indexed = entries.iter().filter_map(|entry| {
+        let path = normalize_manifest_path_for_root(root, Path::new(&entry.path))?;
+        Some((path, entry))
+    });
+    let mut indexed = indexed.collect::<Vec<_>>();
+    indexed.sort_by(|left, right| left.0.cmp(&right.0));
     let live = live_files(root)?;
     if indexed.is_empty() || !live.diagnostics.is_empty() {
         return Ok(None);
     }
+    // Both lists are in the order of their paths.
+    let mut rest = indexed.iter().peekable();
+    let entry_of = |file: &FileMetadataDigest| {
+        while rest.next_if(|(path, _)| *path < file.path).is_some() {}
+        let (_, entry) = rest.next_if(|(path, _)| *path == file.path)?;
+        Some(*entry)
+    };
+    let indexed_entries = live.entries.iter().map(entry_of).collect::<Vec<_>>();
     let changed = live
         .entries
         .par_iter()
-        .filter_map(|file| {
-            let entry = indexed.get(&file.path);
+        .zip(&indexed_entries)
+        .filter_map(|(file, entry)| {
             if entry.is_some_and(|entry| {
                 (entry.size_bytes, entry.mtime_ns) == (file.size_bytes, file.mtime_ns)
             }) {
@@ -778,11 +785,8 @@ pub(crate) fn changes_since_snapshot(
             (entry.map(|entry| &entry.sha256) != Some(&hash)).then(|| (file.path.clone(), hash))
         })
         .collect();
-    let other_files = live.entries.len() != indexed.len()
-        || live
-            .entries
-            .iter()
-            .any(|file| !indexed.contains_key(&file.path));
+    let other_files =
+        live.entries.len() != indexed.len() || indexed_entries.iter().any(Option::is_none);
     Ok(Some(ChangesSinceSnapshot {
         other_files,
         files: live.entries.iter().map(|file| file.path.clone()).collect(),
