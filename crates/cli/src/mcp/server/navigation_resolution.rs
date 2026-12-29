@@ -1230,6 +1230,28 @@ impl FriggMcpServer {
         found.collect()
     }
 
+    /// The outlined symbol that has its own name at a place. A use of the name can follow in the same
+    /// line.
+    fn symbol_with_name_at(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        name: &str,
+        (path, line, column): (&str, usize, usize),
+    ) -> Option<NavigationTargetSelection> {
+        let [corpus] = corpora else {
+            return None;
+        };
+        let symbols = corpus.symbols_by_relative_path.get(path)?.iter();
+        let mut symbols = symbols.map(|index| &corpus.symbols[*index]);
+        let symbol = symbols.find(|symbol| symbol.line == line && symbol.name == name)?;
+        let columns = Self::columns_of_name(&corpus.root.join(path), line, name);
+        let mut columns = columns.iter();
+        let own = columns.find(|columns| *columns.start() >= symbol.span.start_column)?;
+        own.contains(&column).then(|| {
+            let candidate = Self::symbol_candidate(corpus, symbol.clone(), 0);
+            Self::selection_of_outlined(corpus, candidate)
+        })
+    }
+
     /// Selects a symbol of the outlines that nothing else competes with.
     pub(in crate::mcp::server) fn selection_of_outlined(
         corpus: &Arc<RepositorySymbolCorpus>,
@@ -1961,15 +1983,27 @@ impl FriggMcpServer {
             line,
             repository_id_hint,
         )?;
+        let own = location_hint
+            .as_ref()
+            .zip(column)
+            .and_then(|(hint, column)| {
+                let place = (hint.relative_path.as_str(), line, column);
+                Self::symbol_with_name_at(corpora, &hint.symbol_query, place)
+            });
         if let Some(location_hint) = location_hint
-            && let Ok(target) = Self::resolve_navigation_symbol_target(
-                corpora,
-                &location_hint.symbol_query,
-                repository_id_hint,
-                Some(location_hint.relative_path.as_str()),
-                location_hint.rust_hint.as_ref(),
-                false,
-                None,
+            && let Ok(target) = own.map_or_else(
+                || {
+                    Self::resolve_navigation_symbol_target(
+                        corpora,
+                        &location_hint.symbol_query,
+                        repository_id_hint,
+                        Some(location_hint.relative_path.as_str()),
+                        location_hint.rust_hint.as_ref(),
+                        false,
+                        None,
+                    )
+                },
+                Ok,
             )
         {
             return Ok(ResolvedNavigationTarget {

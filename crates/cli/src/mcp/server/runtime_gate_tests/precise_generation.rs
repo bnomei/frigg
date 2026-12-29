@@ -3775,8 +3775,9 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                 }
             }
         }
-        // Without an index, a place says as much with the name as without it.
-        for (line, column, defined_in) in [(1, 13, 1), (3, 5, 1)] {
+        // Without an index, the name of a method means this method, and a use the first one. The place
+        // says that also together with the name.
+        for (line, column, defined_in) in [(1, 13, 1), (2, 13, 2), (2, 17, 2), (3, 5, 1)] {
             let place = json!({"path": "web/app.ts", "line": line, "column": column});
             let mut with_name = place.clone();
             with_name["symbol"] = json!("draw");

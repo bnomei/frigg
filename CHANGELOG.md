@@ -54,6 +54,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   is a field, a variable or another name that is in no outline. `find_references`, the call tools and
   `find_implementations` used to answer about a function with the same name, or about the one around
   the place.
+- Without precise data, a place at the name of a declaration means this declaration. All navigation
+  tools could take another one in the file with the same name.
 - A `symbol` with a `path` means what has exactly this name in that file, or else in its language,
   also if it is a field or a variable. If that is more than one symbol, all navigation tools ask back
   and list them. They used to pick one, or `struct Connection` for `connection`, and call the answer
