@@ -2829,7 +2829,7 @@ fn what_a_run_wrote_is_loaded_without_starting_another_run() {
         write("src/lib.rs", "\npub fn run() {}\n");
         drop(lock);
 
-        let loaded = || server.cached_precise_graph(repository_id, &workspace_root);
+        let loaded = || server.cached_precise_graph(repository_id, &workspace.root);
         wait_until(&|| loaded().is_some());
         wait_until(&|| !is_running());
         assert_eq!(rust_sources(), before);
