@@ -14,6 +14,7 @@ mod precise_store;
 pub mod scip;
 mod scip_support;
 mod string_table;
+mod symbol_table;
 use heuristic_graph::HeuristicGraph;
 pub(crate) use precise_graph::{is_open_in_own_index, is_symbol_of_own_index};
 use precise_store::{PreciseRepository, symbol_tail};

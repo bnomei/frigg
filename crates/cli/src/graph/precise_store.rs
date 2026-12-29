@@ -10,6 +10,7 @@ use rayon::prelude::*;
 
 use super::precise_graph::is_definition;
 use super::string_table::{Interner, StringTable, TableFull};
+use super::symbol_table::SymbolTable;
 use super::*;
 
 /// One occurrence. Lines and columns count from zero as in SCIP, and the field order is the order
@@ -151,7 +152,7 @@ impl Partition {
 pub(super) struct PreciseRepository {
     pub paths: StringTable,
     /// Every symbol string, including those that only appear in occurrences or relationships.
-    pub symbols: StringTable,
+    pub symbols: SymbolTable,
     /// Display names and kinds.
     pub labels: StringTable,
     /// By symbol; `None` for symbols without symbol information.
@@ -186,10 +187,9 @@ pub(super) fn symbol_tail(symbol: &str) -> &str {
 
 impl PreciseRepository {
     pub(super) fn heap_bytes(&self) -> usize {
-        [&self.paths, &self.symbols, &self.labels]
-            .map(StringTable::heap_bytes)
-            .iter()
-            .sum::<usize>()
+        self.paths.heap_bytes()
+            + self.symbols.heap_bytes()
+            + self.labels.heap_bytes()
             + size_of_val(self.symbol_labels.as_slice())
             + size_of_val(self.occurrences.as_slice())
             + size_of_val(self.wide.as_slice())
@@ -203,18 +203,18 @@ impl PreciseRepository {
 
     /// Whether there is the same symbol information about a symbol in both.
     fn describes_alike(&self, symbol: u32, other: &Self) -> bool {
-        let name = self.symbols.get(symbol);
+        let name = self.symbols.text(symbol);
         let labels = |data: &Self, symbol: u32| {
             let labels = data.symbol_labels[symbol as usize]?;
             let texts = [labels.display_name, labels.kind];
             Some(texts.map(|label| data.labels.get(label).to_owned()))
         };
         let related = |data: &Self| {
-            let related = data.relationships_from(name).iter();
-            let related = related.map(|item| (data.symbols.get(item.to).to_owned(), item.kind));
+            let related = data.relationships_from(&name).iter();
+            let related = related.map(|item| (data.symbols.text(item.to), item.kind));
             related.collect::<Vec<_>>()
         };
-        let in_other = other.symbols.find(name);
+        let in_other = other.symbols.find(&name);
         labels(self, symbol) == in_other.and_then(|symbol| labels(other, symbol))
             && related(self) == related(other)
     }
@@ -245,8 +245,8 @@ impl PreciseRepository {
             outdated_symbols.extend(defined.map(|item| item.symbol));
         }
         let described = newer.described_symbols();
-        let described = described.map(|(symbol, _)| newer.symbols.get(symbol));
-        outdated_symbols.extend(described.filter_map(|symbol| self.symbols.find(symbol)));
+        let described = described.map(|(symbol, _)| newer.symbols.text(symbol));
+        outdated_symbols.extend(described.filter_map(|symbol| self.symbols.find(&symbol)));
         outdated_symbols.retain(|symbol| !self.describes_alike(*symbol, newer));
         let is_defined_elsewhere = |symbol: &u32| {
             let positions = &self.symbol_index[self.symbol_index_by_symbol.range(*symbol)];
@@ -387,11 +387,14 @@ impl PreciseRepository {
             .par_iter()
             .enumerate()
             .filter_map(|(symbol, labels)| Some((symbol as u32, (*labels)?)))
-            .flat_map_iter(|(symbol, labels)| {
+            .map_init(String::new, |text, (symbol, labels)| {
                 let display_name = self.labels.get(labels.display_name);
-                let tail = symbol_tail(self.symbols.get(symbol));
+                text.clear();
+                text.extend(self.symbols.parts(symbol));
+                let tail = symbol_tail(text);
                 [display_name, tail].map(|name| (name_hash(name), symbol))
             })
+            .flatten_iter()
             .collect::<Vec<_>>();
         symbols_by_name.par_sort_unstable();
         symbols_by_name.dedup();
@@ -419,8 +422,8 @@ impl PreciseRepository {
         repository_id: &str,
         symbol: u32,
     ) -> Option<PreciseSymbolRecord> {
-        let text = self.symbols.get(symbol);
-        let file = local_symbol_file(text);
+        let text = self.symbols.text(symbol);
+        let file = local_symbol_file(&text);
         let (mut display_name, kind) = match self.symbol_labels[symbol as usize] {
             Some(labels) => (
                 self.labels.get(labels.display_name),
@@ -436,8 +439,8 @@ impl PreciseRepository {
         }
         Some(PreciseSymbolRecord {
             repository_id: repository_id.to_owned(),
-            symbol: text.to_owned(),
             display_name: display_name.to_owned(),
+            symbol: text,
             kind: kind.to_owned(),
         })
     }
@@ -538,7 +541,7 @@ impl PreciseRepository {
         PreciseOccurrenceRecord {
             repository_id: repository_id.to_owned(),
             path: path.to_owned(),
-            symbol: self.symbols.get(occurrence.symbol).to_owned(),
+            symbol: self.symbols.text(occurrence.symbol),
             range: PreciseRange {
                 start_line: one_based(occurrence.start_line),
                 start_column: one_based(occurrence.start_column),
@@ -583,8 +586,8 @@ impl PreciseRepository {
     ) -> PreciseRelationshipRecord {
         PreciseRelationshipRecord {
             repository_id: repository_id.to_owned(),
-            from_symbol: self.symbols.get(relationship.from).to_owned(),
-            to_symbol: self.symbols.get(relationship.to).to_owned(),
+            from_symbol: self.symbols.text(relationship.from),
+            to_symbol: self.symbols.text(relationship.to),
             kind: relationship.kind,
         }
     }

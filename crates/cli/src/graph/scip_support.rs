@@ -22,6 +22,7 @@ use super::scip::reader::{
 };
 use super::scip::wire::WireError;
 use super::string_table::{Interner, TableFull};
+use super::symbol_table::{DocumentSymbols, SymbolInterner};
 use super::*;
 use crate::languages::ReadText;
 
@@ -84,7 +85,7 @@ pub struct ScipOverlay<'g> {
     pub(crate) read_source: Option<ReadText<'g>>,
     target: &'g mut PreciseRepository,
     paths: Interner,
-    symbols: Interner,
+    symbols: SymbolInterner,
     labels: Interner,
     symbol_labels: Vec<Option<SymbolLabels>>,
     /// Grouped into `runs`, and sorted and distinct within a run.
@@ -116,7 +117,7 @@ const MAX_PIECE_BYTES: usize = 8 * 1024 * 1024;
 /// A checked document that numbers symbols and labels for itself.
 struct DecodedDocument {
     path: String,
-    symbols: Interner,
+    symbols: DocumentSymbols,
     labels: Interner,
     /// Sorted, with one occurrence per site.
     occurrences: Vec<StoredOccurrence>,
@@ -131,7 +132,7 @@ struct DecodedDocument {
 /// Lengths of the growing collections, to return to when an artifact fails.
 struct Checkpoint {
     paths: usize,
-    symbols: usize,
+    symbols: (usize, usize),
     labels: usize,
     occurrences: usize,
     wide: usize,
@@ -151,7 +152,7 @@ impl<'g> ScipOverlay<'g> {
             read_source: None,
             target,
             paths: Interner::new(stored.paths),
-            symbols: Interner::new(stored.symbols),
+            symbols: SymbolInterner::new(stored.symbols),
             labels: Interner::new(stored.labels),
             symbol_labels: stored.symbol_labels,
             occurrences: stored.occurrences,
@@ -172,7 +173,7 @@ impl<'g> ScipOverlay<'g> {
     ) -> ScipIngestResult<ScipIngestSummary> {
         let checkpoint = Checkpoint {
             paths: self.paths.len(),
-            symbols: self.symbols.len(),
+            symbols: self.symbols.checkpoint(),
             labels: self.labels.len(),
             occurrences: self.occurrences.len(),
             wide: self.wide.len(),
@@ -612,7 +613,7 @@ impl DecodedDocument {
         Ok(Self {
             path,
             symbols_upserted: descriptions.len(),
-            symbols,
+            symbols: DocumentSymbols::new(symbols).map_err(table_full)?,
             labels,
             occurrences,
             relationships,

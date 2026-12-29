@@ -192,7 +192,7 @@ impl SymbolGraph {
         else {
             return Vec::new();
         };
-        let is_local = |symbol| is_local_symbol(precise.symbols.get(symbol));
+        let is_local = |symbol| is_local_symbol(precise.symbols.parts(symbol)[0]);
         let other = precise.occurrences_in(path).iter().find(|other| {
             let is_same_place = StoredOccurrence {
                 symbol: selected.symbol,
@@ -251,7 +251,7 @@ impl SymbolGraph {
         symbols.dedup();
         let is_outside = |symbol: &u32| {
             !is_selectable(precise, *symbol)
-                && self.is_outside(repository_id, precise.symbols.get(*symbol))
+                && self.is_outside(repository_id, &precise.symbols.text(*symbol))
         };
         if !symbols.iter().all(is_outside) {
             return None;
@@ -275,7 +275,7 @@ impl SymbolGraph {
     ) -> Option<PreciseOccurrenceRecord> {
         let precise = self.part_with_file(repository_id, path)?;
         let is_open = |found: &StoredOccurrence| {
-            let symbol = precise.symbols.get(found.symbol);
+            let symbol = precise.symbols.parts(found.symbol)[0];
             symbol.starts_with(frigg_scip::OPEN_PREFIX)
         };
         let found = occurrences_at(precise, path, line, Some(column)).find(is_open)?;
@@ -335,7 +335,7 @@ impl SymbolGraph {
         let precise = self.part_with_file(repository_id, path);
         precise.is_some_and(|precise| {
             let first = precise.occurrences_in(path).first();
-            first.is_some_and(|first| is_symbol_of_own_index(precise.symbols.get(first.symbol)))
+            first.is_some_and(|first| is_symbol_of_own_index(&precise.symbols.text(first.symbol)))
         })
     }
 
@@ -433,29 +433,20 @@ impl SymbolGraph {
         fallback_symbol_name: &str,
     ) -> Vec<PreciseSymbolRecord> {
         let mut ranked = self
-            .ranked_navigation_symbols(repository_id, symbol_query, fallback_symbol_name)
+            .precise_parts(repository_id)
+            .flat_map(|precise| {
+                ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name).map(
+                    move |(rank, symbol)| (rank, precise.symbols.parts(symbol), symbol, precise),
+                )
+            })
             .collect::<Vec<_>>();
         // A variable in some file is less likely meant than a symbol that other files can use.
-        ranked.sort_unstable_by_key(|(rank, symbol, _)| (*rank, is_local_symbol(symbol), *symbol));
+        ranked
+            .sort_unstable_by_key(|(rank, parts, _, _)| (*rank, is_local_symbol(parts[0]), *parts));
         ranked
             .into_iter()
-            .filter_map(|(_, symbol, precise)| {
-                precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
-            })
+            .filter_map(|(_, _, symbol, precise)| precise.symbol_record(repository_id, symbol))
             .collect()
-    }
-
-    /// Match rank of every symbol that matches a navigation query, and the part that knows it.
-    fn ranked_navigation_symbols<'g>(
-        &'g self,
-        repository_id: &str,
-        symbol_query: &str,
-        fallback_symbol_name: &str,
-    ) -> impl Iterator<Item = (u8, &'g str, &'g PreciseRepository)> {
-        self.precise_parts(repository_id).flat_map(move |precise| {
-            ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name)
-                .map(move |(rank, symbol)| (rank, precise.symbols.get(symbol), precise))
-        })
     }
 }
 
@@ -512,7 +503,8 @@ fn occurrences_at<'g>(
 
 /// Whether a symbol says what a name means. That of an open place does not.
 fn is_selectable(precise: &PreciseRepository, symbol: u32) -> bool {
-    precise.symbol_labels[symbol as usize].is_some() || is_local_symbol(precise.symbols.get(symbol))
+    precise.symbol_labels[symbol as usize].is_some()
+        || is_local_symbol(precise.symbols.parts(symbol)[0])
 }
 
 pub(super) fn is_definition(roles: u32) -> bool {
@@ -535,7 +527,7 @@ fn ranked_navigation_symbols(
     symbols.into_iter().filter_map(move |symbol| {
         let labels = precise.symbol_labels[symbol as usize]?;
         let rank = precise_navigation_symbol_rank(
-            precise.symbols.get(symbol),
+            &precise.symbols.text(symbol),
             precise.labels.get(labels.display_name),
             symbol_query,
             fallback_symbol_name,

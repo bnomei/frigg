@@ -49,15 +49,6 @@ impl StringTable {
             .ok()
             .map(|index| index as u32)
     }
-
-    /// The strings that start with this, in a table whose numbers follow string order.
-    pub(super) fn starting_with<'t>(&'t self, start: &'t str) -> impl Iterator<Item = u32> + 't {
-        let first = self
-            .spans
-            .partition_point(|span| &self.text[span.0 as usize..span.1 as usize] < start);
-        let ids = first as u32..self.len() as u32;
-        ids.take_while(move |id| self.get(*id).starts_with(start))
-    }
 }
 
 impl StringTable {
@@ -191,9 +182,10 @@ impl Interner {
         if len == self.table.len() {
             return;
         }
+        // Existing spans can be in string order. Only the new ones are in append order.
+        let end = self.table.spans[len].0;
         self.table.spans.truncate(len);
-        let end = self.table.spans.last().map_or(0, |(_, end)| *end as usize);
-        self.table.text.truncate(end);
+        self.table.text.truncate(end as usize);
         self.rebuild_slots();
     }
 

@@ -1129,8 +1129,8 @@ fn graphs_that_share_their_scip_data_answer_like_one_graph() {
     };
     // In the order of the symbols, those of the one file are between those of the other.
     let files = [
-        ("one.ts", ["pkg a#", "pkg d#"]),
-        ("two.rs", ["pkg b#", "pkg c#"]),
+        ("one.ts", ["pkg `a`.", "pkg `a`/z#"]),
+        ("two.rs", ["pkg `a`/a#", "pkg `a`/a`/b#"]),
     ];
     let mut whole = SymbolGraph::default();
     let parts = files.map(|(path, symbols)| {
@@ -1180,7 +1180,7 @@ fn graphs_that_share_their_scip_data_answer_like_one_graph() {
     assert_eq!(answers(&shared), answers(&whole));
     let matching = shared.matching_precise_symbols_for_navigation("repo-001", "apply", "");
     let symbols = matching.iter().map(|record| record.symbol.as_str());
-    let in_order = ["pkg a#", "pkg b#", "pkg c#", "pkg d#"];
+    let in_order = ["pkg `a`.", "pkg `a`/a#", "pkg `a`/a`/b#", "pkg `a`/z#"];
     assert_eq!(symbols.collect::<Vec<_>>(), in_order);
 }
 
@@ -1211,6 +1211,7 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
         ],
         "symbols": [{ "symbol": "pkg T#", "display_name": "Failed", "kind": 7,
           "relationships": [{ "symbol": "pkg New#", "is_reference": true }] }] },
+      { "relative_path": "src/new.rs" },
       { "relative_path": "src/c.rs",
         "occurrences": [{ "symbol": "pkg T#", "range": [3, 5, 2, 0] }] }
     ] }"#;
@@ -1230,6 +1231,10 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
         (3, 2)
     );
     assert_eq!(summary.occurrences_upserted, 4);
+    // The old path and symbol tables are now sorted, not in insertion order. Rolling back
+    // must keep even the strings stored after the lexicographically last one.
+    overlay.finish();
+    let mut overlay = graph.scip_overlay("repo-001");
     overlay
         .add("failing.json", json, Cursor::new(failing), unbounded)
         .expect_err("a range that ends before it starts should fail the artifact");
@@ -1341,7 +1346,7 @@ fn replaced_documents_give_the_same_answers_as_loading_everything() {
     };
     let paths = (0..8).map(|file| format!("src/{file}.ex"));
     let paths = paths.collect::<Vec<_>>();
-    let own = (0..8 * 4).map(|number| format!("pkg f{}/s{}#", number / 4, number % 4));
+    let own = (0..8 * 4).map(|number| format!("pkg `f{}`/s{}#", number / 4, number % 4));
     let shared = (0..3).map(|number| format!("pkg n{number}/"));
     let symbols = own.chain(shared).collect::<Vec<_>>();
     let answers = |graph: &SymbolGraph| {
