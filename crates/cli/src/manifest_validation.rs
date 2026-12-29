@@ -360,11 +360,13 @@ pub(crate) fn change_time(found: &Metadata) -> Option<(i64, i64)> {
 }
 
 /// Checks the live files of `root` against a snapshot. Files are read only once their names, sizes
-/// and dates all match, and only those that did not stay as they were since `checked`.
+/// and dates all match, and only those that did not stay as they were since `checked` or since
+/// `checked_at_ns`, the time of the hashes in the snapshot.
 fn check_manifest_snapshot(
     root: &Path,
     snapshot: &RepositoryManifestSnapshot,
     checked: Option<&CheckedManifest>,
+    checked_at_ns: Option<u64>,
 ) -> Option<CheckedManifest> {
     let mut stored = snapshot
         .entries
@@ -389,7 +391,10 @@ fn check_manifest_snapshot(
         .zip(states)
         .map(|((digest, hash), state)| {
             let contents = (hash, state);
-            let current = checked.is_some_and(|checked| checked.covers(digest, &contents))
+            let is_unchanged =
+                |state: FileState| checked_at_ns.is_some_and(|time| state.is_unchanged_since(time));
+            let current = contents.1.is_some_and(is_unchanged)
+                || checked.is_some_and(|checked| checked.covers(digest, &contents))
                 || stream_file_blake3_digest(&digest.path)
                     .is_ok_and(|(_, hash)| hash == contents.0);
             current.then_some(contents)
@@ -819,7 +824,9 @@ fn check_latest_manifest(
             let Some(snapshot) = latest_manifest(storage, repository_id, root)? else {
                 return Ok(None);
             };
-            check_manifest_snapshot(root, &snapshot, last.as_deref()).map(Arc::new)
+            let session = storage.open_session()?;
+            let checked_at_ns = session.load_files_checked_at(&snapshot.snapshot_id)?;
+            check_manifest_snapshot(root, &snapshot, last.as_deref(), checked_at_ns).map(Arc::new)
         }
     };
     in_request(root, |checks| {
@@ -1752,11 +1759,12 @@ mod tests {
             size_bytes: file.size_bytes,
             mtime_ns: file.mtime_ns,
         });
+        let mut entries = entries.collect::<Vec<_>>();
         let database_root = temp_workspace_root("read-files");
         fs::create_dir_all(&database_root).map_err(FriggError::Io)?;
         let storage = Storage::new(database_root.join("provenance.db"));
         storage.initialize()?;
-        storage.upsert_manifest("repo-001", "snapshot-001", &entries.collect::<Vec<_>>())?;
+        storage.upsert_manifest("repo-001", "snapshot-001", &entries)?;
         let cache = SharedValidatedManifestCandidateCache::default();
         let changed = || -> FriggResult<_> {
             let changes = changes_since_snapshot(&storage, "snapshot-001", &root, &cache)?;
@@ -1791,6 +1799,15 @@ mod tests {
         let session = storage.open_session()?;
         session.save_files_checked_at("snapshot-001", now)?;
         assert_eq!(changed()?, (Vec::new(), Arc::default()));
+
+        // A check does not read them either, so it cannot see that this hash is wrong.
+        entries[0].sha256 = "other".to_owned();
+        storage.upsert_manifest("repo-001", "snapshot-002", &entries)?;
+        let is_current =
+            || latest_validated_manifest_snapshot(&storage, "repo-001", &root, &Default::default());
+        assert!(is_current()?.is_none());
+        session.save_files_checked_at("snapshot-002", now)?;
+        assert!(is_current()?.is_some());
 
         cleanup_workspace(&database_root);
         Ok(())

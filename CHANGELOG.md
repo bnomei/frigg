@@ -308,6 +308,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   kept the old names until another edit or a new server.
 - `search_hybrid` shows no line from before an edit that keeps the size and date of a file. It took
   such a file for unchanged, also after `frigg index --changed`. On Windows it still does.
+- The first question of a new process reads only the files that changed after the last index run, where
+  it read all files of the repository.
 - With the watcher off, search and navigation tools list and check the files of a repository once per
   call, where they did so up to seven times. `go_to_definition` takes 11 ms instead of 35 in a
   repository of 670 files, and 11 instead of 44 when 100 of them have changed since the last index.
