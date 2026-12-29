@@ -441,7 +441,9 @@ impl<'v, 'c> Infer<'v, 'c> {
             Ty::Class((name, _)) => *name,
             _ => found.class_name,
         };
-        let declared = self.declared_type(found);
+        let comment = self.view.comment_about(found, object);
+        let declared = comment.and_then(|comment| self.declared_type(&comment));
+        let declared = declared.or_else(|| self.declared_type(found));
         let declared = declared.map(|ty| self.described(found, object, ty));
         let is_replaced = || !is_exact && self.view.is_replaced_below(of, found.member);
         let chained = self.chained(found, object, declared.as_ref());

@@ -591,7 +591,8 @@ class Asks extends Base { use Two; }         //= Base# Two#
     ]);
 }
 
-/// A comment can say more about what a class has from its parent.
+/// A comment can say more about what a class has from its parent. PHP still takes what the parent
+/// has.
 #[test]
 fn comments_describe_what_a_parent_has() {
     expect(&[
@@ -601,9 +602,16 @@ fn comments_describe_what_a_parent_has() {
 class Show { protected $item; function get() { return $this->item; } }
 /** @property Item $item
  * @method self::ONE|Item get() */
-class ShowItem extends Show { function f() { $this->item->own(); $this->get(); } } //= Show# ShowItem#$item. Item#own(). Show#get().
-class Last extends ShowItem { function f() { $this->item->own(); } } //= ShowItem# ShowItem#$item. Item#own().
+class ShowItem extends Show { function f() { $this->item->own(); $this->get(); } } //= Show# Show#$item. Item#own(). Show#get().
+class Last extends ShowItem { function f() { $this->item->own(); } } //= ShowItem# Show#$item. Item#own().
 class Real extends ShowItem { public $item; function f() { $this->item; } } //= ShowItem# Real#$item.
+class Shut { private $item; }
+/** @property Item $item */
+class Opens extends Shut { function f() { $this->item->own(); } } //= Shut# Opens#$item. Item#own().
+class Row { protected $item; function __get($name) {} }
+/** @property Item $item */
+class ItemRow extends Row {}                 //= Row#
+(new ItemRow)->item->own();                  //= ItemRow# ItemRow#$item. Item#own().
 ",
         ),
         (

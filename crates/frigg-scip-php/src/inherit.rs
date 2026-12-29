@@ -96,8 +96,8 @@ written! {
     /// What a class says about a name, with everything that it is made from.
     #[derive(Debug, Default)]
     pub struct Inherited<'p> {
-        /// The member itself. For a property it is what a comment says further down, if one does:
-        /// that says more about the same thing. A method has code to look at.
+        /// The member itself. For a property that nothing but the comment of a class declares, it is
+        /// what the comment says.
         pub found: Option<Found<'p>>,
         /// The first one that only a comment declares.
         pub described: Option<Found<'p>>,
@@ -622,6 +622,7 @@ impl Project {
         let mut result = Inherited::default();
         // A trait only asks for its abstract methods, and what a class inherits can be the answer.
         let mut asked_for = None;
+        let mut commented = None;
         let mut waiting = Vec::new();
         let mut next = Some(self.start(self.number(class)?));
         let mut passed = 0;
@@ -660,8 +661,8 @@ impl Project {
             let is_public = |found: &Found<'_>| found.visibility == Visibility::Public;
             if !result.found.as_ref().is_some_and(is_public) && space != Space::Constant {
                 let described = self.own_member(&step, doc, budget);
-                if space == Space::Property && result.found.is_none() {
-                    result.found.clone_from(&described);
+                if space == Space::Property && commented.is_none() {
+                    commented.clone_from(&described);
                 }
                 if result.described.is_none() {
                     result.described = match described {
@@ -698,6 +699,7 @@ impl Project {
         if result.found.is_none() && !result.is_open {
             self.search_interfaces(waiting, real, &mut result, budget);
         }
+        result.found = result.found.or(commented);
         // Classes that are only written down in part say all that is known about their parents.
         let is_public = |found: &Found<'_>| found.visibility == Visibility::Public;
         result.is_open |= has_partial && !result.found.as_ref().is_some_and(is_public);

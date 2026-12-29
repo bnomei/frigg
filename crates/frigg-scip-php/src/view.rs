@@ -266,6 +266,25 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         Some(self.seen_from(found, instance))
     }
 
+    /// What the comment of a class says about a property that it has from its parents.
+    pub(crate) fn comment_about(&self, found: &Found<'v>, object: &Ty) -> Option<Found<'v>> {
+        let member = &found.member.facts;
+        let Ty::Class((class, arguments)) = object else {
+            return None;
+        };
+        if member.space != Space::Property || member.is_doc || *class == found.class_name {
+            return None;
+        }
+        let Choice::One(instance) = self.instance(*class, arguments) else {
+            return None;
+        };
+        let inherited = self.inherited(&instance, Space::Property, found.member.name)?;
+        let comment = inherited.described.as_ref()?;
+        let is_below = comment.class != found.class
+            && self.is_a(comment.class_name, found.class_name) == Some(true);
+        is_below.then(|| self.seen_from(comment.clone(), &instance))
+    }
+
     /// The same member of the classes that its class is made from.
     pub(crate) fn replaced(&self, found: &Found<'v>) -> Vec<Found<'v>> {
         let question = Question::Replaced {

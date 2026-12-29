@@ -24,6 +24,7 @@ const CLASSES: Parts<'_> = &[
                 "/** @mixin Query */\n",
                 "/** @mixin \\Lib\\Query<Model> */\n",
                 "/** @method Query scope() */\n",
+                "/** @property \\Lib\\Query $query */\n",
                 "/** @mixin Query\n * @mixin \\Lib\\Base */\n",
             ],
             &[
