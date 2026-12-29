@@ -384,7 +384,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                 .unwrap_or(u64::MAX);
         }
     }
-    let named = search_named_symbols(searcher, &query_text, &candidate_universe)?;
+    let named = search_named_symbols(searcher, &query_text, &candidate_universe, query.limit)?;
     let named_matches = named.output.matches.clone();
     if !named_matches.is_empty() {
         let match_count = lexical_output.matches.len() + named_matches.len();
@@ -555,12 +555,13 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     witness_recall.name_witness_sources(&mut matches);
     let listed = matches.iter().map(|entry| file_of(&entry.document));
     let listed = listed.collect::<BTreeSet<_>>();
-    let omits_files = lexical_hits
-        .iter()
-        .chain(&witness_hits)
-        .chain(&graph_hits)
-        .chain(&semantic_channel_result.hits)
-        .any(|hit| !listed.contains(&file_of(&hit.document)));
+    let omits_files = named.skips_a_name
+        || lexical_hits
+            .iter()
+            .chain(&witness_hits)
+            .chain(&graph_hits)
+            .chain(&semantic_channel_result.hits)
+            .any(|hit| !listed.contains(&file_of(&hit.document)));
     let mut diagnostics = lexical_output.diagnostics.clone();
     merge_execution_diagnostics(&mut diagnostics, witness_output.diagnostics.clone());
     let lexical_match_count = lexical_output.matches.len();
@@ -646,7 +647,13 @@ struct NamedSymbols {
     /// Repository and path of the files that define each name, in the order of the question. Empty
     /// for a name without a definition, such as a setting.
     defining_files: Vec<BTreeSet<(String, String)>>,
+    /// Whether a name does not count because more files have it than the answer has room for.
+    skips_a_name: bool,
 }
+
+/// A name that no file defines counts only when at most this many files per row of the answer have
+/// it. Otherwise they could fill the answer, although the name says little about where to look.
+const FILES_WITH_NAME_PER_ROW: usize = 3;
 
 /// Finds the names from code that a question contains.
 ///
@@ -659,6 +666,7 @@ fn search_named_symbols(
     searcher: &TextSearcher,
     query_text: &str,
     candidate_universe: &SearchCandidateUniverse,
+    row_limit: usize,
 ) -> FriggResult<NamedSymbols> {
     let limit = searcher.config.max_search_results.max(1);
     let mut named = NamedSymbols::default();
@@ -675,6 +683,11 @@ fn search_named_symbols(
             continue;
         }
         let defining_files = files_that_define(name, &found.matches, candidate_universe);
+        let most_files = row_limit.saturating_mul(FILES_WITH_NAME_PER_ROW);
+        if defining_files.is_empty() && found.file_matches.len() > most_files {
+            named.skips_a_name = true;
+            continue;
+        }
         named.defining_files.push(defining_files);
         let match_count = named.output.matches.len() + found.matches.len();
         merge_hybrid_lexical_search_output(&mut named.output, found, match_count);

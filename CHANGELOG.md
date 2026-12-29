@@ -194,13 +194,15 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `search_hybrid` no longer leaves rows empty when it found more files. Ranking looks at four matches
   per row, and a few files with many matches could take up all of them. The best match of each other
   file now fills the empty rows. Files that were in the answer before stay in it.
-- `search_hybrid` finds the symbol that a question names, as in "How does ByteMultiple work?". The
-  other words used to fill the search limit first, and most answers lacked the file that defines the
-  symbol. That file now comes first. All other files that contain the name follow, and then the
-  rest. A word counts when it is written like code, such as `load_config` or `LoadConfig`, and when
-  it has fewer matches than the search limit. No file has to define it, so a question about a
-  setting or an environment variable finds the files that use it. Symbols of new and edited files
-  count before they are indexed.
+- `search_hybrid` finds the files with a name from the question, as in "How does ByteMultiple work?" or
+  "Where is MAX_TABLE_SIZE read?". The other words used to fill the search limit first, and most
+  answers lacked these files. Now the file that defines the name comes first, then all other files
+  that contain it, and then the rest. A name counts when it is written like code, such as
+  `load_config` or `LoadConfig`, and when it has fewer matches than the search limit. A name that no
+  file defines, such as a setting or another product, counts only when at most three files per row of
+  the answer contain it, 30 files with `limit: 10`. So a higher limit can also change which files come
+  first. `truncated` says when files are left out. Symbols of new and edited files count before they
+  are indexed.
 - A row of `search_hybrid` names at most three pairs of related files in `lexical_sources`: first
   pairs with a word exactly as in the question, then other pairs that share a word with it. A central
   file could list thousands, which made answers of up to 10 MB. Rows, order and scores are the same.

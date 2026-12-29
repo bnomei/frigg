@@ -6,6 +6,15 @@ use crate::indexer::IndexMode;
 
 /// The paths of an answer, best first.
 fn answer(searcher: &TextSearcher, query: &str, limit: usize) -> FriggResult<Vec<String>> {
+    Ok(answer_and_gap(searcher, query, limit)?.0)
+}
+
+/// The paths of an answer, best first, and whether it says that files are left out.
+fn answer_and_gap(
+    searcher: &TextSearcher,
+    query: &str,
+    limit: usize,
+) -> FriggResult<(Vec<String>, bool)> {
     let output = searcher.search_hybrid(SearchHybridQuery {
         query: query.to_owned(),
         limit,
@@ -13,7 +22,7 @@ fn answer(searcher: &TextSearcher, query: &str, limit: usize) -> FriggResult<Vec
         semantic: Some(false),
     })?;
     let paths = output.matches.into_iter().map(|row| row.document.path);
-    Ok(paths.collect())
+    Ok((paths.collect(), output.omits_files))
 }
 
 /// The notes contain every other word of the questions more often than the search looks for.
@@ -144,6 +153,47 @@ fn hybrid_search_lists_every_file_with_a_name_before_the_others() -> FriggResult
         "tests/tests_cover_all_test.rs",
     ];
     assert_eq!(files, expected);
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+/// One file has the name often, and the notes have every other word of the questions.
+#[test]
+fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult<()> {
+    let notes = "where does it work and what does it cover\n".repeat(300);
+    let root = temp_workspace_root("hybrid-common-names");
+    let mut files = vec![("a/notes.md".to_owned(), notes)];
+    for number in 1..=7 {
+        let mut text = "// Reads maxTableSize for a ByteMultiple.\n".repeat(8);
+        if number < 7 {
+            text.push_str("// Reads minTableSize.\n");
+        }
+        files.push((format!("src/part{number}.rs"), text));
+    }
+    let units = "pub enum ByteMultiple { Kilo }\n";
+    files.push(("src/units.rs".to_owned(), units.to_owned()));
+    let files = files.iter().map(|(path, text)| (path.as_str(), &**text));
+    prepare_workspace(&root, &files.collect::<Vec<_>>())?;
+    index(&root, IndexMode::Full)?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+
+    for (name, limit, counts, omits_files) in [
+        ("minTableSize", 1, false, true),
+        ("minTableSize", 2, true, true),
+        // The answer has room for the only file that is left, but a higher limit shows more.
+        ("maxTableSize", 2, false, true),
+        ("maxTableSize", 3, true, true),
+        ("maxTableSize", 20, true, false),
+        // A name with a definition always counts.
+        ("ByteMultiple", 1, true, true),
+    ] {
+        let question = format!("Where does {name} work?");
+        let (files, says_so) = answer_and_gap(&searcher, &question, limit)?;
+        let is_first = files[0].starts_with("src/");
+        assert_eq!(is_first, counts, "{name}, limit {limit}: {files:?}");
+        assert_eq!(says_so, omits_files, "{name}, limit {limit}: {files:?}");
+    }
 
     cleanup_workspace(&root);
     Ok(())
