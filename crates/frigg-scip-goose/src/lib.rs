@@ -32,7 +32,7 @@ pub struct Goose;
 
 impl Language for Goose {
     const NAME: &'static str = "goose";
-    const VERSION: u64 = 1;
+    const VERSION: u64 = 2;
 
     type Facts = Facts;
     type Project = Project;
@@ -49,6 +49,13 @@ impl Language for Goose {
 
     /// In eight repositories 293 of 347 such places mean the symbol.
     fn can_guess(&self, _guess: &Guess<'_>) -> bool {
+        true
+    }
+
+    /// In 20 repositories, `goose lsp` agrees at 5,006 of the 5,018 of these names that it knows and
+    /// that something there has too. At the others it is wrong: it leads from the `clear` of a list to
+    /// a function for a struct.
+    fn is_sure_of_outside(&self) -> bool {
         true
     }
 

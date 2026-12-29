@@ -27,6 +27,20 @@ stored! {
         Member { of: Key, name: Name },
         /// The only field or variant with this name that the file can mean.
         AnyMember { file: Name, is_variant: bool, name: Name },
+        /// Whether the repository can declare the name in any of its programs. Without a namespace, it
+        /// counts in all of them.
+        Declared { file: Name, space: Space, namespace: Option<Name>, name: Name },
+    }
+
+    /// What a name is declared as.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Space {
+        Namespaces,
+        Types,
+        Variables,
+        Functions,
+        Fields,
+        Variants,
     }
 
     /// The namespaces in which a name is looked for, one after the other. The first one that has
@@ -149,13 +163,6 @@ written! {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Space {
-    Types,
-    Variables,
-    Functions,
-}
-
 /// Something with a name outside of functions.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -197,6 +204,10 @@ pub struct Project {
     members_by_name: FxHashMap<(bool, Name), Vec<(FileNumber, Key)>>,
     /// Files with broken code that could declare a name.
     damaged: FxHashMap<Name, Vec<FileNumber>>,
+    /// What the repository declares, in all namespaces.
+    declared: FxHashSet<(Space, Name)>,
+    /// Whether nobody knows what a file of the repository declares.
+    is_unread: bool,
     /// Files that declare something in a namespace, and which of these belong together.
     namespaces: FxHashMap<Name, Vec<(FileNumber, NamespaceInfo)>>,
 }
@@ -259,6 +270,8 @@ impl Project {
             members: FxHashMap::default(),
             members_by_name: FxHashMap::default(),
             damaged: FxHashMap::default(),
+            declared: FxHashSet::default(),
+            is_unread: false,
             namespaces: FxHashMap::default(),
         };
         project.name_all(sources, symbols, budget);
@@ -290,6 +303,7 @@ impl Project {
             let Some(facts) = source.facts.as_ref().filter(|_| budget.spend(1)) else {
                 if !is_outside {
                     self.files.insert(path, (file, None));
+                    self.is_unread = true;
                 }
                 continue;
             };
@@ -407,6 +421,9 @@ impl Project {
                         (Space::Variables, self.variables.len())
                     }
                 };
+                if !is_outside {
+                    self.declared.insert((space, Name::of(&item.name)));
+                }
                 let entries = self.entries.entry((space, namespace, Name::of(&item.name)));
                 entries.or_default().push(Entry {
                     file,
@@ -444,6 +461,13 @@ impl Project {
             is_outside: self.is_library(file),
             ty: Type::Unknown,
         };
+        if !member.is_outside {
+            let space = match is_variant {
+                true => Space::Variants,
+                false => Space::Fields,
+            };
+            self.declared.insert((space, name));
+        }
         self.members.entry((of, name)).or_insert(member);
         let all = self.members_by_name.entry((is_variant, name)).or_default();
         all.push((file, of));
@@ -504,7 +528,10 @@ impl Project {
                 let key = symbols.share(around, Suffix::Namespace, name);
                 (*file, NamespaceInfo { key, is_outside })
             });
-            let infos = infos.collect();
+            let infos = infos.collect::<Vec<_>>();
+            if infos.iter().any(|(_, info)| !info.is_outside) {
+                self.declared.insert((Space::Namespaces, Name::of(name)));
+            }
             self.namespaces.insert(Name::of(name), infos);
         }
     }
@@ -1071,6 +1098,28 @@ impl Project {
                 })))
             }
             Question::Member { of, name } => self.members.get(&(*of, *name)).map(Answer::Member),
+            Question::Declared {
+                file,
+                space,
+                namespace,
+                name,
+            } => {
+                let unknown = self.programs.unknown(self.file(*file)?);
+                let around = namespace.unwrap_or_else(|| Name::of(""));
+                // Those of the library come first.
+                let entries = self.entries.get(&(*space, around, *name));
+                let entries = entries.map_or(&[][..], Vec::as_slice);
+                let is_in_library = |entry: &Entry| self.is_library(entry.file);
+                let is_declared = match namespace {
+                    // Packages can load files of the library.
+                    _ if unknown.outside && entries.first().is_some_and(is_in_library) => false,
+                    Some(_) => entries.last().is_some_and(|entry| !is_in_library(entry)),
+                    None => {
+                        self.declared.contains(&(*space, *name)) || self.damaged.contains_key(name)
+                    }
+                };
+                (is_declared || self.is_unread).then_some(Answer::Unclear)
+            }
             Question::AnyMember {
                 file,
                 is_variant,

@@ -130,7 +130,7 @@ fn check(files: &[(&str, &str)]) {
         });
         let mut found = found.collect::<Vec<_>>();
         if found.is_empty() {
-            found.push("!");
+            found.push("nothing");
         }
         found.sort_unstable();
         let mut wanted = mark
@@ -199,9 +199,10 @@ fn a_name_that_differs_between_programs_is_open() {
     ]);
 }
 
-/// Without an entry point, others can load more files than the code says.
+/// Without an entry point, others can load more files than the code says. With one, the compiler
+/// would refuse this, but nothing says that the name is from outside of the repository.
 #[test]
-fn what_the_repository_has_elsewhere_is_open_only_without_an_entry_point() {
+fn what_the_repository_has_elsewhere_is_open() {
     let elsewhere = ("elsewhere.goose", "fn helper() {}\n");
     check(&[
         elsewhere,
@@ -209,7 +210,7 @@ fn what_the_repository_has_elsewhere_is_open_only_without_an_entry_point() {
     ]);
     check(&[
         elsewhere,
-        ("part.goose", "fn run() { helper‹!›(); }\n"),
+        ("part.goose", "fn run() { helper‹?›(); nobody‹!›(); }\n"),
         ("main.goose", "import part;\nfn main() { run(); }\n"),
         // A part of something else that has the same file does not change that.
         ("other.goose", "import .part;\nimport .gone;\n"),
@@ -322,6 +323,50 @@ fn length‹=length›(c: Clip&) -> i64 { c.samples‹samples› }
     ]);
 }
 
+/// The compiler does not look into a generic function that nobody calls.
+#[test]
+fn a_name_without_its_namespace_is_open() {
+    check(&[
+        (
+            "main.goose",
+            "import image;
+fn main() {}
+fn unused<T>(p: Pixel‹?›&, d: Dot‹!›&, t: T) { blur‹?›(p); image‹image›::value‹!›(); value‹!›(); }
+",
+        ),
+        (
+            "image.goose",
+            "namespace image‹=image›;
+struct Pixel { value: i64 }
+fn blur(p: Pixel&) {}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn names_of_packages_are_outside_even_if_the_repository_has_them_too() {
+    check(&[
+        (
+            "main.goose",
+            "import tools;
+import web from \"github.com/someone/web@v1\";
+fn main() { web‹!›::serve‹!›(web::Config‹!› {}, web::PORT‹!›); tools‹tools›::serve‹serve›(); args‹!›(); }
+",
+        ),
+        // The package can load `os`, which has `args`.
+        (
+            "tools.goose",
+            "namespace tools‹=tools›;
+struct Config {}
+let PORT = 80;
+fn serve‹=serve›() {}
+fn args() {}
+",
+        ),
+    ]);
+}
+
 // --- Overloads ---
 
 #[test]
@@ -384,6 +429,26 @@ fn main() {
     var list: i64[>..] = [];
     list.push‹!›(max‹max›(limits, 4));
     print‹!›(max‹!›(1, 2), limits.max‹max›(3), list.len‹!›, list[0].max‹!›(5));
+}
+",
+    )]);
+}
+
+#[test]
+fn a_function_does_not_replace_one_of_the_language_for_lists() {
+    check(&[(
+        "main.goose",
+        "struct Queue { len‹=len›: i64, items‹=items›: i64[>..] }
+fn clear‹=clear›(q: Queue&) { q.items‹items›.clear‹!›(); q.len‹len› = q.items.len‹!›; }
+fn push‹=push›(q: Queue&, item: i64) { q.items‹items›.push‹!›(item); q.len‹len› += 1; }
+fn fill<T>(list: T[>..]&, item: T) { list.clear‹!›(); list.push‹!›(item); print(list.len‹!›); }
+fn main() {
+    var q = Queue { len: 0, items: [] };
+    q.push‹push›(1);
+    q.items‹items›.clear‹!›();
+    q.clear‹clear›();
+    fill(q.items, 2);
+    print(\"abc\".len‹!›, q.len‹len›);
 }
 ",
     )]);

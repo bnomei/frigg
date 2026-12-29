@@ -11,7 +11,7 @@ use crate::builtins;
 use crate::calls::{Call, Choice, Rival, choose, passed};
 use crate::facts::{list_kind, scalar};
 use crate::project::{
-    Answer, FileInfo, Import, Parameter, Question, Signature, TypeParameter, Within,
+    Answer, FileInfo, Import, Parameter, Question, Signature, Space, TypeParameter, Within,
 };
 use crate::scopes::{Kind, Local, Nested, Scopes};
 use crate::syntax::{
@@ -117,7 +117,8 @@ enum Callee<'v> {
     /// Everything that there is to say about the name is said.
     Said,
     BuiltIn,
-    Outside,
+    /// No program with the file has it in these namespaces.
+    Nothing(Within),
     Unclear,
 }
 
@@ -362,9 +363,21 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.out.open(name.byte_range());
     }
 
-    /// For a name that nothing in the project has. Only broken code could declare it.
-    fn nothing(&mut self, name: Node<'a>) {
-        if self.is_damaged {
+    /// For a name that no program with the file has. If the repository declares it for another
+    /// program, or in another namespace, that can still be what it means: the compiler does not
+    /// check a generic function that nobody calls, and lets a function use the types of the
+    /// namespace that calls it.
+    fn nothing(&mut self, name: Node<'a>, spaces: &[Space], within: Within) {
+        let is_declared = |space: &Space| {
+            let question = Question::Declared {
+                file: self.file,
+                space: *space,
+                namespace: within.own.filter(|_| !within.is_global),
+                name: Name::of(self.text(name)),
+            };
+            self.view.ask(question).is_some()
+        };
+        if self.is_damaged || spaces.iter().any(is_declared) {
             self.open(name)
         } else {
             self.say(name, None)
@@ -435,7 +448,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         match self.view.ask(question) {
             Some(Answer::Namespace(info)) => self.link(name, info.key, info.is_outside),
             Some(_) => self.open(name),
-            None => self.nothing(name),
+            None => self.nothing(name, &[Space::Namespaces], Within::from("")),
         }
     }
 
@@ -599,7 +612,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 Type::Unknown
             }
             None => {
-                self.nothing(name);
+                self.nothing(name, &[Space::Types], within);
                 Type::Unknown
             }
         }
@@ -639,7 +652,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 match self.view.ask(question) {
                     Some(Answer::Member(member)) => self.link(name, member.key, member.is_outside),
                     Some(_) => self.open(name),
-                    None => self.nothing(name),
+                    None => self.nothing(name, &[Space::Variants], Within::from("")),
                 }
             }
             _ => self.open(name),
@@ -1420,7 +1433,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 Type::Unknown
             }
             None => {
-                self.nothing(name);
+                self.nothing(name, &[Space::Variables, Space::Functions], within);
                 Type::Unknown
             }
         }
@@ -1561,7 +1574,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 return (Type::I64, None);
             }
             Some(_) => self.open(name),
-            None => self.nothing(name),
+            None => self.nothing(name, &[Space::Fields], Within::from("")),
         }
         (Type::Unknown, None)
     }
@@ -1668,7 +1681,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 self.say(name, None);
                 results = builtins::results(text, &call.types, &call.arguments);
             }
-            Callee::Outside => self.nothing(name),
+            Callee::Nothing(within) => self.nothing(name, &[Space::Functions], within),
             Callee::Unclear => self.open(name),
             Callee::Said => {}
         }
@@ -1745,7 +1758,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             Some(Answer::Missing) | None if is_built_in => Callee::BuiltIn,
             Some(_) => Callee::Unclear,
-            None => Callee::Outside,
+            None => Callee::Nothing(within),
         };
         (name, callee)
     }
