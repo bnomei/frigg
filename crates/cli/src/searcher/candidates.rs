@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use crate::indexer::{FileMetadataDigest, ManifestDiagnosticKind};
@@ -57,6 +57,7 @@ pub(super) fn candidate_files(files: Vec<(String, PathBuf)>) -> SearchCandidateF
 /// The files of a repository in the order of an answer.
 pub(super) struct ListedFiles {
     pub(super) files: SearchCandidateFiles,
+    visible: OnceLock<SearchCandidateFiles>,
     /// Where each file is in the list that this one was made from.
     places: Vec<u32>,
     /// When the last look at all files began, and whether it found all of them inside the root.
@@ -80,9 +81,24 @@ impl ListedFiles {
             .map(|(relative, path, _)| (relative, path));
         Self {
             files: candidate_files(files.collect()),
+            visible: OnceLock::new(),
             places,
             last_look: Mutex::default(),
         }
+    }
+
+    /// Text search normally skips hidden files. This depends only on the paths in the list.
+    pub(super) fn candidates(&self, include_hidden: bool) -> SearchCandidateFiles {
+        if include_hidden {
+            return Arc::clone(&self.files);
+        }
+        Arc::clone(self.visible.get_or_init(|| {
+            let mut files = Arc::clone(&self.files);
+            retain_candidate_files(&mut files, |file| {
+                !repository_path_is_hidden(&file.relative_path)
+            });
+            files
+        }))
     }
 
     /// Share a link and metadata check only if it started after this search began. A request that
@@ -154,16 +170,17 @@ pub(super) fn retain_wanted_files(
     query: &SearchTextQuery,
     filters: &NormalizedSearchFilters,
 ) {
+    if filters.language.is_none() && query.path_regex.is_none() {
+        return;
+    }
     retain_candidate_files(files, |file| {
-        let path = file.relative_path.as_str();
-        (filters.include_hidden || !repository_path_is_hidden(path))
-            && filters
-                .language
-                .is_none_or(|language| language.matches_path(&file.absolute_path))
+        filters
+            .language
+            .is_none_or(|language| language.matches_path(&file.absolute_path))
             && query
                 .path_regex
                 .as_ref()
-                .is_none_or(|path_regex| path_regex.is_match(path))
+                .is_none_or(|path_regex| path_regex.is_match(&file.relative_path))
     });
 }
 

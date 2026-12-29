@@ -144,26 +144,37 @@ fn literal_search_can_filter_hidden_paths_before_scan_limit() -> FriggResult<()>
     prepare_workspace(
         &root,
         &[
+            // Include the directory in the walk so the search itself has to filter it.
+            (".ignore", "!.hidden/\n"),
             (".hidden/first.txt", "needle hidden\n"),
             ("src/visible.txt", "needle visible\n"),
         ],
     )?;
 
     let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
-    let visible_only = searcher.search_literal_with_filters_diagnostics(
-        SearchTextQuery {
-            query: "needle".to_owned(),
-            path_regex: None,
-            limit: 1,
-        },
-        SearchFilters {
-            include_hidden: false,
-            ..SearchFilters::default()
-        },
-    )?;
-    assert_eq!(visible_only.total_matches, 1);
-    assert_eq!(visible_only.matches.len(), 1);
-    assert_eq!(visible_only.matches[0].path, "src/visible.txt");
+    let search = |include_hidden| {
+        searcher.search_literal_with_filters_diagnostics(
+            SearchTextQuery {
+                query: "needle".to_owned(),
+                path_regex: None,
+                limit: 1,
+            },
+            SearchFilters {
+                include_hidden,
+                ..SearchFilters::default()
+            },
+        )
+    };
+    for (hidden, total, first) in [
+        (false, 1, "src/visible.txt"),
+        (true, 2, ".hidden/first.txt"),
+        (false, 1, "src/visible.txt"),
+    ] {
+        let found = search(hidden)?;
+        assert_eq!(found.total_matches, total);
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].path, first);
+    }
 
     cleanup_workspace(&root);
     Ok(())

@@ -57,6 +57,9 @@ impl TextSearcher {
         mut universe: SearchCandidateUniverse,
         options: &SearchTextExecutionOptions,
     ) -> SearchCandidateUniverse {
+        if options.include_glob.is_none() && options.exclude_glob.is_none() {
+            return universe;
+        }
         for repository in &mut universe.repositories {
             retain_candidate_files(&mut repository.candidates, |file| {
                 options.allows_path(&file.relative_path)
@@ -357,7 +360,8 @@ impl TextSearcher {
                 // These files were listed just now, with the current ignore rules.
                 let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
                 let files = &since_index.files;
-                let listed = self.shared_candidate_files(repository_id, root, files);
+                let listed =
+                    self.shared_candidate_files(repository_id, root, files, filters.include_hidden);
                 let changes = FileChanges {
                     snapshot_id: snapshot_id.clone(),
                     changed: since_index
@@ -375,8 +379,12 @@ impl TextSearcher {
                 };
                 (snapshot_id, listed, Some(changes))
             } else if let Some(snapshot) = validated {
-                let (mut files, unconfirmed) =
-                    self.shared_candidate_files(repository_id, root, &snapshot.files);
+                let (mut files, unconfirmed) = self.shared_candidate_files(
+                    repository_id,
+                    root,
+                    &snapshot.files,
+                    filters.include_hidden,
+                );
                 let root_is_dirty = self
                     .validated_manifest_candidate_cache
                     .read()
@@ -437,18 +445,19 @@ impl TextSearcher {
             return Default::default();
         };
         let (mut files, unconfirmed) =
-            self.shared_candidate_files(repository_id, root, &live.entries);
+            self.shared_candidate_files(repository_id, root, &live.entries, filters.include_hidden);
         retain_wanted_files(&mut files, query, filters);
         (files, unconfirmed)
     }
 
-    /// The candidates for all `files` of a repository, and the list with them, unless the current
-    /// request has noted the state of each.
+    /// The candidates with the requested visibility, and the full list unless this request has
+    /// already noted the state of each file.
     fn shared_candidate_files(
         &self,
         repository_id: &str,
         root: &Path,
         files: &Arc<Vec<FileMetadataDigest>>,
+        include_hidden: bool,
     ) -> (SearchCandidateFiles, Option<Arc<ListedFiles>>) {
         let service = &self.projection_store_service;
         let listed = service.listed_files(repository_id, root, files);
@@ -457,7 +466,7 @@ impl TextSearcher {
         }
         let live = live_files_in_request(root, files);
         let are_confirmed = live.is_some_and(|live| listed.confirm(&live));
-        let files = Arc::clone(&listed.files);
+        let files = listed.candidates(include_hidden);
         (files, (!are_confirmed).then_some(listed))
     }
 }
