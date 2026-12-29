@@ -3,6 +3,8 @@
 //! It reads long comments, `--[==[ ... ]==]`, and long strings, `[==[ ... ]==]`, whose brackets must
 //! have the same number of `=`.
 
+use std::ops::RangeInclusive;
+
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
 const BLOCK_COMMENT_START: u16 = 0;
@@ -16,6 +18,10 @@ const BLOCK_STRING_END: u16 = 5;
 #[derive(Default)]
 struct Scanner {
     level: u8,
+    /// Where no closing brackets follow, for each number of `=` that was looked for. While the parser
+    /// recovers from an error, it asks for the content of a comment at every token. This is no state
+    /// of the scanner, because it depends only on the file.
+    unclosed: Vec<(u8, RangeInclusive<usize>)>,
 }
 
 pub(crate) fn create() -> Box<dyn ExternalScanner> {
@@ -68,20 +74,21 @@ fn brackets(lexer: &mut Lexer<'_>, bracket: u8, level: Option<u8>) -> Option<u8>
 }
 
 impl Scanner {
-    /// The rules go on from where the one before them stopped, as in C.
+    /// The rules go on from where the one before them stopped, as in C. No rule finds anything after
+    /// content without an end, because that is read up to the end of the file or a NUL.
     fn token(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
         let valid = |token: u16| valid_symbols[usize::from(token)];
         if valid(BLOCK_STRING_END) && self.end(lexer) {
             return Some(BLOCK_STRING_END);
         }
-        if valid(BLOCK_STRING_CONTENT) && self.content(lexer) {
-            return Some(BLOCK_STRING_CONTENT);
+        if valid(BLOCK_STRING_CONTENT) {
+            return self.content(lexer).then_some(BLOCK_STRING_CONTENT);
         }
         if valid(BLOCK_COMMENT_END) && self.end(lexer) {
             return Some(BLOCK_COMMENT_END);
         }
-        if valid(BLOCK_COMMENT_CONTENT) && self.content(lexer) {
-            return Some(BLOCK_COMMENT_CONTENT);
+        if valid(BLOCK_COMMENT_CONTENT) {
+            return self.content(lexer).then_some(BLOCK_COMMENT_CONTENT);
         }
 
         while matches!(lexer.lookahead(), 0x09..=0x0d | 0x20) {
@@ -115,7 +122,12 @@ impl Scanner {
     }
 
     /// Everything up to the closing brackets. They are read but not part of the token.
-    fn content(&self, lexer: &mut Lexer<'_>) -> bool {
+    fn content(&mut self, lexer: &mut Lexer<'_>) -> bool {
+        let start = lexer.position();
+        let mut unclosed = self.unclosed.iter();
+        if unclosed.any(|(level, places)| *level == self.level && places.contains(&start)) {
+            return false;
+        }
         while lexer.lookahead() != 0 {
             if lexer.lookahead() != i32::from(b']') {
                 lexer.advance(false);
@@ -126,6 +138,8 @@ impl Scanner {
                 return true;
             }
         }
+        self.unclosed.retain(|(level, _)| *level != self.level);
+        self.unclosed.push((self.level, start..=lexer.position()));
         false
     }
 }

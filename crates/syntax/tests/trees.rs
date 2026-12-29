@@ -153,6 +153,20 @@ fn a_long_run_of_comments_has_a_tree() {
     assert_eq!(body.end_byte(), source.trim_end().len());
 }
 
+/// After an error, Lua's scanner looks for the end of a comment at every token. If it read the rest of
+/// the file each time, the parser would give up on this file.
+#[test]
+fn a_long_type_in_lua_has_a_tree() {
+    let count = 12_000;
+    let source = format!("type A = {{\n{}}}\n", "  a: number,\n".repeat(count));
+    let lua = frigg_grammar_lua::LANGUAGE;
+    let tree = Parser::new(lua.into()).parse(&source).unwrap();
+    assert!(!tree.parser_gave_up());
+    let nodes = tree.root_node().descendants();
+    let names = nodes.filter(|n| n.kind() == "identifier").count();
+    assert_eq!(names, 2 * (count + 1));
+}
+
 /// Two versions of the stack read these comments and merge after them, comment by comment. The parser
 /// must not use a stack frame for each.
 #[test]
