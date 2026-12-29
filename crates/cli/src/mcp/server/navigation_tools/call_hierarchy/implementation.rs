@@ -45,7 +45,6 @@ impl FriggMcpServer {
         let execution_context = self
             .read_only_tool_execution_context("find_implementations", params.repository_id.clone());
         let execution_context_for_blocking = execution_context.clone();
-        let resource_budgets = self.find_references_resource_budgets();
         let params_for_blocking = params.clone();
         let resolved_target_for_blocking = resolved_target.clone();
         let server = self.clone();
@@ -144,6 +143,17 @@ impl FriggMcpServer {
                         }));
                     }
                 };
+                let (cached_precise_graph, precise_targets) = server.precise_symbols_for_target(
+                    resolved_target.precise_graph,
+                    &target_resolution,
+                    &symbol_query,
+                    (
+                        params_for_blocking.path.as_deref(),
+                        params_for_blocking.line,
+                        params_for_blocking.column,
+                    ),
+                    resolved_target.resolution_source,
+                )?;
                 target_selection_candidate_count = target_resolution.candidate_count;
                 target_selection_same_rank_count =
                     target_resolution.selected_rank_candidate_count;
@@ -151,33 +161,10 @@ impl FriggMcpServer {
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
                 let target_corpus = target_resolution.corpus;
 
-                let cached_precise_graph = server.precise_graph_for_symbol(
-                    resolved_target.precise_graph,
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    resource_budgets,
-                )?;
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
                 precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
-                let is_guess = Self::is_guess_beside_precise_index(
-                    graph.as_ref(),
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    params_for_blocking.path.as_deref(),
-                    params_for_blocking.line,
-                    params_for_blocking.column,
-                    resolution_source.as_deref(),
-                );
-                let mut precise_targets = Self::matching_precise_symbols_for_resolved_target(
-                    graph.as_ref(),
-                    &target_corpus.repository_id,
-                    &target.root,
-                    &symbol_query,
-                    &target.symbol,
-                );
-                precise_targets.retain(|_| !is_guess);
                 let open_places = precise_targets.first().and_then(|precise_target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, precise_target)
                 });
@@ -359,7 +346,6 @@ impl FriggMcpServer {
         let execution_context =
             self.read_only_tool_execution_context("incoming_calls", params.repository_id.clone());
         let execution_context_for_blocking = execution_context.clone();
-        let resource_budgets = self.find_references_resource_budgets();
         let params_for_blocking = params.clone();
         let resolved_target_for_blocking = resolved_target.clone();
         let server = self.clone();
@@ -460,41 +446,29 @@ impl FriggMcpServer {
                         }));
                     }
                 };
+                let (cached_precise_graph, precise_targets) = server.precise_symbols_for_target(
+                    resolved_target.precise_graph,
+                    &target_resolution,
+                    &symbol_query,
+                    (
+                        params_for_blocking.path.as_deref(),
+                        params_for_blocking.line,
+                        params_for_blocking.column,
+                    ),
+                    resolved_target.resolution_source,
+                )?;
                 target_selection_candidate_count = target_resolution.candidate_count;
                 target_selection_same_rank_count = target_resolution.selected_rank_candidate_count;
                 let target = target_resolution.candidate;
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
 
                 let target_corpus = target_resolution.corpus;
-                let cached_precise_graph = server.precise_graph_for_symbol(
-                    resolved_target.precise_graph,
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    resource_budgets,
-                )?;
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
                 precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
 
                 let mut precise_matches = Vec::new();
-                let is_guess = Self::is_guess_beside_precise_index(
-                    graph.as_ref(),
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    params_for_blocking.path.as_deref(),
-                    params_for_blocking.line,
-                    params_for_blocking.column,
-                    resolution_source.as_deref(),
-                );
-                let mut precise_targets = Self::matching_precise_symbols_for_resolved_target(
-                    graph.as_ref(),
-                    &target_corpus.repository_id,
-                    &target.root,
-                    &symbol_query,
-                    &target.symbol,
-                );
-                precise_targets.retain(|_| !is_guess);
                 let open_places = precise_targets.first().and_then(|precise_target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, precise_target)
                 });
@@ -793,7 +767,6 @@ impl FriggMcpServer {
         let execution_context =
             self.read_only_tool_execution_context("outgoing_calls", params.repository_id.clone());
         let execution_context_for_blocking = execution_context.clone();
-        let resource_budgets = self.find_references_resource_budgets();
         let params_for_blocking = params.clone();
         let server = self.clone();
         let execution = self.run_read_only_tool_blocking(&execution_context, move || {
@@ -892,18 +865,23 @@ impl FriggMcpServer {
                         }));
                     }
                 };
+                let (cached_precise_graph, precise_targets) = server.precise_symbols_for_target(
+                    resolved_target.precise_graph,
+                    &target_resolution,
+                    &symbol_query,
+                    (
+                        params_for_blocking.path.as_deref(),
+                        params_for_blocking.line,
+                        params_for_blocking.column,
+                    ),
+                    resolved_target.resolution_source,
+                )?;
                 target_selection_candidate_count = target_resolution.candidate_count;
                 target_selection_same_rank_count = target_resolution.selected_rank_candidate_count;
                 let target = target_resolution.candidate;
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
 
                 let target_corpus = target_resolution.corpus;
-                let cached_precise_graph = server.precise_graph_for_symbol(
-                    resolved_target.precise_graph,
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    resource_budgets,
-                )?;
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
@@ -915,23 +893,6 @@ impl FriggMcpServer {
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
                 let mut precise_sources = OccurrenceSources::default();
-                let is_guess = Self::is_guess_beside_precise_index(
-                    graph.as_ref(),
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    params_for_blocking.path.as_deref(),
-                    params_for_blocking.line,
-                    params_for_blocking.column,
-                    resolution_source.as_deref(),
-                );
-                let mut precise_targets = Self::matching_precise_symbols_for_resolved_target(
-                    graph.as_ref(),
-                    &target_corpus.repository_id,
-                    &target.root,
-                    &symbol_query,
-                    &target.symbol,
-                );
-                precise_targets.retain(|_| !is_guess);
                 for precise_target in &precise_targets {
                     let matches = Self::precise_outgoing_matches_from_occurrences(
                         graph.as_ref(),

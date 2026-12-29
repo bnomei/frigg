@@ -439,6 +439,20 @@ impl SymbolLanguage {
         }
     }
 
+    /// The language that the names in a file belong to. Blade templates use those of PHP code.
+    /// JavaScript and the stub files of Python have no outlines, but use the names of their languages.
+    pub(crate) fn of_names_in(path: &Path) -> Option<Self> {
+        match Self::from_path(path) {
+            Some(Self::Blade) => Some(Self::Php),
+            None => match path.extension()?.to_str()? {
+                "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" => Some(Self::TypeScript),
+                "pyi" => Some(Self::Python),
+                _ => None,
+            },
+            language => language,
+        }
+    }
+
     /// Parses user-facing language aliases such as `ts`, `py`, or `blade`.
     pub fn parse_alias(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {

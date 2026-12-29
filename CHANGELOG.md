@@ -42,6 +42,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `search_hybrid` answers stays as it was. To switch it off, list the languages in
   `.frigg/precise.json`, as in `"disabled_generators": ["rust", "go", "php", "python", "lua",
   "roc", "goose", "blood"]`.
+- A SCIP index answers only about the languages that it has. A TypeScript method used to be answered
+  as precise and complete with a Rust method of the same name, if only Rust had an index. Such an
+  answer is a guess now, and prefers symbols of the file's own language. `find_references` also takes
+  a `symbol` together with a `path`.
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

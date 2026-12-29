@@ -19,6 +19,8 @@ pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
     pub ingest_stats: PreciseIngestStats,
     pub graph: Arc<SymbolGraph>,
     pub source_files_discovered: usize,
+    /// The file that was asked for together with the name of the symbol.
+    pub file_beside_name: Option<String>,
 }
 
 /// A symbol of a precise index, and the same for tools that need a symbol of the corpus, which has no
@@ -382,43 +384,98 @@ impl FriggMcpServer {
         definitions.all(is_in_place).then_some(found)
     }
 
-    /// Whether a target only shares its name with the place in the request, or is around it,
-    /// although a precise index covers that file. The name there is open then, or comes from
-    /// outside of the repository, so nothing that is known precisely about the target answers the
-    /// request. Without a column, and at the keywords before its name, the target itself is meant.
-    pub(in crate::mcp::server) fn is_guess_beside_precise_index(
+    /// The precise data for a request that was resolved to a symbol of the corpus, and the symbols in
+    /// it that can be this one, best first. There are none if the target is only a guess.
+    ///
+    /// `loaded` is the data that the target was found with, if it was.
+    pub(in crate::mcp::server) fn precise_symbols_for_target(
+        &self,
+        loaded: Option<CachedPreciseGraph>,
+        target: &ResolvedSymbolTarget,
+        symbol_query: &str,
+        (path, line, column): (Option<&str>, Option<usize>, Option<usize>),
+        resolution_source: &str,
+    ) -> Result<(CachedPreciseGraph, Vec<crate::graph::PreciseSymbolRecord>), ErrorData> {
+        let ResolvedSymbolTarget {
+            candidate, corpus, ..
+        } = target;
+        let data = match loaded {
+            Some(data) => data,
+            None => {
+                self.precise_graph_for_corpus(corpus, self.find_references_resource_budgets())?
+            }
+        };
+        let path = path.map(|path| Self::canonicalize_navigation_path(&corpus.root, path));
+        if let Some(path) = &path
+            && Self::is_guess_at_place(
+                &data.graph,
+                corpus,
+                &candidate.symbol,
+                (path, line, column),
+                resolution_source,
+            )
+        {
+            return Ok((Self::precise_graph_for_file(data, path), Vec::new()));
+        }
+        // Without precise data for its language, a symbol with the same name can be meant too.
+        let is_unknown = |path: &String| {
+            let of_file = Self::precise_graph_for_file(data.clone(), path);
+            of_file.coverage_mode == PreciseCoverageMode::None
+        };
+        let has_unknown_namesake = target.namesakes.iter().any(is_unknown);
+        let path = Self::relative_display_path(&corpus.root, &candidate.symbol.path);
+        let mut data = Self::precise_graph_for_file(data, &path);
+        if has_unknown_namesake && data.coverage_mode == PreciseCoverageMode::Full {
+            data.coverage_mode = PreciseCoverageMode::Partial;
+        }
+        let symbols = Self::matching_precise_symbols_for_resolved_target(
+            &data.graph,
+            &corpus.repository_id,
+            &corpus.root,
+            symbol_query,
+            &candidate.symbol,
+        );
+        Ok((data, symbols))
+    }
+
+    /// Whether a target only shares its name with the place in the request, or is around it, although
+    /// it is in another language or a precise index covers that file. The name there is open then,
+    /// or comes from outside of the repository, so nothing that is known precisely about the target
+    /// answers the request. Without a column, and at the keywords before its name, the target itself
+    /// is meant.
+    fn is_guess_at_place(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
         target: &SymbolDefinition,
-        path: Option<&str>,
-        line: Option<usize>,
-        column: Option<usize>,
-        resolution_source: Option<&str>,
+        (path, line, column): (&str, Option<usize>, Option<usize>),
+        resolution_source: &str,
     ) -> bool {
-        let (Some(path), Some(line), Some(column)) = (path, line, column) else {
+        let repository_id = &corpus.repository_id;
+        let is_token = resolution_source.starts_with("location_token");
+        let language = SymbolLanguage::of_names_in(Path::new(path));
+        // Beside a name, a file without a language says nothing about what is meant.
+        if (is_token || language.is_some()) && language != SymbolLanguage::of_names_in(&target.path)
+        {
+            return true;
+        }
+        let (Some(line), Some(column)) = (line, column) else {
             return false;
         };
-        let repository_id = &corpus.repository_id;
-        let path = Self::canonicalize_navigation_path(&corpus.root, path);
-        if !graph.has_precise_file(repository_id, &path) {
+        if !graph.has_precise_file(repository_id, path) {
             return false;
         }
-        match resolution_source {
-            Some("location_enclosing_symbol") => {
-                let occurrences = graph.precise_occurrences_for_file(repository_id, &path);
-                !occurrences.iter().any(|occurrence| {
-                    occurrence.is_definition()
-                        && occurrence.range.start_line == line
-                        && occurrence.range.start_column >= column
-                        && graph
-                            .precise_symbol(repository_id, &occurrence.symbol)
-                            .is_some_and(|symbol| {
-                                Self::precise_symbol_label(&symbol) == target.name
-                            })
-                })
-            }
-            source => source.is_some_and(|source| source.starts_with("location_token")),
+        if resolution_source != "location_enclosing_symbol" {
+            return is_token;
         }
+        let occurrences = graph.precise_occurrences_for_file(repository_id, path);
+        !occurrences.iter().any(|occurrence| {
+            occurrence.is_definition()
+                && occurrence.range.start_line == line
+                && occurrence.range.start_column >= column
+                && graph
+                    .precise_symbol(repository_id, &occurrence.symbol)
+                    .is_some_and(|symbol| Self::precise_symbol_label(&symbol) == target.name)
+        })
     }
 
     /// Loads the precise data for a request about a place, and returns it with what a precise index
@@ -481,12 +538,13 @@ impl FriggMcpServer {
         let candidate = candidates.pop().filter(|_| is_first_in_line());
         let resolved = candidate.map(|candidate| ResolvedNavigationTarget {
             symbol_query: name,
-            selection: NavigationTargetSelection::Resolved(ResolvedSymbolTarget {
+            selection: NavigationTargetSelection::Resolved(Box::new(ResolvedSymbolTarget {
                 candidate,
                 corpus: Arc::clone(corpus),
                 candidate_count: 1,
                 selected_rank_candidate_count: 1,
-            }),
+                namesakes: Vec::new(),
+            })),
             resolution_source: "location_precise",
             precise_graph: Some(precise_graph.clone()),
         });
@@ -499,6 +557,7 @@ impl FriggMcpServer {
             ingest_stats: of_file.ingest_stats,
             graph,
             source_files_discovered: corpus.source_paths.len(),
+            file_beside_name: None,
         };
         Some((direct, resolved))
     }
@@ -565,13 +624,14 @@ impl FriggMcpServer {
         )
     }
 
-    pub(in crate::mcp::server) fn matching_precise_symbols_for_resolved_target(
+    fn matching_precise_symbols_for_resolved_target(
         graph: &SymbolGraph,
         repository_id: &str,
         root: &Path,
         symbol_query: &str,
         target_symbol: &SymbolDefinition,
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
+        let language = SymbolLanguage::of_names_in(&target_symbol.path);
         let mut candidates = graph
             .matching_precise_symbols_for_navigation(
                 repository_id,
@@ -590,11 +650,13 @@ impl FriggMcpServer {
                 (rank, candidate)
             })
             // A local symbol that is not defined at the target is a variable with the same name.
-            // Frigg's own index has every declaration, so there it is another one in any case.
+            // Frigg's own index has every declaration, so there it is another one in any case. So is
+            // a symbol of another language.
             .filter(|((rank, ..), candidate)| {
+                let symbol = &candidate.symbol;
                 *rank <= 1
-                    || !(crate::graph::is_local_symbol(&candidate.symbol)
-                        || is_symbol_of_own_index(&candidate.symbol))
+                    || !(crate::graph::is_local_symbol(symbol) || is_symbol_of_own_index(symbol))
+                        && graph.language_of_precise_symbol(repository_id, symbol) == language
             })
             .collect::<Vec<_>>();
         candidates.sort_by(|(left_rank, left), (right_rank, right)| {
@@ -608,31 +670,17 @@ impl FriggMcpServer {
             .collect()
     }
 
-    pub(in crate::mcp::server) fn select_precise_symbol_for_resolved_target(
-        graph: &SymbolGraph,
-        repository_id: &str,
-        root: &Path,
-        symbol_query: &str,
-        target_symbol: &SymbolDefinition,
-    ) -> Option<crate::graph::PreciseSymbolRecord> {
-        Self::matching_precise_symbols_for_resolved_target(
-            graph,
-            repository_id,
-            root,
-            symbol_query,
-            target_symbol,
-        )
-        .into_iter()
-        .next()
-    }
-
+    /// A symbol of the precise data with this name. If a file is asked for together with it, one that
+    /// the file defines, or else one of the same language.
     pub(in crate::mcp::server) fn select_direct_precise_navigation_target(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol_query: &str,
+        file: Option<&str>,
         resource_budgets: FindReferencesResourceBudgets,
     ) -> Result<Option<DirectPreciseNavigationTarget>, ErrorData> {
-        let mut best_rank: Option<(usize, usize, String, usize, usize, String, String)> = None;
+        let language = file.and_then(|file| SymbolLanguage::of_names_in(Path::new(file)));
+        let mut best_rank = None;
         let mut best_target: Option<DirectPreciseNavigationTarget> = None;
         let mut is_data_awaited = false;
         for corpus in corpora {
@@ -649,11 +697,17 @@ impl FriggMcpServer {
                 .into_iter()
                 .enumerate()
             {
-                let definition = graph.precise_definition_occurrence_for_symbol(
-                    &corpus.repository_id,
-                    &precise_target.symbol,
-                );
+                let symbol = &precise_target.symbol;
+                if language.is_some()
+                    && graph.language_of_precise_symbol(&corpus.repository_id, symbol) != language
+                {
+                    continue;
+                }
+                let definition =
+                    graph.precise_definition_occurrence_for_symbol(&corpus.repository_id, symbol);
+                let path = definition.as_ref().map(|occurrence| &occurrence.path);
                 let candidate_rank = (
+                    file.is_some() && path.map(String::as_str) != file,
                     symbol_rank,
                     usize::from(definition.is_none()),
                     definition
@@ -679,6 +733,7 @@ impl FriggMcpServer {
                     ingest_stats: cached_precise_graph.ingest_stats.clone(),
                     graph: Arc::clone(&graph),
                     source_files_discovered: corpus.source_paths.len(),
+                    file_beside_name: file.map(str::to_owned),
                 };
                 if best_rank
                     .as_ref()
@@ -759,6 +814,7 @@ impl FriggMcpServer {
                     ingest_stats: cached_precise_graph.ingest_stats.clone(),
                     graph: Arc::clone(&graph),
                     source_files_discovered: corpus.source_paths.len(),
+                    file_beside_name: None,
                 };
                 if best_rank
                     .as_ref()
@@ -774,7 +830,7 @@ impl FriggMcpServer {
     }
 
     /// The symbol of the target, or every local symbol with its name: a name without a file may
-    /// mean the variable of any file.
+    /// mean the variable of any file. With one it means those in this file, or else in its language.
     pub(in crate::mcp::server) fn symbols_of_direct_precise_target(
         target: &DirectPreciseNavigationTarget,
         symbol_query: &str,
@@ -791,6 +847,21 @@ impl FriggMcpServer {
             crate::graph::is_local_symbol(&symbol.symbol)
                 && symbol.display_name == target.precise_target.display_name
         });
+        if let Some(file) = &target.file_beside_name {
+            let is_in_file = |symbol: &crate::graph::PreciseSymbolRecord| {
+                crate::graph::local_symbol_file(&symbol.symbol) == Some(file)
+            };
+            let language = SymbolLanguage::of_names_in(Path::new(file));
+            let is_in_language = |symbol: &crate::graph::PreciseSymbolRecord| {
+                crate::graph::local_symbol_file(&symbol.symbol)
+                    .is_some_and(|file| SymbolLanguage::of_names_in(Path::new(file)) == language)
+            };
+            if symbols.iter().any(is_in_file) {
+                symbols.retain(is_in_file);
+            } else if language.is_some() {
+                symbols.retain(is_in_language);
+            }
+        }
         symbols
     }
 
@@ -944,6 +1015,14 @@ impl FriggMcpServer {
             precise_target.display_name.as_str()
         };
 
+        let repository_id = &target_corpus.repository_id;
+        let symbol_named = |name: &str, path: &str| {
+            let language = SymbolLanguage::of_names_in(Path::new(path));
+            let named = graph.matching_precise_symbols_for_navigation(repository_id, name, name);
+            named.into_iter().find(|symbol| {
+                graph.language_of_precise_symbol(repository_id, &symbol.symbol) == language
+            })
+        };
         let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = graph
             .precise_references_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
@@ -964,11 +1043,8 @@ impl FriggMcpServer {
                 let (symbol, kind, path, line, column, relation) =
                     if let Some(implemented_trait) = implemented_trait {
                         if implemented_trait.eq_ignore_ascii_case(target_name) {
-                            let implementing_symbol = graph.select_precise_symbol_for_navigation(
-                                &target_corpus.repository_id,
-                                implementing_type,
-                                implementing_type,
-                            )?;
+                            let implementing_symbol =
+                                symbol_named(implementing_type, &occurrence.path)?;
                             let definition = Self::precise_definition_occurrence_for_symbol(
                                 graph,
                                 &target_corpus.repository_id,

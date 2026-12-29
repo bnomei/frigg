@@ -276,12 +276,15 @@ impl FriggMcpServer {
                 Self::push_symbol_candidate(&mut candidates, corpus, index, 0);
                 Ok(ResolvedNavigationTarget {
                     symbol_query: corpus.symbols[index].name.clone(),
-                    selection: NavigationTargetSelection::Resolved(ResolvedSymbolTarget {
-                        candidate: candidates.remove(0),
-                        corpus: Arc::clone(corpus),
-                        candidate_count: 1,
-                        selected_rank_candidate_count: 1,
-                    }),
+                    selection: NavigationTargetSelection::Resolved(Box::new(
+                        ResolvedSymbolTarget {
+                            candidate: candidates.remove(0),
+                            corpus: Arc::clone(corpus),
+                            candidate_count: 1,
+                            selected_rank_candidate_count: 1,
+                            namesakes: Vec::new(),
+                        },
+                    )),
                     resolution_source: "result_match",
                     precise_graph: None,
                 })
@@ -326,12 +329,15 @@ impl FriggMcpServer {
                 Self::push_symbol_candidate(&mut candidates, corpus, index, 0);
                 Ok(ResolvedNavigationTarget {
                     symbol_query: corpus.symbols[index].name.clone(),
-                    selection: NavigationTargetSelection::Resolved(ResolvedSymbolTarget {
-                        candidate: candidates.remove(0),
-                        corpus: Arc::clone(corpus),
-                        candidate_count: 1,
-                        selected_rank_candidate_count: 1,
-                    }),
+                    selection: NavigationTargetSelection::Resolved(Box::new(
+                        ResolvedSymbolTarget {
+                            candidate: candidates.remove(0),
+                            corpus: Arc::clone(corpus),
+                            candidate_count: 1,
+                            selected_rank_candidate_count: 1,
+                            namesakes: Vec::new(),
+                        },
+                    )),
                     resolution_source: "stable_symbol",
                     precise_graph: None,
                 })
@@ -687,6 +693,11 @@ impl FriggMcpServer {
         ranked_matches.dedup_by(|left, right| left.row_key() == right.row_key());
     }
 
+    /// Without `require_disambiguation`, the symbol that a name most likely means. With it, only a
+    /// symbol that no other one fits as well.
+    ///
+    /// The name stands in the file at `location_relative_path`, or is asked for together with it, and
+    /// most likely means a symbol of the language of that file.
     fn resolve_navigation_symbol_target(
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol_query: &str,
@@ -742,6 +753,20 @@ impl FriggMcpServer {
             }
         }
 
+        // By repository and language, a file in which a symbol has exactly this name.
+        let mut namesakes = BTreeMap::new();
+        if location_relative_path.is_none() {
+            for candidate in &candidates {
+                let SymbolCandidate { root, symbol, .. } = candidate;
+                if symbol.name == symbol_query {
+                    let language = SymbolLanguage::of_names_in(&symbol.path);
+                    namesakes
+                        .entry((candidate.repository_id.clone(), language))
+                        .or_insert_with(|| Self::relative_display_path(root, &symbol.path));
+                }
+            }
+        }
+
         if let Some(path_class_filter) = path_class_filter {
             candidates.retain(|candidate| {
                 corpora.iter().any(|corpus| {
@@ -762,6 +787,19 @@ impl FriggMcpServer {
             });
         }
 
+        let language =
+            location_relative_path.and_then(|path| SymbolLanguage::of_names_in(Path::new(path)));
+        let fit = |candidate: &SymbolCandidate| {
+            let path = &candidate.symbol.path;
+            let is_other_language =
+                language.is_some() && SymbolLanguage::of_names_in(path) != language;
+            // A file that is asked for together with a name means its own symbol.
+            let is_elsewhere = require_disambiguation
+                && location_relative_path.is_some_and(|location| {
+                    Self::relative_display_path(&candidate.root, path) != location
+                });
+            (is_other_language, candidate.rank, is_elsewhere)
+        };
         let mut ranked = candidates
             .into_iter()
             .map(|candidate| {
@@ -771,22 +809,28 @@ impl FriggMcpServer {
                     location_relative_path,
                     rust_hint,
                 );
-                (context, candidate)
+                (fit(&candidate), context, candidate)
             })
             .collect::<Vec<_>>();
-        ranked.sort_by(|(left_context, left), (right_context, right)| {
-            left.rank
-                .cmp(&right.rank)
-                .then(left_context.cmp(right_context))
-                .then(left.path_class_rank.cmp(&right.path_class_rank))
-                .then(left.repository_id.cmp(&right.repository_id))
-                .then(left.symbol.path.cmp(&right.symbol.path))
-                .then(left.symbol.line.cmp(&right.symbol.line))
-                .then(left.symbol.stable_id.cmp(&right.symbol.stable_id))
-        });
+        ranked.sort_by(
+            |(left_fit, left_context, left), (right_fit, right_context, right)| {
+                left_fit
+                    .cmp(right_fit)
+                    .then(left_context.cmp(right_context))
+                    .then(left.path_class_rank.cmp(&right.path_class_rank))
+                    .then(left.repository_id.cmp(&right.repository_id))
+                    .then(left.symbol.path.cmp(&right.symbol.path))
+                    .then(left.symbol.line.cmp(&right.symbol.line))
+                    .then(left.symbol.stable_id.cmp(&right.symbol.stable_id))
+            },
+        );
+        let selected_rank_candidate_count = ranked
+            .iter()
+            .take_while(|candidate| candidate.0 == ranked[0].0)
+            .count();
         let candidates = ranked
             .into_iter()
-            .map(|(_, candidate)| candidate)
+            .map(|(_, _, candidate)| candidate)
             .collect::<Vec<_>>();
         let candidate_count = candidates.len();
         let candidate = candidates.first().cloned().ok_or_else(|| {
@@ -812,10 +856,6 @@ impl FriggMcpServer {
                     })),
                 )
             })?;
-        let selected_rank_candidate_count = candidates
-            .iter()
-            .take_while(|resolved| resolved.rank == candidate.rank)
-            .count();
         let multi_repo_same_rank = repository_id_hint.is_none()
             && require_disambiguation
             && selected_rank_candidate_count > 1
@@ -841,12 +881,24 @@ impl FriggMcpServer {
             ));
         }
 
-        Ok(NavigationTargetSelection::Resolved(ResolvedSymbolTarget {
-            candidate,
-            corpus,
-            candidate_count,
-            selected_rank_candidate_count,
-        }))
+        let own = SymbolLanguage::of_names_in(&candidate.symbol.path);
+        let is_other = |repository_id: &str, language| {
+            repository_id == candidate.repository_id && language != own
+        };
+        let namesakes = namesakes
+            .into_iter()
+            .filter(|((repository_id, language), _)| is_other(repository_id, *language))
+            .map(|(_, path)| path)
+            .collect();
+        Ok(NavigationTargetSelection::Resolved(Box::new(
+            ResolvedSymbolTarget {
+                candidate,
+                corpus,
+                candidate_count,
+                selected_rank_candidate_count,
+                namesakes,
+            },
+        )))
     }
 
     pub(in crate::mcp::server) fn navigation_path_class(relative_path: &str) -> &'static str {
@@ -1082,6 +1134,21 @@ impl FriggMcpServer {
                 .then_some(absolute_path)
             })
             .collect()
+    }
+
+    /// The file that is asked for together with a symbol. Anything else, such as a directory, says
+    /// nothing about the symbol.
+    pub(in crate::mcp::server) fn file_beside_symbol(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        path: Option<&str>,
+        repository_id_hint: Option<&str>,
+    ) -> Option<String> {
+        let path = path?;
+        corpora.iter().find_map(|corpus| {
+            let corpora = std::slice::from_ref(corpus);
+            let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+            (!files.is_empty()).then(|| Self::requested_location_path_for_corpus(corpus, path))
+        })
     }
 
     pub(in crate::mcp::server) fn validate_navigation_location_line_bounds(
@@ -1709,11 +1776,12 @@ impl FriggMcpServer {
             if query.is_empty() {
                 return Err(Self::invalid_params("symbol must not be empty", None));
             }
+            let file = Self::file_beside_symbol(corpora, path, repository_id_hint);
             let target = Self::resolve_navigation_symbol_target(
                 corpora,
                 query,
                 repository_id_hint,
-                None,
+                file.as_deref(),
                 None,
                 true,
                 None,

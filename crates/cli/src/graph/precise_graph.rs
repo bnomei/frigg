@@ -5,7 +5,7 @@
 
 use super::precise_store::StoredOccurrence;
 use super::*;
-use crate::languages::resolver_of_symbol;
+use crate::languages::{SymbolLanguage, resolver_of_symbol};
 
 impl SymbolGraph {
     fn precise_parts(&self, repository_id: &str) -> impl Iterator<Item = &PreciseRepository> {
@@ -220,6 +220,26 @@ impl SymbolGraph {
         self.part_with_file(repository_id, path).is_some()
     }
 
+    /// The languages of all source files with occurrences.
+    pub(crate) fn precise_languages(&self, repository_id: &str) -> BTreeSet<SymbolLanguage> {
+        self.precise_parts(repository_id)
+            .flat_map(|precise| (0..precise.paths.len() as u32).map(|path| precise.paths.get(path)))
+            .filter_map(|path| SymbolLanguage::of_names_in(Path::new(path)))
+            .collect()
+    }
+
+    /// The language of the file that defines a symbol, or that uses one from outside.
+    pub(crate) fn language_of_precise_symbol(
+        &self,
+        repository_id: &str,
+        symbol: &str,
+    ) -> Option<SymbolLanguage> {
+        let place = self
+            .precise_definition_occurrence_for_symbol(repository_id, symbol)
+            .or_else(|| self.occurrences_of(repository_id, symbol, |_| true).next())?;
+        SymbolLanguage::of_names_in(Path::new(&place.path))
+    }
+
     /// Whether a file is in an index that Frigg made itself.
     pub(crate) fn is_file_of_own_index(&self, repository_id: &str, path: &str) -> bool {
         // The first occurrence in the documents of that index is the file itself.
@@ -306,20 +326,6 @@ impl SymbolGraph {
             .filter(|relationship| kinds.contains(&relationship.kind))
             .map(|relationship| precise.relationship_record(repository_id, relationship))
             .collect()
-    }
-
-    /// Best-ranked precise symbol matching a navigation query (exact SCIP id, then display name).
-    pub fn select_precise_symbol_for_navigation(
-        &self,
-        repository_id: &str,
-        symbol_query: &str,
-        fallback_symbol_name: &str,
-    ) -> Option<PreciseSymbolRecord> {
-        self.ranked_navigation_symbols(repository_id, symbol_query, fallback_symbol_name)
-            .min_by_key(|(rank, symbol, _)| (*rank, *symbol))
-            .and_then(|(_, symbol, precise)| {
-                precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
-            })
     }
 
     /// All precise symbols matching a navigation query, ordered by match quality then symbol id.

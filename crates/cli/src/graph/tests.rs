@@ -575,17 +575,23 @@ fn precise_navigation_symbol_selection_is_deterministic() {
     .expect("fixture payload should ingest");
 
     let exact = graph
-        .select_precise_symbol_for_navigation("repo-001", "scip-rust pkg a#User", "fallback")
+        .matching_precise_symbols_for_navigation("repo-001", "scip-rust pkg a#User", "fallback")
+        .into_iter()
+        .next()
         .expect("exact symbol query should resolve");
     assert_eq!(exact.symbol, "scip-rust pkg a#User");
 
     let case_insensitive = graph
-        .select_precise_symbol_for_navigation("repo-001", "USER", "fallback")
+        .matching_precise_symbols_for_navigation("repo-001", "USER", "fallback")
+        .into_iter()
+        .next()
         .expect("case-insensitive display-name query should resolve");
     assert_eq!(case_insensitive.symbol, "scip-rust pkg a#User");
 
     let fallback = graph
-        .select_precise_symbol_for_navigation("repo-001", "missing", "user")
+        .matching_precise_symbols_for_navigation("repo-001", "missing", "user")
+        .into_iter()
+        .next()
         .expect("fallback display-name query should resolve");
     assert_eq!(fallback.symbol, "scip-rust pkg a#user_lower");
 
@@ -602,7 +608,9 @@ fn precise_navigation_symbol_selection_is_deterministic() {
 
     assert!(
         graph
-            .select_precise_symbol_for_navigation("repo-001", "missing", "also-missing")
+            .matching_precise_symbols_for_navigation("repo-001", "missing", "also-missing")
+            .into_iter()
+            .next()
             .is_none(),
         "missing query and fallback should return None"
     );
@@ -643,7 +651,9 @@ fn precise_navigation_symbol_selection_matches_symbol_tail_when_display_name_is_
 
     for query in ["requireServerUser", "RequireServerUser"] {
         let matched = graph
-            .select_precise_symbol_for_navigation("repo-001", query, "fallback")
+            .matching_precise_symbols_for_navigation("repo-001", query, "fallback")
+            .into_iter()
+            .next()
             .expect("symbol tail should resolve when display_name is missing");
         assert_eq!(
             matched.symbol,
@@ -1068,10 +1078,6 @@ fn graphs_that_share_their_scip_data_answer_like_one_graph() {
         let mut answers = vec![
             format!("{:?}", graph.precise_counts()),
             format!("{:?}", graph.precise_symbols_for_repository(id)),
-            format!(
-                "{:?}",
-                graph.select_precise_symbol_for_navigation(id, "Apply", "")
-            ),
             format!(
                 "{:?}",
                 graph.matching_precise_symbols_for_navigation(id, "apply", "")

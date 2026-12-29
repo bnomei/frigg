@@ -491,26 +491,12 @@ impl FriggMcpServer {
         self.load_precise_graph(&corpus.repository_id, &corpus.root, signature, budgets)
     }
 
-    /// The SCIP data for a question about a symbol, which `loaded` is if the symbol was found with it.
-    pub(in crate::mcp::server) fn precise_graph_for_symbol(
-        &self,
-        loaded: Option<CachedPreciseGraph>,
-        corpus: &RepositorySymbolCorpus,
-        symbol: &SymbolDefinition,
-        budgets: FindReferencesResourceBudgets,
-    ) -> Result<CachedPreciseGraph, ErrorData> {
-        let data = match loaded {
-            Some(data) => data,
-            None => self.precise_graph_for_corpus(corpus, budgets)?,
-        };
-        let path = Self::relative_display_path(&corpus.root, &symbol.path);
-        Ok(Self::precise_graph_for_file(data, &path))
-    }
-
     /// The SCIP data for a question about a name in a file.
     ///
-    /// An index that Frigg makes itself has one language. For a file of another one it is no coverage,
-    /// and does not tell why precise data is missing.
+    /// For a file of a language that an index does not have, it is no coverage, and does not tell why
+    /// precise data is missing. Nobody knows which languages a broken index has, and an index of another
+    /// tool can have some that Frigg does not know. If there is none of another tool, the data tells
+    /// where Frigg looked for it.
     pub(in crate::mcp::server) fn precise_graph_for_file(
         mut data: CachedPreciseGraph,
         path: &str,
@@ -519,11 +505,18 @@ impl FriggMcpServer {
             resolver_named(name)
                 .is_some_and(|own| own.role_of(path) == Some(frigg_scip::Role::Source))
         };
-        let mut ingest_stats = Self::ingest_stats_of(
-            data.parts
-                .iter()
-                .filter(|part| part.files.resolver.is_none_or(has_file)),
-        );
+        let language = SymbolLanguage::of_names_in(Path::new(path));
+        let has_language = |part: &LoadedScipFiles| {
+            let stats = &part.ingest_stats;
+            stats.artifacts_ingested == 0
+                || stats.artifacts_failed > 0
+                || language.is_none_or(|language| part.languages.contains(&language))
+        };
+        let mut ingest_stats =
+            Self::ingest_stats_of(data.parts.iter().filter(|part| match part.files.resolver {
+                Some(name) => has_file(name),
+                None => has_language(part),
+            }));
         ingest_stats.being_written = data.ingest_stats.being_written;
         ingest_stats.being_written.retain(|name| has_file(name));
         data.coverage_mode = Self::precise_coverage_mode(&ingest_stats);
@@ -671,6 +664,7 @@ impl FriggMcpServer {
             .with_documents_of(repository_id, newer, &outdated)?;
         Some(LoadedScipFiles {
             files: files.clone(),
+            languages: graph.precise_languages(repository_id),
             graph,
             ingest_stats: PreciseIngestStats {
                 artifacts_discovered_bytes: bytes,
@@ -722,6 +716,7 @@ impl FriggMcpServer {
         }
         Ok(LoadedScipFiles {
             files,
+            languages: graph.precise_languages(repository_id),
             graph,
             ingest_stats,
             document_hashes,

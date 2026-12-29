@@ -5,7 +5,9 @@
 use super::*;
 use crate::mcp::types::{
     FindDeclarationsParams, FindImplementationsParams, ImpactBundleParams, ResponseMode,
+    SearchSymbolParams,
 };
+use serde_json::{Value, json};
 
 #[test]
 fn workspace_index_health_reports_rust_precise_generation_with_positional_path() {
@@ -3250,6 +3252,204 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
         ))
     );
     let _ = fs::remove_dir_all(workspace_root);
+}
+
+/// What all navigation tools answer to one question, as JSON.
+fn navigation_answers(server: &FriggMcpServer, question: &Value) -> Vec<(&'static str, Value)> {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+    let mut question = question.clone();
+    question["response_mode"] = json!("full");
+    macro_rules! ask {
+        ($($tool:ident),*) => {
+            vec![$({
+                let params = serde_json::from_value(question.clone()).expect("a question is valid");
+                let answer = runtime.block_on(server.$tool(Parameters(params)));
+                let answer = answer.expect("there should be an answer").0;
+                let answer = serde_json::to_value(answer).expect("an answer is JSON");
+                (stringify!($tool), answer)
+            }),*]
+        };
+    }
+    ask![
+        go_to_definition,
+        find_declarations,
+        find_references,
+        find_implementations,
+        incoming_calls,
+        outgoing_calls
+    ]
+}
+
+/// Rust, Go and Ruby have precise data here, but TypeScript has not.
+#[test]
+fn a_place_is_not_answered_precisely_from_another_language() {
+    // No tool, because one that is installed would add its own index at any time.
+    let bin_dir = temp_workspace_root("no-generators");
+    with_fake_precise_generator_path(&bin_dir, || {
+        let workspace_root = temp_workspace_root("navigation-languages");
+        let rust = "pub struct Wire;\nimpl Wire {\npub fn word(&self) {}\n\
+                pub fn send(&self) { self.word(); flush(); }\n}\npub fn flush() { let tally = 1; drop(tally); }\n";
+        let definition = |symbol: &str, line: usize| json!({"symbol": symbol, "range": [line, 5, 9], "symbol_roles": 1});
+        let go_index = json!({"documents": [{
+            "relative_path": "wire.go",
+            "occurrences": [definition("go word().", 1), definition("go read().", 2), definition("local 1", 3)],
+            "symbols": [{"symbol": "go word().", "display_name": "word", "kind": "function"},
+                {"symbol": "go read().", "display_name": "read", "kind": "function"},
+                {"symbol": "local 1", "display_name": "tally", "kind": "variable"}],
+        }, {
+            "relative_path": "tool.rb",
+            "occurrences": [definition("rb send().", 0), {"symbol": "rb send().", "range": [2, 0, 4]}],
+            "symbols": [{"symbol": "rb send().", "display_name": "send", "kind": "method"}],
+        }]});
+        for (path, contents) in [
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", rust),
+            (
+                "wire.go",
+                "package wire\nfunc word() {}\nfunc read() {}\nvar  tally = 1\n",
+            ),
+            (".frigg/scip/go.json", &go_index.to_string()),
+            (
+                "web/wire.ts",
+                "export class Wire {\n  word(): void {}\n  read(): void {}\n}\n",
+            ),
+            (
+                "web/host.ts",
+                "import { Wire } from './wire';\nexport function run(wire: Wire) {\n  wire.word();\n  \
+             wire.read();\n  wire.send();\n}\n",
+            ),
+            ("tests/flush.ts", "export function flush() {}\n"),
+            ("NOTES.txt", "send\n"),
+            ("tool.rb", "def  send\nend\nsend\n"),
+        ] {
+            let path = workspace_root.join(path);
+            fs::create_dir_all(path.parent().expect("a file is in a directory"))
+                .expect("failed to create a directory");
+            fs::write(path, contents).expect("failed to write fixture");
+        }
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        generate_for_command_line(&server, &workspace.repository_id, &[]);
+
+        // The file of the symbol that an answer is about, unless it is a list of calls.
+        let defined_in = |tool: &str, answer: &Value| {
+            let rows = answer["matches"].as_array().cloned().unwrap_or_default();
+            let is_definition =
+                |row: &Value| tool != "find_references" || row["match_kind"] == "definition";
+            rows.iter()
+                .find(|row| is_definition(row))
+                .map(|row| row["path"].clone())
+        };
+        let place = |path: &str, line: usize, column: usize| json!({"path": path, "line": line, "column": column});
+        for (question, file) in [
+            // TypeScript has this method itself.
+            (place("web/host.ts", 3, 8), "web/wire.ts"),
+            (place("web/host.ts", 4, 8), "web/wire.ts"),
+            (
+                json!({"symbol": "word", "path": "web/host.ts"}),
+                "web/wire.ts",
+            ),
+            // Only Rust has a method with this name, which can only be a guess.
+            (place("web/host.ts", 5, 8), "src/lib.rs"),
+            (
+                json!({"symbol": "send", "path": "web/host.ts"}),
+                "src/lib.rs",
+            ),
+            (place("NOTES.txt", 1, 1), "src/lib.rs"),
+        ] {
+            for (tool, answer) in navigation_answers(&server, &question) {
+                assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {question}");
+                assert_eq!(
+                    answer["completeness"]["complete"], false,
+                    "{tool} {question}"
+                );
+                if !tool.ends_with("calls") && tool != "find_implementations" {
+                    assert_eq!(
+                        defined_in(tool, &answer),
+                        Some(json!(file)),
+                        "{tool} {question}"
+                    );
+                }
+            }
+        }
+        // The same names where there is precise data.
+        for (question, file) in [
+            (place("src/lib.rs", 4, 28), "src/lib.rs"),
+            (
+                json!({"symbol": "word", "path": "src/lib.rs"}),
+                "src/lib.rs",
+            ),
+            (json!({"symbol": "word", "path": "wire.go"}), "wire.go"),
+            (json!({"symbol": "send"}), "src/lib.rs"),
+        ] {
+            let (tool, answer) = navigation_answers(&server, &question).remove(2);
+            assert_eq!(answer["mode"], "precise", "{tool} {question}");
+            assert_eq!(
+                defined_in(tool, &answer),
+                Some(json!(file)),
+                "{tool} {question}"
+            );
+        }
+
+        // Frigg does not know this language, but the index has the file.
+        let (tool, answer) = navigation_answers(&server, &place("tool.rb", 3, 1)).remove(0);
+        assert_eq!(answer["mode"], "precise");
+        assert_eq!(defined_in(tool, &answer), Some(json!("tool.rb")));
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        // A result stands for the symbol in its row.
+        let found = SearchSymbolParams {
+            query: "read".to_owned(),
+            path_regex: Some("[.]ts$".to_owned()),
+            ..Default::default()
+        };
+        let found = runtime.block_on(server.search_symbol(Parameters(found)));
+        let found = found
+            .expect("the method should be found")
+            .0
+            .matches
+            .remove(0);
+        for (tool, answer) in navigation_answers(&server, &json!({"target": found.target_ref})) {
+            assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} of a result");
+        }
+        // The variables of a file, but not those of another language.
+        for (question, files) in [
+            (
+                json!({"symbol": "tally", "path": "src/lib.rs"}),
+                &["src/lib.rs"][..],
+            ),
+            (json!({"symbol": "tally", "path": "wire.go"}), &["wire.go"]),
+            (json!({"symbol": "tally"}), &["src/lib.rs", "wire.go"]),
+        ] {
+            let params = serde_json::from_value(question.clone()).expect("a question is valid");
+            let variables = runtime.block_on(server.find_references(Parameters(params)));
+            let variables = variables.expect("the variable should be found").0.matches;
+            let found = variables.iter().map(|row| row.path.as_str());
+            let found = found.collect::<std::collections::BTreeSet<_>>();
+            assert!(found.into_iter().eq(files.iter().copied()), "{question}");
+        }
+        // Impact asks for runtime code only, but the test has a function with this name too.
+        for (symbol, mode) in [
+            ("flush", NavigationMode::PrecisePartial),
+            ("send", NavigationMode::Precise),
+        ] {
+            let impact = ImpactBundleParams {
+                symbol: symbol.to_owned(),
+                ..Default::default()
+            };
+            let impact = runtime.block_on(server.impact_bundle(Parameters(impact)));
+            let impact = impact.expect("there should be an answer").0;
+            assert_eq!(impact.incoming_calls_mode, mode);
+        }
+
+        let _ = fs::remove_dir_all(workspace_root);
+    });
 }
 
 /// Functions that do not say what their parameters are.

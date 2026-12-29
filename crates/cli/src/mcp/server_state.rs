@@ -1,7 +1,7 @@
 //! Shared execution-state types for the MCP server: symbol corpora, cached SCIP data,
 //! navigation target resolution envelopes, and per-tool execution result bundles.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -12,7 +12,7 @@ use crate::graph::{ScipEncoding, SymbolGraph};
 use crate::indexer::SymbolDefinition;
 use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseImports, PhpSourceEvidence, RustImplementationFact,
-    RustSymbolContext,
+    RustSymbolContext, SymbolLanguage,
 };
 use crate::mcp::types::{
     ExploreLineWindow, ExploreResponse, FindReferencesResponse, ReadFileResponse, RuntimeTaskKind,
@@ -241,6 +241,8 @@ pub(crate) struct ResolvedSymbolTarget {
     pub corpus: Arc<RepositorySymbolCorpus>,
     pub candidate_count: usize,
     pub selected_rank_candidate_count: usize,
+    /// If only a name was asked for, a file of every other language in which a symbol has that name.
+    pub namesakes: Vec<String>,
 }
 
 /// Ambiguous navigation target requiring caller disambiguation.
@@ -254,7 +256,7 @@ pub(crate) struct DisambiguationRequiredSymbolTarget {
 /// Result of resolving one navigation symbol query to a target or candidate set.
 #[derive(Clone)]
 pub(crate) enum NavigationTargetSelection {
-    Resolved(ResolvedSymbolTarget),
+    Resolved(Box<ResolvedSymbolTarget>),
     DisambiguationRequired(DisambiguationRequiredSymbolTarget),
 }
 
@@ -824,6 +826,8 @@ pub(crate) struct ScipFileSet {
 pub(crate) struct LoadedScipFiles {
     pub files: ScipFileSet,
     pub graph: SymbolGraph,
+    /// The languages of the source files in it.
+    pub languages: BTreeSet<SymbolLanguage>,
     pub ingest_stats: PreciseIngestStats,
     /// The hashes of the documents by path, for an index that Frigg makes itself.
     pub document_hashes: HashMap<String, String>,

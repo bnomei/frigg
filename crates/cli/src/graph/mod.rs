@@ -2,7 +2,8 @@
 //! combines heuristic repository analysis with precise SCIP ingest so MCP tools and search flows
 //! can ask structure-aware questions through one reusable substrate.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use thiserror::Error;
