@@ -27,8 +27,7 @@ const BLOCK_BYTES: usize = 64 * 1024;
 /// Blocks next to each other are read at once up to this size.
 const READ_BYTES: u64 = 1024 * 1024;
 /// Edits through a memory map give a file only one new time until the system writes them to disk. Linux
-/// does that after about half a minute. macOS leaves the time as it is until the program syncs or
-/// closes the map, and searches do not see such edits before.
+/// does that after about half a minute.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
 const KEEP_UNUSED: Duration = Duration::from_secs(15 * 60);
 
@@ -36,7 +35,8 @@ const KEEP_UNUSED: Duration = Duration::from_secs(15 * 60);
 const ANY_PIECE: [u64; 1] = [u64::MAX];
 
 /// What tells one state of a file from another. Programs can set a modification time back, but not
-/// the time of the last change of any kind.
+/// the time of the last change of any kind. On macOS, text written through a memory map changes
+/// neither until the program syncs or closes the map, so searches miss it for as long as the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileState {
     file: (u64, u64),
