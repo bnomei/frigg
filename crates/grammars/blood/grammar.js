@@ -15,6 +15,8 @@
  *
  * Changed for Frigg, from `editors/tree-sitter/grammar.js` of Blood at a063899: it reads strings with a
  * tag, `catch` after a block or an operator chain, and `${` in the names of tests as Blood 0.0.25 does.
+ * The scanner tells the `.` of a path from the one of a `member_expr`, so that the parser seldom has to
+ * follow both.
  * After an edit, run `crates/grammars/update.sh blood`.
  */
 
@@ -90,6 +92,8 @@ module.exports = grammar({
     $._no_nl_lparen,
     $._no_nl_closure_lbrace,
     $._member_dot,
+    $._path_dot,
+    $._open_dot,
     $._view_eol,
     $._applied_end,
     $._applied_lbrace,
@@ -841,7 +845,7 @@ module.exports = grammar({
 
     member_expr: $ => prec.left(PREC.POSTFIX, seq(
       field('object', $._postfix),
-      alias($._member_dot, '.'),
+      alias(choice($._member_dot, $._open_dot), '.'),
       field('property', choice($._member_name, $.dollar_hole)),
     )),
 
@@ -865,7 +869,13 @@ module.exports = grammar({
       $.dollar_hole,
     ),
 
-    path: $ => seq($.path_segment, repeat(seq(alias($._member_dot, '.'), $.path_segment))),
+    // `a.b` is a path here and a `member_expr` in `a.b(c)`. The scanner looks at what comes after the
+    // names, and says with `_path_dot` or `_member_dot` which one it is. With `_open_dot` it could not
+    // tell, and the parser follows both.
+    path: $ => seq(
+      $.path_segment,
+      repeat(seq(alias(choice($._path_dot, $._open_dot), '.'), $.path_segment)),
+    ),
 
     path_segment: $ => field('name', choice($._name, alias($.scalar_type, $.identifier))),
 

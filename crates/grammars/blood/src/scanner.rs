@@ -5,6 +5,8 @@
 //! The rules follow `compiler/syntax/parse/` in the Blood compiler, and the paths below are in there.
 //!
 //! `update.sh` does not regenerate this file. When the C scanner changes, carry the change over here.
+//!
+//! Changed for Frigg: `PATH_DOT` and `OPEN_DOT` are not in the C scanner.
 
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
@@ -23,32 +25,40 @@ const NO_NL_CLOSURE_LBRACE: u16 = 4;
 /// `.` that continues an expression (`expr_dot_literal_ahead` in `expr.blood`). After a line break
 /// `.Some` and `.{` start a new one. `..`, `..=` and `...` are never split.
 const MEMBER_DOT: u16 = 5;
+/// The same between the names of a `path`.
+const PATH_DOT: u16 = 6;
+/// The same where the scanner cannot tell which of the two it is.
+const OPEN_DOT: u16 = 7;
 /// `view` at the end of a line, where it is a plain name and does not open `view T`.
-const VIEW_EOL: u16 = 6;
+const VIEW_EOL: u16 = 8;
 /// The empty end of an applied expression after its `>` (`type_scan_close_step` in
 /// `expr/type_args.blood`).
-const APPLIED_END: u16 = 7;
+const APPLIED_END: u16 = 9;
 /// Empty, between the `>` of an applied expression and a `{` on the same line.
-const APPLIED_LBRACE: u16 = 8;
+const APPLIED_LBRACE: u16 = 10;
 /// The empty separator of type arguments on two lines (`parse_expr_type_args` in `closure.blood`).
-const TYPE_ARG_NL: u16 = 9;
+const TYPE_ARG_NL: u16 = 11;
 
 // These are never emitted. The grammar allows them where the scanner has to hold a token back.
 
 /// After a keyword such as `assert` or `try`, where `(` and `[` start the operand.
-const NO_POSTFIX_OPEN: u16 = 10;
+const NO_POSTFIX_OPEN: u16 = 12;
 /// After a keyword such as `fail` or `try`, where `{` opens a block.
-const NO_POSTFIX_BRACE: u16 = 11;
+const NO_POSTFIX_BRACE: u16 = 13;
 /// After `assert` and `fail`, where `.Variant` after a space starts the operand.
-const NO_DETACHED_DOT: u16 = 12;
+const NO_DETACHED_DOT: u16 = 14;
 /// After `try` and `let assert`, where `.Variant` always starts the operand.
-const NO_MEMBER_DOT: u16 = 13;
+const NO_MEMBER_DOT: u16 = 15;
 /// Valid only while the parser recovers from an error, when it allows every token.
-const ERROR_SENTINEL: u16 = 14;
+const ERROR_SENTINEL: u16 = 16;
 
 const MAX_NEST_DEPTH: usize = 64;
 /// How far a closure header or type argument is read ahead, so that unclosed input stays cheap.
 const MAX_LOOKAHEAD: usize = 4096;
+
+/// How far the names of a path are read ahead. Each dot does it again, so a path of a megabyte must not
+/// read all of its rest each time.
+const MAX_NAMES_AHEAD: usize = 256;
 
 /// The scanner has no state.
 struct Scanner;
@@ -197,7 +207,7 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
             closure_header(&mut Ahead::new(lexer, MAX_LOOKAHEAD))?;
             Some(NO_NL_CLOSURE_LBRACE)
         }
-        b'.' if valid(MEMBER_DOT)
+        b'.' if (MEMBER_DOT..=OPEN_DOT).any(valid)
             && !valid(NO_MEMBER_DOT)
             && (!valid(NO_DETACHED_DOT) || saw_newline || !saw_hspace) =>
         {
@@ -209,7 +219,15 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
             if saw_newline && starts_dot_literal(Ahead::new(lexer, usize::MAX).next_token().0) {
                 return None;
             }
-            Some(MEMBER_DOT)
+            Some(match (valid(PATH_DOT), valid(MEMBER_DOT)) {
+                (false, _) => MEMBER_DOT,
+                (true, false) => PATH_DOT,
+                (true, true) => match names_a_path(&mut Ahead::new(lexer, MAX_NAMES_AHEAD)) {
+                    Some(true) => PATH_DOT,
+                    Some(false) => MEMBER_DOT,
+                    None => OPEN_DOT,
+                },
+            })
         }
         _ => None,
     }
@@ -244,6 +262,40 @@ fn dot_after_applied(lexer: &mut Lexer<'_>, can_continue: bool) -> Option<u16> {
         return None;
     }
     Some(MEMBER_DOT)
+}
+
+/// Whether the names after a dot are the rest of a `path`, which the first token behind them tells.
+/// `None` where both readings occur, as before a `<` or a string.
+fn names_a_path(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
+    loop {
+        if ascii(ahead.next_token().0).is_ascii_digit() {
+            return Some(false);
+        }
+        ahead.ident()?;
+        let (next, after_newline) = ahead.next_token();
+        match ascii(next) {
+            b'.' => {
+                ahead.advance()?;
+                if ahead.sees(b'.') || (after_newline && starts_dot_literal(ahead.next_token().0)) {
+                    return Some(true);
+                }
+            }
+            b'(' | b'[' => return Some(after_newline),
+            b'{' => return Some(false),
+            b'<' if !after_newline => {
+                ahead.advance()?;
+                return (ahead.sees(b'=') || ahead.sees(b'<')).then_some(true);
+            }
+            b'?' if !after_newline => {
+                ahead.advance()?;
+                return ahead.sees(b'?').then_some(true);
+            }
+            b'}' | b')' | b']' | b',' | b';' | b'=' | b'!' | b'%' | b'&' | b'*' | b'+' | b'-'
+            | b'/' | b'>' | b'^' | b'|' | b'@' => return Some(true),
+            _ if is_ident_start(next) => return Some(true),
+            _ => return None,
+        }
+    }
 }
 
 /// Whether the word at an `f` is `from {`, `fails {` or `fails E` on one line, which belongs to the
