@@ -2110,6 +2110,47 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
     Ok(())
 }
 
+/// Files that come back with their dates give the snapshot that an earlier run has stored. Then a run is
+/// stopped right after it has made this one the newest again.
+#[test]
+fn a_stopped_run_leaves_no_finished_rows_of_an_earlier_snapshot() -> FriggResult<()> {
+    let db_path = temp_db_path("index-stopped-earlier-snapshot");
+    let workspace_root = temp_workspace_root("index-stopped-earlier-snapshot");
+    let away = temp_workspace_root("index-stopped-earlier-snapshot-away");
+    let part = workspace_root.join("src/part");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            ("src/part/thing.rs", "pub fn load_thing() {}\n"),
+            ("src/user.rs", "fn user() {\n    load_thing();\n}\n"),
+        ],
+    )?;
+    let index = |step: &str| assert_changed_run_equals_new_index(&workspace_root, &db_path, step);
+    let first = index("first run")?;
+    for in_between in [Some("fn other() {\n    load_thing();\n}\n"), None] {
+        fs::rename(&part, &away).map_err(FriggError::Io)?;
+        if let Some(text) = in_between {
+            prepare_workspace(&workspace_root, &[("src/part/thing.rs", text)])?;
+        }
+        index("files in between")?;
+        if in_between.is_some() {
+            fs::remove_dir_all(&part).map_err(FriggError::Io)?;
+        }
+        fs::rename(&away, &part).map_err(FriggError::Io)?;
+
+        let storage = Storage::new(&db_path);
+        let files = storage.load_manifest_for_snapshot(&first.snapshot_id)?;
+        let files = files.expect("the first snapshot should be stored");
+        storage.upsert_manifest("repo-001", &first.snapshot_id, &files)?;
+        let last = index("run after a stopped one")?;
+        assert_eq!(last.snapshot_id, first.snapshot_id);
+    }
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
 #[test]
 fn incremental_roundtrip_changed_only_detects_modified_added_and_deleted_files() -> FriggResult<()>
 {

@@ -306,6 +306,16 @@ fn upsert_manifest_on_connection(
         [repository_id],
     )
     .map_err(|err| failed("seed repository stub row for", err))?;
+    // Files can come back as an earlier run saw them. The parse results are still those of the files in
+    // between, so if this run is stopped, the next one must not find finished rows here.
+    let newest = load_latest_manifest_snapshot_id_for_repository(&tx, repository_id)?;
+    if newest.is_some_and(|newest| newest != snapshot_id) {
+        tx.execute(
+            "DELETE FROM retrieval_projection_head WHERE snapshot_id = ?1",
+            [snapshot_id],
+        )
+        .map_err(|err| failed("delete the earlier rows of", err))?;
+    }
     let files = store_blocks(&tx, &blocks).map_err(|err| failed("store the files of", err))?;
     tx.execute(
         r#"

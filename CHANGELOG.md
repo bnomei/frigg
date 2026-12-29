@@ -257,6 +257,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   wait and ranks without the links between files that need a parse. The answers say that results can
   be missing, also when they are empty, and `incomplete_reasons` has `index_is_being_written`.
   Navigation answers, `impact_bundle` and `symbol not found` errors say it too.
+- An index run that was stopped before its end no longer leaves parse results of other files behind. It
+  could happen if files had come back exactly as an earlier run saw them, with their dates. Then
+  `search_hybrid` could list a file that uses a symbol before the one that defines it, until the next
+  edit.
 - An index run that was stopped before its end, for example with its server, starts again with the
   next `workspace` call or the first call of the next server. Without a watcher, as over stdio, it
   used to stay unfinished until someone ran `frigg index` or opened the repository by its path, and
