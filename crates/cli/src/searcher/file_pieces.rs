@@ -10,7 +10,7 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 
 mod store;
 
-pub(super) use store::{FilePiecesStore, KeptPieces, Known, KnownBlocks};
+pub(super) use store::{FilePiecesStore, KeptPieces, Known, KnownBlocks, settled_before};
 
 /// Bits of the largest set.
 const MAX_BITS: usize = 1 << 16;

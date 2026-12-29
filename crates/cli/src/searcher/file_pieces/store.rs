@@ -26,9 +26,11 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const BLOCK_BYTES: usize = 64 * 1024;
 /// Blocks next to each other are read at once up to this size.
 const READ_BYTES: u64 = 1024 * 1024;
-/// Edits through a memory map give a file only one new time until the system writes them to disk. Linux
-/// does that after about half a minute.
+/// The least time after which the next edit gives a file a new time. Edits through a memory map do so
+/// only once until the system writes them to disk.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
+/// What writing itself can take.
+const WRITE_TIME: Duration = Duration::from_secs(25);
 const KEEP_UNUSED: Duration = Duration::from_secs(15 * 60);
 
 /// The set of a file that every search has to read.
@@ -62,12 +64,34 @@ impl FileState {
         None
     }
 
-    /// Whether another change would get another time.
-    fn is_settled(&self, now: SystemTime) -> bool {
-        let settled = now.checked_sub(SETTLED_AFTER);
-        let settled = settled.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-        settled.is_some_and(|time| self.changed.0 < time.as_secs() as i64)
+    /// Whether another change would get another time. `settled` comes from [`settled_before`].
+    fn is_settled(&self, settled: SystemTime) -> bool {
+        let settled = settled.duration_since(UNIX_EPOCH);
+        settled.is_ok_and(|time| self.changed.0 < time.as_secs() as i64)
     }
+}
+
+/// Files that last changed before this time get a new one with the next edit. Every search asks again,
+/// because the settings change, for example when a laptop loses power.
+pub(in crate::searcher) fn settled_before(now: SystemTime) -> SystemTime {
+    let setting = |name| {
+        let value = std::fs::read_to_string(Path::new("/proc/sys/vm").join(name));
+        value.ok()?.trim().parse().ok()
+    };
+    let wait = setting("dirty_expire_centisecs")
+        .zip(setting("dirty_writeback_centisecs"))
+        .map_or(Some(SETTLED_AFTER), |(age, interval)| {
+            settled_after(age, interval)
+        });
+    let settled = wait.and_then(|wait| now.checked_sub(wait));
+    settled.unwrap_or(UNIX_EPOCH)
+}
+
+/// Linux writes edits to disk that are older than `age`, and looks for them once per `interval`, both in
+/// hundredths of a second. With 0 it never looks, so no file ever settles.
+fn settled_after(age: u64, interval: u64) -> Option<Duration> {
+    let written = Duration::from_millis(10 * (age + interval));
+    (interval > 0).then(|| SETTLED_AFTER.max(written + WRITE_TIME))
 }
 
 #[derive(Debug)]
@@ -217,8 +241,14 @@ pub(in crate::searcher) struct KeptPieces {
 }
 
 impl KeptPieces {
-    /// Notes that the file is in this state. `at` is from before the metadata was read.
-    pub(in crate::searcher) fn confirm(&self, metadata: &Metadata, at: Moment, now: SystemTime) {
+    /// Notes that the file is in this state. `at` is from before the metadata was read, and `settled`
+    /// comes from [`settled_before`].
+    pub(in crate::searcher) fn confirm(
+        &self,
+        metadata: &Metadata,
+        at: Moment,
+        settled: SystemTime,
+    ) {
         let Some(state) = FileState::of(metadata) else {
             return;
         };
@@ -226,7 +256,7 @@ impl KeptPieces {
             Some(known) if known.state == state => {
                 known.seen_at.fetch_max(at.0, Ordering::Relaxed);
             }
-            _ if !state.is_settled(now) => {
+            _ if !state.is_settled(settled) => {
                 self.unsettled_at.fetch_max(at.0, Ordering::Relaxed);
             }
             _ => {}
@@ -348,7 +378,8 @@ impl FilePiecesStore {
         loop {
             match listed.recv_timeout(KEEP_UNUSED / 10) {
                 Ok((files, listed_at)) => {
-                    self.add_files(&files, listed_at, SystemTime::now(), &mut pieces);
+                    let settled = settled_before(SystemTime::now());
+                    self.add_files(&files, listed_at, settled, &mut pieces);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -361,7 +392,7 @@ impl FilePiecesStore {
         &self,
         files: &[Arc<SearchCandidateFile>],
         listed_at: Moment,
-        now: SystemTime,
+        settled: SystemTime,
         pieces: &mut PieceSet,
     ) {
         let mut content = Vec::new();
@@ -376,8 +407,8 @@ impl FilePiecesStore {
                 continue;
             }
             // A file that cannot be read has no pieces, and the search reports it.
-            let settled = read_settled(&file.absolute_path, now, &mut content);
-            let Ok(Some((state, seen_at, is_read))) = settled else {
+            let found = read_settled(&file.absolute_path, settled, &mut content);
+            let Ok(Some((state, seen_at, is_read))) = found else {
                 continue;
             };
             let path = &file.relative_path;
@@ -422,17 +453,17 @@ impl FilePiecesStore {
     }
 }
 
-/// Reads a file unless it has changed in the last minute. The state is taken before the content, so
+/// Reads a file if it has not changed since `settled`. The state is taken before the content, so
 /// an edit in the meantime leaves the file in another state. The last value is whether the file was
 /// read, which makes sense only if its time tells every edit.
 fn read_settled(
     path: &Path,
-    now: SystemTime,
+    settled: SystemTime,
     content: &mut Vec<u8>,
 ) -> io::Result<Option<(FileState, Moment, bool)>> {
     let seen_at = Moment::now();
     let file = File::open(path)?;
-    let state = FileState::of(&file.metadata()?).filter(|state| state.is_settled(now));
+    let state = FileState::of(&file.metadata()?).filter(|state| state.is_settled(settled));
     let Some(state) = state else {
         return Ok(None);
     };
@@ -581,14 +612,14 @@ mod tests {
         let collect = |wait: Duration| {
             // Time stamps of files are coarser than the time between two edits here.
             std::thread::sleep(Duration::from_millis(50));
-            let now = SystemTime::now() + wait;
-            store.add_files(&list, Moment::now(), now, &mut PieceSet::new());
+            let settled = SystemTime::now() + wait - SETTLED_AFTER;
+            store.add_files(&list, Moment::now(), settled, &mut PieceSet::new());
         };
         let look_up_after = |wait: Duration, text| {
             let listed_at = Moment::now();
             let live = fs::symlink_metadata(&path).expect("metadata");
-            let now = SystemTime::now() + wait;
-            list[0].pieces.confirm(&live, listed_at, now);
+            let settled = SystemTime::now() + wait - SETTLED_AFTER;
+            list[0].pieces.confirm(&live, listed_at, settled);
             let needed = Needed::by_text(text).expect("pieces");
             store.look_up(&list[0], &needed, listed_at)
         };
@@ -627,6 +658,16 @@ mod tests {
         assert_eq!(store.bytes.load(Ordering::Relaxed), 0);
         fs::remove_dir_all(&directory).expect("clean up");
     }
+
+    #[test]
+    fn a_file_settles_once_the_system_has_written_it() {
+        let seconds = |age, interval| settled_after(age, interval).map(|wait| wait.as_secs());
+        assert_eq!(seconds(3_000, 500), Some(60), "as Linux comes");
+        assert_eq!(seconds(100, 100), Some(60));
+        assert_eq!(seconds(60_000, 60_000), Some(1_225), "on battery");
+        assert_eq!(seconds(3_000, 0), None, "written only when a program asks");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_file_in_memory_is_read_by_every_search() {
@@ -636,8 +677,8 @@ mod tests {
         }
         let (store, _listed) = FilePiecesStore::new();
         let list = store.list(vec![("a.txt".to_owned(), path.clone())]);
-        let now = SystemTime::now() + 2 * SETTLED_AFTER;
-        store.add_files(&list, Moment::now(), now, &mut PieceSet::new());
+        let settled = SystemTime::now() + SETTLED_AFTER;
+        store.add_files(&list, Moment::now(), settled, &mut PieceSet::new());
         let needed = Needed::by_text("join").expect("pieces");
         let known = store.look_up(&list[0], &needed, Moment(0));
         fs::remove_file(&path).expect("clean up");

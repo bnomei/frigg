@@ -24,6 +24,7 @@ use super::candidates::{
     search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
     walk_candidate_files_for_repository,
 };
+use super::file_pieces::settled_before;
 use super::ordering::sort_search_diagnostics_deterministically;
 use super::projection_service::FileChanges;
 use super::retrieval_projection::required_retrieval_projection_versions;
@@ -455,7 +456,7 @@ fn drop_candidate_files_outside_root(
             .map(|directory| (directory, resolves_inside_root(directory)))
             .collect::<HashMap<_, _>>()
     });
-    let now = SystemTime::now();
+    let settled = settled_before(SystemTime::now());
     let inside_root = candidates
         .par_iter()
         .map(|file| {
@@ -463,11 +464,11 @@ fn drop_candidate_files_outside_root(
             match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.is_symlink() => {
                     if let Ok(target) = fs::metadata(path) {
-                        file.pieces.confirm(&target, listed_at, now);
+                        file.pieces.confirm(&target, listed_at, settled);
                     }
                     return resolves_inside_root(path);
                 }
-                Ok(metadata) => file.pieces.confirm(&metadata, listed_at, now),
+                Ok(metadata) => file.pieces.confirm(&metadata, listed_at, settled),
                 Err(_) => {}
             }
             resolved_directories.as_ref().is_none_or(|directories| {
