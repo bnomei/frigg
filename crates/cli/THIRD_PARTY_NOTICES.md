@@ -50,6 +50,13 @@ from its source, and Frigg reads them to find what Go code refers to:
   - Copyright 2009 The Go Authors
   - License: BSD-3-Clause
 
+Declarations of the Nim standard library, in `crates/frigg-scip-nim/src/library.nim`. They are
+generated from its source, and Frigg reads them to find what Nim code refers to:
+
+- Nim, <https://github.com/nim-lang/Nim>
+  - Copyright (C) 2006-2026 Andreas Rumpf and other contributors
+  - License: MIT
+
 Declarations of the types that come with Roc, in `crates/frigg-scip-roc/src/library.roc`. They are
 generated from the compiler's `Builtin.roc`, and Frigg reads them to find what Roc code refers to:
 

@@ -33,6 +33,7 @@ pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Lua, &frigg_scip_lua::Lua),
     (SymbolLanguage::Goose, &frigg_scip_goose::Goose),
     (SymbolLanguage::Roc, &frigg_scip_roc::Roc),
+    (SymbolLanguage::Nim, &frigg_scip_nim::Nim),
     (SymbolLanguage::Php, &frigg_scip_php::Php),
     (SymbolLanguage::Python, &frigg_scip_python::Python),
     (SymbolLanguage::Blood, &super::blood::Blood),

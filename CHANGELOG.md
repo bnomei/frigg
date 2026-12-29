@@ -33,8 +33,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   project that we know has either.
 - Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and
   overloads, structural search, and ranking of entry points and tests.
-- Navigation in Rust, Go, PHP, Python, Lua, Roc, Goose and Blood code is precise without an external
-  tool, also from Blade templates to PHP code. In Laravel applications it follows factories,
+- Navigation in Rust, Go, PHP, Python, Lua, Roc, Nim, Goose and Blood code is precise without an
+  external tool, also from Blade templates to PHP code. In Laravel applications it follows factories,
   queries, scopes, relations and collections to the models without `vendor/`, and the names of
   Livewire components in templates to their classes. Frigg links definitions, references,
   implementations and calls from the sources alone, and after an edit it resolves only the files
@@ -45,7 +45,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `heuristic`. An index of the same language in `.frigg/scip/` wins, and the order of
   `search_hybrid` answers stays as it was. To switch it off, list the languages in
   `.frigg/precise.json`, as in `"disabled_generators": ["rust", "go", "php", "python", "lua", "roc",
-  "goose", "blood"]`.
+  "nim", "goose", "blood"]`.
 - A SCIP index answers only about the languages that it has. A TypeScript method used to be answered
   as precise and complete with a Rust method of the same name, if only Rust had an index. Such an
   answer is a guess now, and prefers symbols of the file's own language. `find_references` also takes
