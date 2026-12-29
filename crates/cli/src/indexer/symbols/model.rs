@@ -3,6 +3,10 @@
 //! Defines serde-stable symbol definitions, spans, and heuristic reference records exchanged
 //! between extraction, graph registration, and MCP structural delivery surfaces.
 
+use std::fmt;
+
+use serde::{Deserializer, Serializer};
+
 use super::*;
 use crate::domain::model::GeneratedStructuralFollowUp;
 
@@ -95,10 +99,61 @@ pub struct SourceSpan {
     pub end_column: usize,
 }
 
+/// Tells a symbol from all others: a hash of its language, kind, path, name and span. Written as
+/// `sym-` and 64 hexadecimal digits, which sort like the bytes. A server holds one for each symbol
+/// of a repository, and the text would take three times the memory.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StableSymbolId([u8; blake3::OUT_LEN]);
+
+impl StableSymbolId {
+    const PREFIX: &str = "sym-";
+
+    /// Reads what [`fmt::Display`] writes.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix(Self::PREFIX)?;
+        // The hash accepts capital letters, but nothing writes an id with them.
+        let is_written = !digits.bytes().any(|byte| byte.is_ascii_uppercase());
+        let hash = blake3::Hash::from_hex(digits).ok()?;
+        is_written.then_some(Self::from(hash))
+    }
+}
+
+impl From<blake3::Hash> for StableSymbolId {
+    fn from(hash: blake3::Hash) -> Self {
+        Self(hash.into())
+    }
+}
+
+impl fmt::Display for StableSymbolId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(Self::PREFIX)?;
+        formatter.write_str(&blake3::Hash::from_bytes(self.0).to_hex())
+    }
+}
+
+impl fmt::Debug for StableSymbolId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl Serialize for StableSymbolId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for StableSymbolId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("not the id of a symbol"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// One extracted symbol with stable id, language, kind, and source location.
 pub struct SymbolDefinition {
-    pub stable_id: String,
+    pub stable_id: StableSymbolId,
     pub language: SymbolLanguage,
     pub kind: SymbolKind,
     pub name: String,

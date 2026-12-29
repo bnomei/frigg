@@ -203,7 +203,7 @@ fn collect_symbols_from_tree(
     let mut push = |kind, name: String, span: SourceSpan| {
         symbols.push(SymbolDefinition {
             // The caller sets it from the path in the repository.
-            stable_id: String::new(),
+            stable_id: StableSymbolId::default(),
             language,
             kind,
             name,
@@ -272,7 +272,7 @@ fn stable_symbol_id(
     path: &Path,
     name: &str,
     span: &SourceSpan,
-) -> String {
+) -> StableSymbolId {
     let mut hasher = Hasher::new();
     hasher.update(&STABLE_SYMBOL_ID_ALGORITHM_VERSION.to_le_bytes());
     hasher.update(&[0]);
@@ -290,7 +290,7 @@ fn stable_symbol_id(
     hasher.update(name.as_bytes());
     hasher.update(&[0]);
     hasher.update(format!("{}\0{}", span.start_byte, span.end_byte).as_bytes());
-    ["sym-", &hasher.finalize().to_hex()].concat()
+    hasher.finalize().into()
 }
 
 fn symbol_definition_order(

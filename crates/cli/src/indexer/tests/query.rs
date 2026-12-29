@@ -422,15 +422,19 @@ fn heuristic_references_combines_graph_hints_and_lexical_fallback_deterministica
     assert!(
         graph
             .add_relation(
-                &create_user.stable_id,
-                &target.stable_id,
+                &create_user.stable_id.to_string(),
+                &target.stable_id.to_string(),
                 RelationKind::RefersTo
             )
             .expect("refers_to relation should be added")
     );
     assert!(
         graph
-            .add_relation(&use_user.stable_id, &target.stable_id, RelationKind::Calls)
+            .add_relation(
+                &use_user.stable_id.to_string(),
+                &target.stable_id.to_string(),
+                RelationKind::Calls
+            )
             .expect("calls relation should be added")
     );
 
@@ -438,9 +442,9 @@ fn heuristic_references_combines_graph_hints_and_lexical_fallback_deterministica
     sources.insert(path.clone(), source.to_owned());
 
     let first =
-        resolve_heuristic_references("repo-001", &target.stable_id, &symbols, &graph, &sources);
+        resolve_heuristic_references("repo-001", target.stable_id, &symbols, &graph, &sources);
     let second =
-        resolve_heuristic_references("repo-001", &target.stable_id, &symbols, &graph, &sources);
+        resolve_heuristic_references("repo-001", target.stable_id, &symbols, &graph, &sources);
 
     assert_eq!(
         first, second,
@@ -509,8 +513,8 @@ fn heuristic_references_false_positive_bound_for_substring_tokens() -> FriggResu
     assert!(
         graph
             .add_relation(
-                &true_ref.stable_id,
-                &target.stable_id,
+                &true_ref.stable_id.to_string(),
+                &target.stable_id.to_string(),
                 RelationKind::RefersTo
             )
             .expect("refers_to relation should be added")
@@ -519,7 +523,7 @@ fn heuristic_references_false_positive_bound_for_substring_tokens() -> FriggResu
     let mut sources = BTreeMap::new();
     sources.insert(path, source.to_owned());
     let references =
-        resolve_heuristic_references("repo-001", &target.stable_id, &symbols, &graph, &sources);
+        resolve_heuristic_references("repo-001", target.stable_id, &symbols, &graph, &sources);
 
     assert_eq!(
         references
@@ -567,7 +571,7 @@ fn heuristic_references_preserve_multiple_same_line_lexical_hits() -> FriggResul
     let sources = BTreeMap::from([(path, source.to_owned())]);
     let references = resolve_heuristic_references(
         "repo-001",
-        &target.stable_id,
+        target.stable_id,
         &symbols,
         &SymbolGraph::default(),
         &sources,

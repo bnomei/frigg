@@ -274,7 +274,7 @@ pub(super) fn push_symbol_relations(
     let symbol_index_by_stable_id = symbols
         .iter()
         .enumerate()
-        .map(|(index, symbol)| (symbol.stable_id.clone(), index))
+        .map(|(index, symbol)| (symbol.stable_id, index))
         .collect::<BTreeMap<_, _>>();
 
     let mut full_names = vec![None; symbols.len()];
@@ -304,7 +304,7 @@ pub(super) fn push_symbol_relations(
     for evidence in &php_evidence {
         push_edges(resolve_php_target_evidence_edges(
             &symbols,
-            |id| symbol_index_by_stable_id.get(id).copied(),
+            |id| symbol_index_by_stable_id.get(&id).copied(),
             symbols_by_full_name,
             evidence,
         ));
@@ -317,7 +317,7 @@ pub(super) fn push_symbol_relations(
         for evidence in &blade_evidence {
             push_edges(resolve_blade_relation_evidence_edges(
                 &symbols,
-                |id| symbol_index_by_stable_id.get(id).copied(),
+                |id| symbol_index_by_stable_id.get(&id).copied(),
                 symbols_by_name,
                 evidence,
             ));
@@ -435,8 +435,8 @@ fn symbol_relation(
         dst_path: dst.path.clone(),
         relation_kind: relation.as_str().to_owned(),
         evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned(),
-        src_symbol_id: Some(source.stable_id.clone()),
-        dst_symbol_id: Some(target.stable_id.clone()),
+        src_symbol_id: Some(source.stable_id.to_string()),
+        dst_symbol_id: Some(target.stable_id.to_string()),
         src_family_bits: family_bits_for_projection(src),
         dst_family_bits: family_bits_for_projection(dst),
         shared_terms: symbol_projection_terms(&target.name),

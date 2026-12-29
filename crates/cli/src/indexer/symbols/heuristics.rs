@@ -11,7 +11,7 @@ use super::*;
 pub struct HeuristicReferenceResolver<'a> {
     repository_id: &'a str,
     target_symbol: &'a SymbolDefinition,
-    relation_hint_by_source: HashMap<String, (HeuristicReferenceConfidence, String)>,
+    relation_hint_by_source: HashMap<StableSymbolId, (HeuristicReferenceConfidence, String)>,
     symbols_by_path: HashMap<&'a Path, Vec<&'a SymbolDefinition>>,
     by_location: BTreeMap<(PathBuf, usize, usize), HeuristicReference>,
     blood_target: Option<BloodReferenceTarget<'a>>,
@@ -37,17 +37,18 @@ impl<'a> HeuristicReferenceResolver<'a> {
         symbols: &'a [SymbolDefinition],
         graph: &SymbolGraph,
     ) -> Self {
-        let relation_hints = graph.heuristic_relation_hints_for_target(&target_symbol.stable_id);
+        let relation_hints =
+            graph.heuristic_relation_hints_for_target(&target_symbol.stable_id.to_string());
         let relation_hint_by_source = relation_hints
             .iter()
-            .map(|hint| {
-                (
-                    hint.source_symbol.symbol_id.clone(),
+            .filter_map(|hint| {
+                Some((
+                    StableSymbolId::parse(&hint.source_symbol.symbol_id)?,
                     (
                         HeuristicReferenceConfidence::from(hint.confidence),
                         hint.relation.as_str().to_owned(),
                     ),
-                )
+                ))
             })
             .collect::<HashMap<_, _>>();
         let mut by_location = BTreeMap::new();
@@ -60,7 +61,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
                 &mut by_location,
                 HeuristicReference {
                     repository_id: repository_id.to_owned(),
-                    symbol_id: target_symbol.stable_id.clone(),
+                    symbol_id: target_symbol.stable_id.to_string(),
                     symbol_name: target_symbol.name.clone(),
                     path,
                     line: hint.source_symbol.line,
@@ -206,17 +207,17 @@ impl<'a> HeuristicReferenceResolver<'a> {
                     });
                 let (confidence, evidence) = containing_symbol
                     .and_then(|symbol| {
-                        self.relation_hint_by_source
-                            .get(symbol.stable_id.as_str())
-                            .map(|(confidence, relation)| {
+                        self.relation_hint_by_source.get(&symbol.stable_id).map(
+                            |(confidence, relation)| {
                                 (
                                     *confidence,
                                     HeuristicReferenceEvidence::GraphRelation {
-                                        source_symbol_id: symbol.stable_id.clone(),
+                                        source_symbol_id: symbol.stable_id.to_string(),
                                         relation: relation.clone(),
                                     },
                                 )
-                            })
+                            },
+                        )
                     })
                     .unwrap_or((
                         HeuristicReferenceConfidence::Low,
@@ -227,7 +228,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
                     &mut self.by_location,
                     HeuristicReference {
                         repository_id: self.repository_id.to_owned(),
-                        symbol_id: self.target_symbol.stable_id.clone(),
+                        symbol_id: self.target_symbol.stable_id.to_string(),
                         symbol_name: self.target_symbol.name.clone(),
                         path: path.to_path_buf(),
                         line: line_number,
@@ -252,7 +253,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
 /// Resolves heuristic references to a target symbol across the indexed symbol corpus.
 pub fn resolve_heuristic_references(
     repository_id: &str,
-    symbol_id: &str,
+    symbol_id: StableSymbolId,
     symbols: &[SymbolDefinition],
     graph: &SymbolGraph,
     sources_by_path: &BTreeMap<PathBuf, String>,

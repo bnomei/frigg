@@ -124,7 +124,7 @@ pub(crate) fn symbol_vec_bytes(symbols: &[SymbolDefinition]) -> usize {
     size_of_val(symbols)
         + symbols
             .iter()
-            .map(|symbol| symbol.stable_id.len() + symbol.name.len())
+            .map(|symbol| symbol.name.len())
             .sum::<usize>()
         + symbols
             .chunk_by(|left, right| Arc::ptr_eq(&left.path, &right.path))
@@ -190,9 +190,7 @@ fn php_evidence_bytes(evidence: &PhpSourceEvidence) -> usize {
             .target_evidence
             .iter()
             .map(|item| {
-                optional_string_bytes(&item.owner_symbol_id)
-                    + item.target_canonical_name.len()
-                    + optional_string_bytes(&item.target_member_name)
+                item.target_canonical_name.len() + optional_string_bytes(&item.target_member_name)
             })
             .sum::<usize>()
 }
@@ -210,7 +208,7 @@ fn blade_evidence_bytes(evidence: &BladeSourceEvidence) -> usize {
         + evidence
             .relations
             .iter()
-            .map(|item| optional_string_bytes(&item.owner_symbol_id) + item.target_name.len())
+            .map(|item| item.target_name.len())
             .sum::<usize>()
 }
 
@@ -230,6 +228,8 @@ pub(crate) struct SymbolCandidate {
     pub path_class: &'static str,
     pub repository_id: String,
     pub root: PathBuf,
+    /// The id to show. A symbol that the outlines lack has the one of the index.
+    pub id: String,
     /// The kind to show. An index has more of them than the outlines.
     pub kind: String,
     pub symbol: SymbolDefinition,

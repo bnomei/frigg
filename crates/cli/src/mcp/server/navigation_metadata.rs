@@ -167,7 +167,7 @@ impl FriggMcpServer {
     ) -> serde_json::Value {
         json!({
             "query": symbol_query,
-            "selected_symbol_id": target.symbol.stable_id,
+            "selected_symbol_id": target.id,
             "selected_symbol": target.symbol.name,
             "selected_kind": target.kind,
             "selected_repository_id": target.repository_id,
@@ -188,7 +188,7 @@ impl FriggMcpServer {
         let (container, signature) = corpora
             .iter()
             .find(|corpus| corpus.repository_id == candidate.repository_id)
-            .map(|corpus| Self::symbol_context_for_stable_id(corpus, &candidate.symbol.stable_id))
+            .map(|corpus| Self::symbol_context_for_stable_id(corpus, candidate.symbol.stable_id))
             .unwrap_or((None, None));
         let path = Self::relative_display_path(&candidate.root, &candidate.symbol.path);
         let path_class = Self::navigation_path_class(&path);
@@ -200,7 +200,7 @@ impl FriggMcpServer {
         SymbolMatch {
             match_id: None,
             target_ref: None,
-            stable_symbol_id: Some(candidate.symbol.stable_id.clone()),
+            stable_symbol_id: Some(candidate.id.clone()),
             repository_id: candidate.repository_id.clone(),
             symbol: candidate.symbol.name.clone(),
             kind: candidate.kind.clone(),
@@ -223,7 +223,7 @@ impl FriggMcpServer {
             status: NavigationTargetSelectionStatus::Resolved,
             resolution_source: Self::public_navigation_resolution_source(resolution_source),
             symbol_query: symbol_query.to_owned(),
-            selected_stable_symbol_id: Some(target.candidate.symbol.stable_id.clone()),
+            selected_stable_symbol_id: Some(target.candidate.id.clone()),
             candidate_count: target.candidate_count,
             same_rank_candidate_count: target.selected_rank_candidate_count,
             ambiguous_query: target.selected_rank_candidate_count > 1,
@@ -581,8 +581,7 @@ impl FriggMcpServer {
                 )
             }
             Some(HeuristicImplementationStrategy::BloodImplsAndLayers) => {
-                let Some(target_index) = target_corpus.symbol_index(&target_symbol.stable_id)
-                else {
+                let Some(target_index) = target_corpus.symbol_index(target_symbol.stable_id) else {
                     return Vec::new();
                 };
                 let candidates = blood_implementation_candidates(
@@ -635,12 +634,12 @@ impl FriggMcpServer {
             .map(|candidate| {
                 let (container, signature) = Self::symbol_context_for_stable_id(
                     target_corpus,
-                    &candidate.source_symbol.stable_id,
+                    candidate.source_symbol.stable_id,
                 );
                 ImplementationMatch {
                     match_id: None,
                     target_ref: None,
-                    stable_symbol_id: Some(candidate.source_symbol.stable_id.clone()),
+                    stable_symbol_id: Some(candidate.source_symbol.stable_id.to_string()),
                     symbol: candidate.symbol,
                     kind: Self::display_symbol_kind(candidate.source_symbol.kind.as_str()),
                     repository_id: target_corpus.repository_id.clone(),
@@ -679,11 +678,11 @@ impl FriggMcpServer {
             }
 
             let (container, signature) =
-                Self::symbol_context_for_stable_id(target_corpus, &source_symbol.stable_id);
+                Self::symbol_context_for_stable_id(target_corpus, source_symbol.stable_id);
             matches.push(ImplementationMatch {
                 match_id: None,
                 target_ref: None,
-                stable_symbol_id: Some(source_symbol.stable_id.clone()),
+                stable_symbol_id: Some(source_symbol.stable_id.to_string()),
                 symbol: source_symbol.name.clone(),
                 kind: Self::display_symbol_kind(source_symbol.kind.as_str()),
                 repository_id: target_corpus.repository_id.clone(),

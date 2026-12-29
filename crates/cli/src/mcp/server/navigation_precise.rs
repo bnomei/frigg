@@ -964,7 +964,8 @@ impl FriggMcpServer {
     }
 
     /// Lets a symbol that the corpus lacks, such as a field or a variable, stand for one of the
-    /// corpus. Its id is that of the index. There is none in a language that Frigg does not know.
+    /// corpus. The id to show is that of the index. There is no candidate in a language that Frigg does
+    /// not know.
     fn candidate_outside_corpus(
         corpus: &RepositorySymbolCorpus,
         precise_target: &crate::graph::PreciseSymbolRecord,
@@ -975,7 +976,7 @@ impl FriggMcpServer {
             .into_iter()
             .find(|kind| kind.as_str() == precise_target.kind);
         let symbol = SymbolDefinition {
-            stable_id: precise_target.symbol.clone(),
+            stable_id: blake3::hash(precise_target.symbol.as_bytes()).into(),
             language: SymbolLanguage::of_names_in(Path::new(&definition.path))?,
             kind: kind.unwrap_or(SymbolKind::Property),
             name: name.to_owned(),
@@ -993,6 +994,7 @@ impl FriggMcpServer {
         let kind = Self::display_symbol_kind(&precise_target.kind);
         let candidate = Self::symbol_candidate(corpus, symbol, 0);
         Some(SymbolCandidate {
+            id: precise_target.symbol.clone(),
             kind: kind.unwrap_or(candidate.kind),
             ..candidate
         })
@@ -1539,11 +1541,11 @@ impl FriggMcpServer {
                     };
 
                 let (container, signature) =
-                    Self::symbol_context_for_stable_id(target_corpus, &enclosing_symbol.stable_id);
+                    Self::symbol_context_for_stable_id(target_corpus, enclosing_symbol.stable_id);
                 Some(ImplementationMatch {
                     match_id: None,
                     target_ref: None,
-                    stable_symbol_id: Some(enclosing_symbol.stable_id.clone()),
+                    stable_symbol_id: Some(enclosing_symbol.stable_id.to_string()),
                     symbol,
                     kind,
                     repository_id: target_corpus.repository_id.clone(),
@@ -1751,16 +1753,14 @@ impl FriggMcpServer {
                     }
                     None => return None,
                 };
-                let source_stable_symbol_id =
-                    enclosing_symbol.map(|symbol| symbol.stable_id.clone());
-                let (source_container, source_signature) = source_stable_symbol_id
-                    .as_deref()
+                let source_id = enclosing_symbol.map(|symbol| symbol.stable_id);
+                let (source_container, source_signature) = source_id
                     .map(|id| Self::symbol_context_for_stable_id(target_corpus, id))
                     .unwrap_or_default();
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,
-                    source_stable_symbol_id,
+                    source_stable_symbol_id: source_id.map(|id| id.to_string()),
                     target_stable_symbol_id: None,
                     source_symbol,
                     target_symbol: if precise_target.display_name.is_empty() {
@@ -1941,7 +1941,7 @@ impl FriggMcpServer {
         source_symbol_name: &str,
         coverage_mode: PreciseCoverageMode,
         precise_target: &crate::graph::PreciseSymbolRecord,
-        enclosing_symbol_id: &str,
+        enclosing_symbol_id: StableSymbolId,
         occurrence_cache: &mut BTreeMap<String, Vec<crate::graph::PreciseOccurrenceRecord>>,
         sources: &mut OccurrenceSources,
     ) -> Vec<CallHierarchyMatch> {
@@ -1992,13 +1992,13 @@ impl FriggMcpServer {
                     &occurrence.symbol,
                 )?;
                 let (source_container, source_signature) =
-                    Self::symbol_context_for_stable_id(target_corpus, &enclosing_symbol.stable_id);
+                    Self::symbol_context_for_stable_id(target_corpus, enclosing_symbol.stable_id);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, occurrence);
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,
-                    source_stable_symbol_id: Some(enclosing_symbol.stable_id.clone()),
+                    source_stable_symbol_id: Some(enclosing_symbol.stable_id.to_string()),
                     target_stable_symbol_id: None,
                     source_symbol: if precise_target.display_name.is_empty() {
                         source_symbol_name.to_owned()
@@ -2133,7 +2133,7 @@ mod tests {
 
     fn symbol(start: usize, end: usize) -> SymbolDefinition {
         SymbolDefinition {
-            stable_id: format!("{start}-{end}"),
+            stable_id: blake3::hash(format!("{start}-{end}").as_bytes()).into(),
             language: SymbolLanguage::Rust,
             kind: SymbolKind::Function,
             name: "f".to_owned(),

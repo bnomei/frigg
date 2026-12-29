@@ -18,9 +18,9 @@ use crate::domain::{
 };
 use crate::graph::{AdjacentSymbol, HeuristicConfidence, RelationKind, SymbolGraph};
 use crate::indexer::{
-    SourceEvidence, StoredSourceFacts, SymbolDefinition, SymbolsByFullName, SymbolsByName,
-    order_by_name, php_declaration_relation_edges_for_relations, register_symbol_definitions,
-    resolve_php_target_evidence_edges,
+    SourceEvidence, StableSymbolId, StoredSourceFacts, SymbolDefinition, SymbolsByFullName,
+    SymbolsByName, order_by_name, php_declaration_relation_edges_for_relations,
+    register_symbol_definitions, resolve_php_target_evidence_edges,
 };
 use crate::languages::{
     BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, resolve_blade_relation_evidence_edges,
@@ -556,7 +556,7 @@ fn select_hybrid_graph_anchors(
     exact_terms: &[String],
     non_exact_seed_paths: &[String],
 ) -> Vec<HybridGraphAnchor> {
-    let mut by_symbol = BTreeMap::<String, HybridGraphAnchor>::new();
+    let mut by_symbol = BTreeMap::<StableSymbolId, HybridGraphAnchor>::new();
 
     for symbol in allowed_paths.iter().flat_map(|relative_path| {
         symbols_by_relative_path
@@ -592,7 +592,7 @@ fn select_hybrid_graph_anchors(
         };
 
         let anchor = HybridGraphAnchor {
-            symbol_id: symbol.stable_id.clone(),
+            symbol_id: symbol.stable_id.to_string(),
             symbol_name: symbol.name.clone(),
             symbol_path: symbol.path.to_string_lossy().into_owned(),
             symbol_line: symbol.line,
@@ -603,7 +603,7 @@ fn select_hybrid_graph_anchors(
             .get(&symbol.stable_id)
             .is_none_or(|existing| hybrid_graph_anchor_order(&anchor, existing).is_lt());
         if replace {
-            by_symbol.insert(symbol.stable_id.clone(), anchor);
+            by_symbol.insert(symbol.stable_id, anchor);
         }
     }
 
@@ -658,7 +658,7 @@ fn select_canonical_file_symbol_anchors(
         .filter_map(|index| {
             let symbol = symbols.get(*index)?;
             (symbol.name.trim().to_ascii_lowercase() == file_stem).then(|| HybridGraphAnchor {
-                symbol_id: symbol.stable_id.clone(),
+                symbol_id: symbol.stable_id.to_string(),
                 symbol_name: symbol.name.clone(),
                 symbol_path: symbol.path.to_string_lossy().into_owned(),
                 symbol_line: symbol.line,
@@ -678,7 +678,7 @@ fn select_canonical_file_symbol_anchors(
         return Vec::new();
     };
     vec![HybridGraphAnchor {
-        symbol_id: symbol.stable_id.clone(),
+        symbol_id: symbol.stable_id.to_string(),
         symbol_name: symbol.name.clone(),
         symbol_path: symbol.path.to_string_lossy().into_owned(),
         symbol_line: symbol.line,
@@ -1133,7 +1133,7 @@ fn build_hybrid_graph(
             ))
             .or_default()
             .push(index);
-        symbol_index_by_stable_id.insert(symbol.stable_id.clone(), index);
+        symbol_index_by_stable_id.insert(symbol.stable_id, index);
     }
 
     let mut graph = SymbolGraph::default();
@@ -1198,8 +1198,9 @@ fn register_search_php_declaration_relations(
             if source_symbol.stable_id == target_symbol.stable_id {
                 continue;
             }
-            let _ =
-                graph.add_relation(&source_symbol.stable_id, &target_symbol.stable_id, relation);
+            let [source, target] =
+                [source_symbol, target_symbol].map(|it| it.stable_id.to_string());
+            let _ = graph.add_relation(&source, &target, relation);
         }
     }
 }
@@ -1207,7 +1208,7 @@ fn register_search_php_declaration_relations(
 fn register_search_php_target_evidence_relations(
     graph: &mut SymbolGraph,
     symbols: &[SymbolDefinition],
-    symbol_index_by_stable_id: &BTreeMap<String, usize>,
+    symbol_index_by_stable_id: &BTreeMap<StableSymbolId, usize>,
     php_evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
 ) {
     let mut names = vec![None; symbols.len()];
@@ -1226,7 +1227,7 @@ fn register_search_php_target_evidence_relations(
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_php_target_evidence_edges(
                 symbols,
-                |id| symbol_index_by_stable_id.get(id).copied(),
+                |id| symbol_index_by_stable_id.get(&id).copied(),
                 symbols_by_full_name,
                 evidence,
             )
@@ -1236,8 +1237,9 @@ fn register_search_php_target_evidence_relations(
             if source_symbol.stable_id == target_symbol.stable_id {
                 continue;
             }
-            let _ =
-                graph.add_relation(&source_symbol.stable_id, &target_symbol.stable_id, relation);
+            let [source, target] =
+                [source_symbol, target_symbol].map(|it| it.stable_id.to_string());
+            let _ = graph.add_relation(&source, &target, relation);
         }
     }
 }
@@ -1245,7 +1247,7 @@ fn register_search_php_target_evidence_relations(
 fn register_search_blade_relation_evidence(
     graph: &mut SymbolGraph,
     symbols: &[SymbolDefinition],
-    symbol_index_by_stable_id: &BTreeMap<String, usize>,
+    symbol_index_by_stable_id: &BTreeMap<StableSymbolId, usize>,
     blade_evidence_by_relative_path: &BTreeMap<String, BladeSourceEvidence>,
 ) {
     let positions_by_name = order_by_name(symbols, 0..symbols.len());
@@ -1255,7 +1257,7 @@ fn register_search_blade_relation_evidence(
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_blade_relation_evidence_edges(
                 symbols,
-                |id| symbol_index_by_stable_id.get(id).copied(),
+                |id| symbol_index_by_stable_id.get(&id).copied(),
                 symbols_by_name,
                 evidence,
             )
@@ -1265,8 +1267,9 @@ fn register_search_blade_relation_evidence(
             if source_symbol.stable_id == target_symbol.stable_id {
                 continue;
             }
-            let _ =
-                graph.add_relation(&source_symbol.stable_id, &target_symbol.stable_id, relation);
+            let [source, target] =
+                [source_symbol, target_symbol].map(|it| it.stable_id.to_string());
+            let _ = graph.add_relation(&source, &target, relation);
         }
     }
 }

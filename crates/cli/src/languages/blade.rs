@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::RelationKind;
 use crate::indexer::{
-    SymbolDefinition, SymbolKind, SymbolsByName, line_column_for_offset, push_symbol_definition,
-    source_span_from_offsets,
+    StableSymbolId, SymbolDefinition, SymbolKind, SymbolsByName, line_column_for_offset,
+    push_symbol_definition, source_span_from_offsets,
 };
 
 use super::registry::SymbolLanguage;
@@ -143,7 +143,7 @@ pub(crate) enum BladeRelationKind {
 /// One Blade `@extends` / `@include` / component relation with optional owner symbol.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BladeRelationEvidence {
-    pub(crate) owner_symbol_id: Option<String>,
+    pub(crate) owner_symbol_id: Option<StableSymbolId>,
     pub(crate) kind: BladeRelationKind,
     pub(crate) target_name: String,
     pub(crate) target_symbol_kind: SymbolKind,
@@ -182,7 +182,7 @@ pub(crate) fn extract_source_evidence_from_source(
         .find(|symbol| {
             symbol.language == SymbolLanguage::Blade && symbol.kind == SymbolKind::Module
         })
-        .map(|symbol| symbol.stable_id.clone());
+        .map(|symbol| symbol.stable_id);
     let mut evidence = BladeSourceEvidence::default();
 
     for capture in blade_view_relation_regex().captures_iter(source) {
@@ -203,7 +203,7 @@ pub(crate) fn extract_source_evidence_from_source(
             _ => (BladeRelationKind::Include, SymbolKind::Module),
         };
         evidence.relations.push(BladeRelationEvidence {
-            owner_symbol_id: owner_symbol_id.clone(),
+            owner_symbol_id,
             kind,
             target_name: target_name.to_owned(),
             target_symbol_kind,
@@ -220,7 +220,7 @@ pub(crate) fn extract_source_evidence_from_source(
             continue;
         }
         evidence.relations.push(BladeRelationEvidence {
-            owner_symbol_id: owner_symbol_id.clone(),
+            owner_symbol_id,
             kind: BladeRelationKind::DynamicComponent,
             target_name,
             target_symbol_kind: SymbolKind::Component,
@@ -252,7 +252,7 @@ pub(crate) fn extract_source_evidence_from_source(
         }
         if let Some((SymbolKind::Component, component_name)) = classify_tag_name(normalized) {
             evidence.relations.push(BladeRelationEvidence {
-                owner_symbol_id: owner_symbol_id.clone(),
+                owner_symbol_id,
                 kind: BladeRelationKind::Component,
                 target_name: component_name,
                 target_symbol_kind: SymbolKind::Component,
@@ -288,13 +288,13 @@ pub(crate) fn extract_source_evidence_from_source(
 /// Resolves Blade relation evidence into graph edges between indexed symbols.
 pub(crate) fn resolve_relation_evidence_edges(
     symbols: &[SymbolDefinition],
-    symbol_index_by_stable_id: impl Fn(&str) -> Option<usize>,
+    symbol_index_by_stable_id: impl Fn(StableSymbolId) -> Option<usize>,
     symbols_by_name: SymbolsByName<'_>,
     evidence: &BladeSourceEvidence,
 ) -> Vec<(usize, usize, RelationKind)> {
     let mut edges = Vec::new();
     for relation in &evidence.relations {
-        let Some(source_symbol_id) = relation.owner_symbol_id.as_ref() else {
+        let Some(source_symbol_id) = relation.owner_symbol_id else {
             continue;
         };
         let Some(source_symbol_index) = symbol_index_by_stable_id(source_symbol_id) else {

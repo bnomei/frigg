@@ -153,7 +153,7 @@ impl FriggMcpServer {
                 target_selection_same_rank_count =
                     target_resolution.selected_rank_candidate_count;
                 let target = target_resolution.candidate;
-                selected_symbol_id = Some(target.symbol.stable_id.clone());
+                selected_symbol_id = Some(target.id.clone());
                 let target_corpus = target_resolution.corpus;
 
                 let precise_coverage = cached_precise_graph.coverage_mode;
@@ -232,7 +232,7 @@ impl FriggMcpServer {
                 let mut metadata = json!({
                     "precision": resolution_precision.clone().unwrap_or_else(|| "heuristic".to_owned()),
                     "heuristic": resolution_precision.as_deref() == Some("heuristic"),
-                    "target_symbol_id": target.symbol.stable_id.clone(),
+                    "target_symbol_id": target.id,
                     "target_precise_symbol": selected_precise_symbol.clone(),
                     "resolution_source": resolution_source.clone(),
                     "target_selection": Self::navigation_target_selection_note(
@@ -446,7 +446,7 @@ impl FriggMcpServer {
                 target_selection_candidate_count = target_resolution.candidate_count;
                 target_selection_same_rank_count = target_resolution.selected_rank_candidate_count;
                 let target = target_resolution.candidate;
-                selected_symbol_id = Some(target.symbol.stable_id.clone());
+                selected_symbol_id = Some(target.id.clone());
 
                 let target_corpus = target_resolution.corpus;
                 let precise_coverage = cached_precise_graph.coverage_mode;
@@ -533,7 +533,7 @@ impl FriggMcpServer {
                         "precision": precision,
                         "heuristic": false,
                         "availability": availability.clone(),
-                        "target_symbol_id": target.symbol.stable_id.clone(),
+                        "target_symbol_id": target.id,
                         "target_precise_symbol": selected_precise_symbol.clone(),
                         "resolution_source": resolution_source.clone(),
                         "target_selection": Self::navigation_target_selection_note(
@@ -598,7 +598,7 @@ impl FriggMcpServer {
                         "precision": precision,
                         "heuristic": false,
                         "availability": availability.clone(),
-                        "target_symbol_id": target.symbol.stable_id.clone(),
+                        "target_symbol_id": target.id,
                         "target_precise_symbol": selected_precise_symbol.clone(),
                         "resolution_source": resolution_source.clone(),
                         "target_selection": Self::navigation_target_selection_note(
@@ -666,7 +666,7 @@ impl FriggMcpServer {
                         0,
                     ),
                     "availability": availability.clone(),
-                    "target_symbol_id": target.symbol.stable_id.clone(),
+                    "target_symbol_id": target.id,
                     "target_precise_symbol": selected_precise_symbol.clone(),
                     "resolution_source": resolution_source.clone(),
                     "target_selection": Self::navigation_target_selection_note(
@@ -856,7 +856,7 @@ impl FriggMcpServer {
                 target_selection_candidate_count = target_resolution.candidate_count;
                 target_selection_same_rank_count = target_resolution.selected_rank_candidate_count;
                 let target = target_resolution.candidate;
-                selected_symbol_id = Some(target.symbol.stable_id.clone());
+                selected_symbol_id = Some(target.id.clone());
 
                 let target_corpus = target_resolution.corpus;
                 let precise_coverage = cached_precise_graph.coverage_mode;
@@ -878,7 +878,7 @@ impl FriggMcpServer {
                         &target.symbol.name,
                         precise_coverage,
                         precise_target,
-                        &target.symbol.stable_id,
+                        target.symbol.stable_id,
                         &mut precise_occurrence_cache,
                         &mut precise_sources,
                     );
@@ -922,7 +922,7 @@ impl FriggMcpServer {
                         "precision": precision,
                         "heuristic": false,
                         "availability": availability.clone(),
-                        "target_symbol_id": target.symbol.stable_id.clone(),
+                        "target_symbol_id": target.id,
                         "target_precise_symbol": selected_precise_symbol.clone(),
                         "resolution_source": resolution_source.clone(),
                         "target_selection": Self::navigation_target_selection_note(
@@ -978,7 +978,7 @@ impl FriggMcpServer {
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
                     && target_corpus
-                        .symbol_index(&target.symbol.stable_id)
+                        .symbol_index(target.symbol.stable_id)
                         .is_some()
                     && open_calls.unwrap_or_default() == 0
                 {
@@ -994,7 +994,7 @@ impl FriggMcpServer {
                         "precision": precision,
                         "heuristic": false,
                         "availability": availability.clone(),
-                        "target_symbol_id": target.symbol.stable_id.clone(),
+                        "target_symbol_id": target.id,
                         "target_precise_symbol": selected_precise_symbol.clone(),
                         "resolution_source": resolution_source.clone(),
                         "target_selection": Self::navigation_target_selection_note(
@@ -1065,7 +1065,7 @@ impl FriggMcpServer {
                         0,
                     ),
                     "availability": availability.clone(),
-                    "target_symbol_id": target.symbol.stable_id.clone(),
+                    "target_symbol_id": target.id,
                     "target_precise_symbol": selected_precise_symbol.clone(),
                     "resolution_source": resolution_source.clone(),
                     "target_selection": Self::navigation_target_selection_note(

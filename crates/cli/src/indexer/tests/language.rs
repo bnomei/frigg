@@ -48,7 +48,7 @@ fn symbols_rust_php_extracts_rust_definition_metadata() -> FriggResult<()> {
     let helper = find_symbol(&symbols, SymbolKind::Function, "helper", 9)
         .expect("expected rust function symbol");
     assert!(
-        helper.stable_id.starts_with("sym-"),
+        helper.stable_id.to_string().starts_with("sym-"),
         "expected stable symbol id prefix"
     );
     assert_eq!(*helper.path, *Path::new("fixtures/rust_symbols.rs"));
@@ -1081,7 +1081,7 @@ fn php_source_evidence_resolves_nested_callable_literal_edges() -> FriggResult<(
     let symbol_index_by_stable_id = symbols
         .iter()
         .enumerate()
-        .map(|(index, symbol)| (symbol.stable_id.clone(), index))
+        .map(|(index, symbol)| (symbol.stable_id, index))
         .collect::<BTreeMap<_, _>>();
     let mut canonical_names_by_stable_id = handler_evidence.canonical_names_by_stable_id.clone();
     canonical_names_by_stable_id.extend(listener_evidence.canonical_names_by_stable_id.clone());
@@ -1097,7 +1097,7 @@ fn php_source_evidence_resolves_nested_callable_literal_edges() -> FriggResult<(
 
     let edges = resolve_php_target_evidence_edges(
         &symbols,
-        |id| symbol_index_by_stable_id.get(id).copied(),
+        |id| symbol_index_by_stable_id.get(&id).copied(),
         SymbolsByFullName::new(&full_names, &positions_by_name),
         &listener_evidence,
     );

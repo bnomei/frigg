@@ -37,20 +37,19 @@ struct SelectedReferenceMatchArgs {
 impl FriggMcpServer {
     fn selected_target_reference_match(
         target_corpus: &RepositorySymbolCorpus,
-        target_root: &Path,
-        target_symbol: &SymbolDefinition,
+        target: &SymbolCandidate,
         args: SelectedReferenceMatchArgs,
     ) -> ReferenceMatch {
         let (container, signature) =
-            Self::symbol_context_for_stable_id(target_corpus, &target_symbol.stable_id);
+            Self::symbol_context_for_stable_id(target_corpus, target.symbol.stable_id);
         ReferenceMatch {
             match_id: None,
             target_ref: None,
-            stable_symbol_id: Some(target_symbol.stable_id.clone()),
+            stable_symbol_id: Some(target.id.clone()),
             repository_id: target_corpus.repository_id.clone(),
             symbol: args.display_symbol,
             path: if args.path.is_empty() {
-                Self::relative_display_path(target_root, &target_symbol.path)
+                Self::relative_display_path(&target.root, &target.symbol.path)
             } else {
                 args.path
             },
@@ -76,7 +75,7 @@ impl FriggMcpServer {
             terms.push(raw_name.to_owned());
         }
         if let Some(canonical_name) = target_corpus
-            .canonical_symbol_name(&target_symbol.stable_id)
+            .canonical_symbol_name(target_symbol.stable_id)
             .map(str::trim)
             .filter(|value| !value.is_empty() && *value != raw_name)
             && seen.insert(canonical_name.to_owned())
@@ -168,13 +167,13 @@ impl FriggMcpServer {
         );
         if target_symbol.language == SymbolLanguage::Blood {
             let full_name = target_corpus
-                .canonical_symbol_name(&target_symbol.stable_id)
+                .canonical_symbol_name(target_symbol.stable_id)
                 .unwrap_or(&target_symbol.name);
             resolver = resolver.for_blood_name(full_name.to_owned());
         }
         let heuristic_cache_key = HeuristicReferenceCacheKey {
             repository_id: target_corpus.repository_id.clone(),
-            symbol_id: target_symbol.stable_id.clone(),
+            symbol_id: target_symbol.stable_id.to_string(),
             corpus_signature: target_corpus.root_signature.clone(),
             scip_signature: heuristic_scip_signature,
         };
@@ -196,7 +195,7 @@ impl FriggMcpServer {
 
         // Reads the files of all functions with the name.
         if target_symbol.language == SymbolLanguage::Goose
-            && let Some(target) = target_corpus.symbol_index(&target_symbol.stable_id)
+            && let Some(target) = target_corpus.symbol_index(target_symbol.stable_id)
         {
             resolver = resolver.for_goose_references(GooseReferences::new(
                 target_corpus.goose_symbols(),
@@ -927,7 +926,7 @@ impl FriggMcpServer {
                 target_selection_candidate_count = target_resolution.candidate_count;
                 target_selection_same_rank_count = target_resolution.selected_rank_candidate_count;
                 let target = target_resolution.candidate;
-                selected_symbol_id = Some(target.symbol.stable_id.clone());
+                selected_symbol_id = Some(target.id.clone());
 
                 let target_corpus = target_resolution.corpus;
                 source_files_discovered = target_corpus.source_paths.len();
@@ -987,8 +986,7 @@ impl FriggMcpServer {
 
                             Self::selected_target_reference_match(
                                 target_corpus.as_ref(),
-                                &target.root,
-                                &target.symbol,
+                                &target,
                                 SelectedReferenceMatchArgs {
                                     display_symbol: precise_target
                                         .as_ref()
@@ -1032,8 +1030,7 @@ impl FriggMcpServer {
                     matches.extend(guesses.into_iter().map(|place| {
                         Self::selected_target_reference_match(
                             target_corpus.as_ref(),
-                            &target.root,
-                            &target.symbol,
+                            &target,
                             SelectedReferenceMatchArgs {
                                 display_symbol: target.symbol.name.clone(),
                                 path: Self::canonicalize_navigation_path(
@@ -1104,12 +1101,12 @@ impl FriggMcpServer {
 
                                         let (container, signature) = Self::symbol_context_for_stable_id(
                                             target_corpus.as_ref(),
-                                            &target.symbol.stable_id,
+                                            target.symbol.stable_id,
                                         );
                                         Some(ReferenceMatch {
                                             match_id: None,
                                             target_ref: None,
-                                            stable_symbol_id: Some(target.symbol.stable_id.clone()),
+                                            stable_symbol_id: Some(target.id.clone()),
                                             repository_id: reference.repository_id,
                                             symbol: reference.symbol_name,
                                             path: relative_path,
@@ -1161,7 +1158,7 @@ impl FriggMcpServer {
                     let mut metadata = json!({
                         "precision": precision,
                         "heuristic": false,
-                        "target_symbol_id": target.symbol.stable_id,
+                        "target_symbol_id": target.id,
                         "target_precise_symbol": precise_target
                             .as_ref()
                             .map(|selected| selected.symbol.clone()),
@@ -1268,8 +1265,7 @@ impl FriggMcpServer {
                 if include_definition {
                     matches.push(Self::selected_target_reference_match(
                         target_corpus.as_ref(),
-                        &target.root,
-                        &target.symbol,
+                        &target,
                         SelectedReferenceMatchArgs {
                             display_symbol: target.symbol.name.clone(),
                             path: String::new(),
@@ -1295,8 +1291,7 @@ impl FriggMcpServer {
 
                         Self::selected_target_reference_match(
                             target_corpus.as_ref(),
-                            &target.root,
-                            &target.symbol,
+                            &target,
                             SelectedReferenceMatchArgs {
                                 display_symbol: reference.symbol_name.clone(),
                                 path: Self::relative_display_path(
@@ -1328,7 +1323,7 @@ impl FriggMcpServer {
                         &target_precise_stats,
                         precise_reference_count,
                     ),
-                    "target_symbol_id": target.symbol.stable_id,
+                    "target_symbol_id": target.id,
                     "resolution_source": resolution_source.clone(),
                     "target_selection": Self::navigation_target_selection_note(
                         &symbol_query,
@@ -1539,7 +1534,7 @@ mod tests {
 
     fn test_symbol(path: PathBuf) -> SymbolDefinition {
         SymbolDefinition {
-            stable_id: "repo::Target".to_owned(),
+            stable_id: blake3::hash(b"repo::Target").into(),
             language: SymbolLanguage::Rust,
             kind: SymbolKind::Function,
             name: "Target".to_owned(),

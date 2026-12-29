@@ -59,8 +59,8 @@ pub(crate) use source_facts::{SourceEvidence, SourceFacts, StoredSourceFacts, so
 pub use symbols::generated_follow_up_structural_for_focus;
 pub use symbols::{
     HeuristicReference, HeuristicReferenceConfidence, HeuristicReferenceEvidence,
-    HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan, StructuralQuery,
-    StructuralQueryAnchorSelection, StructuralQueryCapture, StructuralQueryMatch,
+    HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan, StableSymbolId,
+    StructuralQuery, StructuralQueryAnchorSelection, StructuralQueryCapture, StructuralQueryMatch,
     StructuralQueryResultMode, SymbolDefinition, SymbolExtractionDiagnostic,
     SymbolExtractionOutput, SymbolKind, SyntaxTreeInspection, SyntaxTreeInspectionNode,
     extract_symbols_for_paths, extract_symbols_for_paths_with_root, extract_symbols_from_file,

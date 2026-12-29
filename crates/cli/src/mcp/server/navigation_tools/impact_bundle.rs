@@ -235,7 +235,7 @@ impl FriggMcpServer {
             let symbol = SymbolMatch {
                 match_id: None,
                 target_ref: None,
-                stable_symbol_id: Some(candidate.symbol.stable_id.clone()),
+                stable_symbol_id: Some(candidate.id.clone()),
                 repository_id: candidate.repository_id.clone(),
                 symbol: candidate.symbol.name.clone(),
                 kind: candidate.symbol.kind.as_str().to_owned(),
@@ -481,8 +481,7 @@ impl FriggMcpServer {
                 let candidate = &child.1.candidate;
                 let selected_symbol = symbols_response.matches.iter().find(|matched| {
                     matched.repository_id == candidate.repository_id
-                        && matched.stable_symbol_id.as_deref()
-                            == Some(candidate.symbol.stable_id.as_str())
+                        && matched.stable_symbol_id.as_ref() == Some(&candidate.id)
                 })?;
                 Some((selected_symbol.clone(), child))
             })

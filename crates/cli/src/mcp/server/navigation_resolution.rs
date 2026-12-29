@@ -346,13 +346,15 @@ impl FriggMcpServer {
                         "Issue a fresh symbol result from the current repository snapshot.",
                     ));
                 }
-                let index = corpus.symbol_index(stable_symbol_id).ok_or_else(|| {
-                    Self::target_not_found(
-                        "TARGET_NOT_FOUND",
-                        "target symbol was not found",
-                        "Issue a fresh symbol result.",
-                    )
-                })?;
+                let index = StableSymbolId::parse(stable_symbol_id)
+                    .and_then(|id| corpus.symbol_index(id))
+                    .ok_or_else(|| {
+                        Self::target_not_found(
+                            "TARGET_NOT_FOUND",
+                            "target symbol was not found",
+                            "Issue a fresh symbol result.",
+                        )
+                    })?;
                 Ok(ResolvedNavigationTarget {
                     symbol_query: corpus.symbols[index].name.clone(),
                     selection: NavigationTargetSelection::Resolved(Box::new(
@@ -432,7 +434,8 @@ impl FriggMcpServer {
                     )
                     .map_or_else(Vec::new, |facts| facts.symbols);
                     let named = match (&anchor.stable_symbol_id, anchor.column) {
-                        (Some(id), _) => symbols.iter().any(|symbol| symbol.stable_id == *id),
+                        (Some(id), _) => StableSymbolId::parse(id)
+                            .is_some_and(|id| symbols.iter().any(|symbol| symbol.stable_id == id)),
                         (None, Some(column)) => {
                             let symbols = symbols.iter().enumerate();
                             Self::unique_symbol_at(symbols, anchor.line, column).is_some()
@@ -450,7 +453,7 @@ impl FriggMcpServer {
         anchor: &ResultHandleMatchAnchor,
     ) -> Option<usize> {
         match anchor.stable_symbol_id.as_deref() {
-            Some(id) => corpus.symbol_index(id),
+            Some(id) => corpus.symbol_index(StableSymbolId::parse(id)?),
             None => Self::unique_coordinate_symbol_index(
                 corpus,
                 &anchor.path,
@@ -545,6 +548,7 @@ impl FriggMcpServer {
             path_class: Self::navigation_path_class(&relative_path),
             repository_id: corpus.repository_id.clone(),
             root: corpus.root.clone(),
+            id: symbol.stable_id.to_string(),
             kind: symbol.kind.as_str().to_owned(),
             symbol,
         }
@@ -589,7 +593,7 @@ impl FriggMcpServer {
 
     pub(in crate::mcp::server) fn symbol_context_for_stable_id(
         corpus: &RepositorySymbolCorpus,
-        stable_id: &str,
+        stable_id: StableSymbolId,
     ) -> (Option<String>, Option<String>) {
         corpus
             .symbol_index(stable_id)
@@ -658,7 +662,7 @@ impl FriggMcpServer {
         SymbolMatch {
             match_id: None,
             target_ref: None,
-            stable_symbol_id: Some(symbol.stable_id.clone()),
+            stable_symbol_id: Some(symbol.stable_id.to_string()),
             repository_id: corpus.repository_id.clone(),
             symbol: symbol.name.clone(),
             kind: symbol.kind.as_str().to_owned(),
@@ -766,7 +770,9 @@ impl FriggMcpServer {
                     None,
                 ));
             };
-            if let Some(symbol_index) = corpus.symbol_index(symbol_query) {
+            if let Some(id) = StableSymbolId::parse(symbol_query)
+                && let Some(symbol_index) = corpus.symbol_index(id)
+            {
                 add(symbol_index, 0);
             }
             for (symbol_index, name_match) in blood_symbols_named(
@@ -870,7 +876,7 @@ impl FriggMcpServer {
                     "target symbol repository was not present in corpus set",
                     Some(json!({
                         "repository_id": candidate.corpus.repository_id.clone(),
-                        "symbol_id": candidate.symbol().stable_id.clone(),
+                        "symbol_id": candidate.symbol().stable_id,
                     })),
                 )
             })?;
@@ -1398,7 +1404,7 @@ impl FriggMcpServer {
                     symbol_path,
                     symbol.line,
                     symbol.span.start_column,
-                    symbol.stable_id.clone(),
+                    symbol.stable_id.to_string(),
                 ));
             }
         }
@@ -1593,7 +1599,7 @@ impl FriggMcpServer {
                         .max_by_key(|index| span(index).start_byte)
                 })?;
                 return Some(NavigationLocationTokenHint {
-                    symbol_query: corpus.symbols[symbol].stable_id.clone(),
+                    symbol_query: corpus.symbols[symbol].stable_id.to_string(),
                     relative_path: requested_path,
                     resolution_source: "location_token_goose",
                     helper_kind: None,
@@ -2088,7 +2094,7 @@ mod tests {
             .enumerate()
             .map(
                 |(index, (start_line, start_column, end_line, end_column))| SymbolDefinition {
-                    stable_id: format!("symbol-{index}"),
+                    stable_id: blake3::Hash::from_bytes([index as u8; 32]).into(),
                     language: SymbolLanguage::Rust,
                     kind: SymbolKind::Function,
                     name: format!("symbol_{index}"),

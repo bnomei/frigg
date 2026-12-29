@@ -322,7 +322,7 @@ impl FriggMcpServer {
             DocumentSymbolItem {
                 match_id: None,
                 target_ref: None,
-                stable_symbol_id: Some(symbol.stable_id.clone()),
+                stable_symbol_id: Some(symbol.stable_id.to_string()),
                 symbol: symbol.name.clone(),
                 kind: symbol.kind.as_str().to_owned(),
                 repository_id: repository_id.to_owned(),

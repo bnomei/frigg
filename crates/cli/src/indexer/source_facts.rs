@@ -12,7 +12,7 @@ use frigg_syntax::Tree;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    SourceSpan, SymbolDefinition, SymbolKind, assign_symbol_identity_path,
+    SourceSpan, StableSymbolId, SymbolDefinition, SymbolKind, assign_symbol_identity_path,
     extract_blade_source_evidence_from_source, extract_symbols_and_tree,
 };
 use crate::domain::{FriggError, FriggResult};
@@ -146,11 +146,9 @@ impl SourceFacts {
         // Only evidence refers to symbols.
         let referred_symbols = self.evidence.as_ref().map(|_| &self.symbols);
         for (index, symbol) in referred_symbols.into_iter().flatten().enumerate() {
-            index_by_id
-                .entry(symbol.stable_id.as_str())
-                .or_insert(index);
+            index_by_id.entry(symbol.stable_id).or_insert(index);
         }
-        let owner = |id: &Option<String>| id.as_deref().map(|id| index_by_id[id]);
+        let owner = |id: &Option<StableSymbolId>| id.map(|id| index_by_id[&id]);
         let encoded = EncodedFacts::<&str> {
             symbols: self
                 .symbols
@@ -176,7 +174,7 @@ impl SourceFacts {
                     canonical_names: evidence
                         .canonical_names_by_stable_id
                         .iter()
-                        .map(|(id, name)| (index_by_id[id.as_str()], name.as_str()))
+                        .map(|(id, name)| (index_by_id[id], name.as_str()))
                         .collect(),
                     declarations: evidence
                         .declaration_relations
@@ -283,7 +281,7 @@ impl SourceFacts {
                     end_column,
                 ] = span;
                 SymbolDefinition {
-                    stable_id: String::new(),
+                    stable_id: StableSymbolId::default(),
                     language,
                     kind,
                     name,
@@ -304,7 +302,7 @@ impl SourceFacts {
             assign_symbol_identity_path(&mut symbols, identity_path);
         }
 
-        let id = |index: usize| Some(symbols.get(index)?.stable_id.clone());
+        let id = |index: usize| Some(symbols.get(index)?.stable_id);
         // The outer option is a position that does not exist, the inner one a row without an owner.
         let owner = |index: Option<usize>| match index {
             Some(index) => id(index).map(Some),

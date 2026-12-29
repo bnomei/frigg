@@ -83,7 +83,8 @@ pub(crate) struct RustIndexedSourceAnalysis {
 #[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RustSourceAnalysis {
-    pub(crate) symbol_contexts_by_stable_id: BTreeMap<String, RustSymbolContext>,
+    pub(crate) symbol_contexts_by_stable_id:
+        BTreeMap<crate::indexer::StableSymbolId, RustSymbolContext>,
     pub(crate) implementation_facts: Vec<RustImplementationFact>,
 }
 
@@ -255,11 +256,7 @@ pub(crate) fn analyze_source(source: &str, symbols: &[SymbolDefinition]) -> Rust
     let symbol_contexts_by_stable_id = indexed
         .symbol_contexts_by_index
         .into_iter()
-        .filter_map(|(index, context)| {
-            symbols
-                .get(index)
-                .map(|symbol| (symbol.stable_id.clone(), context))
-        })
+        .filter_map(|(index, context)| symbols.get(index).map(|symbol| (symbol.stable_id, context)))
         .collect();
 
     RustSourceAnalysis {
@@ -998,14 +995,14 @@ mod tests {
         assert!(
             analysis
                 .symbol_contexts_by_stable_id
-                .get(helper.stable_id.as_str())
+                .get(&helper.stable_id)
                 .expect("helper context")
                 .is_test_context()
         );
         assert!(
             analysis
                 .symbol_contexts_by_stable_id
-                .get(tests_module.stable_id.as_str())
+                .get(&tests_module.stable_id)
                 .expect("tests module context")
                 .inside_cfg_test
         );
@@ -1109,7 +1106,7 @@ mod tests {
     #[test]
     fn rust_enclosing_symbol_context_finds_trait_and_impl_containers() {
         let method = SymbolDefinition {
-            stable_id: "method".to_owned(),
+            stable_id: blake3::hash(b"method").into(),
             language: SymbolLanguage::Rust,
             kind: SymbolKind::Method,
             name: "render".to_owned(),
@@ -1126,7 +1123,7 @@ mod tests {
         };
         let symbols = vec![
             SymbolDefinition {
-                stable_id: "trait".to_owned(),
+                stable_id: blake3::hash(b"trait").into(),
                 language: SymbolLanguage::Rust,
                 kind: SymbolKind::Trait,
                 name: "Renderer".to_owned(),
@@ -1142,7 +1139,7 @@ mod tests {
                 },
             },
             SymbolDefinition {
-                stable_id: "impl".to_owned(),
+                stable_id: blake3::hash(b"impl").into(),
                 language: SymbolLanguage::Rust,
                 kind: SymbolKind::Impl,
                 name: "impl Renderer for App".to_owned(),
@@ -1186,7 +1183,7 @@ mod tests {
 
     fn symbol(name: &str, kind: SymbolKind, line: usize) -> SymbolDefinition {
         SymbolDefinition {
-            stable_id: format!("{name}:{line}"),
+            stable_id: blake3::hash(format!("{name}:{line}").as_bytes()).into(),
             language: SymbolLanguage::Rust,
             kind,
             name: name.to_owned(),

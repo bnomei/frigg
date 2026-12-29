@@ -179,9 +179,9 @@ fn update_positions(
 
 impl RepositorySymbolCorpus {
     /// Position of the symbol with this id. Of symbols that share an id, the last counts.
-    pub(super) fn symbol_index(&self, stable_id: &str) -> Option<usize> {
+    pub(super) fn symbol_index(&self, stable_id: StableSymbolId) -> Option<usize> {
         let positions = &self.positions_by_stable_id;
-        let id = |position: usize| self.symbols[position].stable_id.as_str();
+        let id = |position: usize| self.symbols[position].stable_id;
         let end = positions.partition_point(|position| id(*position) <= stable_id);
         let position = *positions[..end].last()?;
         (id(position) == stable_id).then_some(position)
@@ -198,7 +198,7 @@ impl RepositorySymbolCorpus {
         )
     }
 
-    pub(super) fn canonical_symbol_name(&self, stable_id: &str) -> Option<&str> {
+    pub(super) fn canonical_symbol_name(&self, stable_id: StableSymbolId) -> Option<&str> {
         self.canonical_symbol_names[self.symbol_index(stable_id)?].as_deref()
     }
 
@@ -247,7 +247,7 @@ impl RepositorySymbolCorpus {
                     evidence,
                 )
             });
-            let id = |position: usize| self.symbols[position].stable_id.as_str();
+            let id = |position: usize| self.symbols[position].stable_id;
             let edges = declarations
                 .chain(php_targets)
                 .chain(blade_targets)
@@ -267,7 +267,8 @@ impl RepositorySymbolCorpus {
                 .collect::<Vec<_>>();
             register_symbol_definitions(&mut graph, &self.repository_id, symbols);
             for (source, target, relation) in edges {
-                let _ = graph.add_relation(id(source), id(target), relation);
+                let _ =
+                    graph.add_relation(&id(source).to_string(), &id(target).to_string(), relation);
             }
             graph
         })
@@ -530,7 +531,7 @@ impl RepositorySymbolCorpus {
                 file.first_symbol..file.first_symbol + file.symbol_count
             })
         };
-        let stable_id = move |position: usize| symbols[position].stable_id.as_str();
+        let stable_id = move |position: usize| symbols[position].stable_id;
         let by_stable_id = &mut self.positions_by_stable_id;
         let by_name = &mut self.positions_by_name;
         let by_canonical_name = &mut self.positions_by_canonical_name;
@@ -573,7 +574,7 @@ impl RepositorySymbolCorpus {
             scope.spawn(move |_| {
                 let added = read_symbols().collect();
                 update_positions(by_stable_id, new_positions, added, |left, right| {
-                    stable_id(left).cmp(stable_id(right))
+                    stable_id(left).cmp(&stable_id(right))
                 });
             });
             scope.spawn(move |_| {
@@ -591,7 +592,7 @@ impl RepositorySymbolCorpus {
                     added.collect(),
                     |left, right| {
                         name_order(names.name(left), names.name(right))
-                            .then_with(|| stable_id(left).cmp(stable_id(right)))
+                            .then_with(|| stable_id(left).cmp(&stable_id(right)))
                     },
                 );
             });
@@ -1111,7 +1112,7 @@ mod tests {
     fn container_lookup_is_scoped_by_file_and_selects_nearest_parent() {
         fn symbol(id: &str, path: &str, start: usize, end: usize) -> SymbolDefinition {
             SymbolDefinition {
-                stable_id: id.to_owned(),
+                stable_id: blake3::hash(id.as_bytes()).into(),
                 language: SymbolLanguage::Rust,
                 kind: SymbolKind::Function,
                 name: id.to_owned(),

@@ -55,20 +55,19 @@ struct PlaceAnswer {
 impl FriggMcpServer {
     fn selected_target_navigation_location(
         target_corpus: &RepositorySymbolCorpus,
-        target_root: &Path,
-        target_symbol: &SymbolDefinition,
+        target: &SymbolCandidate,
         args: SelectedNavigationLocationArgs,
     ) -> NavigationLocation {
         let (container, signature) =
-            Self::symbol_context_for_stable_id(target_corpus, &target_symbol.stable_id);
+            Self::symbol_context_for_stable_id(target_corpus, target.symbol.stable_id);
         NavigationLocation {
             match_id: None,
             target_ref: None,
-            stable_symbol_id: Some(target_symbol.stable_id.clone()),
+            stable_symbol_id: Some(target.id.clone()),
             symbol: args.display_symbol,
             repository_id: target_corpus.repository_id.clone(),
             path: if args.path.is_empty() {
-                Self::relative_display_path(target_root, &target_symbol.path)
+                Self::relative_display_path(&target.root, &target.symbol.path)
             } else {
                 args.path
             },
@@ -626,7 +625,7 @@ impl FriggMcpServer {
                                 target_selection_same_rank_count =
                                     target_resolution.selected_rank_candidate_count;
                                 let target = target_resolution.candidate;
-                                selected_symbol_id = Some(target.symbol.stable_id.clone());
+                                selected_symbol_id = Some(target.id.clone());
                                 let target_corpus = target_resolution.corpus;
 
                                 let precise_coverage = cached_precise_graph.coverage_mode;
@@ -649,8 +648,7 @@ impl FriggMcpServer {
                                             .map(|occurrence| {
                                                 Self::selected_target_navigation_location(
                                                     target_corpus.as_ref(),
-                                                    &target.root,
-                                                    &target.symbol,
+                                                    &target,
                                                     SelectedNavigationLocationArgs {
                                                         display_symbol: if precise_target
                                                             .display_name
@@ -707,7 +705,7 @@ impl FriggMcpServer {
                                     let metadata = json!({
                                         "precision": precision,
                                         "heuristic": false,
-                                        "target_symbol_id": target.symbol.stable_id.clone(),
+                                        "target_symbol_id": target.id,
                                         "target_precise_symbol": selected_precise_symbol.clone(),
                                         "resolution_source": resolution_source.clone(),
                                         "target_selection": Self::navigation_target_selection_note(
@@ -754,8 +752,7 @@ impl FriggMcpServer {
                                 } else {
                                     let mut matches = vec![Self::selected_target_navigation_location(
                                         target_corpus.as_ref(),
-                                        &target.root,
-                                        &target.symbol,
+                                        &target,
                                         SelectedNavigationLocationArgs {
                                             display_symbol: target.symbol.name.clone(),
                                             path: String::new(),
@@ -789,7 +786,7 @@ impl FriggMcpServer {
                                             &cached_precise_graph.ingest_stats,
                                             0,
                                         ),
-                                        "target_symbol_id": target.symbol.stable_id.clone(),
+                                        "target_symbol_id": target.id,
                                         "resolution_source": resolution_source.clone(),
                                         "target_selection": Self::navigation_target_selection_note(
                                             &symbol_query,
@@ -907,7 +904,7 @@ impl FriggMcpServer {
                             target_selection_same_rank_count =
                                 target_resolution.selected_rank_candidate_count;
                             let target = target_resolution.candidate;
-                            selected_symbol_id = Some(target.symbol.stable_id.clone());
+                            selected_symbol_id = Some(target.id.clone());
                             let target_corpus = target_resolution.corpus;
 
                             let precise_coverage = cached_precise_graph.coverage_mode;
@@ -930,8 +927,7 @@ impl FriggMcpServer {
                                         .map(|occurrence| {
                                             Self::selected_target_navigation_location(
                                                 target_corpus.as_ref(),
-                                                &target.root,
-                                                &target.symbol,
+                                                &target,
                                                 SelectedNavigationLocationArgs {
                                                     display_symbol: if precise_target
                                                         .display_name
@@ -981,7 +977,7 @@ impl FriggMcpServer {
                                 let metadata = json!({
                                     "precision": precision,
                                     "heuristic": false,
-                                    "target_symbol_id": target.symbol.stable_id.clone(),
+                                    "target_symbol_id": target.id,
                                     "target_precise_symbol": selected_precise_symbol.clone(),
                                     "resolution_source": resolution_source.clone(),
                                     "target_selection": Self::navigation_target_selection_note(
@@ -1028,8 +1024,7 @@ impl FriggMcpServer {
                             } else {
                                 let mut matches = vec![Self::selected_target_navigation_location(
                                     target_corpus.as_ref(),
-                                    &target.root,
-                                    &target.symbol,
+                                    &target,
                                     SelectedNavigationLocationArgs {
                                         display_symbol: target.symbol.name.clone(),
                                         path: String::new(),
@@ -1063,7 +1058,7 @@ impl FriggMcpServer {
                                         &cached_precise_graph.ingest_stats,
                                         0,
                                     ),
-                                    "target_symbol_id": target.symbol.stable_id.clone(),
+                                    "target_symbol_id": target.id,
                                     "resolution_source": resolution_source.clone(),
                                     "target_selection": Self::navigation_target_selection_note(
                                         &symbol_query,
@@ -1179,7 +1174,7 @@ impl FriggMcpServer {
                                 target_selection_same_rank_count =
                                     target_resolution.selected_rank_candidate_count;
                                 let target = target_resolution.candidate;
-                                selected_symbol_id = Some(target.symbol.stable_id.clone());
+                                selected_symbol_id = Some(target.id.clone());
                                 let target_corpus = target_resolution.corpus;
 
                                 let precise_coverage = cached_precise_graph.coverage_mode;
@@ -1202,8 +1197,7 @@ impl FriggMcpServer {
                                         .map(|occurrence| {
                                             Self::selected_target_navigation_location(
                                                 target_corpus.as_ref(),
-                                                &target.root,
-                                                &target.symbol,
+                                                &target,
                                                 SelectedNavigationLocationArgs {
                                                     display_symbol: if precise_target
                                                         .display_name
@@ -1252,7 +1246,7 @@ impl FriggMcpServer {
                                     let metadata = json!({
                                         "precision": precision,
                                         "heuristic": false,
-                                        "target_symbol_id": target.symbol.stable_id.clone(),
+                                        "target_symbol_id": target.id,
                                         "target_precise_symbol": selected_precise_symbol.clone(),
                                         "resolution_source": resolution_source.clone(),
                                         "target_selection": Self::navigation_target_selection_note(
@@ -1295,8 +1289,7 @@ impl FriggMcpServer {
                                 } else {
                                     let mut matches = vec![Self::selected_target_navigation_location(
                                         target_corpus.as_ref(),
-                                        &target.root,
-                                        &target.symbol,
+                                        &target,
                                         SelectedNavigationLocationArgs {
                                             display_symbol: target.symbol.name.clone(),
                                             path: String::new(),
@@ -1330,7 +1323,7 @@ impl FriggMcpServer {
                                             &cached_precise_graph.ingest_stats,
                                             0,
                                         ),
-                                        "target_symbol_id": target.symbol.stable_id.clone(),
+                                        "target_symbol_id": target.id,
                                         "resolution_source": resolution_source.clone(),
                                         "target_selection": Self::navigation_target_selection_note(
                                             &symbol_query,
@@ -1830,7 +1823,7 @@ impl FriggMcpServer {
                     target_selection_same_rank_count =
                         target_resolution.selected_rank_candidate_count;
                     let target = target_resolution.candidate;
-                    selected_symbol_id = Some(target.symbol.stable_id.clone());
+                    selected_symbol_id = Some(target.id.clone());
                     let target_corpus = target_resolution.corpus;
 
                     let precise_coverage = cached_precise_graph.coverage_mode;
@@ -1856,8 +1849,7 @@ impl FriggMcpServer {
                                 .map(|occurrence| {
                                     Self::selected_target_navigation_location(
                                         target_corpus.as_ref(),
-                                        &target.root,
-                                        &target.symbol,
+                                        &target,
                                         SelectedNavigationLocationArgs {
                                             display_symbol: if precise_target
                                                 .display_name
@@ -1903,7 +1895,7 @@ impl FriggMcpServer {
                             "precision": precision,
                             "heuristic": false,
                             "declaration_mode": "definition_anchor_v1",
-                            "target_symbol_id": target.symbol.stable_id.clone(),
+                            "target_symbol_id": target.id,
                             "target_precise_symbol": selected_precise_symbol.clone(),
                             "resolution_source": resolution_source.clone(),
                             "target_selection": Self::navigation_target_selection_note(
@@ -1949,8 +1941,7 @@ impl FriggMcpServer {
 
                     let mut matches = vec![Self::selected_target_navigation_location(
                         target_corpus.as_ref(),
-                        &target.root,
-                        &target.symbol,
+                        &target,
                         SelectedNavigationLocationArgs {
                             display_symbol: target.symbol.name.clone(),
                             path: String::new(),
@@ -1983,7 +1974,7 @@ impl FriggMcpServer {
                             0,
                         ),
                         "declaration_mode": "definition_anchor_v1",
-                        "target_symbol_id": target.symbol.stable_id.clone(),
+                        "target_symbol_id": target.id,
                         "resolution_source": resolution_source.clone(),
                         "target_selection": Self::navigation_target_selection_note(
                             &symbol_query,

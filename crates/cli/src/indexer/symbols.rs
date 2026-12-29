@@ -59,7 +59,7 @@ pub fn register_symbol_definitions<'a>(
 ) {
     graph.register_symbols(symbols.into_iter().map(|symbol| {
         SymbolNode::new(
-            symbol.stable_id.clone(),
+            symbol.stable_id.to_string(),
             repository_id.to_owned(),
             symbol.name.clone(),
             symbol.kind.as_str().to_owned(),
@@ -71,7 +71,7 @@ pub fn register_symbol_definitions<'a>(
 
 /// Ranks how closely a symbol definition matches a navigation query string.
 pub fn navigation_symbol_target_rank(symbol: &SymbolDefinition, symbol_query: &str) -> Option<u8> {
-    if symbol.stable_id == symbol_query {
+    if StableSymbolId::parse(symbol_query) == Some(symbol.stable_id) {
         return Some(0);
     }
     if symbol.name == symbol_query {

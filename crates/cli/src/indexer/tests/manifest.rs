@@ -200,7 +200,7 @@ fn changed_only_directory_hint_rehashes_child_with_matching_metadata() -> FriggR
 #[test]
 fn navigation_symbol_target_rank_is_stable_and_precedence_ordered() {
     let symbol = SymbolDefinition {
-        stable_id: "sym-user-001".to_owned(),
+        stable_id: blake3::Hash::from_bytes([0xa7; 32]).into(),
         language: SymbolLanguage::Rust,
         kind: SymbolKind::Struct,
         name: "User".to_owned(),
@@ -216,10 +216,21 @@ fn navigation_symbol_target_rank_is_stable_and_precedence_ordered() {
         },
     };
 
-    assert_eq!(
-        navigation_symbol_target_rank(&symbol, "sym-user-001"),
-        Some(0)
-    );
+    let id = format!("sym-{}", "a7".repeat(32));
+    assert_eq!(symbol.stable_id.to_string(), id);
+    assert_eq!(navigation_symbol_target_rank(&symbol, &id), Some(0));
+    for other in [
+        &id[4..],
+        &id[..67],
+        &id.to_uppercase(),
+        &id.replace('a', "A"),
+    ] {
+        assert_eq!(
+            navigation_symbol_target_rank(&symbol, other),
+            None,
+            "{other}"
+        );
+    }
     assert_eq!(navigation_symbol_target_rank(&symbol, "User"), Some(1));
     assert_eq!(navigation_symbol_target_rank(&symbol, "user"), Some(2));
     assert_eq!(navigation_symbol_target_rank(&symbol, "Account"), None);

@@ -11,7 +11,9 @@ use frigg_syntax::{Node, Tree};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::RelationKind;
-use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByFullName, source_span};
+use crate::indexer::{
+    SourceSpan, StableSymbolId, SymbolDefinition, SymbolKind, SymbolsByFullName, source_span,
+};
 
 use super::super::registry::{SymbolLanguage, parser_for_language};
 use super::declarations::{PhpDeclarationRelation, collect_declaration_relations};
@@ -29,7 +31,7 @@ pub(crate) enum PhpTypeEvidenceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpTypeEvidence {
-    pub(crate) owner_symbol_id: Option<String>,
+    pub(crate) owner_symbol_id: Option<StableSymbolId>,
     pub(crate) kind: PhpTypeEvidenceKind,
     pub(crate) target_canonical_name: String,
     pub(crate) line: usize,
@@ -45,7 +47,7 @@ pub(crate) enum PhpTargetEvidenceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpTargetEvidence {
-    pub(crate) owner_symbol_id: Option<String>,
+    pub(crate) owner_symbol_id: Option<StableSymbolId>,
     pub(crate) kind: PhpTargetEvidenceKind,
     pub(crate) target_canonical_name: String,
     pub(crate) target_member_name: Option<String>,
@@ -54,7 +56,7 @@ pub(crate) struct PhpTargetEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpLiteralEvidence {
-    pub(crate) owner_symbol_id: Option<String>,
+    pub(crate) owner_symbol_id: Option<StableSymbolId>,
     pub(crate) array_keys: Vec<String>,
     pub(crate) named_arguments: Vec<String>,
     pub(crate) line: usize,
@@ -63,7 +65,7 @@ pub(crate) struct PhpLiteralEvidence {
 /// Aggregated PHP declaration, type, target, and literal evidence of one parsed source file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PhpSourceEvidence {
-    pub(crate) canonical_names_by_stable_id: BTreeMap<String, String>,
+    pub(crate) canonical_names_by_stable_id: BTreeMap<StableSymbolId, String>,
     pub(crate) declaration_relations: Vec<PhpDeclarationRelation>,
     pub(crate) type_evidence: Vec<PhpTypeEvidence>,
     pub(crate) target_evidence: Vec<PhpTargetEvidence>,
@@ -76,7 +78,7 @@ struct Scope<'a> {
     context: Rc<PhpNameResolutionContext>,
     namespace: Option<&'a str>,
     class_canonical_name: Option<Rc<str>>,
-    owner_symbol_id: Option<&'a str>,
+    owner_symbol_id: Option<StableSymbolId>,
 }
 
 /// Extracts PHP graph evidence from parsed source and the file's symbol inventory.
@@ -136,7 +138,7 @@ pub(crate) fn extract_source_evidence_from_tree(
 /// Resolves PHP target-evidence records into concrete graph relation edges.
 pub(crate) fn resolve_target_evidence_edges(
     symbols: &[SymbolDefinition],
-    symbol_index_by_stable_id: impl Fn(&str) -> Option<usize>,
+    symbol_index_by_stable_id: impl Fn(StableSymbolId) -> Option<usize>,
     symbols_by_full_name: SymbolsByFullName<'_>,
     evidence: &PhpSourceEvidence,
 ) -> Vec<(usize, usize, RelationKind)> {
@@ -145,7 +147,7 @@ pub(crate) fn resolve_target_evidence_edges(
         left.owner_symbol_id == right.owner_symbol_id
     };
     for targets in evidence.target_evidence.chunk_by(same_owner) {
-        let owner = targets[0].owner_symbol_id.as_deref();
+        let owner = targets[0].owner_symbol_id;
         let Some(source_symbol_index) = owner.and_then(&symbol_index_by_stable_id) else {
             continue;
         };
@@ -207,9 +209,9 @@ fn collect_node_evidence<'a>(
                 {
                     evidence
                         .canonical_names_by_stable_id
-                        .entry(symbol.stable_id.clone())
+                        .entry(symbol.stable_id)
                         .or_insert_with(|| namespace_name.to_owned());
-                    inner.owner_symbol_id = Some(symbol.stable_id.as_str());
+                    inner.owner_symbol_id = Some(symbol.stable_id);
                 }
             }
             return Some(inner);
@@ -224,9 +226,9 @@ fn collect_node_evidence<'a>(
                 if let Some(symbol) = find_symbol_for_node(file_symbols, kind, &name, node) {
                     evidence
                         .canonical_names_by_stable_id
-                        .entry(symbol.stable_id.clone())
+                        .entry(symbol.stable_id)
                         .or_insert_with(|| canonical_name.clone());
-                    inner.owner_symbol_id = Some(symbol.stable_id.as_str());
+                    inner.owner_symbol_id = Some(symbol.stable_id);
                 }
                 inner.class_canonical_name = Some(canonical_name.into());
                 return Some(inner);
@@ -245,7 +247,7 @@ fn collect_node_evidence<'a>(
                 if let Some(symbol) = find_symbol_for_node(file_symbols, kind, &name, node) {
                     evidence
                         .canonical_names_by_stable_id
-                        .entry(symbol.stable_id.clone())
+                        .entry(symbol.stable_id)
                         .or_insert_with(|| canonical_name.clone());
                     if let Some(parameters) = node.child_by_field_name("parameters") {
                         collect_parameter_type_evidence(
@@ -254,7 +256,7 @@ fn collect_node_evidence<'a>(
                             file_symbols,
                             context,
                             class_canonical_name,
-                            Some(symbol.stable_id.as_str()),
+                            Some(symbol.stable_id),
                             evidence,
                         );
                     }
@@ -264,14 +266,14 @@ fn collect_node_evidence<'a>(
                             return_type,
                             context,
                             class_canonical_name,
-                            Some(symbol.stable_id.as_str()),
+                            Some(symbol.stable_id),
                             PhpTypeEvidenceKind::Return,
                             source_span(node).start_line,
                             &mut evidence.type_evidence,
                         );
                     }
                     return Some(Scope {
-                        owner_symbol_id: Some(symbol.stable_id.as_str()),
+                        owner_symbol_id: Some(symbol.stable_id),
                         ..scope.clone()
                     });
                 }
@@ -285,7 +287,7 @@ fn collect_node_evidence<'a>(
                 if let Some(symbol) = find_symbol_for_node(file_symbols, kind, &name, node) {
                     evidence
                         .canonical_names_by_stable_id
-                        .entry(symbol.stable_id.clone())
+                        .entry(symbol.stable_id)
                         .or_insert_with(|| canonical_name.clone());
                     if let Some(parameters) = node.child_by_field_name("parameters") {
                         collect_parameter_type_evidence(
@@ -294,7 +296,7 @@ fn collect_node_evidence<'a>(
                             file_symbols,
                             context,
                             class_canonical_name,
-                            Some(symbol.stable_id.as_str()),
+                            Some(symbol.stable_id),
                             evidence,
                         );
                     }
@@ -304,14 +306,14 @@ fn collect_node_evidence<'a>(
                             return_type,
                             context,
                             class_canonical_name,
-                            Some(symbol.stable_id.as_str()),
+                            Some(symbol.stable_id),
                             PhpTypeEvidenceKind::Return,
                             source_span(node).start_line,
                             &mut evidence.type_evidence,
                         );
                     }
                     return Some(Scope {
-                        owner_symbol_id: Some(symbol.stable_id.as_str()),
+                        owner_symbol_id: Some(symbol.stable_id),
                         ..scope.clone()
                     });
                 }
@@ -331,10 +333,10 @@ fn collect_node_evidence<'a>(
                             if let Some(class_name) = class_canonical_name {
                                 evidence
                                     .canonical_names_by_stable_id
-                                    .entry(symbol.stable_id.clone())
+                                    .entry(symbol.stable_id)
                                     .or_insert_with(|| format!("{class_name}::{name}"));
                             }
-                            symbol.stable_id.as_str()
+                            symbol.stable_id
                         });
                     collect_type_evidence(
                         source,
@@ -356,7 +358,7 @@ fn collect_node_evidence<'a>(
             {
                 evidence
                     .canonical_names_by_stable_id
-                    .entry(symbol.stable_id.clone())
+                    .entry(symbol.stable_id)
                     .or_insert_with(|| format!("{class_name}::{name}"));
             }
         }
@@ -371,7 +373,7 @@ fn collect_node_evidence<'a>(
                 };
                 evidence
                     .canonical_names_by_stable_id
-                    .entry(symbol.stable_id.clone())
+                    .entry(symbol.stable_id)
                     .or_insert(canonical_name);
             }
         }
@@ -382,7 +384,7 @@ fn collect_node_evidence<'a>(
             {
                 evidence
                     .canonical_names_by_stable_id
-                    .entry(symbol.stable_id.clone())
+                    .entry(symbol.stable_id)
                     .or_insert_with(|| format!("{class_name}::{name}"));
             }
         }
@@ -399,7 +401,7 @@ fn collect_node_evidence<'a>(
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.as_str())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     PhpTypeEvidenceKind::Catch,
                     source_span(node).start_line,
@@ -412,13 +414,13 @@ fn collect_node_evidence<'a>(
                 context.resolve_class_like_name(raw_name.as_str(), class_canonical_name)
             }) {
                 evidence.target_evidence.push(PhpTargetEvidence {
-                    owner_symbol_id: scope.owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                    owner_symbol_id: scope.owner_symbol_id.or_else(|| {
                         find_innermost_symbol_for_span_in_file(
                             file_symbols,
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.clone())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     kind: PhpTargetEvidenceKind::Attribute,
                     target_canonical_name: target_name,
@@ -432,13 +434,13 @@ fn collect_node_evidence<'a>(
                 class_string_target_name(source, node, context, class_canonical_name)
             {
                 evidence.target_evidence.push(PhpTargetEvidence {
-                    owner_symbol_id: scope.owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                    owner_symbol_id: scope.owner_symbol_id.or_else(|| {
                         find_innermost_symbol_for_span_in_file(
                             file_symbols,
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.clone())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     kind: PhpTargetEvidenceKind::ClassString,
                     target_canonical_name: target_name,
@@ -452,13 +454,13 @@ fn collect_node_evidence<'a>(
                 instantiation_target_name(source, node, context, class_canonical_name)
             {
                 evidence.target_evidence.push(PhpTargetEvidence {
-                    owner_symbol_id: scope.owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                    owner_symbol_id: scope.owner_symbol_id.or_else(|| {
                         find_innermost_symbol_for_span_in_file(
                             file_symbols,
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.clone())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     kind: PhpTargetEvidenceKind::Instantiation,
                     target_canonical_name: target_name,
@@ -472,13 +474,13 @@ fn collect_node_evidence<'a>(
                 callable_literal_target(source, node, context, class_canonical_name)
             {
                 evidence.target_evidence.push(PhpTargetEvidence {
-                    owner_symbol_id: scope.owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                    owner_symbol_id: scope.owner_symbol_id.or_else(|| {
                         find_innermost_symbol_for_span_in_file(
                             file_symbols,
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.clone())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     kind: PhpTargetEvidenceKind::CallableLiteral,
                     target_canonical_name,
@@ -488,13 +490,13 @@ fn collect_node_evidence<'a>(
             }
             if let Some(array_keys) = literal_array_keys(source, node) {
                 evidence.literal_evidence.push(PhpLiteralEvidence {
-                    owner_symbol_id: scope.owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                    owner_symbol_id: scope.owner_symbol_id.or_else(|| {
                         find_innermost_symbol_for_span_in_file(
                             file_symbols,
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.clone())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     array_keys,
                     named_arguments: Vec::new(),
@@ -505,13 +507,13 @@ fn collect_node_evidence<'a>(
         "arguments" => {
             if let Some(named_arguments) = named_argument_keys(source, node) {
                 evidence.literal_evidence.push(PhpLiteralEvidence {
-                    owner_symbol_id: scope.owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                    owner_symbol_id: scope.owner_symbol_id.or_else(|| {
                         find_innermost_symbol_for_span_in_file(
                             file_symbols,
                             SymbolLanguage::Php,
                             &source_span(node),
                         )
-                        .map(|symbol| symbol.stable_id.clone())
+                        .map(|symbol| symbol.stable_id)
                     }),
                     array_keys: Vec::new(),
                     named_arguments,
@@ -530,7 +532,7 @@ fn collect_parameter_type_evidence(
     file_symbols: &[SymbolDefinition],
     context: &PhpNameResolutionContext,
     current_class_canonical_name: Option<&str>,
-    owner_symbol_id: Option<&str>,
+    owner_symbol_id: Option<StableSymbolId>,
     evidence: &mut PhpSourceEvidence,
 ) {
     for parameter in parameters.named_children() {
@@ -572,13 +574,13 @@ fn collect_parameter_type_evidence(
                         })
                     {
                         evidence.target_evidence.push(PhpTargetEvidence {
-                            owner_symbol_id: owner_symbol_id.map(ToOwned::to_owned).or_else(|| {
+                            owner_symbol_id: owner_symbol_id.or_else(|| {
                                 find_innermost_symbol_for_span_in_file(
                                     file_symbols,
                                     SymbolLanguage::Php,
                                     &source_span(attribute),
                                 )
-                                .map(|symbol| symbol.stable_id.clone())
+                                .map(|symbol| symbol.stable_id)
                             }),
                             kind: PhpTargetEvidenceKind::Attribute,
                             target_canonical_name: target_name,
@@ -598,7 +600,7 @@ fn collect_type_evidence(
     type_node: Node<'_>,
     context: &PhpNameResolutionContext,
     current_class_canonical_name: Option<&str>,
-    owner_symbol_id: Option<&str>,
+    owner_symbol_id: Option<StableSymbolId>,
     kind: PhpTypeEvidenceKind,
     line: usize,
     output: &mut Vec<PhpTypeEvidence>,
@@ -613,7 +615,7 @@ fn collect_type_evidence(
     );
     for target_canonical_name in targets {
         output.push(PhpTypeEvidence {
-            owner_symbol_id: owner_symbol_id.map(ToOwned::to_owned),
+            owner_symbol_id,
             kind,
             target_canonical_name,
             line,
