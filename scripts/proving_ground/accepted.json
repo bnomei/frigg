@@ -5153,13 +5153,13 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:target:Hailuo03RegenerationRequest",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "faba4559bcc7ca6f"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:target:get_mask",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "4fc71605b47950b1"
   },
   {
@@ -6215,43 +6215,43 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:impact_bundle/python:symbol:get_mask",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "60dd862b275617a7"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:impact_bundle/python:symbol:set_attr",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "b5463f51975e4a88"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "impact_bundle/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "c73d8ebc2bd4aff9"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "impact_bundle/python:symbol:get_mask",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "60dd862b275617a7"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "impact_bundle/python:symbol:set_attr",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "b5463f51975e4a88"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:impact_bundle/python:symbol:get_mask",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "60dd862b275617a7"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:impact_bundle/python:symbol:set_attr",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "b5463f51975e4a88"
   },
   {
@@ -8525,607 +8525,607 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:find_declarations/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "de1ff54914846a2e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:find_declarations/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "153a726da8596a4c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:find_references/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "106ccc148afcc4b6"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:find_references/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "c6fb7bde9fac147b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:go_to_definition/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "dbf003e55445d71b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:go_to_definition/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "153a726da8596a4c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:incoming_calls/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "441f5b7726b1a49c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:incoming_calls/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f3792d4cee7f8969"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:incoming_calls/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "1bfedcfb5a576d76"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:incoming_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "7b0012c6a51d0637"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:outgoing_calls/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:outgoing_calls/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:outgoing_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
     "differences": "32a52a534693417f"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_declarations/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d7906e8a680097d3"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_declarations/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "de1ff54914846a2e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_declarations/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "153a726da8596a4c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f6e17ee5e1422502"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "dedbbd1ed579669b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "106ccc148afcc4b6"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "7de4ef3ed7c99925"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "c6fb7bde9fac147b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "0e3be0212651a4bd"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "dbf003e55445d71b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d7906e8a680097d3"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "de1ff54914846a2e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "153a726da8596a4c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "incoming_calls/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "441f5b7726b1a49c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "incoming_calls/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "174b8e1217f67caf"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "incoming_calls/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f3792d4cee7f8969"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "incoming_calls/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "1bfedcfb5a576d76"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "incoming_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "7b0012c6a51d0637"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "outgoing_calls/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "914e2ca8a6a86898"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "outgoing_calls/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "914e2ca8a6a86898"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "outgoing_calls/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "outgoing_calls/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "outgoing_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
     "differences": "32a52a534693417f"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:find_declarations/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "de1ff54914846a2e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:find_declarations/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "153a726da8596a4c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:find_references/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "106ccc148afcc4b6"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:find_references/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "c6fb7bde9fac147b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:go_to_definition/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "dbf003e55445d71b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:go_to_definition/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "153a726da8596a4c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:incoming_calls/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "441f5b7726b1a49c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:incoming_calls/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f3792d4cee7f8969"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:incoming_calls/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "1bfedcfb5a576d76"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:incoming_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "7b0012c6a51d0637"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:outgoing_calls/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:outgoing_calls/python:symbol:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:outgoing_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
     "differences": "32a52a534693417f"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_declarations/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "751c5caf4b4bb752"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_references/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "b48278faffcf462e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_references/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "6f7725fef1cb87eb"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "7d5d987d2189b3b6"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_references/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "a970ea345eaf6b96"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_references/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "df0ac0692acda19d"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_references/php:target:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "df0ac0692acda19d"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:impact_bundle/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "cd4d47168dfb6d13"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:impact_bundle/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "1f17223d30831e53"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:impact_bundle/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "8864ed98bc489a48"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "e41d3dd6b2adf837"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:incoming_calls/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "f77d201075d755d1"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "e480f8e73a456910"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:incoming_calls/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "6e0ebb50292c0e16"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:outgoing_calls/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "5f8d05133cdda317"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_declarations/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f2e7d9c6ab679b7e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_declarations/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "2b4059166a5994da"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_declarations/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "751c5caf4b4bb752"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "b53e9f77698e3ed2"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "6f7725fef1cb87eb"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "7d5d987d2189b3b6"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "a970ea345eaf6b96"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "df0ac0692acda19d"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "ee37ec97ae1e855b"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "a765515a9936f784"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:target:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "df0ac0692acda19d"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_references/php:target:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "ee37ec97ae1e855b"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "a765515a9936f784"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "9eaf68f525a1d9b0"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "baca1bae8734c7ab"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f2e7d9c6ab679b7e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "2b4059166a5994da"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "751c5caf4b4bb752"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "impact_bundle/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "cd4d47168dfb6d13"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "impact_bundle/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "1f17223d30831e53"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "impact_bundle/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "8864ed98bc489a48"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "e41d3dd6b2adf837"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "incoming_calls/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "f4e8509d1b36463b"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "incoming_calls/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "f77d201075d755d1"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "e480f8e73a456910"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "incoming_calls/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "6e0ebb50292c0e16"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "incoming_calls/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "c7d27e95941e082e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "incoming_calls/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "957dab9fdd7b5f0f"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "600db35c03878748"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "outgoing_calls/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "5f8d05133cdda317"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "outgoing_calls/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "f77d201075d755d1"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "6a46585f79f8fb58"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "outgoing_calls/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "outgoing_calls/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "outgoing_calls/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "957dab9fdd7b5f0f"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "99c11760e162aa81"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_declarations/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "751c5caf4b4bb752"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_references/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "b53e9f77698e3ed2"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_references/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "6f7725fef1cb87eb"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "7d5d987d2189b3b6"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_references/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "a970ea345eaf6b96"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_references/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "df0ac0692acda19d"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_references/php:target:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "df0ac0692acda19d"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:impact_bundle/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "cd4d47168dfb6d13"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:impact_bundle/php:symbol:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "1f17223d30831e53"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:impact_bundle/php:symbol:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "8864ed98bc489a48"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "e41d3dd6b2adf837"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:incoming_calls/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "f77d201075d755d1"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "e480f8e73a456910"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:incoming_calls/php:symbol:DocumentHeaderSection",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "6e0ebb50292c0e16"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:outgoing_calls/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
     "differences": "5f8d05133cdda317"
   },
   {
@@ -9383,8 +9383,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_implementations/php:location:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "d569deeb03f4e051"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "59496c2410fbd2f5"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9425,8 +9425,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_implementations/php:location:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "d569deeb03f4e051"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "59496c2410fbd2f5"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9461,20 +9461,20 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "impact_bundle/php:target:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "f9bcfcf4da3e2a5e"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "57668372e828520e"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "incoming_calls/php:target:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "957dab9fdd7b5f0f"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "600db35c03878748"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "outgoing_calls/php:target:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "957dab9fdd7b5f0f"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "99c11760e162aa81"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9491,8 +9491,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_implementations/php:location:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "d569deeb03f4e051"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
+    "differences": "59496c2410fbd2f5"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
