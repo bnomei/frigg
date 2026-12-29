@@ -40,14 +40,15 @@ pub enum NavigationMode {
     UnavailableNoPrecise,
 }
 
-/// Whether navigation target resolution produced one symbol, requires disambiguation, or found that
-/// the repository does not declare the name.
+/// Whether navigation target resolution produced one symbol, requires disambiguation, found that the
+/// repository does not declare the name, or found nothing out about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NavigationTargetSelectionStatus {
     Resolved,
     DisambiguationRequired,
     OutsideRepository,
+    Unresolved,
 }
 
 /// Closed public category describing how the selected navigation target was resolved.

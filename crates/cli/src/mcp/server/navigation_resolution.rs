@@ -83,6 +83,13 @@ impl FriggMcpServer {
             column,
             repository_id_hint,
         );
+        let resolved = match (symbol, path, line, column) {
+            (None, Some(path), Some(line), Some(column)) => {
+                let place = (path, line, column);
+                Self::unless_open(resolved, corpora, precise_graph.as_ref(), place)
+            }
+            _ => resolved,
+        };
         let file = Self::file_beside_symbol(corpora, path, repository_id_hint);
         if let Some(name) = symbol.map(str::trim).filter(|name| !name.is_empty()) {
             let outlined = resolved.as_ref().ok().map(|resolved| &resolved.selection);
@@ -1615,15 +1622,14 @@ impl FriggMcpServer {
             if language == Some(SymbolLanguage::Goose) {
                 let source = fs::read_to_string(&absolute_path).ok()?;
                 let offset = byte_offset_for_line_column(&source, line, column)?;
-                let symbol = goose_symbol_at(
+                let named = goose_symbol_at(
                     corpus.goose_symbols(),
                     &absolute_path,
                     &source,
                     offset,
                     |path| corpus.source_within_root(path),
-                )
-                // For a local, the function it belongs to.
-                .or_else(|| {
+                );
+                let around = || {
                     let file_symbols = corpus.symbols_by_relative_path.get(&requested_path)?;
                     let span = |index: &usize| &corpus.symbols[*index].span;
                     file_symbols
@@ -1633,11 +1639,15 @@ impl FriggMcpServer {
                             (span(index).start_byte..span(index).end_byte).contains(&offset)
                         })
                         .max_by_key(|index| span(index).start_byte)
-                })?;
+                };
+                let (symbol, resolution_source) = match named {
+                    Some(symbol) => (symbol, "location_token_goose"),
+                    None => (around()?, "location_enclosing_symbol"),
+                };
                 return Some(NavigationLocationTokenHint {
                     symbol_query: corpus.symbols[symbol].stable_id.to_string(),
                     relative_path: requested_path,
-                    resolution_source: "location_token_goose",
+                    resolution_source,
                     helper_kind: None,
                     rust_hint: None,
                 });

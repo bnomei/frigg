@@ -1723,6 +1723,15 @@ impl FriggMcpServer {
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }
+        let unresolved = target_selection.filter(|selection| {
+            selection.status == crate::mcp::types::NavigationTargetSelectionStatus::Unresolved
+        });
+        if let Some(selection) = unresolved {
+            let name = Self::bounded_text(&selection.symbol_query);
+            let mut recovery = RecoveryFields::unresolved_name(&name);
+            Self::attach_recovery_index_if_missing(&mut recovery, index);
+            return recovery;
+        }
         // A guess by name that finds nothing does not show that there is nothing.
         let reason_override = matches!(
             mode,

@@ -280,6 +280,8 @@ pub(crate) enum NavigationTargetSelection {
         /// The symbol of the precise data, if all its places mean the same thing.
         uses: Option<Box<DirectPreciseNavigationTarget>>,
     },
+    /// Nobody knows what the name means, and no symbol in the outlines fits.
+    Unresolved,
 }
 
 /// Navigation target resolution envelope shared by read-only navigation tools.

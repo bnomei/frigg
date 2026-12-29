@@ -558,7 +558,16 @@ impl FriggMcpServer {
                                         params_for_blocking.column,
                                         params_for_blocking.repository_id.as_deref(),
                                         location_hint,
-                                    )?;
+                                    );
+                                let resolved_target = match params_for_blocking.column {
+                                    Some(column) => Self::unless_open(
+                                        resolved_target,
+                                        &corpora,
+                                        precise_graph.as_ref(),
+                                        (path, line, column),
+                                    )?,
+                                    None => resolved_target?,
+                                };
                                 resolution_source =
                                     Some(resolved_target.resolution_source.to_owned());
                                 let symbol_query = resolved_target.symbol_query;

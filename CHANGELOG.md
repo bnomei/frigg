@@ -58,6 +58,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   complete in Rust, Go and Goose, and with a SCIP file of another tool. `find_references` and
   `incoming_calls` list all uses of the same thing if its package is known: with a SCIP file, for
   packages that Go code imports, and for the standard libraries of Go and Rust.
+- At a name that Frigg's own index cannot settle and that fits no symbol in an outline, such as a
+  field of a value of unknown type, navigation tools say so with the code `UNRESOLVED_NAME`. They used
+  to answer about the function around the place.
 - At a place, all navigation tools answer about the symbol that `go_to_definition` names, also if it
   is a field, a variable or another name that is in no outline. `find_references`, the call tools and
   `find_implementations` used to answer about a function with the same name, or about the one around

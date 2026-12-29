@@ -275,16 +275,23 @@ impl FriggMcpServer {
                     resolution_source,
                 )
             }
-            NavigationTargetSelection::Outside { .. } => NavigationTargetSelectionSummary {
-                status: NavigationTargetSelectionStatus::OutsideRepository,
-                resolution_source: Self::public_navigation_resolution_source(resolution_source),
-                symbol_query: symbol_query.to_owned(),
-                selected_stable_symbol_id: None,
-                candidate_count: 0,
-                same_rank_candidate_count: 0,
-                ambiguous_query: false,
-                candidates: Vec::new(),
-            },
+            NavigationTargetSelection::Outside { .. } | NavigationTargetSelection::Unresolved => {
+                NavigationTargetSelectionSummary {
+                    status: match selection {
+                        NavigationTargetSelection::Unresolved => {
+                            NavigationTargetSelectionStatus::Unresolved
+                        }
+                        _ => NavigationTargetSelectionStatus::OutsideRepository,
+                    },
+                    resolution_source: Self::public_navigation_resolution_source(resolution_source),
+                    symbol_query: symbol_query.to_owned(),
+                    selected_stable_symbol_id: None,
+                    candidate_count: 0,
+                    same_rank_candidate_count: 0,
+                    ambiguous_query: false,
+                    candidates: Vec::new(),
+                }
+            }
         }
     }
 
@@ -304,13 +311,19 @@ impl FriggMcpServer {
             NavigationTargetSelection::Outside { .. } => {
                 (NavigationMode::PrecisePartial, "precise_partial")
             }
+            NavigationTargetSelection::Unresolved => {
+                (NavigationMode::HeuristicNoPrecise, "heuristic")
+            }
             _ => (NavigationMode::UnavailableNoPrecise, "unavailable"),
         };
-        let is_outside = matches!(selection, NavigationTargetSelection::Outside { .. });
+        let is_ambiguous = matches!(
+            selection,
+            NavigationTargetSelection::DisambiguationRequired(_)
+        );
         let metadata = json!({
             "precision": precision,
-            "heuristic": false,
-            "disambiguation_required": !is_outside,
+            "heuristic": precision == "heuristic",
+            "disambiguation_required": is_ambiguous,
             "resolution_source": resolution_source,
             "target_selection": summary,
         });
@@ -322,6 +335,7 @@ impl FriggMcpServer {
     ) -> NavigationAvailability {
         let reason = match selection {
             NavigationTargetSelection::Outside { .. } => "outside_repository",
+            NavigationTargetSelection::Unresolved => "unresolved_name",
             _ => "disambiguation_required",
         };
         NavigationAvailability {

@@ -587,17 +587,26 @@ impl FriggMcpServer {
                                     );
                                     Ok(match outside {
                                         Some(outside) => outside,
-                                        None => ResolvedNavigationTarget {
-                                            precise_graph,
-                                            ..Self::resolve_navigation_target(
+                                        None => {
+                                            let resolved = Self::resolve_navigation_target(
                                                 &corpora,
                                                 None,
                                                 Some(path),
                                                 Some(line),
                                                 Some(column),
                                                 params_for_blocking.repository_id.as_deref(),
-                                            )?
-                                        },
+                                            );
+                                            let resolved = Self::unless_open(
+                                                resolved,
+                                                &corpora,
+                                                precise_graph.as_ref(),
+                                                (path, line, column),
+                                            )?;
+                                            ResolvedNavigationTarget {
+                                                precise_graph,
+                                                ..resolved
+                                            }
+                                        }
                                     })
                                 }
                             }

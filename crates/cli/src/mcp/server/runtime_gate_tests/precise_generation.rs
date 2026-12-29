@@ -8,6 +8,7 @@ use crate::mcp::types::{
     SearchSymbolParams,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[test]
 fn workspace_index_health_reports_rust_precise_generation_with_positional_path() {
@@ -3248,23 +3249,34 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
-const RUST_WITH_AN_OPEN_FIELD: &str = "pub struct Reel { pub size: u8 }\npub fn run() {\n\
-    let _ = missing().size;\n}\n";
+/// Nobody knows of which type the value of `missing` is. Nobody calls `unused` either, so the
+/// compiler of Goose would not notice that `Pixel` lacks its namespace.
+const FILES_WITH_OPEN_NAMES: [(&str, &str); 4] = [
+    ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+    (
+        "src/lib.rs",
+        "pub struct Reel { pub size: u8 }\npub fn run() {\nlet _ = missing().size;\n}\n",
+    ),
+    (
+        "main.goose",
+        "import image;\nfn main() {}\nfn unused<T>(p: Pixel&, t: T) {}\n",
+    ),
+    ("image.goose", "namespace image;\nstruct Pixel { x: i64 }\n"),
+];
 
-/// Asks at a line of [`RUST_WITH_AN_OPEN_FIELD`], or at a text in it.
-fn ask_beside_an_open_field(
-    questions: &[(usize, Option<&str>)],
-    mut check: impl FnMut((usize, Option<&str>), &'static str, Value),
+type QuestionBesideOpenNames = (&'static str, usize, Option<&'static str>);
+
+/// Asks at a line of one of [`FILES_WITH_OPEN_NAMES`], or at a text in it.
+fn ask_beside_open_names(
+    questions: &[QuestionBesideOpenNames],
+    mut check: impl FnMut(QuestionBesideOpenNames, &'static str, Value),
 ) {
     // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
-        let workspace_root = temp_workspace_root("navigation-open-field");
+        let workspace_root = temp_workspace_root("navigation-open-names");
         fs::create_dir_all(workspace_root.join("src")).expect("failed to create a directory");
-        for (path, contents) in [
-            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
-            ("src/lib.rs", RUST_WITH_AN_OPEN_FIELD),
-        ] {
+        for (path, contents) in FILES_WITH_OPEN_NAMES {
             fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
         }
         let server = FriggMcpServer::new(
@@ -3276,13 +3288,14 @@ fn ask_beside_an_open_field(
             .adopt_workspace(&workspace, true)
             .expect("server should adopt known workspace");
         generate_for_command_line(&server, &workspace.repository_id, &[]);
-        for (line, text) in questions {
-            let mut question = json!({"path": "src/lib.rs", "line": line});
+        let files = BTreeMap::from(FILES_WITH_OPEN_NAMES);
+        for (path, line, text) in questions {
+            let mut question = json!({"path": path, "line": line});
             if let Some(text) = text {
-                question["column"] = json!(column_of(RUST_WITH_AN_OPEN_FIELD, *line, text));
+                question["column"] = json!(column_of(files[path], *line, text));
             }
             for (tool, answer) in navigation_answers(&server, &question) {
-                check((*line, *text), tool, answer);
+                check((*path, *line, *text), tool, answer);
             }
         }
         let _ = fs::remove_dir_all(&workspace_root);
@@ -3292,9 +3305,10 @@ fn ask_beside_an_open_field(
 #[test]
 fn only_a_line_with_several_names_is_ambiguous() {
     let questions = [(1, Some("Reel")), (3, Some("size")), (1, None), (2, None)];
-    ask_beside_an_open_field(&questions, |question, tool, answer| {
+    let questions = questions.map(|(line, text)| ("src/lib.rs", line, text));
+    ask_beside_open_names(&questions, |question, tool, answer| {
         if tool == "go_to_definition" {
-            let is_ambiguous = question == (1, None);
+            let is_ambiguous = question == ("src/lib.rs", 1, None);
             let expected = if is_ambiguous {
                 json!(true)
             } else {
@@ -3304,6 +3318,39 @@ fn only_a_line_with_several_names_is_ambiguous() {
             assert_eq!(answer["location_warning"].is_string(), is_ambiguous);
             let hint = answer["correction_hint"].as_str().unwrap_or_default();
             assert_eq!(hint.contains("ambiguous"), is_ambiguous, "{hint}");
+        }
+    });
+}
+
+/// A field is in no outline. A type can be in one and still not fit, so that Frigg does not guess it.
+#[test]
+fn an_open_name_is_not_answered_with_the_function_around_it() {
+    let questions = [
+        ("src/lib.rs", 3, Some("size")),
+        ("src/lib.rs", 3, Some("let")),
+        ("src/lib.rs", 3, None),
+        ("main.goose", 3, Some("Pixel")),
+        ("main.goose", 3, Some("fn")),
+    ];
+    ask_beside_open_names(&questions, |question, tool, answer| {
+        let selection = &answer["target_selection"];
+        match question {
+            (_, _, Some(name @ ("size" | "Pixel"))) => {
+                assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {name}");
+                assert_eq!(answer["matches"], json!([]), "{tool} {name}");
+                assert_eq!(selection["status"], "unresolved", "{tool} {name}");
+                assert_eq!(selection["symbol_query"], name, "{tool}");
+            }
+            (path, ..) => {
+                assert_eq!(selection["status"], "resolved", "{tool} {question:?}");
+                let around = match path {
+                    "main.goose" => "unused",
+                    _ => "run",
+                };
+                if tool == "go_to_definition" {
+                    assert_eq!(answer["matches"][0]["symbol"], around, "{question:?}");
+                }
+            }
         }
     });
 }

@@ -27,6 +27,10 @@ repository with the same name is another one. If Frigg knows which package decla
 `find_references` and `incoming_calls` list its uses in the repository, and
 `target_selection.status` is `outside_repository`. Otherwise `search_text` finds where it is written.
 
+The `error_code` `UNRESOLVED_NAME` means that Frigg does not know what the name at the place means, and
+that no symbol in an outline fits. A field, a parameter or a variable can still have the name.
+`search_text` finds where it is written.
+
 ## Navigation completeness is separate from navigation precision
 
 Bounded navigation collections expose `completeness`: `unit`, page-local `returned`,

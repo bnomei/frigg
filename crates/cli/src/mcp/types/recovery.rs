@@ -1518,6 +1518,27 @@ impl RecoveryFields {
             .with_reason("find where the repository writes this name")]))
     }
 
+    /// Nobody knows what a name means at a place, and there is no symbol to guess from. A field, a
+    /// parameter or a variable can still have this name.
+    pub fn unresolved_name(name: &str) -> Self {
+        Self {
+            error_code: Some("UNRESOLVED_NAME".to_owned()),
+            message: Some(format!(
+                "Frigg cannot tell what `{name}` means here, and no symbol in the outlines of the \
+                 repository fits."
+            )),
+            correction_hint: Some(
+                "`search_text` finds where the repository writes this name.".to_owned(),
+            ),
+            related_tools: vec!["search_text".to_owned()],
+            zero_hit_reason: Some(ZeroHitReason::QueryMiss),
+            ..Self::default()
+        }
+        .with_next_actions(legacy_actions([legacy_suggestion("search_text")
+            .with_query(name)
+            .with_reason("find where the repository writes this name")]))
+    }
+
     /// Multiple same-rank definition candidates require a tighter anchor.
     pub fn disambiguation_required(query: Option<&str>) -> Self {
         let mut suggested_next = vec![

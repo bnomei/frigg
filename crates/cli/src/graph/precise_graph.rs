@@ -265,6 +265,23 @@ impl SymbolGraph {
         names.collect()
     }
 
+    /// The name at a place, if Frigg's own index knows that it does not know what it means.
+    pub(crate) fn open_name_at(
+        &self,
+        repository_id: &str,
+        path: &str,
+        line: usize,
+        column: usize,
+    ) -> Option<PreciseOccurrenceRecord> {
+        let precise = self.part_with_file(repository_id, path)?;
+        let is_open = |found: &&StoredOccurrence| {
+            let symbol = precise.symbols.get(found.symbol);
+            symbol.starts_with(frigg_scip::OPEN_PREFIX)
+        };
+        let found = occurrences_at(precise, path, line, Some(column)).find(is_open)?;
+        Some(precise.to_record(repository_id, path, found))
+    }
+
     /// Whether a symbol stands for something that nothing in the repository declares. Frigg's own
     /// indexes say so. In those of other tools, it is a symbol of a package that defines nothing.
     /// If its package does define something, only this definition is missing.

@@ -606,6 +606,42 @@ impl FriggMcpServer {
         })
     }
 
+    /// Says that nobody knows what a name means, if the only answer at its place is about the function
+    /// around it. That has another name.
+    pub(in crate::mcp::server) fn unless_open(
+        resolved: Result<ResolvedNavigationTarget, ErrorData>,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        precise_graph: Option<&CachedPreciseGraph>,
+        (path, line, column): (&str, usize, usize),
+    ) -> Result<ResolvedNavigationTarget, ErrorData> {
+        let is_about_name = |resolved: &ResolvedNavigationTarget| {
+            resolved.resolution_source != "location_enclosing_symbol"
+        };
+        let ([corpus], Some(precise_graph)) = (corpora, precise_graph) else {
+            return resolved;
+        };
+        if resolved.as_ref().is_ok_and(is_about_name) {
+            return resolved;
+        }
+        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        let graph = &precise_graph.graph;
+        let name = graph
+            .open_name_at(&corpus.repository_id, &path, line, column)
+            .and_then(|found| {
+                let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
+                source.word_at(&found.range).map(str::to_owned)
+            });
+        match name {
+            Some(symbol_query) => Ok(ResolvedNavigationTarget {
+                symbol_query,
+                selection: NavigationTargetSelection::Unresolved,
+                resolution_source: "location_token",
+                precise_graph: None,
+            }),
+            None => resolved,
+        }
+    }
+
     /// Whether a file that no index has declares this name in the language of another file. An index
     /// can be about a part of the repository, and does not know what its other packages are.
     fn is_declared_beside_index(
