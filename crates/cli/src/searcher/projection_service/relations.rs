@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::storage::{PathRelationProjection, ProjectionRows, Text};
 
-use super::texts::Numbers;
+use super::texts::{Numbers, Texts};
 
 /// One element per stored block.
 pub(crate) type PathRelations = ProjectionRows<Arc<RelationBlock>>;
@@ -19,9 +19,9 @@ pub(crate) type PathRelations = ProjectionRows<Arc<RelationBlock>>;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RelationBlock {
     /// Sorted.
-    paths: Vec<Box<str>>,
+    paths: Texts,
     /// Kinds, evidence sources and terms.
-    names: Vec<Box<str>>,
+    names: Texts,
     /// Terms of all relations, one relation after the other.
     shared_terms: Vec<u32>,
     relations: Vec<PathRelation>,
@@ -63,11 +63,11 @@ impl RelationBlock {
 
     /// In the order of their numbers.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
-        self.paths.iter().map(|path| &**path)
+        self.paths.iter()
     }
 
     pub(crate) fn path(&self, number: u32) -> &str {
-        &self.paths[number as usize]
+        self.paths.get(number)
     }
 
     pub(crate) fn path_count(&self) -> usize {
@@ -75,12 +75,12 @@ impl RelationBlock {
     }
 
     pub(crate) fn name(&self, number: u32) -> &str {
-        &self.names[number as usize]
+        self.names.get(number)
     }
 
     /// In the order of their numbers.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.names.iter().map(|name| &**name)
+        self.names.iter()
     }
 
     pub(crate) fn name_count(&self) -> usize {
@@ -133,12 +133,12 @@ impl RelationBlock {
     }
 
     fn adjacent_relations(&self, path: &str) -> impl Iterator<Item = AdjacentRelation<'_>> {
-        let own = self.paths.binary_search_by(|known| (**known).cmp(path));
+        let own = self.paths.find(path);
         let relations = own.map_or(&[][..], |_| &self.relations);
         relations.iter().flat_map(move |relation| {
             let ends = [(relation.src, relation.dst), (relation.dst, relation.src)];
             let ends = ends.into_iter().zip([false, true]);
-            let from_own = ends.filter(move |((from, _), _)| own == Ok(*from as usize));
+            let from_own = ends.filter(move |((from, _), _)| own == Some(*from));
             from_own.map(|((_, target), target_is_source)| AdjacentRelation {
                 target_path: self.path(target),
                 target_is_source,
@@ -278,8 +278,6 @@ impl From<Vec<RelationRow<'_>>> for RelationBlock {
         }
         shared_terms.shrink_to_fit();
 
-        let mut names = Vec::from_iter(names.0);
-        names.sort_unstable_by_key(|(_, number)| *number);
         let mut paths = Vec::from_iter(paths.0);
         paths.sort_unstable();
         let mut sorted = vec![0; paths.len()];
@@ -291,8 +289,8 @@ impl From<Vec<RelationRow<'_>>> for RelationBlock {
             relation.dst = sorted[relation.dst as usize];
         }
         Self {
-            paths: paths.iter().map(|(path, _)| Box::from(&**path)).collect(),
-            names: names.iter().map(|(name, _)| Box::from(&**name)).collect(),
+            paths: paths.into_iter().map(|(path, _)| path).collect(),
+            names: names.into_texts(),
             shared_terms,
             relations,
         }

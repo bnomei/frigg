@@ -13,16 +13,18 @@ use crate::storage::{PathSurfaceTermProjection, ProjectionRows, Text};
 
 use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::changed_files::ChangedFiles;
+use super::texts::Texts;
 
 /// The files of one stored block.
 #[derive(Debug, Default)]
 pub(crate) struct TermBlock {
     /// Sorted.
-    paths: Vec<Box<str>>,
-    /// Sorted, each with the end of its files in `files`. They start where those of the term before
-    /// it end.
-    terms: Vec<(Box<str>, u32)>,
-    files: Vec<FileWithTerm>,
+    paths: Texts,
+    /// Sorted.
+    terms: Texts,
+    /// Where the files of each term end in `files`. They start where those of the term before it end.
+    term_ends: Box<[u32]>,
+    files: Box<[FileWithTerm]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,13 +81,12 @@ impl TermMatch {
 impl TermBlock {
     /// In the order of their paths.
     fn files_with(&self, term: &str) -> &[FileWithTerm] {
-        let known = self
-            .terms
-            .binary_search_by(|(known, _)| (**known).cmp(term));
-        known.map_or(&[], |term| {
-            let start = term.checked_sub(1).map_or(0, |last| self.terms[last].1);
-            &self.files[start as usize..self.terms[term].1 as usize]
-        })
+        let Some(term) = self.terms.find(term) else {
+            return &[];
+        };
+        let term = term as usize;
+        let start = term.checked_sub(1).map_or(0, |last| self.term_ends[last]);
+        &self.files[start as usize..self.term_ends[term] as usize]
     }
 
     fn matches(
@@ -104,7 +105,7 @@ impl TermBlock {
                 matches[file.path as usize].is_exact = true;
             }
         }
-        self.paths.iter().map(|path| &**path).zip(matches)
+        self.paths.iter().zip(matches)
     }
 }
 
@@ -117,9 +118,9 @@ impl From<&[PathSurfaceTermProjection]> for TermBlock {
 impl From<Vec<TermRow<'_>>> for TermBlock {
     fn from(mut rows: Vec<TermRow<'_>>) -> Self {
         rows.sort_by(|TermRow(left, ..), TermRow(right, ..)| left.cmp(right));
-        let mut paths = Vec::with_capacity(rows.len());
+        let paths = rows.iter().map(|TermRow(path, ..)| &path.0).collect();
         let mut entries = Vec::new();
-        for (TermRow(own_path, mut term_weights, exact_terms), path) in rows.into_iter().zip(0..) {
+        for (TermRow(_, mut term_weights, exact_terms), path) in rows.into_iter().zip(0..) {
             for term in &exact_terms {
                 term_weights.entry(term.clone()).or_insert(0);
             }
@@ -132,26 +133,21 @@ impl From<Vec<TermRow<'_>>> for TermBlock {
                 };
                 (term, file)
             }));
-            paths.push(Box::from(&*own_path.0));
         }
         entries.sort_unstable_by(|(left, file), (right, other)| {
             (left, file.path).cmp(&(right, other.path))
         });
-        let mut terms = Vec::<(Box<str>, u32)>::new();
-        let mut files = Vec::with_capacity(entries.len());
-        for (term, file) in entries {
-            files.push(file);
-            let end = files.len() as u32;
-            match terms.last_mut() {
-                Some((last, last_end)) if **last == *term.0 => *last_end = end,
-                _ => terms.push((Box::from(&*term.0), end)),
-            }
-        }
-        terms.shrink_to_fit();
+        let files_by_term = entries.chunk_by(|(left, _), (right, _)| left == right);
+        let mut end = 0;
+        let term_ends = files_by_term.clone().map(|files| {
+            end += files.len() as u32;
+            end
+        });
         Self {
             paths,
-            terms,
-            files,
+            term_ends: term_ends.collect(),
+            terms: files_by_term.map(|files| &files[0].0.0).collect(),
+            files: entries.iter().map(|(_, file)| *file).collect(),
         }
     }
 }
@@ -213,11 +209,9 @@ impl SurfaceTerms {
                 let exact = &rows.surface_terms.exact_terms;
                 return Some((path, terms.iter().find(|term| exact.contains(term))));
             }
-            let is_before =
-                |block: &&TermBlock| block.paths.last().is_some_and(|last| **last < *path);
+            let is_before = |block: &&TermBlock| block.paths.last().is_some_and(|last| last < path);
             let block = blocks.get(blocks.partition_point(is_before))?;
-            let own = block.paths.binary_search_by(|known| (**known).cmp(path));
-            let own = own.ok()? as u32;
+            let own = block.paths.find(path)?;
             let is_exact = |term: &&String| {
                 let files = block.files_with(term);
                 let own = files.binary_search_by_key(&own, |file| file.path);

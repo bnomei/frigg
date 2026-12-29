@@ -27,6 +27,10 @@ impl Texts {
         (0..self.ends.len() as u32).map(|number| self.get(number))
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
     pub(super) fn last(&self) -> Option<&str> {
         let last = self.ends.len().checked_sub(1)?;
         Some(self.get(last as u32))
