@@ -203,17 +203,58 @@ fn search_file(
 ) -> FileMatchSummary {
     let mut found = FileMatchSummary::default();
     let content = without_byte_order_mark(content);
-    // Most files have no match, and many of them are images or other data that is slow to decode.
-    // Scrubbing adds spaces to Markdown files, so those are decoded first.
-    let is_scrubbed = should_scrub_leading_markdown_comment(path);
-    if content.is_empty() || !is_scrubbed && pattern.is_missing_in(content) {
+    if content.is_empty() {
         return found;
     }
-    let text = pattern.prepare(searched_text(path, content));
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-
-    let bytes = text.as_bytes();
+    // Most files have no match. Scrubbing adds spaces to Markdown files, so those are decoded first.
+    if !pattern.has_required() || should_scrub_leading_markdown_comment(path) {
+        let text = pattern.prepare(searched_text(path, content));
+        search_lines(pattern, without_last_line_end(&text), 1, limit, &mut found);
+        return found;
+    }
+    let Some(mut next) = pattern.find_required(content) else {
+        return found;
+    };
+    if let Ok(text) = std::str::from_utf8(content) {
+        let text = pattern.prepare(Cow::Borrowed(text));
+        search_lines(pattern, without_last_line_end(&text), 1, limit, &mut found);
+        return found;
+    }
+    // Images and archives are slow to decode, so only the lines that can match are.
     let mut line = 1;
+    let mut line_start = 0;
+    loop {
+        let start = memrchr(b'\n', &content[..next]).map_or(0, |end| end + 1);
+        let end = memchr(b'\n', &content[next..]).map_or(content.len(), |end| next + end + 1);
+        line += memchr_iter(b'\n', &content[line_start..start]).count();
+        line_start = start;
+        let text = pattern.prepare(String::from_utf8_lossy(&content[start..end]));
+        let text = if end == content.len() {
+            without_last_line_end(&text)
+        } else {
+            &text
+        };
+        search_lines(pattern, text, line, limit, &mut found);
+        match pattern.find_required(&content[end..]) {
+            Some(place) => next = end + place,
+            None => return found,
+        }
+    }
+}
+
+fn without_last_line_end(text: &str) -> &str {
+    text.strip_suffix('\n').unwrap_or(text)
+}
+
+/// Searches one or more whole lines. `line` is the number of the first.
+fn search_lines(
+    pattern: &LinePattern,
+    text: &str,
+    mut line: usize,
+    limit: usize,
+    found: &mut FileMatchSummary,
+) {
+    let bytes = text.as_bytes();
     let mut line_start = 0;
     let mut line_end = None;
     let mut excerpt = Arc::default();
@@ -235,7 +276,6 @@ fn search_file(
             excerpt: Arc::clone(&excerpt),
         });
     });
-    found
 }
 
 #[cfg(test)]
@@ -287,6 +327,25 @@ mod tests {
             let found = matches_and_may_match(&LinePattern::literal(query), path, content);
             assert_eq!(found, (true, true), "{query:?} in {content:?}");
         }
+    }
+
+    #[test]
+    fn data_that_is_not_text_is_searched_line_by_line() {
+        let content = b"\xff\xfe no\r\n\xe2\x84 Bar\xff bar\r\n\r\nba\xffr\nfoo\r\0BAR\r\n";
+        let rows = |pattern: &str| {
+            let pattern = LinePattern::regex(pattern).expect("valid regex");
+            let found = search_file(&pattern, "a.png", content, 2);
+            let rows = found.retained.into_iter();
+            let rows = rows.map(|row| (row.line, row.column, row.excerpt.to_string()));
+            (found.count, rows.collect::<Vec<_>>())
+        };
+        let second = "\u{fffd} Bar\u{fffd} bar".to_owned();
+        assert_eq!(
+            rows("(?i)bar"),
+            (3, vec![(2, 5, second.clone()), (2, 12, second.clone())])
+        );
+        let last = "foo\r\0BAR".to_owned();
+        assert_eq!(rows("bar$|foo"), (2, vec![(2, 12, second), (5, 1, last)]));
     }
 
     #[test]

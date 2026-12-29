@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use memchr::memmem;
-use regex::{Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder, bytes};
 use regex_syntax::hir::{
     Capture, Class, ClassBytes, ClassBytesRange, ClassUnicode, ClassUnicodeRange, Hir, HirKind,
     Look,
@@ -25,13 +25,13 @@ use super::{
 #[derive(Debug, Clone)]
 pub(super) enum LinePattern {
     Literal {
-        text: memmem::Finder<'static>,
+        text: Box<memmem::Finder<'static>>,
         needed: Option<Needed>,
     },
     Regex {
         regex: Regex,
-        /// A text that is part of every match.
-        required: Option<memmem::Finder<'static>>,
+        /// Finds a part of every match in the bytes of a file.
+        required: Option<bytes::Regex>,
         needed: Option<Needed>,
     },
 }
@@ -39,7 +39,7 @@ pub(super) enum LinePattern {
 impl LinePattern {
     pub(super) fn literal(query: &str) -> Self {
         Self::Literal {
-            text: memmem::Finder::new(query).into_owned(),
+            text: Box::new(memmem::Finder::new(query).into_owned()),
             needed: Needed::by_text(query),
         }
     }
@@ -55,9 +55,12 @@ impl LinePattern {
                 needed: None,
             });
         };
+        let within_line = within_line(&hir);
         Ok(Self::Regex {
-            regex: compile(&within_line(&hir).to_string())?,
-            required: longest_literal(&hir).map(|text| memmem::Finder::new(text).into_owned()),
+            regex: compile(&within_line.to_string())?,
+            required: required_part(&within_line)
+                .filter(|part| part.properties().minimum_len() > Some(0))
+                .and_then(|part| bytes::Regex::new(&part.to_string()).ok()),
             needed: Needed::by_regex(&hir),
         })
     }
@@ -69,18 +72,27 @@ impl LinePattern {
         }
     }
 
-    /// Whether the bytes of a file already show that its text has no match.
+    /// Whether [`Self::find_required`] finds a part of every match.
     ///
     /// Decoding only adds the replacement character, so any other text is in the bytes as well.
-    pub(super) fn is_missing_in(&self, content: &[u8]) -> bool {
-        let required = match self {
-            Self::Literal { text, .. } => Some(text),
-            Self::Regex { required, .. } => required.as_ref(),
-        };
-        required.is_some_and(|required| {
-            memmem::find(required.needle(), "\u{fffd}".as_bytes()).is_none()
-                && required.find(content).is_none()
-        })
+    pub(super) fn has_required(&self) -> bool {
+        match self {
+            Self::Literal { text, .. } => {
+                memmem::find(text.needle(), "\u{fffd}".as_bytes()).is_none()
+            }
+            Self::Regex { required, .. } => required.is_some(),
+        }
+    }
+
+    /// The first place in the bytes of a file whose line can have a match.
+    pub(super) fn find_required(&self, content: &[u8]) -> Option<usize> {
+        match self {
+            Self::Literal { text, .. } => text.find(content),
+            Self::Regex { required, .. } => {
+                let found = required.as_ref()?.find(content);
+                found.map(|found| found.start())
+            }
+        }
     }
 
     /// `$` has to match in front of either kind of line end.
@@ -101,15 +113,7 @@ impl LinePattern {
             Self::Literal { text: wanted, .. } => {
                 wanted.find_iter(text.as_bytes()).for_each(visit);
             }
-            Self::Regex {
-                regex, required, ..
-            } => {
-                if required
-                    .as_ref()
-                    .is_some_and(|required| required.find(text.as_bytes()).is_none())
-                {
-                    return;
-                }
+            Self::Regex { regex, .. } => {
                 regex.find_iter(text).for_each(|found| visit(found.start()));
             }
         }
@@ -146,18 +150,58 @@ fn within_line(hir: &Hir) -> Hir {
     }
 }
 
-/// The longest text that every match contains.
-fn longest_literal(hir: &Hir) -> Option<&[u8]> {
+/// The longest part of a pattern that every match contains and that is quick to find: a text, one of
+/// several texts, or a text in any case.
+fn required_part(hir: &Hir) -> Option<Hir> {
     match hir.kind() {
-        HirKind::Literal(text) => Some(&text.0),
-        HirKind::Capture(capture) => longest_literal(&capture.sub),
-        HirKind::Repetition(repetition) if repetition.min > 0 => longest_literal(&repetition.sub),
-        HirKind::Concat(parts) => parts
-            .iter()
-            .filter_map(longest_literal)
-            .max_by_key(|text| text.len()),
-        _ => None,
+        HirKind::Capture(capture) => required_part(&capture.sub),
+        HirKind::Repetition(repetition) if repetition.min > 0 => required_part(&repetition.sub),
+        HirKind::Alternation(branches) => {
+            let branches = branches.iter().map(required_part);
+            branches.collect::<Option<_>>().map(Hir::alternation)
+        }
+        HirKind::Concat(parts) => {
+            let mut found = Vec::new();
+            for parts in parts.chunk_by(|left, right| is_text(left) && is_text(right)) {
+                found.extend(match parts {
+                    [part] => required_part(part),
+                    // A look finds a place between two characters, so the text goes on after it.
+                    parts => Some(Hir::concat(
+                        parts
+                            .iter()
+                            .filter(|part| !is_look(part))
+                            .cloned()
+                            .collect(),
+                    )),
+                });
+            }
+            found
+                .into_iter()
+                .max_by_key(|part| part.properties().minimum_len())
+        }
+        _ => (is_text(hir) && !is_look(hir)).then(|| hir.clone()),
     }
+}
+
+/// Whether a pattern stands for one text, in any case.
+fn is_text(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Literal(text) => {
+            std::str::from_utf8(&text.0).is_ok_and(|text| !text.contains('\u{fffd}'))
+        }
+        HirKind::Class(Class::Unicode(class)) => {
+            // `[Kk]` has the Kelvin sign as a third character.
+            let chars = class.iter().flat_map(|range| range.start()..=range.end());
+            let chars = chars.take(5).collect::<Vec<_>>();
+            (1..5).contains(&chars.len()) && !chars.contains(&'\u{fffd}')
+        }
+        HirKind::Look(_) => true,
+        _ => false,
+    }
+}
+
+fn is_look(hir: &Hir) -> bool {
+    matches!(hir.kind(), HirKind::Look(_))
 }
 
 /// Validation or compilation failure for a user-supplied regex search pattern.
