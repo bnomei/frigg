@@ -1611,7 +1611,7 @@ mod tests {
             exact_terms: Vec::new(),
         });
         let query_context = HybridPathWitnessQueryContext::from_query_text(query);
-        let stored = vec![Vec::from(surface_terms).into()];
+        let stored = vec![surface_terms.as_slice().into()];
         let surface_terms = SurfaceTerms::new(Arc::default(), Arc::new(stored.into()));
         let surface_terms = surface_terms.for_question(&query_context);
         let bonus = |evidence_source: &str, sources: &[(&str, usize)]| {

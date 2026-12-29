@@ -4,12 +4,14 @@
 //! stored block keeps every text once, and its relations hold the number of the text. So a question
 //! has to look at each text of a block only once.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use serde::Deserialize;
 
-use crate::storage::{PathRelationProjection, ProjectionRows};
+use crate::storage::{PathRelationProjection, ProjectionRows, Text};
 
 /// One element per stored block.
 pub(crate) type PathRelations = ProjectionRows<Arc<RelationBlock>>;
@@ -179,7 +181,7 @@ pub(super) fn with_relations_from(
         new_rows.extend(block.rows_where(is_replaced.iter().map(|replaced| !replaced).collect()));
         // Keeps the order of the relations from one file.
         new_rows.sort_by(|left, right| left.src_path.cmp(&right.src_path));
-        Arc::new(new_rows.into())
+        Arc::new(RelationBlock::from(&*new_rows))
     });
     blocks.collect::<Vec<_>>().into()
 }
@@ -211,19 +213,61 @@ pub(crate) fn adjacent_relations<'r>(
     adjacent
 }
 
-/// Texts by the order of their first appearance.
-#[derive(Default)]
-struct Numbers(FxHashMap<Box<str>, u32>);
+/// A [`PathRelationProjection`] that borrows its texts.
+#[derive(Deserialize)]
+pub(super) struct RelationRow<'a> {
+    #[serde(borrow)]
+    src: Text<'a>,
+    #[serde(borrow)]
+    dst: Text<'a>,
+    #[serde(borrow)]
+    kind: Text<'a>,
+    #[serde(borrow)]
+    evidence_source: Text<'a>,
+    src_family_bits: u64,
+    dst_family_bits: u64,
+    #[serde(borrow)]
+    shared_terms: Vec<Text<'a>>,
+    score_hint: usize,
+}
 
-impl Numbers {
-    fn of(&mut self, text: String) -> u32 {
-        let next = self.0.len() as u32;
-        *self.0.entry(text.into_boxed_str()).or_insert(next)
+impl<'a> From<&'a PathRelationProjection> for RelationRow<'a> {
+    fn from(row: &'a PathRelationProjection) -> Self {
+        Self {
+            src: Text::from(&row.src_path),
+            dst: Text::from(&row.dst_path),
+            kind: Text::from(&row.relation_kind),
+            evidence_source: Text::from(&row.evidence_source),
+            src_family_bits: row.src_family_bits,
+            dst_family_bits: row.dst_family_bits,
+            shared_terms: row.shared_terms.iter().map(Text::from).collect(),
+            score_hint: row.score_hint,
+        }
     }
 }
 
-impl From<Vec<PathRelationProjection>> for RelationBlock {
-    fn from(rows: Vec<PathRelationProjection>) -> Self {
+/// Texts by the order of their first appearance.
+#[derive(Default)]
+struct Numbers<'a>(FxHashMap<Cow<'a, str>, u32>);
+
+impl<'a> Numbers<'a> {
+    fn of(&mut self, text: Text<'a>) -> u32 {
+        let next = self.0.len() as u32;
+        *self.0.entry(text.0).or_insert(next)
+    }
+}
+
+impl From<&[PathRelationProjection]> for RelationBlock {
+    fn from(rows: &[PathRelationProjection]) -> Self {
+        rows.iter()
+            .map(RelationRow::from)
+            .collect::<Vec<_>>()
+            .into()
+    }
+}
+
+impl From<Vec<RelationRow<'_>>> for RelationBlock {
+    fn from(rows: Vec<RelationRow<'_>>) -> Self {
         let mut paths = Numbers::default();
         let mut names = Numbers::default();
         let mut shared_terms = Vec::new();
@@ -232,9 +276,9 @@ impl From<Vec<PathRelationProjection>> for RelationBlock {
             let first_term = shared_terms.len() as u32;
             shared_terms.extend(row.shared_terms.into_iter().map(|term| names.of(term)));
             relations.push(PathRelation {
-                src: paths.of(row.src_path),
-                dst: paths.of(row.dst_path),
-                kind: names.of(row.relation_kind),
+                src: paths.of(row.src),
+                dst: paths.of(row.dst),
+                kind: names.of(row.kind),
                 evidence_source: names.of(row.evidence_source),
                 src_family_bits: row.src_family_bits,
                 dst_family_bits: row.dst_family_bits,
@@ -258,8 +302,8 @@ impl From<Vec<PathRelationProjection>> for RelationBlock {
             relation.dst = sorted[relation.dst as usize];
         }
         Self {
-            paths: paths.into_iter().map(|(path, _)| path).collect(),
-            names: names.into_iter().map(|(name, _)| name).collect(),
+            paths: paths.iter().map(|(path, _)| Box::from(&**path)).collect(),
+            names: names.iter().map(|(name, _)| Box::from(&**name)).collect(),
             shared_terms,
             relations,
         }
@@ -269,6 +313,6 @@ impl From<Vec<PathRelationProjection>> for RelationBlock {
 /// Relations that were not stored, as a single block.
 impl From<Vec<PathRelationProjection>> for PathRelations {
     fn from(rows: Vec<PathRelationProjection>) -> Self {
-        vec![Arc::new(RelationBlock::from(rows))].into()
+        vec![Arc::new(RelationBlock::from(&*rows))].into()
     }
 }

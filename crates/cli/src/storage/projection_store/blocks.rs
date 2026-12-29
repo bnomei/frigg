@@ -14,6 +14,7 @@ use crate::storage::{
     PathSurfaceTermProjection, PathWitnessProjection, RetrievalProjectionBundle, Storage,
     SubtreeCoverageProjection, TestSubjectProjection,
 };
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -82,6 +83,22 @@ projection_row!(PathAnchorSketchProjection, "path_anchor_sketch",
     path, anchor_rank, line, anchor_kind, excerpt, terms, score_hint; path);
 projection_row!(ManifestEntry, "file_manifest",
     path, sha256, size_bytes, mtime_ns; path);
+
+/// The rows of a stored block. They can borrow its texts.
+pub(crate) fn rows_of_block<'a, R: Deserialize<'a>>(text: &'a [u8]) -> FriggResult<Vec<R>> {
+    serde_json::from_slice(text)
+        .map_err(|err| FriggError::Internal(format!("failed to decode stored rows: {err}")))
+}
+
+/// A text of a stored row, borrowed unless it has an escaped character.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub(crate) struct Text<'a>(#[serde(borrow)] pub(crate) Cow<'a, str>);
+
+impl<'a> From<&'a String> for Text<'a> {
+    fn from(text: &'a String) -> Self {
+        Self(Cow::Borrowed(text))
+    }
+}
 
 /// A column with a list of blocks. The column `<column>_hash` next to it has the hash of the list.
 pub(in crate::storage) struct BlockList {
@@ -523,14 +540,15 @@ impl Storage {
     /// Loads the rows of a family, or `None` if the snapshot has no complete rows of this version.
     /// Damaged ones count as missing.
     ///
-    /// Reads and decodes only the blocks that `earlier` does not have yet.
+    /// Reads and decodes only the blocks that `earlier` does not have yet. `decode` gets the text of a
+    /// block, for [`rows_of_block`], and returns how many rows it has and what it made of them.
     pub(crate) fn load_projection_family<R: ProjectionRow, T: Send + Sync>(
         &self,
         repository_id: &str,
         snapshot_id: &str,
         heuristic_version: i64,
         earlier: &ProjectionRows<T>,
-        decode: impl Fn(Vec<R>) -> FriggResult<Vec<T>> + Sync,
+        decode: impl Fn(&[u8]) -> FriggResult<(usize, Vec<T>)> + Sync,
     ) -> FriggResult<Option<ProjectionRows<T>>> {
         enum Block<T> {
             Decoded(Arc<RowBlock<T>>),
@@ -585,12 +603,11 @@ impl Storage {
             .map(|block| match block {
                 Block::Decoded(block) => Ok(Some(block)),
                 Block::Stored { hash, rows } if blake3::hash(&rows) == hash => {
-                    let rows =
-                        serde_json::from_slice::<Vec<R>>(&rows).map_err(|err| failed(&err))?;
+                    let (stored_rows, rows) = decode(&rows).map_err(|err| failed(&err))?;
                     Ok(Some(Arc::new(RowBlock {
                         hash,
-                        stored_rows: rows.len(),
-                        rows: decode(rows)?,
+                        stored_rows,
+                        rows,
                     })))
                 }
                 Block::Stored { .. } => Ok(None),

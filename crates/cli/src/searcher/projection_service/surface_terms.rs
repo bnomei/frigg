@@ -3,11 +3,13 @@
 //! Each of tens of thousands of files has a few dozen terms, and a question asks for a few of them. So
 //! each stored block keeps the files of every term, and a question looks only at those of its terms.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use serde::Deserialize;
 
-use crate::storage::{PathSurfaceTermProjection, ProjectionRows};
+use crate::storage::{PathSurfaceTermProjection, ProjectionRows, Text};
 
 use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::changed_files::ChangedFiles;
@@ -28,6 +30,27 @@ struct FileWithTerm {
     path: u32,
     weight: u16,
     is_exact: bool,
+}
+
+/// A [`PathSurfaceTermProjection`] that borrows its texts.
+#[derive(Deserialize)]
+pub(super) struct TermRow<'a>(
+    #[serde(borrow)] Text<'a>,
+    #[serde(borrow)] BTreeMap<Text<'a>, u16>,
+    #[serde(borrow)] Vec<Text<'a>>,
+);
+
+impl<'a> From<&'a PathSurfaceTermProjection> for TermRow<'a> {
+    fn from(row: &'a PathSurfaceTermProjection) -> Self {
+        let weights = row.term_weights.iter();
+        Self(
+            Text::from(&row.path),
+            weights
+                .map(|(term, weight)| (term.into(), *weight))
+                .collect(),
+            row.exact_terms.iter().map(Text::from).collect(),
+        )
+    }
 }
 
 /// How the terms of a file match those of a question.
@@ -85,17 +108,22 @@ impl TermBlock {
     }
 }
 
-impl From<Vec<PathSurfaceTermProjection>> for TermBlock {
-    fn from(mut rows: Vec<PathSurfaceTermProjection>) -> Self {
-        rows.sort_by(|left, right| left.path.cmp(&right.path));
+impl From<&[PathSurfaceTermProjection]> for TermBlock {
+    fn from(rows: &[PathSurfaceTermProjection]) -> Self {
+        rows.iter().map(TermRow::from).collect::<Vec<_>>().into()
+    }
+}
+
+impl From<Vec<TermRow<'_>>> for TermBlock {
+    fn from(mut rows: Vec<TermRow<'_>>) -> Self {
+        rows.sort_by(|TermRow(left, ..), TermRow(right, ..)| left.cmp(right));
         let mut paths = Vec::with_capacity(rows.len());
         let mut entries = Vec::new();
-        for (mut row, path) in rows.into_iter().zip(0..) {
-            let exact_terms = std::mem::take(&mut row.exact_terms);
+        for (TermRow(own_path, mut term_weights, exact_terms), path) in rows.into_iter().zip(0..) {
             for term in &exact_terms {
-                row.term_weights.entry(term.clone()).or_insert(0);
+                term_weights.entry(term.clone()).or_insert(0);
             }
-            entries.extend(row.term_weights.into_iter().map(|(term, weight)| {
+            entries.extend(term_weights.into_iter().map(|(term, weight)| {
                 let is_exact = exact_terms.contains(&term);
                 let file = FileWithTerm {
                     path,
@@ -104,7 +132,7 @@ impl From<Vec<PathSurfaceTermProjection>> for TermBlock {
                 };
                 (term, file)
             }));
-            paths.push(row.path.into_boxed_str());
+            paths.push(Box::from(&*own_path.0));
         }
         entries.sort_unstable_by(|(left, file), (right, other)| {
             (left, file.path).cmp(&(right, other.path))
@@ -115,8 +143,8 @@ impl From<Vec<PathSurfaceTermProjection>> for TermBlock {
             files.push(file);
             let end = files.len() as u32;
             match terms.last_mut() {
-                Some((last, last_end)) if **last == *term => *last_end = end,
-                _ => terms.push((term.into_boxed_str(), end)),
+                Some((last, last_end)) if **last == *term.0 => *last_end = end,
+                _ => terms.push((Box::from(&*term.0), end)),
             }
         }
         terms.shrink_to_fit();
@@ -238,7 +266,7 @@ mod tests {
         ];
         let query_context = HybridPathWitnessQueryContext::from_query_text("config loader parser");
         // Two blocks, as an index with more files has them.
-        let blocks = rows.chunks(3).map(|rows| TermBlock::from(rows.to_vec()));
+        let blocks = rows.chunks(3).map(TermBlock::from);
         let stored = ProjectionRows::from(blocks.collect::<Vec<_>>());
         let surface_terms = SurfaceTerms::new(Arc::default(), Arc::new(stored));
 

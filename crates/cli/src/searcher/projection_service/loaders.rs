@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use super::relations::{PathRelations, RelationBlock};
-use super::surface_terms::TermBlock;
+use super::relations::{PathRelations, RelationBlock, RelationRow};
+use super::surface_terms::{TermBlock, TermRow};
 use super::{FamilyCache, ProjectionStoreService};
 use crate::domain::FriggResult;
 use crate::searcher::RepositoryCandidateUniverse;
@@ -31,8 +31,9 @@ use crate::searcher::retrieval_projection::{
     normalize_path_relation_projection_records,
 };
 use crate::storage::{
-    PathAnchorSketchProjection, PathSurfaceTermProjection, ProjectionRow, ProjectionRows, Storage,
-    SubtreeCoverageProjection, resolve_provenance_db_path,
+    EntrypointSurfaceProjection, PathAnchorSketchProjection, PathRelationProjection,
+    PathSurfaceTermProjection, PathWitnessProjection, ProjectionRow, ProjectionRows, Storage,
+    SubtreeCoverageProjection, TestSubjectProjection, resolve_provenance_db_path, rows_of_block,
 };
 
 impl ProjectionStoreService {
@@ -44,7 +45,7 @@ impl ProjectionStoreService {
         heuristic_version: i64,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-        decode: impl Fn(Vec<R>) -> FriggResult<Vec<T>> + Sync,
+        decode: impl Fn(&[u8]) -> FriggResult<(usize, Vec<T>)> + Sync,
         build: impl FnOnce() -> Option<Vec<T>>,
     ) -> Option<Arc<ProjectionRows<T>>> {
         let key = (repository.repository_id.clone(), repository.root.clone());
@@ -62,7 +63,7 @@ impl ProjectionStoreService {
             .filter(|db_path| db_path.exists())
             .and_then(|db_path| {
                 Storage::new(db_path)
-                    .load_projection_family(
+                    .load_projection_family::<R, T>(
                         &repository.storage_repository_id,
                         snapshot_id,
                         heuristic_version,
@@ -83,12 +84,15 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<ProjectionRows<StoredPathWitnessProjection>>> {
-        self.family_rows(
+        self.family_rows::<PathWitnessProjection, _>(
             &self.path_witness_cache,
             PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| Ok(decode_path_witness_projection_records(rows)),
+            |block| {
+                let rows = rows_of_block::<PathWitnessProjection>(block)?;
+                Ok((rows.len(), decode_path_witness_projection_records(rows)))
+            },
             || {
                 let paths = candidate_paths(repository)?;
                 let rows = build_path_witness_projection_records_from_paths(&paths);
@@ -102,12 +106,15 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<ProjectionRows<StoredTestSubjectProjection>>> {
-        self.family_rows(
+        self.family_rows::<TestSubjectProjection, _>(
             &self.test_subject_cache,
             TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| decode_test_subject_projection_records(&rows),
+            |block| {
+                let rows = rows_of_block(block)?;
+                Ok((rows.len(), decode_test_subject_projection_records(&rows)?))
+            },
             || {
                 let paths = candidate_paths(repository)?;
                 let rows = build_test_subject_projection_records_from_paths(&paths);
@@ -121,12 +128,18 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<ProjectionRows<StoredEntrypointSurfaceProjection>>> {
-        self.family_rows(
+        self.family_rows::<EntrypointSurfaceProjection, _>(
             &self.entrypoint_surface_cache,
             ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| decode_entrypoint_surface_projection_records(&rows),
+            |block| {
+                let rows = rows_of_block(block)?;
+                Ok((
+                    rows.len(),
+                    decode_entrypoint_surface_projection_records(&rows)?,
+                ))
+            },
             || {
                 let paths = candidate_paths(repository)?;
                 let rows = build_entrypoint_surface_projection_records_from_paths(&paths);
@@ -140,12 +153,15 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<PathRelations>> {
-        self.family_rows(
+        self.family_rows::<PathRelationProjection, _>(
             &self.path_relation_cache,
             PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| Ok(vec![Arc::new(RelationBlock::from(rows))]),
+            |block| {
+                let rows = rows_of_block::<RelationRow>(block)?;
+                Ok((rows.len(), vec![Arc::new(rows.into())]))
+            },
             || {
                 let path_witness = self.path_witness_rows(repository, snapshot_id)?;
                 let test_subject = self
@@ -164,7 +180,7 @@ impl ProjectionStoreService {
                     &mut rows,
                 );
                 normalize_path_relation_projection_records(&mut rows);
-                Some(vec![Arc::new(RelationBlock::from(rows))])
+                Some(vec![Arc::new(RelationBlock::from(&*rows))])
             },
         )
     }
@@ -174,12 +190,15 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<ProjectionRows<SubtreeCoverageProjection>>> {
-        self.family_rows(
+        self.family_rows::<SubtreeCoverageProjection, _>(
             &self.subtree_coverage_cache,
             SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            Ok,
+            |block| {
+                let rows = rows_of_block::<SubtreeCoverageProjection>(block)?;
+                Ok((rows.len(), rows))
+            },
             || {
                 let path_witness = self.load_read_only_path_witness_projections_for_repository(
                     repository,
@@ -196,15 +215,18 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<ProjectionRows<TermBlock>>> {
-        self.family_rows(
+        self.family_rows::<PathSurfaceTermProjection, _>(
             &self.path_surface_term_cache,
             PATH_SURFACE_TERM_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| Ok(vec![TermBlock::from(rows)]),
+            |block| {
+                let rows = rows_of_block::<TermRow>(block)?;
+                Ok((rows.len(), vec![rows.into()]))
+            },
             || {
                 let rows = self.build_surface_terms(repository, snapshot_id)?;
-                Some(vec![TermBlock::from(rows)])
+                Some(vec![TermBlock::from(&*rows)])
             },
         )
     }
@@ -215,12 +237,15 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>> {
-        self.family_rows(
+        self.family_rows::<PathAnchorSketchProjection, _>(
             &self.path_anchor_sketch_cache,
             PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| Ok(anchors_by_file(rows)),
+            |block| {
+                let rows = rows_of_block(block)?;
+                Ok((rows.len(), anchors_by_file(rows)))
+            },
             || {
                 let mut rows = build_path_anchor_sketch_projection_records(
                     &repository.root,

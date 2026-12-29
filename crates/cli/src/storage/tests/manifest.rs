@@ -2,7 +2,7 @@
 
 use super::support::*;
 use crate::context_efficiency::clear_manifest_metadata_cache_for_tests;
-use crate::storage::{LinkNames, ProjectionRows, SourceFactsRecord};
+use crate::storage::{LinkNames, ProjectionRows, SourceFactsRecord, rows_of_block};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -187,12 +187,15 @@ fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> Fri
         )
     };
     let load = || {
-        let rows = storage.load_projection_family(
+        let rows = storage.load_projection_family::<PathRelationProjection, _>(
             "repo-1",
             "snapshot-001",
             1,
             &ProjectionRows::default(),
-            Ok::<Vec<PathRelationProjection>, _>,
+            |block| {
+                let rows = rows_of_block::<PathRelationProjection>(block)?;
+                Ok((rows.len(), rows))
+            },
         )?;
         FriggResult::Ok(rows.map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
     };
@@ -984,11 +987,18 @@ fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggRes
     // Whoever holds the rows of one snapshot reads only the changed block of the next one.
     let decoded_blocks = AtomicUsize::new(0);
     let load_after = |earlier: &ProjectionRows<_>, snapshot_id: &str| {
-        let decode = |rows: Vec<PathAnchorSketchProjection>| {
+        let decode = |block: &[u8]| {
             decoded_blocks.fetch_add(1, Ordering::Relaxed);
-            Ok(rows)
+            let rows = rows_of_block::<PathAnchorSketchProjection>(block)?;
+            Ok((rows.len(), rows))
         };
-        storage.load_projection_family("repo-1", snapshot_id, 1, earlier, decode)
+        storage.load_projection_family::<PathAnchorSketchProjection, _>(
+            "repo-1",
+            snapshot_id,
+            1,
+            earlier,
+            decode,
+        )
     };
     let first_rows = load_after(&ProjectionRows::default(), "snapshot-001")?.expect("first rows");
     assert_eq!(
