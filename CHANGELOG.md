@@ -135,8 +135,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   other words used to fill the search limit first, and most answers lacked the file that defines the
   symbol. That file now comes first. The other files that contain the name follow, and then the
   rest. A word counts when it is written like code, such as `load_config` or `LoadConfig`, when the
-  index has a symbol with exactly this name, and when it has fewer matches than the search limit. A
-  new symbol counts once its file is indexed.
+  repository has a symbol with exactly this name, and when it has fewer matches than the search
+  limit. Symbols of new and edited files count before they are indexed.
 - A row of `search_hybrid` names at most three pairs of related files in `lexical_sources`: first
   pairs with a word exactly as in the question, then other pairs that share a word with it. A central
   file could list thousands, which made answers of up to 10 MB. Rows, order and scores are the same.

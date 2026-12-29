@@ -7,7 +7,7 @@
 //! from the content of files stay as the last index run stored them.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -182,6 +182,24 @@ impl ChangedFiles {
         if is_heavy {
             trim_heap();
         }
+    }
+
+    /// The files among `paths` that define a symbol with exactly this name now. All of them have
+    /// changed.
+    pub(crate) fn files_that_define<'p>(
+        &self,
+        name: &str,
+        paths: &BTreeSet<&'p str>,
+    ) -> Vec<&'p str> {
+        let files = paths
+            .iter()
+            .filter_map(|path| self.files.get_key_value(*path));
+        self.read_files(files.filter(|(_, rows)| rows.get().is_none()).collect());
+        let defines = |path: &&str| {
+            let rows = self.files.get(*path).map(|rows| self.read(path, rows));
+            rows.is_some_and(|rows| rows.symbol_names.iter().any(|known| known == name))
+        };
+        paths.iter().copied().filter(defines).collect()
     }
 
     /// Whether the file is new or has other content.

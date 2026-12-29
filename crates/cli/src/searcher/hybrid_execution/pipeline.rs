@@ -662,8 +662,7 @@ fn search_named_symbols(
     Ok(named)
 }
 
-/// Repository and path of the matched files in which the last index run found a symbol with exactly
-/// this name.
+/// Repository and path of the matched files that define a symbol with exactly this name.
 fn files_that_define(
     name: &str,
     matches: &[TextMatch],
@@ -672,24 +671,20 @@ fn files_that_define(
     let mut defining_files = BTreeSet::new();
     for repository in &candidate_universe.repositories {
         let id = &repository.repository_id;
-        let files = matches
+        let (changed, indexed) = matches
             .iter()
             .filter(|found| found.repository_id == *id)
             .map(|found| found.path.as_str())
-            .collect::<BTreeSet<_>>();
-        if files.is_empty() {
-            continue;
-        }
+            .partition::<BTreeSet<_>, _>(|path| repository.changed_files.contains(path));
         let facts = StoredSourceFacts::load(
             &repository.root,
             &repository.storage_repository_id,
-            |path| files.contains(path),
+            |path| indexed.contains(path),
         );
-        defining_files.extend(
-            facts
-                .files_that_define(name)
-                .map(|path| (id.clone(), path.to_owned())),
-        );
+        // What the index says about a changed file is outdated.
+        let changed = repository.changed_files.files_that_define(name, &changed);
+        let files = facts.files_that_define(name).chain(changed);
+        defining_files.extend(files.map(|path| (id.clone(), path.to_owned())));
     }
     defining_files
 }

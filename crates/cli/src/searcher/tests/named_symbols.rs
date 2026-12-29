@@ -68,14 +68,23 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
         assert_eq!(files[0], "a/notes.md", "{question}: {files:?}");
     }
 
-    // A new symbol counts as soon as it is indexed.
-    fs::write(root.join("src/start.rs"), "pub struct HexView;\n").map_err(FriggError::Io)?;
-    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
-    let question = "Where does HexView work?";
-    assert_eq!(answer(&searcher, question, 5)?[0], "a/notes.md");
+    // Symbols of new and edited files count before the next index run, and removed ones do not.
+    let write = |path: &str, text: &str| fs::write(root.join(path), text).map_err(FriggError::Io);
+    let first_files = || {
+        let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+        let first = |name: &str| {
+            let files = answer(&searcher, &format!("Where does {name} work?"), 5)?;
+            Ok::<_, FriggError>(files[0].clone())
+        };
+        Ok::<_, FriggError>([first("HexView")?, first("TreeView")?])
+    };
+    write("src/start.rs", "pub struct HexView;\n")?;
+    write("src/tree.rs", "pub struct TreeView;\n")?;
+    assert_eq!(first_files()?, ["src/start.rs", "src/tree.rs"]);
     index(&root, IndexMode::ChangedOnly)?;
-    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
-    assert_eq!(answer(&searcher, question, 5)?[0], "src/start.rs");
+    assert_eq!(first_files()?, ["src/start.rs", "src/tree.rs"]);
+    write("src/start.rs", "// HexView was here.\n")?;
+    assert_eq!(first_files()?, ["a/notes.md", "src/tree.rs"]);
 
     cleanup_workspace(&root);
     Ok(())

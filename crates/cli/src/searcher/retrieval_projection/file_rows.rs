@@ -19,6 +19,8 @@ use super::normalize::normalize_anchor_sketches_of_one_file;
 pub(crate) struct FileRows {
     pub(crate) surface_terms: PathSurfaceTermProjection,
     pub(crate) anchors: Vec<PathAnchorSketchProjection>,
+    /// Names of all symbols that the file defines. Index runs leave them out.
+    pub(crate) symbol_names: Vec<String>,
 }
 
 /// Whether [`read_file_rows`] would find one of `words` among the terms of a file. `pattern` finds
@@ -85,7 +87,12 @@ pub(crate) fn read_file_rows(
             .ok()
         })
         .unwrap_or_default();
-    build_file_rows(path, source.as_deref(), &symbols, scip_anchors)
+    let rows = build_file_rows(path, source.as_deref(), &symbols, scip_anchors);
+    let symbol_names = symbols.into_iter().map(|symbol| symbol.name).collect();
+    FileRows {
+        symbol_names,
+        ..rows
+    }
 }
 
 /// Builds the rows of a file. Without `source` they follow from the path alone.
@@ -110,5 +117,6 @@ pub(super) fn build_file_rows(
     FileRows {
         surface_terms,
         anchors,
+        symbol_names: Vec::new(),
     }
 }
