@@ -653,19 +653,28 @@ impl<'p> Engine<'_, 'p> {
     fn difference(&mut self, value: Node<'_>, list: Node<'_>) -> Ty {
         let mut parts = list.parts();
         let mut left = parts.next();
-        // The result has the type of the first number if the second one can have it too. A range has
-        // another one, and other types their own `-`.
         let ty = self.value(value, UNKNOWN);
-        let ty = match (ty.plain(), left.and_then(|node| self.literal(node))) {
-            (Ty::Number(number), Some(Ty::Number(other))) => {
+        let number = left.and_then(|node| Some((node, self.literal(node)?)));
+        let ty = match (ty.plain(), number) {
+            (Ty::Number(number), Some((_, Ty::Number(other)))) => {
                 number.checked_add(other).map_or(Ty::Unknown, Ty::Number)
             }
-            (ty @ Ty::Basic { kind, .. }, Some(Ty::Number(_)))
-                if kind.integer().is_some() || kind.is_float() =>
-            {
-                ty.clone()
+            (_, Some((node, other))) => {
+                let other = match other {
+                    // The number without the sign can be too large for `int`.
+                    Ty::Number(number) if number == i64::from(i32::MIN) => Ty::basic(Basic::Int64),
+                    Ty::Number(number) => Ty::Number(-number),
+                    ty => ty,
+                };
+                let callee = Callee {
+                    node: None,
+                    candidates: self.candidates(name_of("-"), true),
+                    explicit: Vec::new(),
+                    has_receiver: true,
+                };
+                let given = vec![Given::read(value, ty), Given::read(node, other)];
+                self.invoke(callee, given, UNKNOWN, false)
             }
-            (ty @ Ty::Basic { kind, .. }, Some(Ty::FloatLiteral)) if kind.is_float() => ty.clone(),
             _ => Ty::Unknown,
         };
         while let Some(node) = left.filter(|node| node.k() == Kind::Infix) {

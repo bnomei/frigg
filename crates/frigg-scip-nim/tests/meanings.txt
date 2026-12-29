@@ -1587,3 +1587,27 @@ proc h(x: var array[1, B]) =
 var a = [B()]
 g(@[B()])
 h(a)
+=== a number that is taken away without spaces
+==> a.nim
+proc f(x: int): string = ""
+proc f(x: int8): string = ""
+proc f(x: int64): string = ""
+proc f(x: uint): string = ""
+proc f(x: uint8): string = ""
+proc f(x: float): string = ""
+proc f(x: float32): string = ""
+var small = 1'i8
+var byte = 1'u8
+var real = 1'f32
+var natural: Natural = 1
+var number = 1
+echo f(small-127) #= f a.nim:2
+echo f(small-128) #= f a.nim:1
+echo f(byte-255) #= f a.nim:5
+echo f(byte-256) #= f a.nim:4
+echo f(real-1) #= f a.nim:7
+echo f(real-1.0) #= f a.nim:6
+echo f(natural-1) #= f a.nim:1
+echo f(number-1'i64) #= f a.nim:3
+echo f(number-2147483648) #= f a.nim:3
+echo f(small-1'i8) #= f a.nim:2
