@@ -717,9 +717,11 @@ Frigg works without SCIP data by using Tree-sitter, lexical search, structural s
 .frigg/scip/
 ```
 
-Frigg can ingest `.scip` protobuf and `.json` SCIP artifacts. CLI `init` and `index`, plus MCP workspace flows, can also run supported precise generators when the necessary tools are available. Generator assistance currently covers Rust, Go, TypeScript / JavaScript, PHP, Python, and Kotlin. Java source is supported by Tree-sitter; JVM layouts that need SCIP precision can provide manual artifacts.
+Frigg can ingest `.scip` protobuf and `.json` SCIP artifacts. CLI `init` and `index`, plus MCP workspace flows, can also run supported precise generators when the necessary tools are available. Generator assistance currently covers Rust, Go, TypeScript / JavaScript, PHP, Python, and Kotlin.
 
-Rust, Go, TypeScript, PHP, Python, Lua, Roc, Nim, Goose and Blood need no extra tool. Frigg finds out by itself what the names in these files refer to, in Rust, Go, TypeScript, PHP and Python when the external tool is not installed. TypeScript means `.ts`, `.tsx`, `.mts` and `.cts` files, not JavaScript. PHP includes the code in Blade templates. In applications that ask for Laravel in `composer.json`, it also knows what factories, queries, relations, collections and facades of Laravel give, so `vendor/` can be missing. In Go, a name that is declared for several systems leads to the declaration for Linux, unless the file itself is for another system. Frigg reads only the sources and the manifests of the repository, such as `Cargo.toml`, `go.mod`, `tsconfig.json`, `package.json`, `composer.json` and `.luarc.json`: it builds nothing, runs no build script, macro or interpreter, and needs no dependencies on disk. Names that this does not settle stay heuristic. The result is in a directory for each language, such as `.frigg/rust/`, follows your edits, and counts in navigation but not in `search_hybrid`. An index of the same language in `.frigg/scip/` always wins over it. To switch it off, add `"rust"`, `"go"`, `"typescript"`, `"php"`, `"python"`, `"lua"`, `"roc"`, `"nim"`, `"goose"` or `"blood"` to `disabled_generators`.
+Rust, Go, TypeScript, Java, Kotlin, PHP, Python, Lua, Roc, Nim, Goose and Blood need no extra tool. Frigg finds out by itself what the names in these files refer to, in Rust, Go, TypeScript, PHP and Python when the external tool is not installed. TypeScript means `.ts`, `.tsx`, `.mts` and `.cts` files, not JavaScript. PHP includes the code in Blade templates. In applications that ask for Laravel in `composer.json`, it also knows what factories, queries, relations, collections and facades of Laravel give, so `vendor/` can be missing. In Go, a name that is declared for several systems leads to the declaration for Linux, unless the file itself is for another system. Frigg reads only the sources and the manifests of the repository, such as `Cargo.toml`, `go.mod`, `tsconfig.json`, `package.json`, `composer.json` and `.luarc.json`: it builds nothing, runs no build script, macro or interpreter, and needs no dependencies on disk. Names that this does not settle stay heuristic. The result is in a directory for each language, such as `.frigg/rust/`, follows your edits, and counts in navigation but not in `search_hybrid`. An index of the same language in `.frigg/scip/` always wins over it. To switch it off, add `"rust"`, `"go"`, `"typescript"`, `"kotlin"`, `"php"`, `"python"`, `"lua"`, `"roc"`, `"nim"`, `"goose"` or `"blood"` to `disabled_generators`.
+
+Java and Kotlin share one index in `.frigg/jvm/`, so navigation works between them. The `"kotlin"` setting controls both languages. Frigg uses an installed `scip-java` for Gradle projects with Kotlin sources and its own index for Java-only projects.
 
 Optional repository-local precise configuration lives at `.frigg/precise.json`:
 
@@ -749,7 +751,7 @@ Useful SCIP starting points:
 - TypeScript: built in, or [scip-typescript](https://github.com/sourcegraph/scip-typescript)
 - JavaScript: [scip-typescript](https://github.com/sourcegraph/scip-typescript)
 - Python: built in, or [scip-python](https://github.com/sourcegraph/scip-python)
-- Kotlin / Gradle and Java / JVM: [scip-java](https://sourcegraph.github.io/scip-java/docs/getting-started.html)
+- Java and Kotlin: built in, or [scip-java](https://sourcegraph.github.io/scip-java/docs/getting-started.html)
 
 ## GitHub Actions
 

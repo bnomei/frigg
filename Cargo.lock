@@ -724,6 +724,7 @@ dependencies = [
  "frigg-scip",
  "frigg-scip-go",
  "frigg-scip-goose",
+ "frigg-scip-jvm",
  "frigg-scip-lua",
  "frigg-scip-nim",
  "frigg-scip-php",

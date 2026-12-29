@@ -1870,14 +1870,75 @@ printf '%s' "kotlin-scip" > index.scip
 }
 
 #[test]
+fn java_without_kotlin_uses_frigg_even_with_scip_java_installed() {
+    let root = temp_workspace_root("java-with-scip-java");
+    fs::write(root.join("build.gradle"), "plugins { id 'java' }\n").expect("manifest");
+    fs::write(
+        root.join("App.java"),
+        "class App { void run(Worker w) {\nw.work();\n} }\n\
+         class Worker { void work() {} }\nclass Other { void work() {} }\n",
+    )
+    .expect("source");
+    write_fake_precise_generator_script_with_body(
+        &root,
+        "scip-java",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'scip-java 0.11.2'; else exit 71; fi\n",
+    );
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![root.clone()]).expect("valid config"),
+    );
+    let workspace = server.known_workspaces().remove(0);
+    server.adopt_workspace(&workspace, true).expect("workspace");
+    let run = with_fake_precise_generator_path(&root, || {
+        generate_for_command_line(&server, &workspace.repository_id, &[])
+    });
+    assert_eq!(run.generators.len(), 1);
+    assert_eq!(run.generators[0].generator_id, "kotlin");
+    assert!(root.join(".frigg/jvm/index.scip").is_file());
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let definition = || {
+        let params = GoToDefinitionParams {
+            path: Some("App.java".to_owned()),
+            line: Some(2),
+            column: Some(3),
+            ..Default::default()
+        };
+        let response = runtime.block_on(server.go_to_definition(Parameters(params)));
+        let matches = response.expect("definition").0.matches;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].precision.as_deref(), Some("precise"));
+        matches[0].line
+    };
+    assert_eq!(definition(), 4);
+
+    // A manual index for Java wins over the shared JVM index. Give it a different answer.
+    let symbol = "other java demo . Other#work().";
+    let manual = json!({"documents": [{
+        "relative_path": "App.java",
+        "occurrences": [
+            {"symbol": symbol, "range": [1, 2, 6]},
+            {"symbol": symbol, "range": [4, 19, 23], "symbol_roles": 1},
+        ],
+        "symbols": [{"symbol": symbol, "display_name": "work"}],
+    }]});
+    let indexes = root.join(".frigg/scip");
+    fs::create_dir_all(&indexes).expect("index directory");
+    fs::write(indexes.join("manual.json"), manual.to_string()).expect("manual index");
+    assert_eq!(definition(), 5);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn workspace_index_health_omits_kotlin_generator_without_gradle_source_pairing() {
     let workspace_root = temp_workspace_root("kotlin-precise-generator-not-applicable");
     fs::create_dir_all(&workspace_root).expect("failed to create kotlin workspace root");
+    // Groovy. A script in Kotlin would be a source file.
     fs::write(
-        workspace_root.join("build.gradle.kts"),
-        "plugins { kotlin(\"jvm\") version \"2.2.20\" }\n",
+        workspace_root.join("build.gradle"),
+        "plugins { id \"org.jetbrains.kotlin.jvm\" version \"2.2.20\" }\n",
     )
-    .expect("failed to write build.gradle.kts fixture");
+    .expect("failed to write build.gradle fixture");
 
     let server = FriggMcpServer::new(
         FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
@@ -3301,6 +3362,20 @@ fn navigation_is_precise_without_a_tool() {
              func (disk) Load() {}\n\nfunc main() {\nvar s store.Store\ns.Load()\n\
              disk{}.Load()\n}\n",
         ),
+        (
+            "Shape.java",
+            "package shapes;\n\npublic interface Shape {\n    int area();\n}\n",
+        ),
+        (
+            "Square.kt",
+            "package shapes\n\nclass Square(val side: Int) : Shape {\n\
+             override fun area() = side * side\n}\n\nfun area(shape: Shape) = shape.area()\n",
+        ),
+        (
+            "Main.java",
+            "package shapes;\n\nclass Main {\n    int area(Square square) {\n\
+             return square.area() + square.getSide() + SquareKt.area(square);\n}\n}\n",
+        ),
     ] {
         fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
     }
@@ -3332,6 +3407,7 @@ fn navigation_is_precise_without_a_tool() {
                 "typescript".to_owned(),
                 "files=2 read=3 resolved=2".to_owned()
             ),
+            ("kotlin".to_owned(), "files=3 read=3 resolved=3".to_owned()),
             ("lua".to_owned(), "files=7 read=8 resolved=7".to_owned()),
             ("goose".to_owned(), "files=1 read=1 resolved=1".to_owned()),
         ]
@@ -3366,6 +3442,10 @@ fn navigation_is_precise_without_a_tool() {
     assert_eq!(definition("main.go", 11, 3), ["store/store.go:5"]);
     assert_eq!(definition("main.go", 12, 8), ["main.go:7"]);
     assert_eq!(definition("web/page.tsx", 3, 36), ["web/cart.ts:2"]);
+    assert_eq!(definition("Main.java", 5, 15), ["Square.kt:4"]);
+    assert_eq!(definition("Main.java", 5, 31), ["Square.kt:3"]);
+    assert_eq!(definition("Main.java", 5, 52), ["Square.kt:7"]);
+    assert_eq!(definition("Square.kt", 7, 34), ["Shape.java:4"]);
 
     // Lua calls functions without parentheses too. The text in `require "util"` is no call.
     let calls = ask!(outgoing_calls, OutgoingCallsParams, "app.lua", 4, 17).matches;

@@ -33,19 +33,21 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   project that we know has either.
 - Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and
   overloads, structural search, and ranking of entry points and tests.
-- Navigation in Rust, Go, TypeScript, PHP, Python, Lua, Roc, Nim, Goose and Blood code is precise
-  without an external tool, also from Blade templates to PHP code. TypeScript includes TSX, but not
-  JavaScript. In Laravel applications it follows factories, queries, scopes, relations and
-  collections to the models without `vendor/`, and the names of Livewire components in templates to
-  their classes. Frigg links definitions, references, implementations and calls from the sources
+- Navigation in Rust, Go, TypeScript, Java, Kotlin, PHP, Python, Lua, Roc, Nim, Goose and Blood is
+  precise without an external tool, also from Blade templates to PHP code and between Java and
+  Kotlin. TypeScript includes TSX, but not JavaScript. In Laravel applications it follows factories,
+  queries, scopes, relations and collections to the models without `vendor/`, and the names of
+  Livewire components in templates to their classes. Frigg links definitions, references,
+  implementations and calls from the sources
   alone, and after an edit it resolves only the files that the edit can affect. Meanwhile answers do
   not wait, but say that the same call finds more shortly. A name that the sources do not settle
-  keeps its heuristic answer. In PHP, Python, Lua, Roc and Goose, `find_references` and
+  keeps its heuristic answer. In Java, Kotlin, PHP, Python, Lua, Roc and Goose, `find_references` and
   `incoming_calls` also list uses whose type is not known, if only one symbol has the name and the
   files have to do with each other. These rows are marked `heuristic`. An index of the same language
   in `.frigg/scip/` wins, and the order of `search_hybrid` answers stays as it was. To switch it
   off, list the languages in `.frigg/precise.json`, as in `"disabled_generators": ["rust", "go",
-  "typescript", "php", "python", "lua", "roc", "nim", "goose", "blood"]`.
+  "typescript", "kotlin", "php", "python", "lua", "roc", "nim", "goose", "blood"]`, where `kotlin`
+  stands for Java too.
 - A SCIP index answers only about the languages that it has. A TypeScript method used to be answered
   as precise and complete with a Rust method of the same name, if only Rust had an index. Such an
   answer is a guess now, and prefers symbols of the file's own language. `find_references` also takes
@@ -57,10 +59,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - At a name that a dependency or the language declares, such as `insert` of a `HashMap`, navigation
   tools say so with the code `OUTSIDE_REPOSITORY`. They used to answer with a symbol of the
   repository that has the same name. `go_to_definition` and `find_declarations` call this precise and
-  complete in Rust, Python, Go, Goose, Blood, PHP and SCIP files of other tools, but not at a PHP
-  variable. `find_references` and `incoming_calls` list all uses of the same thing if its package is
-  known: with a SCIP file, for packages that Go code imports, and for the standard libraries of Go and
-  Rust, where `core` and `alloc` are not `std`.
+  complete in Rust, Python, Go, Java, Kotlin, Goose, Blood, PHP and SCIP files of other tools, but
+  not at a PHP variable. `find_references` and `incoming_calls` list all uses of the same thing if
+  its package is known: with a SCIP file, for packages that Go code imports, and for the standard
+  libraries of Go and Rust, where `core` and `alloc` are not `std`.
 - At a name that Frigg's own index cannot settle and that fits no symbol in an outline, such as a
   field of a value of unknown type, navigation tools say so with the code `UNRESOLVED_NAME`. They used
   to answer about the function around the place, and in a template about a part of the name, such as a

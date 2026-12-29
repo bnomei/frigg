@@ -1429,6 +1429,14 @@ fn workspace_promises_no_precise_data_when_the_tool_is_missing() {
     fs::create_dir_all(&tools).expect("tool directory");
     fs::write(workspace_root.join("build.gradle.kts"), "\n").expect("manifest");
     fs::write(workspace_root.join("App.kt"), "fun alpha() {}\n").expect("source");
+    // A manual index prevents Frigg from standing in for the missing tool.
+    let indexes = workspace_root.join(".frigg/scip");
+    fs::create_dir_all(&indexes).expect("index directory");
+    fs::write(
+        indexes.join("manual.json"),
+        r#"{"documents":[{"relative_path":"App.kt"}]}"#,
+    )
+    .expect("manual index");
     write_fake_precise_generator_script_with_body(
         &tools,
         "scip-java",

@@ -77,6 +77,7 @@ frigg-grammar-typescript = { path = "crates/grammars/typescript", version = "0.1
 frigg-scip = { path = "crates/frigg-scip", version = "0.11.0" }
 frigg-scip-go = { path = "crates/frigg-scip-go", version = "0.11.0" }
 frigg-scip-goose = { path = "crates/frigg-scip-goose", version = "0.11.0" }
+frigg-scip-jvm = { path = "crates/frigg-scip-jvm", version = "0.11.0" }
 frigg-scip-lua = { path = "crates/frigg-scip-lua", version = "0.11.0" }
 frigg-scip-nim = { path = "crates/frigg-scip-nim", version = "0.11.0" }
 frigg-scip-php = { path = "crates/frigg-scip-php", version = "0.11.0" }

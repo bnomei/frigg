@@ -34,6 +34,7 @@ pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
         SymbolLanguage::TypeScript,
         &frigg_scip_typescript::TypeScript,
     ),
+    (SymbolLanguage::Kotlin, &frigg_scip_jvm::Jvm),
     (SymbolLanguage::Lua, &frigg_scip_lua::Lua),
     (SymbolLanguage::Goose, &frigg_scip_goose::Goose),
     (SymbolLanguage::Roc, &frigg_scip_roc::Roc),

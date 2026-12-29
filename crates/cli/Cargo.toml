@@ -40,6 +40,7 @@ frigg-grammar-typescript.workspace = true
 frigg-scip.workspace = true
 frigg-scip-go.workspace = true
 frigg-scip-goose.workspace = true
+frigg-scip-jvm.workspace = true
 frigg-scip-lua.workspace = true
 frigg-scip-nim.workspace = true
 frigg-scip-php.workspace = true
