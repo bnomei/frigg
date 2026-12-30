@@ -3515,7 +3515,7 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 9] = [
     ),
     (
         "resources/views/cart.blade.php",
-        "<x-price.missing />\n<script>refresh();</script>\n",
+        "<x-price.missing />\n<script>refresh();</script>\n<x-input :attributes=\"['x-on:change' => 'refresh()']\" />\n",
     ),
 ];
 
@@ -3631,6 +3631,10 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
             "routes/web.php",
             "<?php Route::get('/', [Orders::class, 'total'])->name('total');",
         ),
+        (
+            "app/Provider.php",
+            "<?php class Provider { function boot() {\n    Money::macro('showPrice', function () {});\n} }",
+        ),
         ("app/Views.php", "<?php Blade::directive('icon', $render);"),
         (
             "resources/views/cart.blade.php",
@@ -3668,6 +3672,21 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
                     .any(|m| m.path == "app/Orders.php" && m.symbol == "total")
             });
             assert_eq!(action, index == 0, "only the callable names a method");
+        }
+        let label = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "showPrice".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("macro name")
+            .0;
+        for (tool, answer) in
+            navigation_answers(server, &json!({"target": label.matches[0].target_ref}))
+        {
+            assert_eq!(answer["target_selection"]["status"], "unresolved", "{tool}");
+            assert_eq!(answer["matches"], json!([]), "{tool}");
         }
         for (name, path, line) in [
             ("Cart", "app/Cart.php", 7),
@@ -4870,6 +4889,12 @@ fn typescript_deferred_functions_own_calls_but_memoized_values_do_not() {
         "  };\n",
         "  return { handleInput, enter, result };\n",
         "}\n",
+        "function bind(value: { flush(): void; reset(): void }) {}\n",
+        "bind({\n",
+        "  async flush() { newlineAtEnd(); },\n",
+        "  reset() { newlineAtEnd(); }\n",
+        "});\n",
+        "function newlineAtEnd() {}\n",
     );
     with_indexed_files(&[("buffer.ts", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -4912,6 +4937,25 @@ fn typescript_deferred_functions_own_calls_but_memoized_values_do_not() {
         assert_eq!(calls.matches.len(), 1);
         assert_eq!(calls.matches[0].target_symbol, "newline");
         assert_eq!(calls.matches[0].call_line, Some(13));
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                symbol: Some("newlineAtEnd".into()),
+                ..Default::default()
+            })))
+            .expect("callers inside contextual methods")
+            .0;
+        assert_eq!(callers.matches.len(), 2);
+        for caller in callers.matches {
+            let calls = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target: caller.target_ref,
+                    ..Default::default()
+                })))
+                .expect("follow the method body")
+                .0;
+            assert_eq!(calls.matches.len(), 1, "{}", caller.source_symbol);
+            assert_eq!(calls.matches[0].call_line, caller.call_line);
+        }
     });
 }
 
@@ -4972,6 +5016,36 @@ fn shared_reference_choices_preserve_kotlin_imports_and_goose_dispatch() {
                         BTreeSet::from([(Some(file), Some(2)), (Some(file), Some(3))])
                     );
                 }
+            }
+        }
+    });
+}
+
+#[test]
+fn typescript_string_arguments_do_not_select_a_namesake_or_the_enclosing_method() {
+    let source = concat!(
+        "const user = 1;\n",
+        "function emit(name: string) {}\n",
+        "function save() { emit('user-saved'); }\n",
+    );
+    with_indexed_files(&[("app.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "user-saved".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("event name")
+            .0;
+        for question in [
+            json!({"target": hits.matches[0].target_ref}),
+            json!({"path":"app.ts", "line":3, "column":column_of(source,3,"user-saved")}),
+        ] {
+            for (tool, answer) in navigation_answers(server, &question) {
+                assert_eq!(answer["target_selection"]["status"], "unresolved", "{tool}");
+                assert_eq!(answer["matches"], json!([]), "{tool}");
             }
         }
     });
@@ -5207,6 +5281,32 @@ write = |row|
                 assert_eq!(hit.call_end_column, Some(column + "combine".len()));
             }
         }
+    });
+}
+
+#[test]
+fn roc_builder_suffix_calls_map2_without_taking_over_the_type_name() {
+    let source = "Builder := [].{ map2 = |a, b, f| f(a, b) }\n\
+                  pair = |a, b| { a, b }.Builder\n\
+                  single = |a| { x: a }.Builder\n";
+    let path = "Builder.roc";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(path.to_owned()),
+                line: Some(1),
+                column: Some(column_of(source, 1, "map2")),
+                ..Default::default()
+            })))
+            .expect("implicit calls")
+            .0;
+        assert_eq!(incoming.matches.len(), 1);
+        let call = &incoming.matches[0];
+        assert_eq!(call.source_symbol, "pair");
+        let dot = column_of(source, 2, ".Builder");
+        assert_eq!((call.call_line, call.call_column), (Some(2), Some(dot)));
+        assert_eq!(call.call_end_column, Some(dot + 1));
     });
 }
 
@@ -5629,12 +5729,12 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
             .expect("calls in poll")
             .0;
         let expected = [
-            (3, 13, 2, "constructor"),
-            (4, 13, 3, "constructor"),
-            (4, 33, 5, "class"),
+            (3, 13, 2, 12, "constructor"),
+            (4, 13, 3, 12, "constructor"),
+            (4, 33, 5, 7, "class"),
         ];
         assert_eq!(outgoing.matches.len(), expected.len());
-        for (call, (row, column, line, kind)) in outgoing.matches.iter().zip(expected) {
+        for (call, (row, column, line, col, kind)) in outgoing.matches.iter().zip(expected) {
             let site = (Some(row), Some(column));
             assert_eq!((call.call_line, call.call_column), site);
             assert_eq!(call.line, line);
@@ -5650,6 +5750,21 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
             let hit = &definition.matches[0];
             assert_eq!(hit.path, "Timeout.java");
             assert_eq!((hit.line, hit.kind.as_deref()), (line, Some(kind)));
+            let from_cursor = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    path: Some("Client.java".to_owned()),
+                    line: Some(row),
+                    column: Some(column),
+                    ..Default::default()
+                })))
+                .expect("constructor invocation")
+                .0;
+            assert_eq!(from_cursor.matches.len(), 1);
+            let direct = &from_cursor.matches[0];
+            assert_eq!(direct.path, "Timeout.java");
+            assert_eq!((direct.line, direct.column), (line, col));
+            assert_eq!(direct.kind.as_deref(), Some(kind));
+            assert_eq!(incoming(direct.target_ref.clone()), [site]);
         }
         let uses = runtime
             .block_on(server.find_references(Parameters(FindReferencesParams {
@@ -6213,6 +6328,7 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("resources/views/cart.blade.php", 1, Some("x-price.missing")),
         ("resources/views/cart.blade.php", 1, Some("price.missing")),
         ("resources/views/cart.blade.php", 2, Some("refresh")),
+        ("resources/views/cart.blade.php", 3, Some("refresh")),
     ];
     ask_beside_open_names(&questions, |question, tool, answer| {
         let selection = &answer["target_selection"];

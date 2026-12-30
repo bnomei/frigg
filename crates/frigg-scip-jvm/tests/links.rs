@@ -2924,6 +2924,71 @@ class Screen {
 }
 
 #[test]
+fn lazy_in_a_service_with_an_external_stub_preserves_the_java_factory_result() {
+    let manager = "package api;
+import android.os.IBinder;
+public interface Manager extends android.os.IInterface {
+  abstract class Stub extends android.os.Binder implements Manager {
+    public static Manager asInterface§factory(IBinder binder) { return null; }
+  }
+  IBinder getWindowToken§pair(int windowId, int userId);
+}";
+    let handle = "package api;
+public class InputWindowHandle {
+  public android.os.IBinder getWindowToken§getter() { return null; }
+}";
+    let kotlin = "package app
+import api.Manager
+import api.InputWindowHandle
+import generated.IUserService
+class Service : IUserService.Stub() {
+  private val manager§manager by lazy {
+    Manager.Stub.asInterface§factory(
+      requireNotNull(outside.binder()),
+    )
+  }
+  fun check(windowId: Int, userId: Int, handle: InputWindowHandle): Boolean {
+    val token = manager§manager.getWindowToken§pair(windowId, userId) ?: return false
+    return token == handle.windowToken§getter
+  }
+}";
+    let unknown = "package app
+import api.Manager
+import outside.lazy
+import outside.custom
+class Unknown : outside.Base() {
+  val first by lazy { Manager.Stub.asInterface(null) }
+  val second by custom { Manager.Stub.asInterface(null) }
+  fun check() {
+    first.getWindowToken§?(1, 2)
+    second.getWindowToken§?(1, 2)
+  }
+}";
+    check(&[
+        ("api/Manager.java", manager),
+        ("api/InputWindowHandle.java", handle),
+        ("app/Service.kt", kotlin),
+        ("app/Unknown.kt", unknown),
+    ]);
+}
+
+#[test]
+fn a_shadowed_lazy_uses_get_value_instead_of_the_lambda_result() {
+    let kotlin = "package app
+class Manager { fun token() {} }
+class Other { fun token§other() {} }
+class Delegate {
+  operator fun getValue(ref: Any?, property: kotlin.reflect.KProperty<*>): Other = Other()
+}
+class Service : outside.Base() {
+  fun lazy§own(init: () -> Manager): Delegate = Delegate()
+  private val manager by lazy§own { Manager() }
+  fun check() = manager.token§other()
+}";
+    check(&[("app/Service.kt", kotlin)]);
+}
+
+#[test]
 fn a_cast_to_a_class_that_cannot_be_read_leaves_the_members_open() {
     let known = "package p\ninterface One { fun go() }\ninterface Two { fun go() }";
     let half = "package p\nclass Half : Two { fun go( }";

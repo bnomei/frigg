@@ -967,27 +967,31 @@ impl Checker<'_, '_> {
         Some(self.expand(ty))
     }
 
-    /// Recover `T` from `keyof T` or a parameter constrained by it.
-    fn mapped_source(&mut self, at: At, over: u32) -> Option<Ty> {
-        match self.type_node(at.to(over)) {
-            Type::KeyOf(inner) => Some(self.type_at(at.to(*inner))),
-            Type::Name(_) => {
-                let ty = self.type_at(at.to(over));
-                let Data::Parameter(parameter) = *self.types.data(ty) else {
-                    return None;
-                };
-                let bound = self.decl(parameter).ty;
-                match self.type_node(parameter.to(bound)) {
-                    // `keyof any` stands for all names.
-                    Type::KeyOf(inner) => {
-                        let inner = self.type_at(parameter.to(*inner));
-                        (inner != Ty::ANY).then_some(inner)
-                    }
-                    _ => None,
-                }
-            }
+    /// A reference to a type parameter, before substitution erases its constraint.
+    pub(crate) fn named_parameter(&mut self, at: At) -> Option<At> {
+        if !matches!(self.type_node(at), Type::Name(_)) {
+            return None;
+        }
+        let ty = self.type_at(at);
+        match *self.types.data(ty) {
+            Data::Parameter(parameter) => Some(parameter),
             _ => None,
         }
+    }
+
+    /// Recover `T` from `keyof T` or a parameter constrained by it.
+    fn mapped_source(&mut self, at: At, over: u32) -> Option<Ty> {
+        if let Type::KeyOf(inner) = *self.type_node(at.to(over)) {
+            return Some(self.type_at(at.to(inner)));
+        }
+        let parameter = self.named_parameter(at.to(over))?;
+        let bound = self.decl(parameter).ty;
+        let Type::KeyOf(inner) = *self.type_node(parameter.to(bound)) else {
+            return None;
+        };
+        // `keyof any` stands for all names.
+        let inner = self.type_at(parameter.to(inner));
+        (inner != Ty::ANY).then_some(inner)
     }
 
     /// Test membership in a key type. `None` means indeterminate.

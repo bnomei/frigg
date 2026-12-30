@@ -873,19 +873,22 @@ impl FriggMcpServer {
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
                 let mut precise_sources = CallSources::default();
-                // An assigned callback has an outline body but no separate SCIP declaration.
-                // Follow its issued identity, never a guess from the receiver's name.
-                let outline_only = precise_targets.is_empty()
-                    && params_for_blocking.target.is_some()
+                let callable_outline = matches!(
+                    target.symbol.kind,
+                    SymbolKind::Function | SymbolKind::Method
+                ) && target_corpus
+                    .symbol_index(target.symbol.stable_id)
+                    .is_some();
+                // An assigned callback can lack a SCIP declaration. A contextual method's
+                // declaration can be in a different file from its implementation.
+                let follow_body = params_for_blocking.target.is_some()
                     && target.symbol.language == SymbolLanguage::TypeScript
-                    && target.symbol.kind == crate::indexer::SymbolKind::Function
-                    && target_corpus
-                        .symbol_index(target.symbol.stable_id)
-                        .is_some();
+                    && callable_outline
+                    && (precise_targets.is_empty() || target.symbol.kind == SymbolKind::Method);
                 for precise_target in precise_targets
                     .iter()
                     .map(Some)
-                    .chain(outline_only.then_some(None))
+                    .chain(follow_body.then_some(None))
                 {
                     let matches = Self::precise_outgoing_matches_from_occurrences(
                         graph.as_ref(),
@@ -992,13 +995,7 @@ impl FriggMcpServer {
                 // An indexed variable alone does not identify the body of its value.
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
-                    && matches!(
-                        target.symbol.kind,
-                        SymbolKind::Function | SymbolKind::Method
-                    )
-                    && target_corpus
-                        .symbol_index(target.symbol.stable_id)
-                        .is_some()
+                    && callable_outline
                     && open_calls.unwrap_or_default() == 0
                 {
                     let precision = Self::precise_resolution_precision(precise_coverage).to_owned();

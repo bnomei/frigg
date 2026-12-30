@@ -671,6 +671,7 @@ impl<'a> Lower<'a> {
         };
         let notes = self.notes.take(node, self.text);
         let returned = self.around_name("return");
+        let types = self.facts.functions[self.function as usize].types;
         for (position, part) in (0..).zip(list.parts()) {
             let purpose = Purpose {
                 parent: self.around,
@@ -679,6 +680,11 @@ impl<'a> Lower<'a> {
                 notes: notes.as_ref(),
             };
             let value = self.value(part, purpose);
+            if let Some(&ty) = self.facts.type_lists[types.range()].get(position as usize)
+                && !part.has_error()
+            {
+                self.expect_table(value, ty);
+            }
             self.returned
                 .push((self.function, Returned { position, value }));
         }
@@ -798,19 +804,23 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// Only the result itself has this type, not tables passed to a call.
+    fn expect_table(&mut self, value: ExprId, ty: TypeId) {
+        if let Expr::Table(id) = self.facts.exprs[value as usize]
+            && !self.facts.tables[id as usize].is_empty
+            && self.facts.tables[id as usize].class == NONE
+        {
+            let expected = self.add_expr(Expr::Typed(ty));
+            self.facts.tables[id as usize].expected = expected;
+        }
+    }
+
     fn variable_type(&mut self, notes: Option<&Notes>, index: usize, value: ExprId) -> TypeId {
         let Some(notes) = notes else {
             return NONE;
         };
         if let Some(ty) = notes.types.get(index) {
-            // Only the initializer itself has this type, not tables passed to a call.
-            if let Expr::Table(id) = self.facts.exprs[value as usize]
-                && !self.facts.tables[id as usize].is_empty
-                && self.facts.tables[id as usize].class == NONE
-            {
-                let expected = self.add_expr(Expr::Typed(*ty));
-                self.facts.tables[id as usize].expected = expected;
-            }
+            self.expect_table(value, *ty);
             return *ty;
         }
         match notes.class {
@@ -873,8 +883,25 @@ impl<'a> Lower<'a> {
             let value = values.get(index).copied().unwrap_or(PLAIN);
             let ty = self.variable_type(notes.as_ref(), index, value);
             if let Some((table, name, span)) = tables[index] {
-                let is_computed = name == NONE && !is_number(target.child_by_field_name("field"));
-                let kind = match is_computed {
+                let numeric = name == NONE && is_number(target.child_by_field_name("field"));
+                // For `items[#items+1] = { ... }`, use only the binding's explicit
+                // element type. Inferred elements can include this very literal.
+                if numeric
+                    && ty == NONE
+                    && !target.has_error()
+                    && let Expr::Local(local) = self.facts.exprs[table as usize]
+                {
+                    let array = self.facts.locals[local as usize].ty;
+                    if let Some(&Type::Values(element)) = self.facts.types.get(array as usize)
+                        && matches!(
+                            self.facts.types[element as usize],
+                            Type::Named { .. } | Type::Shape
+                        )
+                    {
+                        self.expect_table(value, element);
+                    }
+                }
+                let kind = match name == NONE && !numeric {
                     true => SetKind::Computed,
                     false => SetKind::Assigned,
                 };

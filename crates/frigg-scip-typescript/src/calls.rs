@@ -2220,6 +2220,76 @@ impl<'v> Checker<'v, '_> {
         self.non_null(ty)
     }
 
+    /// Read the declared parameter before inference replaces `K` with the argument itself.
+    /// Only a receiver binding can supply `M` in `keyof M` or `K extends keyof M & string`.
+    pub(crate) fn argument_key(&mut self, context: At) -> Option<(Ty, Name)> {
+        let Context::Argument { call, index } = *self.context_node(context) else {
+            return None;
+        };
+        let call = context.to(call);
+        let parts = self.call_parts(call)?;
+        let Expr::Member { object, name, .. } = *self.expr_node(parts.callee) else {
+            return None;
+        };
+        let receiver = self.type_of(call.to(object));
+        let receiver = self.non_null(receiver);
+        if !matches!(self.types.data(receiver), Data::Named(..)) {
+            return None;
+        }
+        let Lookup::Found(method) = self.property(receiver, name) else {
+            return None;
+        };
+        let [(at, env)] = method.decls[..] else {
+            return None;
+        };
+        if method.is_open || !method.is_declared() || self.decl(at).kind != DeclKind::Method {
+            return None;
+        }
+        let callee = self.type_of_member(&method);
+        let signatures = self.signatures(callee, false);
+        let [signature] = signatures.as_ref() else {
+            return None;
+        };
+        let index = index as usize;
+        let parameter = *self.parameters_of(signature).get(index)?;
+        let decl = self.decl(parameter);
+        if decl.has(flags::REST) || decl.ty == NONE {
+            return None;
+        }
+        let annotation = parameter.to(decl.ty);
+        let mut bound = match self.named_parameter(annotation) {
+            Some(key) if signature.parameters.contains(&key) => key.to(self.decl(key).ty),
+            _ => annotation,
+        };
+        if let Type::Intersection(parts) = self.type_node(bound) {
+            let [left, right] = parts[..] else {
+                return None;
+            };
+            let (left, right) = (bound.to(left), bound.to(right));
+            bound = match (self.type_node(left), self.type_node(right)) {
+                (Type::Keyword(Keyword::String), _) => right,
+                (_, Type::Keyword(Keyword::String)) => left,
+                _ => return None,
+            };
+        }
+        let Type::KeyOf(inner) = *self.type_node(bound) else {
+            return None;
+        };
+        let map = self.named_parameter(bound.to(inner))?;
+        let map = self.types.find(env, map)?;
+        let map = self.expand(map);
+        if !matches!(self.types.data(map), Data::Named(..) | Data::Members(..))
+            || !self.spend(parts.arguments.len())
+            || !self.takes(signature, &parts, call)
+        {
+            return None;
+        }
+        let Expr::Text(key) = *self.expr_node(call.to(*parts.arguments.get(index)?)) else {
+            return None;
+        };
+        Some((map, key))
+    }
+
     pub(crate) fn argument_context(&mut self, call: At, index: u32) -> Ty {
         let Some(parts) = self.call_parts(call) else {
             return Ty::UNKNOWN;

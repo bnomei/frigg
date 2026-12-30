@@ -3,7 +3,7 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use frigg_syntax::{Node, Parser};
 
@@ -48,11 +48,16 @@ pub(crate) struct RustSymbolContext {
     pub(crate) inside_test_module: bool,
     pub(crate) inside_cfg_test: bool,
     pub(crate) inside_test_fn: bool,
+    /// Set only on otherwise unmarked symbols, and recomputed on each corpus update.
+    pub(crate) inherited_module_gate: bool,
 }
 
 impl RustSymbolContext {
     pub(crate) fn is_test_context(&self) -> bool {
-        self.inside_test_module || self.inside_cfg_test || self.inside_test_fn
+        self.inside_test_module
+            || self.inside_cfg_test
+            || self.inside_test_fn
+            || self.inherited_module_gate
     }
 }
 
@@ -104,10 +109,45 @@ pub(crate) struct RustImplementationFact {
     pub(crate) kind: RustImplementationKind,
 }
 
+/// A file-level `mod name;` declaration, independent of which files exist in the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RustExternalModule {
+    pub(crate) source_symbol_index: usize,
+    pub(crate) path_attribute: Option<Box<str>>,
+}
+
+impl RustExternalModule {
+    pub(crate) fn target(&self, symbols: &[SymbolDefinition], paths: &[PathBuf]) -> Option<usize> {
+        let symbol = &symbols[self.source_symbol_index];
+        let parent = symbol.path.parent()?;
+        // Overrides only veto inference: a literal alias can share the named file,
+        // and a conditional override can still use the default file.
+        if let Some(attr) = &self.path_attribute
+            && let Some(value) = attr.strip_prefix("path")
+        {
+            let path = value.trim_start().strip_prefix('=')?.trim();
+            return paths
+                .binary_search(&parent.join(path.strip_prefix('"')?.strip_suffix('"')?))
+                .ok();
+        }
+        let mut base = parent.to_path_buf();
+        let stem = symbol.path.file_stem()?.to_str()?;
+        if !matches!(stem, "lib" | "main" | "mod") {
+            base.push(stem);
+        }
+        base.push(symbol.name.trim_start_matches("r#"));
+        paths
+            .binary_search(&base.with_extension("rs"))
+            .ok()
+            .xor(paths.binary_search(&base.join("mod.rs")).ok())
+    }
+}
+
 /// Rust source analysis attached to indexed symbols for navigation fallback.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RustIndexedSourceAnalysis {
     pub(crate) symbol_contexts_by_index: Vec<(usize, RustSymbolContext)>,
+    pub(crate) external_modules: Vec<RustExternalModule>,
     pub(crate) implementation_facts: Vec<RustImplementationFact>,
 }
 
@@ -349,6 +389,7 @@ pub(crate) fn analyze_indexed_source(
     };
     let mut stack = Vec::<ContextStackEntry>::new();
     let mut symbol_contexts_by_index = Vec::new();
+    let mut external_modules = Vec::new();
     let mut gap_start = 0;
     for entry in entries {
         while let Some(ancestor) = stack.last() {
@@ -364,7 +405,16 @@ pub(crate) fn analyze_indexed_source(
         let leading = source.get(gap_start..entry.start).unwrap_or_default();
         gap_start = entry.start;
         let symbol = &symbols[entry.index];
-        let own = rust_symbol_self_context(leading, symbol);
+        let (own, path_attribute) = rust_symbol_self_context(leading, symbol);
+        if stack.is_empty()
+            && symbol.kind == SymbolKind::Module
+            && source_for_symbol_span(source, symbol).ends_with(';')
+        {
+            external_modules.push(RustExternalModule {
+                source_symbol_index: entry.index,
+                path_attribute: path_attribute.map(Into::into),
+            });
+        }
         let module_gate = symbol.kind == SymbolKind::Module && module_gates.contains(&entry.start);
         let mut context = stack.last().map_or(file_context, |entry| entry.context);
         context.inside_test_module |= own.inside_test_module || module_gate;
@@ -382,6 +432,7 @@ pub(crate) fn analyze_indexed_source(
 
     RustIndexedSourceAnalysis {
         symbol_contexts_by_index,
+        external_modules,
         implementation_facts,
     }
 }
@@ -1040,7 +1091,7 @@ fn rust_inner_test_gates(source: &str) -> Option<(bool, BTreeSet<usize>)> {
         .split("#![")
         .skip(1)
         .filter_map(|tail| tail.split_once(']'))
-        .any(|(attr, _)| rust_support_cfg(attr.trim()))
+        .any(|(attr, _)| rust_support_cfg(attr.trim(), None))
     {
         return None;
     }
@@ -1056,7 +1107,7 @@ fn rust_inner_test_gates(source: &str) -> Option<(bool, BTreeSet<usize>)> {
                 node.named_children()
                     .find(|part| part.kind() == "attribute")
             })
-            .any(|attr| rust_support_cfg(&source[attr.byte_range()]))
+            .any(|attr| rust_support_cfg(&source[attr.byte_range()], None))
     };
     let root = tree.root_node();
     let modules = root
@@ -1079,34 +1130,54 @@ fn rust_cfg_arguments<'a>(attr: &'a str, name: &str) -> Option<&'a str> {
     Some(args.strip_suffix(',').unwrap_or(args).trim_end())
 }
 
-fn rust_support_cfg(attr: &str) -> bool {
+fn rust_support_cfg(attr: &str, module: Option<&str>) -> bool {
     let Some(condition) = rust_cfg_arguments(attr, "cfg") else {
         return false;
     };
+    // A feature prefix alone says nothing about runtime use. Require an explicit
+    // `test` alternative and the matching test module (Cargo hyphens become `_`).
+    let any = rust_cfg_arguments(condition, "any");
+    let test_feature = module
+        .filter(|name| name.starts_with("test_"))
+        .filter(|_| any.is_some_and(|terms| terms.split(',').any(|term| term.trim() == "test")))
+        .map(|name| format!("\"{}\"", name.replace('_', "-")));
     // A single production alternative makes `any` a possible runtime gate.
     let support_only = |term: &str| {
         matches!(term, "test" | "fuzzing")
             || term.split_once('=').is_some_and(|(key, value)| {
-                key.trim_end() == "feature" && value.trim_start() == "\"testing\""
+                let value = value.trim_start();
+                key.trim_end() == "feature"
+                    && (value == "\"testing\"" || Some(value) == test_feature.as_deref())
             })
     };
-    if let Some(terms) = rust_cfg_arguments(condition, "any") {
+    if let Some(terms) = any {
         terms.split(',').all(|term| support_only(term.trim()))
     } else {
         support_only(condition)
     }
 }
 
-fn rust_symbol_self_context(leading: &str, symbol: &SymbolDefinition) -> RustSymbolContext {
+fn rust_symbol_self_context<'a>(
+    leading: &'a str,
+    symbol: &SymbolDefinition,
+) -> (RustSymbolContext, Option<&'a str>) {
+    let module = (symbol.kind == SymbolKind::Module).then_some(symbol.name.as_str());
     let mut cfg_test = false;
     let mut test = false;
+    let mut path_attribute = None;
     // A gap can still include unindexed items such as `use` declarations. Only
     // adjacent outer attributes belong to this item.
     let mut rest = leading.trim_start();
     while let Some(first) = rest.chars().next() {
         if let Some((attr, tail)) = rest.strip_prefix("#[").and_then(|s| s.split_once(']')) {
             let attr = attr.trim();
-            cfg_test |= rust_support_cfg(attr);
+            cfg_test |= rust_support_cfg(attr, module);
+            if module.is_some()
+                && (attr.starts_with("path")
+                    || (attr.starts_with("cfg_attr") && attr.contains("path")))
+            {
+                path_attribute = Some(attr);
+            }
             test |= attr.starts_with("test") || attr.ends_with("::test");
             rest = tail;
         } else if rest.starts_with("//") {
@@ -1116,18 +1187,21 @@ fn rust_symbol_self_context(leading: &str, symbol: &SymbolDefinition) -> RustSym
         } else {
             cfg_test = false;
             test = false;
+            path_attribute = None;
             rest = rest[first.len_utf8()..].trim_start_matches(|c| c != '#' && c != '/');
         }
         rest = rest.trim_start();
     }
     let name = symbol.name.as_str();
-    RustSymbolContext {
+    let context = RustSymbolContext {
         inside_test_module: symbol.kind == SymbolKind::Module
             && (cfg_test || name == "tests" || name.ends_with("_tests")),
         inside_cfg_test: cfg_test,
         inside_test_fn: matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
             && (test || name.starts_with("test_") || name.ends_with("_test")),
-    }
+        ..RustSymbolContext::default()
+    };
+    (context, path_attribute)
 }
 
 fn rust_implementation_fact_for_symbol(

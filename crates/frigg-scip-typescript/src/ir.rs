@@ -680,6 +680,8 @@ pub(crate) enum Mention {
     Type(u32, Meaning),
     /// The text in `T["x"]`.
     Key(u32),
+    /// Direct string argument of a method call, by argument context. Not necessarily a key.
+    ArgumentKey(u32),
     /// A candidate key in `Pick<T, "x">`, pending resolution of `Pick` itself.
     PickKey {
         pick: u32,

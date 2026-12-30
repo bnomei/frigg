@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use crate::code::{UNKNOWN, as_routine};
 use crate::engine::{
-    Binding, Candidates, DeclRef, Engine, FieldRef, Mention, basic_type, only_type,
+    Again, Binding, Candidates, DeclRef, Engine, FieldRef, Mention, basic_type, only_type,
 };
 use crate::facts::{Injection, Pointer, RoutineKind, name_of};
 use crate::lower::{list, literal, number};
@@ -1861,23 +1861,26 @@ impl<'p> Engine<'_, 'p> {
         if !matches!(ty, Ty::Typedesc(_)) && !is_conversion && self.is_unclear(&ty) {
             // External types cannot own repository-defined fields.
             let is_outside = self.expanded(ty.plain()) == Ty::Outside;
-            let mut is_member =
+            let is_member =
                 !is_outside && matches!(self.ask(Question::IsMember(name)), Some(Answer::Yes));
-            // A field on an unrelated type need not block a single visible
-            // routine. Each arm must rule out a field; overloads may vary by arm.
-            if is_member
-                && given.is_some()
+            let mut could_be_field = is_member || (given.is_none() && candidates.is_open);
+            // Even with open imports, `x.f` can call a single visible routine if
+            // every arm rules out a field. Macro input and templates can rewrite
+            // bare names. `arrange` still checks that every arm fits the call.
+            if could_be_field
                 && let Ty::Or(types) = &ty
                 && let [(_, decl)] = candidates.all.as_slice()
-                && decl.routine().is_some()
+                && let Some(routine) = decl.routine()
                 && !candidates.is_late
                 && candidates.maybe.is_empty()
+                && (given.is_some()
+                    || self.macros == 0 && self.again != Again::Dotted && !routine.is_meta())
             {
-                is_member = types.iter().any(|ty| {
+                could_be_field = types.iter().any(|ty| {
                     self.is_class(ty) || self.is_unclear(ty) || self.field(ty, name).is_some()
                 });
             }
-            if is_member || (given.is_none() && candidates.is_open) {
+            if could_be_field {
                 match candidates.all.iter().any(|(_, decl)| !decl.is_library) || is_member {
                     true => self.mention(right, Mention::Open),
                     false => self.mention(right, Mention::Outside),

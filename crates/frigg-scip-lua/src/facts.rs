@@ -124,7 +124,7 @@ stored! {
         pub is_empty: bool,
         /// Class annotation on the receiving variable.
         pub class: Name,
-        /// Shared `@type` expression for the constructor's keys, or [`NONE`].
+        /// Expression for the annotated type expected at this constructor, or [`NONE`].
         pub expected: ExprId,
     }
 

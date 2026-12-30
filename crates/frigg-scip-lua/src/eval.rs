@@ -1846,7 +1846,11 @@ impl<'p> Eval<'p> {
         // A typed constructor initializes the declared field, not a same-named
         // field that supplied its value. Keep the literal's own key if uncertain.
         let alias = match expected {
-            NONE => self.alias(value_expr, set.name, value, 0),
+            NONE => match self.alias(value_expr, set.name, value, 0) {
+                // In `{ f = f }`, only the value names the local function.
+                Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
+                alias => alias,
+            },
             _ => self
                 .eval(expected)
                 .single()

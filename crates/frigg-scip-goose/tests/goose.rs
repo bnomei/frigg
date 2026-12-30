@@ -699,6 +699,71 @@ fn main() {
 }
 
 #[test]
+fn only_visible_functions_inside_a_const_for_hide_its_binding() {
+    check(&[(
+        "main.goose",
+        "fn apply<F>() -> i64 { F() }
+fn main() {
+    const for <g‹=binding›> in [10] {
+        let before = g‹binding›;
+        fn f() -> i64 { g‹sibling›() }
+        fn pass() -> i64 { apply(g‹sibling›) }
+        const for <g‹=inner›> in [20] {
+            fn capture() -> i64 { g‹inner› }
+            print(capture());
+        }
+        fn g‹=sibling›() -> i64 { 42 }
+        fn read(g‹=parameter›: i64) -> i64 { g‹parameter› }
+        fn local() -> i64 { let g‹=local› = 3; g‹local› }
+        print(before, f(), pass(), g‹sibling›(), read(2), local());
+    }
+    fn g‹=outer›() -> i64 { 0 }
+    print(g‹outer›());
+}
+",
+    )]);
+}
+
+#[test]
+fn nested_functions_see_the_nearest_shadow_at_their_declaration() {
+    check(&[(
+        "main.goose",
+        "fn main() {
+    fn before() -> i64 { g‹first›() }
+    fn g‹=first›() -> i64 { 1 }
+    fn f() -> i64 { g‹first›() * 10 }
+    print(before(), g‹first›());
+    if true { fn g‹=inner›() -> i64 { 2 } print(f(), g‹inner›()); }
+    fn g‹=last›() -> i64 { 3 }
+    fn after() -> i64 { g‹last›() }
+    print(f(), after(), g‹last›());
+}
+",
+    )]);
+}
+
+#[test]
+fn a_nested_shadow_replaces_only_its_own_overload() {
+    check(&[(
+        "main.goose",
+        "fn apply<F>(n: i64) -> i64 { F(n) }
+fn main() {
+    fn pick‹=integer›(n: i64) -> i64 { n }
+    fn run(n: i64) {
+        print(n.pick‹integer›(), pick‹flag›(true), pick‹generic›(1.5));
+        print(apply(n, pick‹integer+flag+generic›));
+    }
+    fn pick‹=flag›(b: bool) -> i64 { 1 }
+    fn pick‹=later›(x: i64) -> i64 { x + 1 }
+    fn pick‹=generic›<T>(x: T) -> i64 { 0 }
+    run(1);
+    print(pick‹later›(1));
+}
+",
+    )]);
+}
+
+#[test]
 fn passing_a_nested_overload_set_references_only_visible_functions() {
     check(&[(
         "main.goose",

@@ -278,7 +278,10 @@ fn binding_metadata(symbols: &[SymbolDefinition]) -> Vec<(usize, SymbolKind, &st
         .filter(|symbol| {
             matches!(
                 symbol.kind,
-                SymbolKind::Static | SymbolKind::Variable | SymbolKind::Const
+                SymbolKind::Static
+                    | SymbolKind::Variable
+                    | SymbolKind::Const
+                    | SymbolKind::Constant
             )
         })
         .map(|symbol| (symbol.line, symbol.kind, symbol.name.as_str()))
@@ -386,7 +389,7 @@ fn symbols_go_extracts_definition_metadata() -> FriggResult<()> {
         "expected Go type alias symbol"
     );
     assert!(
-        find_symbol(&symbols, SymbolKind::Const, "Limit", 5).is_some(),
+        find_symbol(&symbols, SymbolKind::Constant, "Limit", 5).is_some(),
         "expected Go const symbol"
     );
     assert!(
@@ -426,7 +429,7 @@ fn symbols_go_extracts_definition_metadata() -> FriggResult<()> {
             (4, SymbolKind::Variable, "sprigFuncMap"),
             (5, SymbolKind::Variable, "first"),
             (5, SymbolKind::Variable, "second"),
-            (7, SymbolKind::Const, "Limit"),
+            (7, SymbolKind::Constant, "Limit"),
         ]
     );
 
@@ -467,10 +470,12 @@ fn symbols_kotlin_extracts_definition_metadata() -> FriggResult<()> {
     let symbols = extract_symbols_from_source(
         SymbolLanguage::Kotlin,
         path,
-        "interface Tasks {\n    fun load()\n}\nclass Store : Tasks\n",
+        "interface Tasks {\n    fun load()\n}\nclass Store : Tasks {\n    companion object Factory\n}\ndata object Loading : Tasks\n",
     )?;
     assert!(find_symbol(&symbols, SymbolKind::Interface, "Tasks", 1).is_some());
     assert!(find_symbol(&symbols, SymbolKind::Class, "Store", 4).is_some());
+    assert!(find_symbol(&symbols, SymbolKind::Object, "Factory", 5).is_some());
+    assert!(find_symbol(&symbols, SymbolKind::Object, "Loading", 7).is_some());
 
     let source = concat!(
         "class TaskRepository @Inject constructor(\n",

@@ -1,7 +1,7 @@
 //! Resolve issued targets, names, and cursor locations against symbol corpora, source, and SCIP.
 
 use super::*;
-use crate::indexer::StoredSourceFacts;
+use crate::indexer::{StoredSourceFacts, SymbolKind};
 use crate::languages::{
     BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
     blood_receiver_type, blood_symbols_named, goose_symbols_at, goose_symbols_named,
@@ -718,8 +718,6 @@ impl FriggMcpServer {
         row: &NavigationLocation,
         precise_symbol: &str,
     ) -> Option<usize> {
-        use crate::indexer::SymbolKind;
-
         if crate::languages::resolver_of_symbol(precise_symbol)?.name() != "rust"
             || Self::navigation_path_class(&row.path) != "runtime"
         {
@@ -935,14 +933,37 @@ impl FriggMcpServer {
         }
     }
 
-    /// Rank qualified Blood and Goose names such as `View.spring` and `image::blur`.
-    pub(in crate::mcp::server) fn ranked_full_name_matches<'a>(
-        files: &mut RankedFiles,
-        corpus: &'a RepositorySymbolCorpus,
+    fn qualified_symbol_matches(
+        corpus: &RepositorySymbolCorpus,
         query: &str,
-        path_class_filter: Option<SearchSymbolPathClass>,
-        path_regex: Option<&regex::Regex>,
-    ) -> Vec<RankedSymbolMatch<'a>> {
+    ) -> impl Iterator<Item = (usize, BloodNameMatch)> {
+        let nim_cases = query
+            .split_once('.')
+            .into_iter()
+            .flat_map(move |(owner, leaf)| {
+                corpus
+                    .symbols_by_name()
+                    .starting_with(leaf)
+                    .filter_map(move |i| {
+                        let case = &corpus.symbols[i];
+                        if case.language != SymbolLanguage::Nim || case.kind != SymbolKind::EnumCase
+                        {
+                            return None;
+                        }
+                        let name = &corpus.symbols[corpus.container_symbol_index_by_index[i]?].name;
+                        if !name.eq_ignore_ascii_case(owner) {
+                            return None;
+                        }
+                        let rank = if case.name.len() != leaf.len() {
+                            BloodNameMatch::Prefix
+                        } else if name == owner && case.name == leaf {
+                            BloodNameMatch::Whole
+                        } else {
+                            BloodNameMatch::IgnoringCase
+                        };
+                        Some((i, rank))
+                    })
+            });
         blood_symbols_named(
             query,
             &corpus.symbols,
@@ -956,17 +977,28 @@ impl FriggMcpServer {
             corpus.symbols_by_name(),
             &corpus.canonical_symbol_names,
         ))
-        .filter_map(|(symbol_index, name_match)| {
-            Self::build_ranked_symbol_match(
-                files,
-                corpus,
-                symbol_index,
-                name_match as u8,
-                path_class_filter,
-                path_regex,
-            )
-        })
-        .collect()
+        .chain(nim_cases)
+    }
+
+    pub(in crate::mcp::server) fn ranked_full_name_matches<'a>(
+        files: &mut RankedFiles,
+        corpus: &'a RepositorySymbolCorpus,
+        query: &str,
+        path_class_filter: Option<SearchSymbolPathClass>,
+        path_regex: Option<&regex::Regex>,
+    ) -> Vec<RankedSymbolMatch<'a>> {
+        Self::qualified_symbol_matches(corpus, query)
+            .filter_map(|(symbol_index, name_match)| {
+                Self::build_ranked_symbol_match(
+                    files,
+                    corpus,
+                    symbol_index,
+                    name_match as u8,
+                    path_class_filter,
+                    path_regex,
+                )
+            })
+            .collect()
     }
 
     pub(in crate::mcp::server) fn sort_ranked_symbol_matches(
@@ -1046,19 +1078,7 @@ impl FriggMcpServer {
             {
                 add(symbol_index, 0);
             }
-            for (symbol_index, name_match) in blood_symbols_named(
-                symbol_query,
-                &corpus.symbols,
-                corpus.symbols_by_name(),
-                &corpus.canonical_symbol_names,
-            )
-            .into_iter()
-            .chain(goose_symbols_named(
-                symbol_query,
-                &corpus.symbols,
-                corpus.symbols_by_name(),
-                &corpus.canonical_symbol_names,
-            )) {
+            for (symbol_index, name_match) in Self::qualified_symbol_matches(corpus, symbol_query) {
                 if name_match < BloodNameMatch::Prefix {
                     add(symbol_index, 1 + name_match as u8);
                 }

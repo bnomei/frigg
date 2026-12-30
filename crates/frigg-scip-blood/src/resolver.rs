@@ -248,6 +248,13 @@ struct Local<'a> {
     number: Option<u32>,
 }
 
+/// Type and value bindings have separate scopes but share the file's local symbol numbers.
+struct ScopedParameter<'a> {
+    name: &'a str,
+    /// An ambiguous header still shadows outer types, but supplies neither a target nor bounds.
+    definition: Option<(u32, &'a TypeParameter)>,
+}
+
 struct Resolver<'a> {
     project: &'a ProjectView<'a>,
     source: &'a str,
@@ -255,7 +262,7 @@ struct Resolver<'a> {
     /// See [`Scope::owner`].
     owner: &'a str,
     standard: StandardTypes,
-    type_parameters: Vec<&'a TypeParameter>,
+    type_parameters: Vec<ScopedParameter<'a>>,
     self_type: Type,
     /// Enclosing trait supplying methods for `Self`.
     self_trait: Option<ItemId>,
@@ -430,10 +437,13 @@ impl<'a> Resolver<'a> {
         let id = declared
             .as_ref()
             .and_then(|(_, position)| self.project.item_at(*position));
+        let is_left_out = declared.is_some_and(|(name, _)| name.len() > MAX_NAME_BYTES)
+            || has_too_many_type_parameters(node);
         if let Some(id) = id {
             let item = self.project.item(id);
-            self.type_parameters
-                .extend(self.project.type_parameters_of(item));
+            if !is_left_out {
+                self.declare_type_parameters(node, self.project.type_parameters_of(item));
+            }
             self.owner = &item.owner;
             let names = node.children_by_field_name("name");
             self.settle_declared_name(&names.filter(is_name).collect::<Vec<_>>(), id);
@@ -442,8 +452,6 @@ impl<'a> Resolver<'a> {
         // Only layer members inherit parameters that a malformed outer declaration could hide.
         self.is_broken |=
             node.has_error() && !matches!(node.kind(), "impl_item" | "trait_item" | "service_item");
-        let is_left_out = declared.is_some_and(|(name, _)| name.len() > MAX_NAME_BYTES)
-            || has_too_many_type_parameters(node);
         match node.kind() {
             // Omitted declaration context cannot support reliable member lookup.
             _ if is_left_out => {}
@@ -492,7 +500,7 @@ impl<'a> Resolver<'a> {
             let index = impls.binary_search_by_key(&position, |declared| declared.position);
             if let Ok(index) = index {
                 let parameters = self.project.type_parameters_of_impl(&impls[index]);
-                self.type_parameters.extend(parameters);
+                self.declare_type_parameters(node, parameters);
                 self.self_type = self.lower_own(&impls[index].implementing);
             } else if node.child_by_field_name("trait").is_some() {
                 // The impl was omitted during declaration collection.
@@ -508,6 +516,7 @@ impl<'a> Resolver<'a> {
             return;
         }
         self.depth += 1;
+        let mut parameters = 0..0;
         for child in node.children() {
             match child.kind() {
                 "fn_item" | "const_item" => self.item(child),
@@ -516,7 +525,7 @@ impl<'a> Resolver<'a> {
                     self.members(child);
                     self.is_broken = is_broken;
                 }
-                "parameters" => self.parameters(child),
+                "parameters" => parameters = self.parameters(child),
                 "field" => {
                     let written = self.annotation(child, "type");
                     if let Some(default) = child.child_by_field_name("default") {
@@ -541,7 +550,7 @@ impl<'a> Resolver<'a> {
                 "type_parameters" | "where_clause" => self.type_parameter_list(child),
                 "attribute" => self.attribute(child),
                 "needs_clause" | "fails_clause" | "brace_list" => self.type_paths_in(child),
-                "from_clause" => self.settle_all_names(child),
+                "from_clause" => self.lenders(child, parameters.clone()),
                 "ensures_clause" => {
                     let result = Rc::new([self.result.clone()]);
                     let check = Type::Function(result, Rc::new(Type::Scalar("bool")));
@@ -579,13 +588,21 @@ impl<'a> Resolver<'a> {
         self.failures = outer_failures;
     }
 
-    fn parameters(&mut self, list: Node<'a>) {
+    fn parameters(&mut self, list: Node<'a>) -> Range<usize> {
+        let first = self.locals.len();
+        let mut clauses = SmallVec::<[_; 1]>::new();
         for parameter in parts(list) {
             if parameter.kind() != "parameter" {
                 continue;
             }
             self.attributes(parameter);
             let written = self.annotation(parameter, "type");
+            if matches!(written, Type::Function(..))
+                && let Some(ty) = parameter.child_by_field_name("type")
+                && let Some(clause) = child_of_kind(ty, "from_clause")
+            {
+                clauses.push(clause);
+            }
             if let Some(default) = parameter.child_by_field_name("default") {
                 self.value(default, &written);
             }
@@ -593,11 +610,70 @@ impl<'a> Resolver<'a> {
                 self.declare(name, written, ScipSymbolKind::Parameter);
             }
         }
+        // A callback can name itself and later siblings. Don't expose them to defaults.
+        let parameters = first..self.locals.len();
+        for clause in clauses {
+            self.lenders(clause, parameters.clone());
+        }
+        parameters
+    }
+
+    /// Register the whole header before lowering the signature or visiting any bounds. Only
+    /// parameters written here introduce locals: inherited parameters are already on the stack.
+    fn declare_type_parameters(
+        &mut self,
+        node: Node<'a>,
+        parameters: impl Iterator<Item = &'a TypeParameter> + Clone,
+    ) {
+        let lists = node
+            .children()
+            .filter(|child| matches!(child.kind(), "type_parameters" | "where_clause"));
+        for list in lists {
+            // `has_too_many_type_parameters` bounds both the list and each spelling.
+            let names = parts(list)
+                .filter(|part| part.kind() == "type_parameter")
+                .filter_map(|part| part.child_by_field_name("name"))
+                .filter(|name| is_name(name) && !name.is_missing())
+                .map(|name| (name, name_text(name, self.source)))
+                .collect::<SmallVec<[_; 4]>>();
+            for &(name, written) in &names {
+                if self.is_spent() {
+                    return;
+                }
+                // `where` adds bounds, never a second definition. An unmatched one must
+                // not redirect signature and body references to a project type either.
+                let repeated = list.kind() == "where_clause";
+                if repeated && self.scoped_parameter(written).is_some() {
+                    continue;
+                }
+                let duplicate = names
+                    .iter()
+                    .any(|&(other, text)| other != name && text == written);
+                let definition = if repeated || list.has_error() || duplicate {
+                    None
+                } else {
+                    // The declaration index lists a method's own bounds before inherited ones.
+                    let declared = parameters.clone().find(|p| &*p.name == written);
+                    declared.and_then(|parameter| {
+                        self.define_local(name, ScipSymbolKind::TypeParameter)
+                            .map(|number| (number, parameter))
+                    })
+                };
+                self.type_parameters.push(ScopedParameter {
+                    name: written,
+                    definition,
+                });
+            }
+        }
     }
 
     fn type_parameter_list(&mut self, list: Node<'a>) {
         for parameter in parts(list) {
-            self.settle_field(parameter, "name");
+            if list.kind() == "where_clause"
+                && let Some(name) = parameter.child_by_field_name("name")
+            {
+                self.refer_type_parameter(name);
+            }
             for bound in parts(parameter).filter(is_type) {
                 self.type_names(bound);
             }
@@ -697,14 +773,16 @@ impl<'a> Resolver<'a> {
     }
 
     fn type_path(&mut self, names: &[Node<'_>]) {
-        if let [name] = names
-            && let written = name_text(*name, self.source)
-            && (written == "buf" || self.type_parameter(written).is_some())
-        {
-            self.settle(*name);
-        } else {
-            self.resolve_names(names, Place::Type);
+        if let [name] = names {
+            if name_text(*name, self.source) == "buf" {
+                self.settle(*name);
+                return;
+            }
+            if self.refer_type_parameter(*name) {
+                return;
+            }
         }
+        self.resolve_names(names, Place::Type);
     }
 
     fn annotation(&mut self, node: Node<'a>, field: &str) -> Type {
@@ -718,7 +796,7 @@ impl<'a> Resolver<'a> {
     fn written_type(&self, node: Node<'a>) -> Type {
         let mut written = type_expr(node, self.source);
         look_up(&mut written, &|path| {
-            if self.type_parameter(path).is_some() {
+            if self.scoped_parameter(path).is_some() {
                 return None;
             }
             self.project.resolve(self.scope(), path).item()
@@ -755,11 +833,33 @@ impl<'a> Resolver<'a> {
         index
     }
 
+    fn scoped_parameter(&self, name: &str) -> Option<&ScopedParameter<'a>> {
+        if self.type_parameters.is_empty() {
+            return None;
+        }
+        let latest_first = self
+            .type_parameters
+            .iter()
+            .rev()
+            .map(|parameter| parameter.name);
+        let index = self.index_of(name, latest_first)?;
+        Some(&self.type_parameters[self.type_parameters.len() - 1 - index])
+    }
+
     fn type_parameter(&self, name: &str) -> Option<&'a TypeParameter> {
-        let mut parameters = self.type_parameters.iter().rev();
-        parameters
-            .find(|parameter| *parameter.name == *name)
-            .copied()
+        let (_, parameter) = self.scoped_parameter(name)?.definition?;
+        Some(parameter)
+    }
+
+    /// Even a damaged declaration blocks fallback to an unrelated project item.
+    fn refer_type_parameter(&mut self, name: Node<'_>) -> bool {
+        let Some(parameter) = self.scoped_parameter(name_text(name, self.source)) else {
+            return false;
+        };
+        if let Some((number, _)) = parameter.definition {
+            self.record(name, Target::Local(number));
+        }
+        true
     }
 
     fn type_names(&mut self, node: Node<'a>) {
@@ -782,7 +882,11 @@ impl<'a> Resolver<'a> {
                     self.settle_field(node, "name");
                     pending.extend(node.child_by_field_name("type"));
                 }
-                "from_clause" => self.settle_all_names(node),
+                // Only a parameter's own closure type can name lenders, handled in `parameters`.
+                "from_clause" => node
+                    .descendants()
+                    .filter(is_name)
+                    .for_each(|name| self.settle(name)),
                 "fails_clause" => self.type_paths_in(node),
                 _ if is_type(&node) || node.kind() == "type_arguments" => {
                     pending.extend(parts(node));
@@ -810,9 +914,21 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn settle_all_names(&mut self, node: Node<'_>) {
-        for path in paths_in(node) {
-            path.into_iter().for_each(|name| self.settle(name));
+    /// `from` names only unambiguous parameters of this list, never outer layer bindings.
+    fn lenders(&mut self, clause: Node<'_>, parameters: Range<usize>) {
+        for path in paths_in(clause) {
+            let locals = &self.locals[parameters.clone()];
+            let names = locals.iter().map(|local| local.name);
+            if let [name] = path[..]
+                && let written = name_text(name, self.source)
+                && let Some(index) = self.index_of(written, names.clone())
+                && self.index_of(written, names.skip(index + 1)).is_none()
+                && let Some(number) = locals[index].number
+            {
+                self.record(name, Target::Local(number));
+            } else {
+                path.into_iter().for_each(|name| self.settle(name));
+            }
         }
     }
 
@@ -941,7 +1057,7 @@ impl<'a> Resolver<'a> {
         starts.any(|start| self.project.has_path(self.scope(), start))
     }
 
-    fn declare(&mut self, node: Node<'_>, declared: Type, kind: ScipSymbolKind) {
+    fn define_local(&mut self, node: Node<'_>, kind: ScipSymbolKind) -> Option<u32> {
         let name = name_text(node, self.source);
         // A settled name still shadows outer bindings, but gets no new symbol.
         let number = if self.is_settled(node.start_byte()) || matches!(name, "" | "_") {
@@ -956,8 +1072,13 @@ impl<'a> Resolver<'a> {
             Some(number)
         };
         self.settle(node);
+        number
+    }
+
+    fn declare(&mut self, node: Node<'_>, declared: Type, kind: ScipSymbolKind) {
+        let number = self.define_local(node, kind);
         self.locals.push(Local {
-            name,
+            name: name_text(node, self.source),
             ty: declared.value(),
             number,
         });
@@ -1415,14 +1536,16 @@ impl<'a> Resolver<'a> {
 
     /// Locals and type parameters shadow project items at the start of a path.
     fn path(&mut self, names: &[Node<'a>], is_called: bool) -> Subject {
-        let first = name_text(names[0], self.source);
-        let (start, used) = if let Some(value) = self.local_value(names[0]) {
+        let Some(&head) = names.first() else {
+            return Subject::Value(Type::Unknown);
+        };
+        let first = name_text(head, self.source);
+        let (start, used) = if let Some(value) = self.local_value(head) {
             (Subject::Value(value), 1)
-        } else if self.type_parameter(first).is_some() {
-            self.settle(names[0]);
-            (Subject::Type(Type::Parameter(first.into())), 1)
         } else if self.can_be_hidden_local(first) && !self.has_capitalized_member(names) {
             return Subject::Value(Type::Unknown);
+        } else if self.refer_type_parameter(head) {
+            (Subject::Type(Type::Parameter(first.into())), 1)
         } else {
             let Some((id, used)) = self.resolve_names(names, Place::Value) else {
                 return Subject::Value(Type::Unknown);
@@ -2737,7 +2860,10 @@ impl<'a> Resolver<'a> {
             "implicit_variant" | "member_expr" | "applied_member_expr" => {
                 self.subject(node, false, matched);
             }
-            "call_expr" => {
+            "call_expr" | "generic_call_expr" => {
+                if let Some(arguments) = child_of_kind(node, "type_arguments") {
+                    self.type_names(arguments);
+                }
                 let function = node.child_by_field_name("function");
                 let subject = function.map(|function| self.pattern_subject(function, matched));
                 let fields: &[Field] = match subject {

@@ -1658,7 +1658,7 @@ fn type_parameters(node: Node<'_>, source: &str) -> Box<[TypeParameter]> {
         {
             let Some(name) = parameter
                 .child_by_field_name("name")
-                .map(|node| text(node, source).trim())
+                .map(|node| name_text(node, source))
                 .filter(|name| !name.is_empty())
             else {
                 continue;

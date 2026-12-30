@@ -400,6 +400,48 @@ proc deliver(s: Stream | AsyncFile) {.multisync.} =
 }
 
 #[test]
+fn bare_union_calls_can_resolve_despite_an_open_import() {
+    let protocol = "\
+import std/[asyncdispatch, asyncfile, streams]
+proc readFrame*(s: Stream | AsyncFile): Future[string] {.multisync.} = discard
+";
+    let app = "\
+import std/[asyncdispatch, asyncfile, streams], baseprotocol, pkg/unknown
+type Packet = object
+  pendingBytes: int
+proc pendingBytes(s: Stream | AsyncFile | Packet): int = 0
+macro generate(code: untyped): untyped = discard
+proc main(ins: Stream | AsyncFile) {.multisync.} =
+  let frame = await ins.readFrame
+  discard ins.pendingBytes
+  generate:
+    discard ins.readFrame
+proc probe(s: Stream | Packet, t: Stream | Missing, u: Missing) =
+  discard s.pendingBytes
+  discard s.readFrame
+  discard t.readFrame
+  discard u.readFrame
+";
+    let run = resolve(&[("baseprotocol.nim", protocol), ("app.nim", app)]);
+    assert_eq!(
+        names(&run, "app.nim", 7..=10).replace("app.nim/", ""),
+        "\
+7: main().(ins) baseprotocol.nim/readFrame().
+8: main().(ins) pendingBytes().
+9: generate!
+10: main().(ins) ?readframe"
+    );
+    assert_eq!(
+        names(&run, "app.nim", 12..).replace("app.nim/", ""),
+        "\
+12: probe().(s) ?pendingbytes
+13: probe().(s) ?readframe
+14: probe().(t) ?readframe
+15: probe().(u) ?readframe"
+    );
+}
+
+#[test]
 fn a_union_call_needs_a_common_target_and_no_competing_field() {
     let code = "\
 type A = object

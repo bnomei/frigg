@@ -223,27 +223,53 @@ fn collect_symbols_from_tree(
         return Ok(());
     }
     let readers = symbol_readers(language, path)?;
-    let mut python_bindings = HashSet::new();
+    let mut python_bindings = HashMap::new();
     for node in tree.root_node().descendants() {
         if let Some(read) = readers.get(node)
             && let Some((kind, name)) = read(source, node)
         {
-            // Keep the first assignment per name in each module or class body.
+            // Match the Python resolver: class bindings outrank __init__ assignments,
+            // which outrank other methods. The first binding wins within a rank.
             if language == SymbolLanguage::Python
                 && matches!(
                     kind,
-                    SymbolKind::Static | SymbolKind::Const | SymbolKind::Property
+                    SymbolKind::Static
+                        | SymbolKind::Const
+                        | SymbolKind::Property
+                        | SymbolKind::Field
                 )
             {
-                let class = std::iter::successors(node.parent(), |parent| parent.parent())
-                    .find(|parent| parent.kind() == "class_definition")
-                    .map(|parent| parent.id());
-                if !python_bindings.insert((class, name.clone())) {
-                    continue;
+                let mut parents = std::iter::successors(node.parent(), |parent| parent.parent());
+                let rank = if kind == SymbolKind::Field {
+                    let method = parents.find(|p| {
+                        matches!(
+                            p.kind(),
+                            "function_definition" | "async_function_definition"
+                        )
+                    });
+                    match method.and_then(|p| p.child_by_field_name("name")) {
+                        Some(n) if source.get(n.byte_range()) == Some("__init__") => 1,
+                        _ => 2,
+                    }
+                } else {
+                    0
+                };
+                let class = parents
+                    .find(|p| p.kind() == "class_definition")
+                    .map(|p| p.id());
+                let binding = python_bindings
+                    .entry((class, name))
+                    .or_insert((rank, kind, node));
+                if rank < binding.0 {
+                    *binding = (rank, kind, node);
                 }
+            } else {
+                push(kind, name, source_span(node));
             }
-            push(kind, name, source_span(node));
         }
+    }
+    for ((_, name), (_, kind, node)) in python_bindings {
+        push(kind, name, source_span(node));
     }
     Ok(())
 }

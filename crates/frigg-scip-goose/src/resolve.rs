@@ -485,10 +485,19 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         (name, within, namespace.is_none())
     }
 
+    fn expression_local(&self, name: Node<'a>) -> Option<&Local> {
+        self.scopes.expression(
+            self.text(name),
+            name.start_byte(),
+            self.level,
+            self.view.budget(),
+        )
+    }
+
     /// Rejects locals that a damaged declaration between definition and use could shadow.
     fn local(&self, name: Node<'a>) -> Option<Local> {
         let text = self.text(name);
-        let local = self.scopes.local(text)?;
+        let local = self.expression_local(name)?;
         let start = self.locals.get(local.number as usize).copied().unwrap_or(0);
         (!self.is_broken_between(text, start, name)).then(|| local.clone())
     }
@@ -629,9 +638,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let text = self.text(name);
         // `const for <N, V> in variants<Shape>` declares names for variants.
         if let Some(local) = self
-            .scopes
-            .local(text)
-            .filter(|local| local.kind == Kind::Accessor)
+            .expression_local(name)
+            .filter(|local| matches!(local.kind, Kind::Accessor(_)))
         {
             let number = local.number;
             self.say(name, Some(Target::Local(number)));
@@ -959,14 +967,22 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             let (symbol, kind, ty) = match (kind, position) {
                 ("fields" | "variants", 0) => (
                     SymbolKind::Constant,
-                    Kind::Variable,
+                    Kind::Constant(self.blocks),
                     Type::bytes(ListKind::Slice),
                 ),
-                ("fields" | "variants", 1) => (SymbolKind::Constant, Kind::Accessor, Type::Unknown),
-                ("[", _) => (SymbolKind::Constant, Kind::Variable, ty.clone()),
+                ("fields" | "variants", 1) => (
+                    SymbolKind::Constant,
+                    Kind::Accessor(self.blocks),
+                    Type::Unknown,
+                ),
+                ("[", _) => (
+                    SymbolKind::Constant,
+                    Kind::Constant(self.blocks),
+                    ty.clone(),
+                ),
                 _ => (
                     SymbolKind::TypeParameter,
-                    Kind::TypeParameter,
+                    Kind::ExpandedType(self.blocks),
                     Type::Unknown,
                 ),
             };
@@ -1428,10 +1444,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 {
                     self.tags.remove(&local.number);
                 }
-                return match local.kind {
-                    // A type is no value, so this is a function.
-                    Kind::TypeParameter => Type::Function,
-                    _ => local.ty,
+                // A type is no value, so this is a function.
+                return if local.kind.is_type_parameter() {
+                    Type::Function
+                } else {
+                    local.ty
                 };
             }
             // A function value denotes the whole visible overload set until called.
@@ -1575,9 +1592,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let text = self.text(name);
         // `const for <N, A> in fields<T>` declares names for fields.
         if let Some(local) = self
-            .scopes
-            .local(text)
-            .filter(|local| local.kind == Kind::Accessor)
+            .expression_local(name)
+            .filter(|local| matches!(local.kind, Kind::Accessor(_)))
         {
             let number = local.number;
             self.say(name, Some(Target::Local(number)));
@@ -1781,8 +1797,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         if is_alone {
             // `x.f()` does not look at variables.
             let local = self.local(name);
-            let local =
-                local.filter(|local| receiver.is_none() || local.kind == Kind::TypeParameter);
+            let local = local.filter(|local| receiver.is_none() || local.kind.is_type_parameter());
             if let Some(local) = local {
                 self.refer_local(name, &local);
                 return (name, Callee::Said);

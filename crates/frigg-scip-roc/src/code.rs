@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use crate::facts::{Item, TypeCode, TypeKind};
 use crate::lower::{Lower, is_general, is_lambda, record_in_braces, single_name};
 use crate::project::{Answer, Question, ValueAnswer};
-use crate::read::{At, Local, LocalType, Mention, Named, Reader, at, local_mention};
+use crate::read::{At, Local, LocalType, Mention, Named, Reader, at, builder_dot, local_mention};
 use crate::solve::Use;
 use crate::syntax::{Kind, NodeExt};
 use crate::types::{Definition, Id, PART, Scheme, Scope, Ty};
@@ -777,10 +777,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             if builder.k() == Kind::Variable {
                 self.path_value(builder);
             } else {
-                let path = self.path(builder);
-                let (named, _) = self.type_before(&path, Name::of("map2"));
-                let owner = self.any_of(named);
-                self.build(&owner, &mut fields, &made, built);
+                self.build(builder, &mut fields, &made, built);
             }
         }
         for (field, ty) in fields {
@@ -801,11 +798,22 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     /// Record builders combine fields through `map2`: `{ a: one, b: two }.Type`
     /// expands to `Type.map2(one, two, |a, b| { a, b })`.
-    fn build(&mut self, builder: &Ty, fields: &mut [(Node<'t>, Ty)], made: &Ty, built: &Ty) {
+    fn build(&mut self, suffix: Node<'t>, fields: &mut [(Node<'t>, Ty)], made: &Ty, built: &Ty) {
+        let name = Name::of("map2");
+        let path = self.path(suffix);
+        let (named, _) = self.type_before(&path, name);
+        let owner = self.any_of(named);
         let count = fields.len();
         if !self.budget.spend(PART * count) {
             return;
         }
+        // One source site for all field constraints. Never guess an unknown owner.
+        let mut site = match owner {
+            Ty::Named { .. } | Ty::Rigid(_) | Ty::Outside => {
+                builder_dot(suffix).map(|at| self.site(at))
+            }
+            _ => None,
+        };
         for (position, (_, ty)) in fields.iter_mut().enumerate() {
             let value = self.fresh();
             let inner = std::mem::replace(ty, value.clone());
@@ -819,11 +827,11 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             }
             parameters.push(Ty::function(combined, results.0));
             let what = Use::Method {
-                name: Name::of("map2"),
+                name,
                 ty: Ty::function(parameters, results.1),
-                site: None,
+                site: site.take(),
             };
-            self.apply(builder, what);
+            self.apply(&owner, what);
         }
     }
 

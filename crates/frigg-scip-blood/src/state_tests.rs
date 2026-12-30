@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use frigg_scip_codec::reader::{ScipDocumentReader, ScipIndexReader, ScipKindRecord};
+
 use super::super::MAX_DECLARATIONS;
 use super::*;
 #[derive(Debug, Clone, PartialEq)]
@@ -64,14 +66,15 @@ fn sites_in(source: &str) -> Vec<Site> {
     document_sites(&index.documents["main.blood"])
 }
 
-fn document_sites(bytes: &[u8]) -> Vec<Site> {
-    use frigg_scip_codec::reader::{ScipDocumentReader, ScipIndexReader};
-
+fn read_document(bytes: &[u8]) -> ScipDocumentReader<'_> {
     let (_, parts) = ScipIndexReader::new(io::Cursor::new(bytes), bytes.len())
         .find_documents(1)
         .expect("a valid SCIP index");
-    let document = ScipDocumentReader::new(&bytes[parts[0].clone()], parts[0].start);
-    document
+    ScipDocumentReader::new(&bytes[parts[0].clone()], parts[0].start)
+}
+
+fn document_sites(bytes: &[u8]) -> Vec<Site> {
+    read_document(bytes)
         .occurrences()
         .map(|site| {
             let site = site.expect("a valid occurrence");
@@ -85,7 +88,7 @@ fn document_sites(bytes: &[u8]) -> Vec<Site> {
         .collect()
 }
 
-/// These fixtures declare their fields on line one and locals below it.
+/// These fixtures check project definitions on line one and locals below it.
 fn uses_of(sites: &[Site], definition: Point) -> Vec<Point> {
     let (_, symbol, _) = sites
         .iter()
@@ -129,6 +132,54 @@ fn show(g: Globals, durable: bool) -> bool {
     assert_eq!(uses((15, 21)), [(16, 39)]);
     assert_eq!(uses((1, 18)), [(13, 15), (16, 10), (16, 22)]);
     assert!(!sites.iter().any(|(at, _, _)| *at == (7, 35)));
+}
+
+#[test]
+fn lenders_use_the_whole_parameter_list_without_capturing_fields_or_shadows() {
+    let sites = sites_in(
+        "struct Pair { key: u64 }
+fn pick(key: |u64| -> u64 from { key, sc }, sc: Pair) -> view u64 from { sc } {
+    let key = key(sc.key)
+    let p = Pair { key: key }
+    sc.key
+}
+trait Lend { fn both(a: Pair, b: Pair) -> view Pair from a, b }
+",
+    );
+    let uses = |definition| uses_of(&sites, definition);
+    assert_eq!(uses((2, 9)), [(2, 34), (3, 15)]);
+    assert_eq!(uses((2, 45)), [(2, 39), (2, 74), (3, 19), (5, 5)]);
+    assert_eq!(uses((1, 15)), [(3, 22), (4, 20), (5, 8)]);
+    assert_eq!(uses((3, 9)), [(4, 25)]);
+    assert_eq!(uses((7, 22)), [(7, 58)]);
+    assert_eq!(uses((7, 31)), [(7, 61)]);
+}
+
+#[test]
+fn lenders_never_fall_back_to_an_unrelated_binding() {
+    let sites = sites_in(
+        "const other: u64 = 1
+layer L(outer: u64): Ops {
+    fn apply(f: |u64| -> u64 from { outer, other }) -> u64 { f(outer) }
+}
+fn bad<T>(x: u64, f: Vec<|u64| -> u64 from { x }>) -> u64 from { T, other, x.key } { x }
+fn twice(x: u64, x: u64) -> u64 from x { 0 }
+",
+    );
+    assert_eq!(uses_of(&sites, (2, 9)), [(3, 64)]);
+    assert_eq!(uses_of(&sites, (5, 11)), [(5, 86)]);
+    for at in [
+        (3, 37),
+        (3, 44),
+        (5, 46),
+        (5, 66),
+        (5, 69),
+        (5, 76),
+        (5, 78),
+        (6, 38),
+    ] {
+        assert!(!sites.iter().any(|site| site.0 == at), "{at:?}");
+    }
 }
 
 #[test]
@@ -577,6 +628,144 @@ fn long_names_around_short_ones_do_not_fill_the_disk() {
     assert_eq!(
         String::from_utf8_lossy(&index).matches("helper().").count(),
         3
+    );
+}
+
+#[test]
+fn generic_calls_in_closures_refer_to_the_local_type_parameter() {
+    let source = "enum Noise { U }
+fn fill<T, U>(x: T, f: |T| -> U) -> Vec<U> {
+    enqueue(|| -> () { store<U>(f(x)) })
+    collect<U>()
+}
+";
+    let (index, summary) = run(&[("main.blood", Some(source))], None);
+    assert_eq!(summary.unfinished, 0);
+    let bytes = &index.documents["main.blood"];
+    let sites = document_sites(bytes);
+    let result = (2, 12);
+    assert_eq!(
+        uses_of(&sites, result),
+        [(2, 31), (2, 41), (3, 30), (4, 13)]
+    );
+    let (_, symbol, _) = sites.iter().find(|site| site.0 == result).expect("U");
+    let info = read_document(bytes)
+        .symbols()
+        .map(|info| info.expect("a valid symbol"))
+        .find(|info| info.symbol == symbol.as_str())
+        .expect("the local type parameter's symbol");
+    assert_eq!(info.display_name, "U");
+    assert!(
+        matches!(info.kind, Some(ScipKindRecord::Number(n)) if n == ScipSymbolKind::TypeParameter as i64)
+    );
+}
+
+#[test]
+fn type_parameters_are_inherited_once_and_shadowed_only_in_the_method() {
+    let sites = sites_in(
+        "struct T { value: u64 }
+struct Box<T> { value: T }
+enum Maybe<T> { Some(T), None }
+type Pair<T> = (T, Box<T>)
+trait Outer<T> { fn wrap<U>(x: T, y: U) -> Box<T> }
+impl<T> Outer<T> for Box<T> {
+    fn wrap<T>(x: T, y: T) -> Box<T> { Box<T> { value: x } }
+    fn pick(x: T) -> T { x }
+}
+service Store<T> { fn pick(x: T) -> T }
+fn main(x: T) -> T { x }
+fn raw<r#type>(x: r#type) -> r#type { x }
+fn unwrap<T>(x: Maybe<T>) -> T { let Maybe.Some<T>(v) = x else { return }; v }
+",
+    );
+    let uses = |definition| uses_of(&sites, definition);
+    assert_eq!(uses((1, 8)), [(11, 12), (11, 18)]);
+    assert_eq!(uses((2, 12)), [(2, 24)]);
+    assert_eq!(uses((3, 12)), [(3, 22)]);
+    assert_eq!(uses((4, 11)), [(4, 17), (4, 24)]);
+    assert_eq!(uses((5, 13)), [(5, 32), (5, 48)]);
+    assert_eq!(uses((5, 26)), [(5, 38)]);
+    assert_eq!(uses((6, 6)), [(6, 15), (6, 26), (8, 16), (8, 22)]);
+    assert_eq!(uses((7, 13)), [(7, 19), (7, 25), (7, 35), (7, 44)]);
+    assert_eq!(uses((10, 15)), [(10, 31), (10, 37)]);
+    assert_eq!(uses((12, 8)), [(12, 19), (12, 30)]);
+    assert_eq!(uses((13, 11)), [(13, 23), (13, 30), (13, 49)]);
+    assert_eq!(uses((13, 52)), [(13, 76)]);
+}
+
+#[test]
+fn generic_bounds_and_value_bindings_stay_separate_across_updates() {
+    let main = "struct pkg.T { }
+fn apply<U: Factory<T>, T>(xs: [T], t: pkg.T) -> T where T: Factory<U> {
+    let x = T.make()
+    let T: T = x
+    let y = |v: T| -> T { v }
+    let z = [take<T>(v) for v: T in xs]
+    for v: T in xs { take<T>(v) }
+    loop (val: T = T) { break val }
+}
+";
+    let factory = "trait Factory<A> { fn make() -> Self }\n";
+    let main = ("main.blood", Some(main));
+    let files = [("factory.blood", Some(factory)), main];
+    let (first, summary) = run(&files, None);
+    assert_eq!(summary.unfinished, 0);
+    let sites = document_sites(&first.documents["main.blood"]);
+    assert_eq!(uses_of(&sites, (1, 12)), [(2, 44)]);
+    assert_eq!(uses_of(&sites, (2, 10)), [(2, 69)]);
+    assert_eq!(
+        uses_of(&sites, (2, 25)),
+        [
+            (2, 21),
+            (2, 33),
+            (2, 50),
+            (2, 58),
+            (3, 13),
+            (4, 12),
+            (5, 17),
+            (5, 23),
+            (6, 19),
+            (6, 32),
+            (7, 12),
+            (7, 27),
+            (8, 16),
+        ]
+    );
+    assert_eq!(uses_of(&sites, (4, 9)), [(8, 20)]);
+    assert_eq!(uses_of(&sites, (6, 29)), [(6, 22)]);
+    assert!(sites.contains(&((3, 15), "frigg blood . . Factory#make().".into(), 0)));
+    let changed = factory.replace("make", "create");
+    let files = [("factory.blood", Some(&*changed)), main];
+    let (updated, _) = run(&files, Some(&first));
+    assert_ne!(
+        updated.documents["main.blood"],
+        first.documents["main.blood"]
+    );
+    assert!(updated == run(&files, None).0);
+}
+
+#[test]
+fn duplicate_and_oversized_headers_do_not_capture_or_leak_types() {
+    let many = (0..65).map(|i| format!("T{i},")).collect::<String>();
+    let sites = sites_in(&format!(
+        "struct T {{ }}
+fn bad<T, T>(x: T) -> T {{ x }}
+fn wide<{many}>(x: T0) -> T0 {{ x }}
+fn good(x: T) -> T {{ x }}
+fn orphan(x: T) -> T where T: Show {{ x }}
+"
+    ));
+    assert_eq!(uses_of(&sites, (1, 8)), [(4, 12), (4, 18)]);
+    for column in [8, 11, 17, 23] {
+        assert!(sites.contains(&((2, column), Blood.open_symbol("T"), 0)));
+    }
+    for column in [14, 20, 28] {
+        assert!(sites.contains(&((5, column), Blood.open_symbol("T"), 0)));
+    }
+    assert!(
+        !sites
+            .iter()
+            .any(|((line, _), symbol, _)| *line == 3 && symbol.starts_with("local "))
     );
 }
 

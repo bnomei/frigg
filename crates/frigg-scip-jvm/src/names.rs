@@ -1370,7 +1370,28 @@ impl<'p> Coder<'_, '_, 'p> {
                 Ty::Unknown
             }
             Choice::One(found) => {
-                self.say_member(calling.name, &found);
+                // An external base can leave unqualified calls open. For `by lazy { … }`,
+                // retain the selected stdlib signature if no project declaration or parse
+                // gap can supply `lazy`. Delegate operators still resolve independently.
+                if self.doubt == Doubt::Library
+                    && !found.is_doubtful
+                    && found.info.is_std
+                    && found.info.is_top
+                    && found.info.name == Name::of("lazy")
+                    && found.info.package.as_ref() == [Name::of("kotlin")]
+                    && calling.has_trailing
+                    && calling.count() == 1
+                    && let Owner::Member(index) = self.place.owner
+                    && self.view.facts.members[index.at()]
+                        .flags
+                        .has(Flags::DELEGATED)
+                    && self.local(calling.name.name).is_none()
+                    && !self.view.declares(calling.name.name)
+                {
+                    self.say(calling.name.span, Link::Outside);
+                } else {
+                    self.say_member(calling.name, &found);
+                }
                 if self.last == Link::Open {
                     self.loose(calling);
                     return Ty::Unknown;

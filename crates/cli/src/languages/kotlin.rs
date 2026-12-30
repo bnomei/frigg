@@ -38,9 +38,9 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "interface_declaration" => |source, node| {
             declaration_name_text(node, source).map(|name| (SymbolKind::Interface, name))
         },
-        "object_declaration" | "companion_object" => {
-            |source, node| declaration_name_text(node, source).map(|name| (SymbolKind::Class, name))
-        }
+        "object_declaration" | "companion_object" => |source, node| {
+            declaration_name_text(node, source).map(|name| (SymbolKind::Object, name))
+        },
         "function_declaration" => |source, node| match enclosing_kotlin_scope(node) {
             KotlinScope::Module => {
                 declaration_name_text(node, source).map(|name| (SymbolKind::Function, name))

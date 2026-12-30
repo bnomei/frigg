@@ -10,8 +10,8 @@ use crate::domain::ChannelHealthStatus;
 use crate::graph::{PreciseSymbolRecord, ScipEncoding, SymbolGraph};
 use crate::indexer::SymbolDefinition;
 use crate::languages::{
-    BladeSourceEvidence, GooseImport, GooseImports, PhpSourceEvidence, RustImplementationFact,
-    RustSymbolContext, SymbolLanguage,
+    BladeSourceEvidence, GooseImport, GooseImports, PhpSourceEvidence, RustExternalModule,
+    RustImplementationFact, RustSymbolContext, SymbolLanguage,
 };
 use crate::mcp::types::{
     ExploreLineWindow, ExploreResponse, FindReferencesResponse, ReadFileResponse, RuntimeTaskKind,
@@ -64,6 +64,7 @@ pub(crate) struct RepositorySymbolCorpus {
     /// lookups start from the short name instead.
     pub positions_by_canonical_name: Vec<usize>,
     pub rust_symbol_context_by_index: Vec<Option<RustSymbolContext>>,
+    pub rust_external_modules: Vec<RustExternalModule>,
     pub rust_implementation_facts: Vec<RustImplementationFact>,
     pub php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
     pub blade_evidence_by_relative_path: BTreeMap<String, BladeSourceEvidence>,
@@ -99,6 +100,13 @@ impl RepositorySymbolCorpus {
                 .sum::<usize>()
             + size_of_val(self.positions_by_canonical_name.as_slice())
             + self.rust_symbol_context_by_index.capacity() * size_of::<Option<RustSymbolContext>>()
+            + self.rust_external_modules.capacity() * size_of::<RustExternalModule>()
+            + self
+                .rust_external_modules
+                .iter()
+                .filter_map(|m| m.path_attribute.as_deref())
+                .map(str::len)
+                .sum::<usize>()
             + rust_implementation_fact_vec_bytes(&self.rust_implementation_facts)
             + php_evidence_map_bytes(&self.php_evidence_by_relative_path)
             + blade_evidence_map_bytes(&self.blade_evidence_by_relative_path)

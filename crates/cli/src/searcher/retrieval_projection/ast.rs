@@ -610,6 +610,7 @@ fn terms_of_kind(kind: SymbolKind) -> &'static [&'static str] {
         | SymbolKind::Enum
         | SymbolKind::EnumCase
         | SymbolKind::Class
+        | SymbolKind::Object
         | SymbolKind::Interface
         | SymbolKind::PhpEnum
         | SymbolKind::Type
@@ -676,6 +677,7 @@ fn ast_anchor_kind(
         SymbolKind::Struct
         | SymbolKind::Enum
         | SymbolKind::Class
+        | SymbolKind::Object
         | SymbolKind::Interface
         | SymbolKind::Type
         | SymbolKind::TypeAlias

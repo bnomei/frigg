@@ -318,6 +318,103 @@ export class Tool extends Invocation {
 }
 
 #[tokio::test]
+async fn python_constructor_fields_belong_to_their_classes_in_both_outlines() {
+    let root = temp_workspace_root("python-constructor-fields");
+    fs::create_dir_all(root.join("src")).expect("create fixture directory");
+    let source = r#"class TextSplitter:
+    _chunk_mode: str
+    def __init__(self, other):
+        self._chunk_size = 10
+        self._chunk_overlap: int = 2
+        self._chunk_size = 20
+        self._chunk_mode = 'text'
+        self._chunk_limit = 30
+        _chunk_local = self._chunk_read
+        other._chunk_other = self.part._chunk_read
+        self.part._chunk_nested = 1
+        def helper():
+            self._chunk_helper = 1
+    _chunk_limit = 0
+    def reset(self):
+        self._chunk_reset = 0
+class Alternate:
+    def configure(self):
+        self._chunk_size = 0
+        self._chunk_total = 2
+    @final
+    def __init__(this: Self):
+        this._chunk_size = 5
+        this.configure()
+class Static:
+    @builtins.staticmethod
+    def __init__(self):
+        self._chunk_static = 1
+class Factory:
+    @classmethod
+    def __init__(cls):
+        cls._chunk_class = 1
+def __init__(self):
+    self._chunk_module = 1
+"#;
+    fs::write(root.join("src/base.py"), source).expect("write Python fixture");
+    let server = server_for_workspace_root(&root).await;
+    let search = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "_chunk_".to_owned(),
+            repository_id: Some("repo-001".to_owned()),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("search for Python fields")
+        .0;
+    let outline = server
+        .document_symbols(Parameters(DocumentSymbolsParams {
+            path: "src/base.py".to_owned(),
+            repository_id: Some("repo-001".to_owned()),
+            top_level_only: Some(false),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("Python outline")
+        .0;
+    let expected = [
+        ("TextSplitter", "_chunk_mode", "property", 2, 5),
+        ("TextSplitter", "_chunk_size", "field", 4, 14),
+        ("TextSplitter", "_chunk_overlap", "field", 5, 14),
+        ("TextSplitter", "_chunk_limit", "property", 14, 5),
+        ("TextSplitter", "_chunk_reset", "field", 16, 14),
+        ("Alternate", "_chunk_total", "field", 20, 14),
+        ("Alternate", "_chunk_size", "field", 23, 14),
+    ];
+    assert_eq!(search.matches.len(), expected.len());
+    for (owner, name, kind, line, column) in expected {
+        let member = outline
+            .symbols
+            .iter()
+            .find(|class| class.symbol == owner)
+            .and_then(|class| class.children.iter().find(|item| item.symbol == name))
+            .expect("direct class member");
+        assert_eq!(member.container.as_deref(), Some(owner));
+        assert_eq!(
+            (member.kind.as_str(), member.line, member.column),
+            (kind, line, column)
+        );
+        if kind == "field" {
+            assert_eq!(member.end_column, Some(column + name.len()));
+        }
+        assert!(search.matches.iter().any(|hit| hit.symbol == name
+            && hit.kind == kind
+            && hit.container == member.container
+            && hit.stable_symbol_id == member.stable_symbol_id
+            && hit.line == line
+            && hit.column == Some(column)));
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn document_symbols_returns_python_outline() {
     let workspace_root = temp_workspace_root("document-symbols-python");
     let src_root = workspace_root.join("src");
@@ -720,6 +817,27 @@ async fn nim_enum_cases_share_targets_between_search_and_nested_outlines() {
     assert_eq!(owner.kind, "enum");
     let cases = [("RequestCancelled", 3), ("ServerNotInitialized", 4)];
     assert_eq!(owner.children.len(), cases.len());
+    let batch = server
+        .search_batch(Parameters(
+            serde_json::from_value(serde_json::json!({
+                "probes": [
+                    {"id":"text", "kind":"text", "query":"RequestCancelled"},
+                    {"id":"case", "kind":"symbol", "query":"ErrorCode.RequestCancelled"},
+                    {"id":"other", "kind":"symbol", "query":"Other.RequestCancelled"}
+                ]
+            }))
+            .expect("enum probes"),
+        ))
+        .await
+        .expect("search for qualified enum member")
+        .0;
+    assert_eq!(batch.matches.len(), 1);
+    assert_eq!(batch.matches[0].probe_ids, ["text", "case"]);
+    assert_eq!(batch.matches[0].container.as_deref(), Some("ErrorCode"));
+    assert_eq!(
+        batch.matches[0].stable_symbol_id,
+        owner.children[0].stable_symbol_id
+    );
     for (case, (name, line)) in owner.children.iter().zip(cases) {
         assert_eq!(case.symbol, name);
         assert_eq!(case.kind, "enum_case");

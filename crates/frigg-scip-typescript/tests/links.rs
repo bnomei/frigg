@@ -1194,6 +1194,82 @@ import { list } from '@/lib'; // list = ?
 }
 
 #[test]
+fn method_string_arguments_need_a_declared_receiver_key() {
+    links(&[
+        (
+            "emitter.ts",
+            "\
+export declare class Emitter<M> {
+  emit<K extends keyof M & string>(key: K, payload?: M[K]): void;
+  route(label: string, key: keyof M): void;
+  log<K>(key: K): void;
+  unrelated<K extends keyof Other>(key: K): void;
+  maybe<K extends keyof M | string>(key: K): void;
+  both<K extends keyof M & keyof Other>(key: K): void;
+  overloaded(key: keyof M): void;
+  overloaded(label: string): void;
+}
+interface Other { 'package-exported': number }
+",
+        ),
+        (
+            "service.ts",
+            "\
+import { Emitter } from './emitter';
+export interface EventMap {}
+export class Service extends Emitter<EventMap> {}
+",
+        ),
+        ("index.ts", "export { Service, type EventMap } from './service';"),
+        (
+            "relay.ts",
+            "\
+type Base = { ping: string };
+export type Relay = Base & { 'package-exported': { count: number } };
+",
+        ),
+        (
+            "events.ts",
+            "\
+import type { Relay } from './relay';
+import type {} from './index';
+declare module './index' { interface EventMap extends Relay {} }
+",
+        ),
+        (
+            "use.ts",
+            "\
+import './events';
+import { Service } from './index';
+import { Emitter } from './emitter';
+class Consumer {
+  constructor(private readonly events: Service) {}
+  run() {
+    this.events.emit('package-exported', { count: 1 }); // package-exported = Relay#package-exported.
+    this.events.emit('ping', 'package-exported'); // ping = Base#ping., package-exported = nothing
+    this.events.route('package-exported', 'ping'); // package-exported = nothing, ping = Base#ping.
+    this.events.route(...labels, 'ping'); // ping = nothing
+    this.events.log('package-exported'); // package-exported = nothing
+    this.events.unrelated('package-exported'); // package-exported = nothing
+    this.events.maybe('package-exported'); // package-exported = nothing
+    this.events.both('package-exported'); // package-exported = nothing
+    this.events.overloaded('package-exported'); // package-exported = nothing
+    this.events.emit('missing'); // missing = nothing
+  }
+}
+interface Other { 'package-exported': string }
+declare const labels: [string], indexed: Emitter<{ [name: string]: number }>;
+declare const other: Emitter<Other>, either: Service | Emitter<Other>, loose: Emitter<any>;
+other.emit('package-exported'); // package-exported = Other#package-exported.
+either.emit('package-exported'); // package-exported = nothing
+loose.emit('package-exported'); // package-exported = nothing
+indexed.emit('package-exported'); // package-exported = nothing
+",
+        ),
+    ]);
+}
+
+#[test]
 fn pick_string_keys_refer_to_the_selected_type() {
     links(&[
         (

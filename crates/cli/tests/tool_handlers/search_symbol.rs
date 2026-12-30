@@ -1125,6 +1125,100 @@ mod fixtures {
 }
 
 #[tokio::test]
+async fn search_symbol_follows_only_unambiguous_rust_module_gates_across_updates() {
+    use SearchSymbolPathClass::{Runtime, Support};
+
+    let root = temp_workspace_root("search-symbol-rust-module-gates");
+    let parent = r#"#[cfg(any(feature = "test-checks", test))]
+pub(crate) mod test_checks;
+mod production;
+#[cfg(feature = "test-driver")] mod test_driver;
+#[cfg(any(test, feature = "test-other"))] mod test_api;
+#[cfg(test)] mod inline {}
+#[cfg(test)] mod shared;
+#[path = "shared.rs"] mod alias;
+#[cfg(test)] mod both;
+#[cfg(test)] mod nested;
+"#;
+    let files = [
+        ("src/checks/mod.rs", parent),
+        (
+            "src/checks/test_checks.rs",
+            "struct SampleCheck;\n\
+             impl Trait for SampleCheck {}\n\
+             impl Other for SampleCheck {}\n\
+             #[cfg(test)] fn local_only() {}\n",
+        ),
+        ("src/other/test_checks.rs", "struct SampleCheck;"),
+        ("src/checks/test_driver.rs", "struct RuntimeProbe;"),
+        ("src/checks/test_api.rs", "struct RuntimeProbe;"),
+        ("src/checks/inline.rs", "struct RuntimeProbe;"),
+        ("src/checks/shared.rs", "struct RuntimeProbe;"),
+        ("src/checks/both.rs", "struct RuntimeProbe;"),
+        ("src/checks/both/mod.rs", "struct RuntimeProbe;"),
+        ("src/checks/nested/mod.rs", "struct NestedProbe;"),
+    ];
+    for (path, contents) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture directory")).expect("mkdir");
+        fs::write(path, contents).expect("Rust fixture");
+    }
+    seed_manifest_snapshot(
+        &root,
+        "repo-001",
+        "snapshot-001",
+        &files.map(|(path, _)| path),
+    );
+    let server = server_for_workspace_root(&root).await;
+    let search = async |query: &str, class: SearchSymbolPathClass| {
+        let rows = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: query.to_owned(),
+                path_class: Some(class),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("scoped symbol search")
+            .0
+            .matches;
+        assert!(
+            rows.iter()
+                .all(|row| row.path_class.as_deref() == Some(class.as_str()))
+        );
+        rows
+    };
+    assert_eq!(search("test_checks", Support).await[0].line, 2);
+    assert_eq!(search("production", Runtime).await[0].line, 3);
+    let support = search("SampleCheck", Support).await;
+    assert_eq!(support.len(), 3);
+    assert!(
+        support
+            .iter()
+            .all(|row| row.path == "src/checks/test_checks.rs")
+    );
+    let runtime = search("SampleCheck", Runtime).await;
+    assert_eq!(runtime.len(), 1);
+    assert_eq!(runtime[0].path, "src/other/test_checks.rs");
+    assert_eq!(search("NestedProbe", Support).await.len(), 1);
+    assert_eq!(search("RuntimeProbe", Runtime).await.len(), 6);
+
+    // The child's own test stays support when only the parent's gate changes.
+    let module = root.join("src/checks/mod.rs");
+    rewrite_file_with_new_mtime(&module, &parent.replace(", test)", ", test, unix)"));
+    assert!(search("test_checks", Support).await.is_empty());
+    assert!(search("SampleCheck", Support).await.is_empty());
+    assert_eq!(search("SampleCheck", Runtime).await.len(), 4);
+    assert_eq!(search("local_only", Support).await.len(), 1);
+    rewrite_file_with_new_mtime(&module, parent);
+    assert_eq!(search("SampleCheck", Support).await.len(), 3);
+    // A retained declaration must also cover newly extracted child symbols.
+    rewrite_file_with_new_mtime(&root.join("src/checks/test_checks.rs"), "struct NextCheck;");
+    assert_eq!(search("NextCheck", Support).await.len(), 1);
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn search_symbol_filters_by_path_class_and_path_regex() {
     let workspace_root = temp_workspace_root("search-symbol-filters");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create src fixture");

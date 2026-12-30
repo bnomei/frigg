@@ -26,6 +26,7 @@ pub enum SymbolKind {
     Const,
     Static,
     Class,
+    Object,
     Interface,
     PhpTrait,
     PhpEnum,
@@ -38,7 +39,7 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     /// Every kind, in the order of the declaration.
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::Module,
         Self::Component,
         Self::Section,
@@ -54,6 +55,7 @@ impl SymbolKind {
         Self::Const,
         Self::Static,
         Self::Class,
+        Self::Object,
         Self::Interface,
         Self::PhpTrait,
         Self::PhpEnum,
@@ -82,6 +84,7 @@ impl SymbolKind {
             Self::Const => "const",
             Self::Static => "static",
             Self::Class => "class",
+            Self::Object => "object",
             Self::Interface => "interface",
             Self::PhpTrait => "php_trait",
             Self::PhpEnum => "php_enum",

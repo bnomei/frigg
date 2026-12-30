@@ -755,8 +755,10 @@ impl FriggMcpServer {
                 language,
                 SymbolLanguage::Nim
                     | SymbolLanguage::Blade
+                    | SymbolLanguage::Php
                     | SymbolLanguage::Rust
                     | SymbolLanguage::Blood
+                    | SymbolLanguage::TypeScript
             ) {
                 return None;
             }
@@ -784,7 +786,10 @@ impl FriggMcpServer {
                 frigg_blade_syntax::parse(&source)
                     .nodes
                     .into_iter()
-                    .find(|node| node.kind == "raw_text" && node.range.contains(&offset))?;
+                    .find(|node| {
+                        matches!(node.kind, "raw_text" | "attribute_value")
+                            && node.range.contains(&offset)
+                    })?;
             } else {
                 if language == SymbolLanguage::Rust {
                     let before = source.get(..=offset)?;
@@ -806,20 +811,26 @@ impl FriggMcpServer {
                             "long_string_literal"
                                 | "raw_string_literal"
                                 | "interpreted_string_literal"
-                        ) | (
-                            SymbolLanguage::Rust,
-                            "line_comment"
-                                | "block_comment"
-                                | "string_literal"
-                                | "raw_string_literal"
-                        ) | (
-                            SymbolLanguage::Blood,
-                            "string_content"
-                                | "raw_string"
-                                | "block_string"
-                                | "bytes_string"
-                                | "c_string"
-                        )
+                        ) | (SymbolLanguage::Php, "string" | "string_content")
+                            | (
+                                SymbolLanguage::TypeScript,
+                                "string" | "string_fragment" | "comment"
+                            )
+                            | (
+                                SymbolLanguage::Rust,
+                                "line_comment"
+                                    | "block_comment"
+                                    | "string_literal"
+                                    | "raw_string_literal"
+                            )
+                            | (
+                                SymbolLanguage::Blood,
+                                "string_content"
+                                    | "raw_string"
+                                    | "block_string"
+                                    | "bytes_string"
+                                    | "c_string"
+                            )
                     ) && node.byte_range().contains(&offset)
                 })?;
             }
@@ -1046,7 +1057,7 @@ impl FriggMcpServer {
             || matches!(
                 (symbol.kind, target.kind.as_str()),
                 (SymbolKind::Method, "static_method" | "constructor")
-                    | (SymbolKind::Class, "interface" | "object")
+                    | (SymbolKind::Class, "interface")
                     | (SymbolKind::PhpTrait, "trait")
                     | (SymbolKind::PhpEnum, "enum")
                     | (
@@ -2213,6 +2224,14 @@ impl CallSources {
             return false;
         };
         let range = &occurrence.range;
+        // The Roc resolver puts an implicit map2 call on the dot in `{ a, b }.Builder`.
+        // The following type name has its own occurrence.
+        if language == Some(SymbolLanguage::Roc)
+            && source.text_at(range) == Some(".")
+            && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path)
+        {
+            return true;
+        }
         let looks_called = source.calls(range);
         // Kotlin permits a trailing lambda in place of a parenthesized argument list.
         let kotlin_lambda = language == Some(SymbolLanguage::Kotlin)

@@ -547,6 +547,7 @@ impl FriggMcpServer {
                         excerpt: Some(matched.excerpt.to_string()),
                         path_class: Some(repository_path_class(&matched.path).to_owned()),
                         symbol: None,
+                        container: None,
                     })
                     .collect::<Vec<_>>();
                 let mut summary = SearchBatchProbeSummary::canonical(
@@ -600,6 +601,7 @@ impl FriggMcpServer {
                             .path_class
                             .or_else(|| Some(repository_path_class(&matched.path).to_owned())),
                         symbol: Some(matched.symbol),
+                        container: matched.container,
                     })
                     .collect::<Vec<_>>();
                 let mut summary = SearchBatchProbeSummary::canonical(
@@ -655,6 +657,7 @@ impl FriggMcpServer {
                             .map(|class| class.as_str().to_owned())
                             .or_else(|| Some(repository_path_class(&matched.path).to_owned())),
                         symbol: None,
+                        container: None,
                     })
                     .collect::<Vec<_>>();
                 let mut summary = SearchBatchProbeSummary::canonical(
@@ -766,6 +769,7 @@ fn merge_batch_rows(
                 }
                 if existing.symbol.is_none() {
                     existing.symbol = row.symbol.take();
+                    existing.container = row.container.take();
                 }
                 if existing.path_class.is_none() {
                     existing.path_class = row.path_class.take();
@@ -916,6 +920,7 @@ mod tests {
                 excerpt: None,
                 path_class: None,
                 symbol: None,
+                container: None,
             }
         };
         let mut summaries = Vec::new();
@@ -1014,6 +1019,7 @@ mod tests {
                 excerpt: None,
                 path_class: None,
                 symbol: None,
+                container: None,
             }
         };
         let mut summaries = Vec::new();

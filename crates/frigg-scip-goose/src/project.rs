@@ -1151,7 +1151,8 @@ impl Signature {
         let mut pairs = self.parameters.iter().zip(&other.parameters);
         self.parameters.len() == other.parameters.len()
             && pairs.all(|(one, other)| match (&one.ty, &other.ty) {
-                (Some(one), Some(other)) => one.is_same(other),
+                // A generic parameter can match a concrete type without shadowing it.
+                (Some(one), Some(other)) => one == other && one.is_same(other),
                 (None, None) => true,
                 _ => false,
             })

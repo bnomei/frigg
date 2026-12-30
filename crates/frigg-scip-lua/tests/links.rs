@@ -436,6 +436,175 @@ end
 }
 
 #[test]
+fn returned_keys_refer_to_fields_and_only_the_values_refer_to_local_functions() {
+    let text = "\
+---@class Feature.SourceNode
+---@field range fun()
+---@field stringRange fun()
+
+---@return Feature.SourceNode
+local function sourceNode()
+    local function nodeRange() end
+    local function stringRange() end
+    return {
+        range = nodeRange,
+        stringRange = stringRange,
+    }
+end
+sourceNode().stringRange()
+";
+    let run = resolve(&[("main.lua", text)]);
+    let document = &run.documents["main.lua"];
+    // Include lexical locals, which `names` omits. Check every occurrence a rename would see.
+    let occurrences = |line: u32, column: u32| {
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.is_definition
+                    && o.place.start_line + 1 == line
+                    && o.place.start_column + 1 == column
+            })
+            .expect("definition");
+        document
+            .occurrences
+            .iter()
+            .filter(|o| o.symbol == definition.symbol)
+            .map(|o| {
+                (
+                    o.place.start_line + 1,
+                    o.place.start_column + 1,
+                    o.is_definition,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(occurrences(8, 20), [(8, 20, true), (11, 23, false)]);
+    assert_eq!(
+        occurrences(3, 11),
+        [(3, 11, true), (11, 9, false), (14, 14, false)]
+    );
+    assert_eq!(occurrences(7, 20), [(7, 20, true), (10, 17, false)]);
+    assert_eq!(occurrences(2, 11), [(2, 11, true), (10, 9, false)]);
+}
+
+#[test]
+fn only_the_matching_return_position_can_supply_a_declared_key() {
+    let types = "\
+---@class First
+---@field run fun()
+---@class Second
+---@field run fun()
+---@class Empty
+";
+    let pair = "\
+---@return First, Second
+local function pair(work)
+  return { run = work }, { run = work }
+end
+";
+    let main = "\
+local function run() end
+---@return First
+local function wrap()
+  local function nested() return { run = run } end
+  return adapt({ run = run })
+end
+---@return First|Second
+local function either() return { run = run } end
+---@return Empty
+local function missing() return { run = run } end
+return { ['run'] = run }
+";
+    let run = resolve(&[("types.lua", types), ("pair.lua", pair), ("main.lua", main)]);
+    assert_eq!(
+        names(&run, "pair.lua"),
+        "\
+1: @class/First# @class/Second#
+3: @class/First#run(). @class/Second#run()."
+    );
+    let document = &run.documents["main.lua"];
+    // One local function and five distinct literal keys, none of them re-exports.
+    let declarations = document.declarations.iter().filter(|d| d.name == "run");
+    assert_eq!(declarations.count(), 6, "{document}");
+}
+
+#[test]
+fn indexed_initializers_refer_to_the_annotated_element_fields() {
+    let run = resolve(&[
+        (
+            "calls.lua",
+            "\
+---@alias Feature.Hint { offset: integer }
+---@param hints Feature.Hint[]
+local function append(hints, at)
+  hints[#hints+1] = { offset = at }
+end
+",
+        ),
+        (
+            "main.lua",
+            "\
+---@type Feature.Hint[]
+local hints = {}
+hints[1] = { offset = 1 }
+for _, hint in ipairs(hints) do print(hint.offset) end
+",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "calls.lua"),
+        "\
+1: =@class/Feature.Hint# =calls.lua/@type#offset.
+2: @class/Feature.Hint#
+4: calls.lua/@type#offset."
+    );
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: @class/Feature.Hint#
+3: calls.lua/@type#offset.
+4: calls.lua/@type#offset."
+    );
+}
+
+#[test]
+fn indexed_initializers_need_an_unambiguous_element_annotation() {
+    let types = "\
+---@alias Hint { offset: integer }
+---@alias Other { text: string }
+---@alias Either Hint|Other
+";
+    let main = "\
+---@type Hint[]
+local hints = {}
+hints[key] = { offset = 1 }
+hints.meta = { offset = 2 }
+hints[1] = adapt({ offset = 3 })
+---@type Other[]
+local other = {}
+other[1] = { offset = 4 }
+---@type Other
+hints[2] = { offset = 5 }
+---@type Either[]
+local either = {}
+either[1] = { offset = 6 }
+---@return Hint[]
+local function build()
+  local hints = {}
+  hints[1] = { offset = 7 }
+  hints[#hints+1] = { offset = 8 }
+  return hints
+end
+";
+    let run = resolve(&[("types.lua", types), ("main.lua", main)]);
+    let document = &run.documents["main.lua"];
+    // Each literal must still declare its own key, not borrow another's identity.
+    let offsets = document.declarations.iter().filter(|d| d.name == "offset");
+    assert_eq!(offsets.count(), 8, "{document}");
+}
+
+#[test]
 fn what_the_code_does_not_settle_stays_open() {
     let run = resolve(&[
         (

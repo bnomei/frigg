@@ -160,6 +160,7 @@ impl Resolver<'_, '_, '_, '_> {
                     self.meant(span, meant, meaning);
                 }
                 Mention::Key(ty) => self.key(span, at(self, ty)),
+                Mention::ArgumentKey(context) => self.argument_key(span, at(self, context)),
                 Mention::PickKey { pick, object, name } => {
                     self.pick_key(span, at(self, pick), at(self, object), name);
                 }
@@ -621,6 +622,22 @@ impl Resolver<'_, '_, '_, '_> {
         };
         let object = self.checker.type_at(at.to(*object));
         self.member(span, object, name);
+    }
+
+    /// A missing source can hide the key constraint or the member it selects.
+    fn argument_key(&mut self, span: Range<usize>, context: At) {
+        if let Some((map, key)) = self.checker.argument_key(context)
+            && let Lookup::Found(member) = self.checker.property(map, key)
+            && let [(at, _)] = member.decls[..]
+            && !member.is_open
+            && !self.checker.is_private(&member)
+            && !self.checker.is_library(at)
+            && !self.checker.is_cut()
+        {
+            self.decls(span, &[at]);
+        } else if self.checker.doubt.get() != Doubt::None {
+            self.out.open(span);
+        }
     }
 
     fn pick_key(&mut self, span: Range<usize>, pick: At, object: At, name: Name) {

@@ -12,12 +12,30 @@ use crate::types::Type;
 pub enum Kind {
     Variable,
     TypeParameter,
+    /// `const for` bindings carry the last block ID before entering the expansion.
+    Constant(u32),
     /// Stands for a field or variant in `const for`.
-    Accessor,
+    Accessor(u32),
+    ExpandedType(u32),
     /// Implicit block parameter `it`.
     Implicit,
     /// `it` could denote an enclosing variable rather than a block parameter.
     Unclear,
+}
+
+impl Kind {
+    fn expanded_after(self) -> Option<u32> {
+        match self {
+            Self::Constant(block) | Self::Accessor(block) | Self::ExpandedType(block) => {
+                Some(block)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_type_parameter(self) -> bool {
+        matches!(self, Self::TypeParameter | Self::ExpandedType(_))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +53,13 @@ pub struct Nested {
     /// Block ID and enclosing function depth.
     pub block: u32,
     pub level: u32,
+}
+
+impl Nested {
+    /// Nested functions see forward declarations; the block itself sees only preceding ones.
+    fn is_visible(&self, at: usize, level: u32) -> bool {
+        self.level < level || self.start < at
+    }
 }
 
 #[derive(Default)]
@@ -79,34 +104,69 @@ impl<'a> Scopes<'a> {
         self.locals.get(name)?.last()
     }
 
+    /// A visible function inside a `const for` prevents substitution in expressions.
+    /// Ordinary variables and parameters still take precedence over functions (§11.1).
+    pub fn expression(&self, name: &str, at: usize, level: u32, budget: &Budget) -> Option<&Local> {
+        let locals = self.locals.get(name)?;
+        let local = locals.last()?;
+        let Some(outer) = local.kind.expanded_after() else {
+            return Some(local);
+        };
+        let all = self.functions.get(name).map_or(&[][..], Vec::as_slice);
+        for function in all
+            .iter()
+            .rev()
+            .take_while(|function| function.block > outer)
+        {
+            if !budget.spend(1) {
+                return None;
+            }
+            if function.is_visible(at, level) {
+                if !budget.spend(locals.len()) {
+                    return None;
+                }
+                return locals
+                    .iter()
+                    .rev()
+                    .find(|one| one.kind.expanded_after().is_none());
+            }
+        }
+        Some(local)
+    }
+
     /// Variables do not hide types.
     pub fn type_parameter(&self, name: &str) -> Option<&Local> {
         let mut all = self.locals.get(name)?.iter().rev();
-        all.find(|local| matches!(local.kind, Kind::TypeParameter | Kind::Accessor))
+        all.find(|local| local.kind.is_type_parameter() || matches!(local.kind, Kind::Accessor(_)))
     }
 
-    /// Selects overloads from the innermost matching block. Nested functions see forward
-    /// declarations; the block itself sees only preceding declarations.
+    /// Selects overloads from the innermost matching block.
     pub fn functions(&self, name: &str, at: usize, level: u32, budget: &Budget) -> Vec<&Nested> {
         let all = self.functions.get(name).map_or(&[][..], Vec::as_slice);
         if !budget.spend(all.len()) {
             return Vec::new();
         }
-        let is_seen = |function: &&Nested| function.level < level || function.start < at;
+        let is_seen = |function: &&Nested| function.is_visible(at, level);
         let mut seen = all.iter().rev().filter(is_seen).peekable();
         let Some(block) = seen.peek().map(|function| function.block) else {
             return Vec::new();
         };
         let mut found = Vec::<&Nested>::new();
-        for function in seen.take_while(|function| function.block == block) {
-            // At the declaration level, a later identical signature shadows an earlier one.
-            let is_hidden = |later: &&Nested| {
-                budget.spend(function.signature.parameters.len())
-                    && later.signature.takes_the_same(&function.signature)
-            };
-            if function.level < level || !found.iter().any(is_hidden) {
-                found.push(function);
+        'next: for function in seen.take_while(|function| function.block == block) {
+            for chosen in &mut found {
+                if !budget.spend(function.signature.parameters.len() + 1) {
+                    return Vec::new();
+                }
+                if chosen.signature.takes_the_same(&function.signature) {
+                    // No sibling can fall between a function's declaration and a use in
+                    // its body. Walking backwards, replace only forward matches (§7.5).
+                    if chosen.start > at {
+                        *chosen = function;
+                    }
+                    continue 'next;
+                }
             }
+            found.push(function);
         }
         found
     }

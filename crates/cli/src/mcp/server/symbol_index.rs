@@ -13,8 +13,9 @@ use crate::indexer::{
 };
 use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseSymbols, PhpSourceEvidence, RustIndexedSourceAnalysis,
-    analyze_rust_indexed_source, assign_blood_containers, assign_goose_containers,
-    blood_symbol_names, goose_imports, goose_signature_suffixes, goose_symbol_names,
+    RustSymbolContext, analyze_rust_indexed_source, assign_blood_containers,
+    assign_goose_containers, blood_symbol_names, goose_imports, goose_signature_suffixes,
+    goose_symbol_names,
 };
 use crate::manifest_validation::{
     ValidatedManifestSnapshot, forget_file_checks, latest_validated_manifest_snapshot, live_files,
@@ -389,7 +390,9 @@ impl RepositorySymbolCorpus {
                             new_positions.push(self.symbols.len());
                             self.symbols.push(symbol);
                             self.canonical_symbol_names.push(name);
-                            self.rust_symbol_context_by_index.push(context);
+                            // Its declaring file may have changed or disappeared.
+                            self.rust_symbol_context_by_index
+                                .push(context.filter(|c| !c.inherited_module_gate));
                         }
                         (old.hash, old.parsed)
                     }
@@ -441,6 +444,7 @@ impl RepositorySymbolCorpus {
 
         self.update_indexes(&new_positions, &read_files);
         self.add_symbol_facts(&read_files);
+        self.apply_rust_module_gates();
         self.goose_imports.resolve();
         self.container_symbol_index_by_index = FriggMcpServer::container_symbol_index_by_index(
             &self.symbols,
@@ -593,6 +597,10 @@ impl RepositorySymbolCorpus {
             fact.source_symbol_index = new_positions[fact.source_symbol_index];
             fact.source_symbol_index != REMOVED
         });
+        self.rust_external_modules.retain_mut(|module| {
+            module.source_symbol_index = new_positions[module.source_symbol_index];
+            module.source_symbol_index != REMOVED
+        });
         if moved {
             self.goose_signature_suffixes = std::mem::take(&mut self.goose_signature_suffixes)
                 .into_iter()
@@ -632,6 +640,11 @@ impl RepositorySymbolCorpus {
                         }
                         let first_symbol = self.source_files[file].first_symbol;
                         let place = self
+                            .rust_external_modules
+                            .partition_point(|module| module.source_symbol_index < first_symbol);
+                        self.rust_external_modules
+                            .splice(place..place, analysis.external_modules);
+                        let place = self
                             .rust_implementation_facts
                             .partition_point(|fact| fact.source_symbol_index < first_symbol);
                         self.rust_implementation_facts
@@ -651,6 +664,40 @@ impl RepositorySymbolCorpus {
                     }
                     // Force a reread on the next reported edit instead of reusing stale facts.
                     SymbolFacts::Outdated => self.source_files[file].hash = None,
+                }
+            }
+        }
+    }
+
+    /// Only one explicit gate may claim a file. Another declaration (including a
+    /// runtime alias) vetoes the inference regardless of source or batch order.
+    fn apply_rust_module_gates(&mut self) {
+        if self.is_incomplete {
+            return;
+        }
+        let mut gates = BTreeMap::new();
+        for module in &self.rust_external_modules {
+            let Some(file) = module.target(&self.symbols, &self.source_paths) else {
+                continue;
+            };
+            let support = module.path_attribute.is_none()
+                && self.rust_symbol_context_by_index[module.source_symbol_index]
+                    .is_some_and(|context| context.inside_cfg_test);
+            gates
+                .entry(file)
+                .and_modify(|gate| *gate = false)
+                .or_insert(support);
+        }
+        for (file, support) in gates {
+            if support {
+                let file = self.source_files[file];
+                for context in &mut self.rust_symbol_context_by_index
+                    [file.first_symbol..file.first_symbol + file.symbol_count]
+                {
+                    context.get_or_insert(RustSymbolContext {
+                        inherited_module_gate: true,
+                        ..RustSymbolContext::default()
+                    });
                 }
             }
         }
@@ -698,21 +745,26 @@ impl RepositorySymbolCorpus {
 }
 
 impl FriggMcpServer {
-    /// TypeScript parameter properties span just the identifier inside the constructor.
-    /// List them on the class without popping the constructor for subsequent local symbols.
+    /// List TypeScript parameter properties and Python instance fields on the class
+    /// without popping the method for subsequent local symbols.
     pub(super) fn outline_ancestors<'a>(
         symbols: &[SymbolDefinition],
         index: usize,
         stack: &'a [usize],
     ) -> &'a [usize] {
         let symbol = &symbols[index];
-        if symbol.language == SymbolLanguage::TypeScript
-            && symbol.kind == SymbolKind::Property
-            && symbol.span.end_byte.saturating_sub(symbol.span.start_byte) == symbol.name.len()
-            && let [.., class, method] = stack
+        if let [.., class, method] = stack
             && symbols[*method].kind == SymbolKind::Method
-            && symbols[*method].name == "constructor"
             && symbols[*class].kind == SymbolKind::Class
+            && match (symbol.language, symbol.kind) {
+                (SymbolLanguage::Python, SymbolKind::Field) => true,
+                (SymbolLanguage::TypeScript, SymbolKind::Property) => {
+                    symbols[*method].name == "constructor"
+                        && symbol.span.end_byte.saturating_sub(symbol.span.start_byte)
+                            == symbol.name.len()
+                }
+                _ => false,
+            }
         {
             return &stack[..stack.len() - 1];
         }

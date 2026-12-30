@@ -3514,7 +3514,8 @@ impl<'a> Lowerer<'a> {
                 let types = node.child_by_field_name("type_arguments");
                 let types = types.map_or(Box::default(), |types| self.types(types));
                 let number = self.add_expr(Expr::Unknown);
-                let arguments = self.arguments(node.child_by_field_name("arguments"), number);
+                let arguments =
+                    self.arguments(node.child_by_field_name("arguments"), number, false);
                 self.unit.exprs[number as usize] = Expr::New {
                     callee,
                     arguments,
@@ -3818,12 +3819,26 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    fn arguments(&mut self, list: Option<Node<'_>>, call: u32) -> Box<[u32]> {
+    fn arguments(
+        &mut self,
+        list: Option<Node<'_>>,
+        call: u32,
+        mut may_be_keys: bool,
+    ) -> Box<[u32]> {
         let mut arguments = Vec::new();
         let list = list.map(|list| self.parts(list));
         for argument in list.into_iter().flatten() {
             let index = arguments.len() as u32;
             let context = self.add_context(Context::Argument { call, index });
+            // A spread breaks the correspondence with subsequent parameters.
+            if self.k(argument) == Kind::Spread {
+                may_be_keys = false;
+            } else if may_be_keys
+                && let Some((text, span)) = self.string(argument)
+                && !text.is_empty()
+            {
+                self.mention(span, Mention::ArgumentKey(context));
+            }
             arguments.push(self.expr(argument, context));
         }
         arguments.into()
@@ -3867,7 +3882,11 @@ impl<'a> Lowerer<'a> {
                 }
                 all.into()
             }
-            _ => self.arguments(list, number),
+            _ => {
+                let may_be_keys = type_arguments.is_empty()
+                    && matches!(self.unit.exprs[callee as usize], Expr::Member { .. });
+                self.arguments(list, number, may_be_keys)
+            }
         };
         if self.assigned.len() != assignments && self.is_optional(node) {
             self.join(flow, assignments);

@@ -61,7 +61,7 @@ fn package_binding(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)>
         node
     };
     let kind = match spec.kind() {
-        "const_spec" => SymbolKind::Const,
+        "const_spec" => SymbolKind::Constant,
         "var_spec" => SymbolKind::Variable,
         _ => return None,
     };

@@ -168,6 +168,21 @@ pub(crate) fn at(node: Node<'_>) -> At {
     (node.start_byte() as u32, node.end_byte() as u32)
 }
 
+/// The first dot of `.Type` or `.Module.Type` stands for `map2` only when
+/// the record has at least two fields to combine.
+pub(crate) fn builder_dot(suffix: Node<'_>) -> Option<At> {
+    if suffix.k() != Kind::RecordBuilder || suffix.start_byte() == suffix.end_byte() {
+        return None;
+    }
+    suffix
+        .parent()?
+        .parts()
+        .filter(|part| part.k() == Kind::RecordField)
+        .nth(1)?;
+    let start = at(suffix).0;
+    Some((start, start + 1))
+}
+
 impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     pub(crate) fn new(view: &'v View<'p, Roc>, file: Name, text: &'t str) -> Self {
         Self {

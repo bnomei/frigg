@@ -60,9 +60,9 @@ pub(crate) use resolvers::{
 };
 #[allow(unused_imports)]
 pub(crate) use rust::{
-    ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,
-    RustIndexedSourceAnalysis, RustNavigationQueryHint, RustSelf, RustSymbolContext,
-    analyze_indexed_source as analyze_rust_indexed_source,
+    ImplementationMatchCandidate, RustEnclosingSymbolContext, RustExternalModule,
+    RustImplementationFact, RustIndexedSourceAnalysis, RustNavigationQueryHint, RustSelf,
+    RustSymbolContext, analyze_indexed_source as analyze_rust_indexed_source,
     enclosing_symbol_context as rust_enclosing_symbol_context,
     field_after_visibility as rust_field_after_visibility,
     heuristic_implementation_candidates as heuristic_rust_implementation_candidates,

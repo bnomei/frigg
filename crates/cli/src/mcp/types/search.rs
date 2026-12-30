@@ -897,6 +897,8 @@ pub struct SearchBatchMatch {
     pub path_class: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
 }
 
 /// Per-probe summary row for `search_batch`.

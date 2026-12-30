@@ -14,6 +14,7 @@ mod solve;
 mod syntax;
 mod types;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use frigg_scip::{
@@ -35,7 +36,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 13;
+    const VERSION: u64 = 14;
 
     type Facts = Facts;
     type Project = Project;
@@ -48,6 +49,11 @@ impl Language for Roc {
 
     fn library(&self) -> &[(&str, &str)] {
         library::FILES
+    }
+
+    fn open_name<'n>(&self, written: &'n str) -> Cow<'n, str> {
+        // Only an implicit record-builder call uses a bare dot as its span.
+        Cow::Borrowed(if written == "." { "map2" } else { written })
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
@@ -244,6 +250,9 @@ fn names(root: Node<'_>, reader: &Reader<'_, '_, '_>, each: &mut dyn FnMut(At, O
             Kind::Module => Sort::Type,
             Kind::ConcreteType | Kind::RecordBuilder | Kind::LiteralSuffix => {
                 end = node.end_byte();
+                if let Some(dot) = read::builder_dot(node) {
+                    each(dot, None);
+                }
                 for (_, at) in reader.words(node) {
                     each(at, readable(at, Sort::Type));
                 }

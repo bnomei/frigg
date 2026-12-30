@@ -1237,6 +1237,47 @@ partial = |combine| { combine <-
 }
 
 #[test]
+fn a_record_builder_links_its_dot_to_the_owners_map2() {
+    let run = resolve(&[
+        (
+            "Sqlite.roc",
+            "Sqlite := [].{\n    Decoder := [].{ map2 = |a, b, f| f(a, b) }\n}\n",
+        ),
+        (
+            "Other.roc",
+            "Other := [].{\n    Decoder := [].{ map2 = |a, b, f| f(a, b) }\n}\n",
+        ),
+        (
+            "main.roc",
+            r#"import Sqlite.Decoder
+import Other
+pair = |a, b| { a, b }.Decoder
+also = |a, b| { a, b }.Other.Decoder
+one = |a| { x: a }.Decoder
+legacy = |f, a, b| { f <- x: a, y: b }
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 3..),
+        "\
+3: 3:8 3:11 Sqlite/Sqlite#Decoder#map2(). Sqlite/Sqlite#Decoder#
+4: 4:8 4:11 Other/Other#Decoder#map2(). Other/Other# Other/Other#Decoder#
+5: 5:7 Sqlite/Sqlite#Decoder#
+6: 6:10 6:13 6:16"
+    );
+    let document = &run.documents["main.roc"];
+    let calls = document
+        .occurrences
+        .iter()
+        .filter(|occurrence| document.symbols[occurrence.symbol as usize].ends_with("#map2()."));
+    let spans: Vec<_> = calls
+        .map(|call| (call.place.start_column, call.place.end_column))
+        .collect();
+    assert_eq!(spans, [(22, 23), (22, 23)]);
+}
+
+#[test]
 fn a_record_builder_makes_a_record_of_what_is_in_the_values() {
     let run = resolve(&[(
         "Builder.roc",
@@ -1277,7 +1318,7 @@ make = |count| {
 22: Builder/Built#count. Builder/Builder# Builder/Builder#pure(). 20:8
 23: Builder/Built#point. Builder/Builder# Builder/Builder#pure(). Builder/Point# Builder/Point#x.
 24: Builder/Built#name. Builder/Builder# Builder/Builder#pure().
-25: Builder/Builder#
+25: Builder/Builder#map2(). Builder/Builder#
 26: 21:4 Builder/Builder#run(). Builder/Built#point. Builder/Point#twice().
 27: 21:4 Builder/Builder#run()."
     );
@@ -1912,7 +1953,7 @@ main! = |_| Ok({})
 6: Bar/Bar# Bar/Bar#Foo# Bar/Bar#Foo#size.
 7: ?Bar ?Foo ?make
 8: ?Foo ?make
-9: 9:9 9:12 ?Bar ?Foo
+9: 9:9 9:12 ?map2 ?Bar ?Foo
 10: Bar/Bar# Bar/Bar#Foo# Bar/Bar#Foo#inner.
 11: Bar/Bar# Bar/Bar#Same# Bar/Same#one."
     );

@@ -287,15 +287,26 @@ impl SymbolGraph {
         let precise = self.part_with_file(repository_id, path)?;
         // TypeScript destructuring selects the local binding. Rust patterns jump to the field.
         let prefer_binding = SymbolLanguage::TypeScript.matches_path(Path::new(path));
+        // A JVM invocation names both the class and the selected overload. Only the
+        // constructor is callable. Imports and type annotations still name the class.
+        let prefer_constructor = column.is_some()
+            && matches!(
+                SymbolLanguage::from_path(Path::new(path)),
+                Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
+            );
         let selected = occurrences_at(precise, path, line, column)
             .filter(|found| is_selectable(precise, found.symbol))
             .min_by_key(|found| {
                 let binding = prefer_binding
                     && is_definition(found.roles)
                     && is_local_symbol(precise.symbols.parts(found.symbol)[0]);
+                let constructor = prefer_constructor
+                    && !is_definition(found.roles)
+                    && precise.symbol_labels[found.symbol as usize]
+                        .is_some_and(|label| precise.labels.get(label.kind) == "constructor");
                 (
                     std::cmp::Reverse(found.start_column),
-                    !binding,
+                    !(binding || constructor),
                     found.symbol,
                 )
             })?;
