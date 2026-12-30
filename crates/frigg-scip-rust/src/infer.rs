@@ -728,6 +728,15 @@ impl<'v, 'p> Infer<'v, 'p> {
                     Truth::Yes => sure = Some(*id),
                 }
                 count += 1;
+                if count == 2
+                    && !is_likely
+                    && Some(wanted) == self.view.lang.from
+                    && let (Some(exact), Some(generic), [input]) = (sure, possible, arguments)
+                    && self.excludes_derived_conversion(own, &self.shallow(input), exact, generic)
+                {
+                    // Keep looking: a third viable impl still makes the call ambiguous.
+                    continue;
+                }
                 if count > 1 {
                     return Choice::Maybe;
                 }
@@ -741,6 +750,50 @@ impl<'v, 'p> Infer<'v, 'p> {
             self.doubt = self.doubt.max(Doubt::Condition);
         }
         Choice::Impl(id, own_arguments, sure.is_some())
+    }
+
+    /// An opaque derive on `A` might supply `A: Bound`, but not if that would make
+    /// `impl<T: Bound> From<T> for B` overlap a written `impl From<A> for B`.
+    fn excludes_derived_conversion(
+        &self,
+        own: &Ty,
+        input: &Ty,
+        exact: DefId,
+        generic: DefId,
+    ) -> bool {
+        let (Ty::Adt(_, output_args), Ty::Adt(def, input_args)) = (own, input) else {
+            return false;
+        };
+        let item = self.view.item(exact);
+        if !output_args.is_empty()
+            || !input_args.is_empty()
+            || !self.view.derives_more(*def)
+            || !self.view.def(exact).removal.is_kept()
+            || item.cfg.is_some()
+            || item.has_unknown_attribute
+        {
+            return false;
+        }
+        let converts = |types: &DefTypes, source: &Ty| {
+            matches!(&types.signature, Signature::Impl { own: target, implemented: Some(bound) }
+                if target == own && &*bound.arguments == std::slice::from_ref(source))
+        };
+        let exact = self.view.types(exact);
+        let generic = self.view.types(generic);
+        let [(Ty::Parameter(0), bound)] = &*generic.predicates else {
+            return false;
+        };
+        let Some(required) = bound.implemented else {
+            return false;
+        };
+        exact.parameters == 0
+            && exact.predicates.is_empty()
+            && converts(exact, input)
+            && generic.parameters == 1
+            && converts(generic, &Ty::Parameter(0))
+            && !self.view.derives(*def, required)
+            && self.view.trait_impls(required, input.head()).is_empty()
+            && self.view.trait_impls(required, None).is_empty()
     }
 
     /// Retry with excluded `cfg` candidates only after a miss that skipped some.

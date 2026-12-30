@@ -1,6 +1,7 @@
 //! Definition and declaration responses share a cursor lookup before falling back to name search.
 
 use super::*;
+use crate::indexer::SymbolKind;
 use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
 use crate::mcp::types::{
     DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultUnit, TargetRef,
@@ -51,12 +52,33 @@ impl FriggMcpServer {
         target: &SymbolCandidate,
         args: SelectedNavigationLocationArgs,
     ) -> NavigationLocation {
+        // TypeScript overloads share a SCIP identity, but each method outline has its own ID.
+        let mut selected = &target.symbol;
+        if target.symbol.language == SymbolLanguage::TypeScript
+            && target.symbol.kind == SymbolKind::Method
+            && !args.path.is_empty()
+            && let Some(index) = Self::unique_coordinate_symbol_index(
+                target_corpus,
+                &args.path,
+                args.line,
+                Some(args.column),
+            )
+            && let method = &target_corpus.symbols[index]
+            && method.kind == SymbolKind::Method
+            && method.name == args.display_symbol
+        {
+            selected = method;
+        }
         let (container, signature) =
-            Self::symbol_context_for_stable_id(target_corpus, target.symbol.stable_id);
+            Self::symbol_context_for_stable_id(target_corpus, selected.stable_id);
         NavigationLocation {
             match_id: None,
             target_ref: None,
-            stable_symbol_id: Some(target.id.clone()),
+            stable_symbol_id: Some(if selected.stable_id == target.symbol.stable_id {
+                target.id.clone()
+            } else {
+                selected.stable_id.to_string()
+            }),
             symbol: args.display_symbol,
             repository_id: target_corpus.repository_id.clone(),
             path: if args.path.is_empty() {
@@ -712,11 +734,15 @@ impl FriggMcpServer {
             (None, Some(path)) => (path, cursor),
             _ => return,
         };
+        let language = SymbolLanguage::from_path(Path::new(path));
         let jvm = matches!(
-            SymbolLanguage::from_path(Path::new(path)),
+            language,
             Some(SymbolLanguage::Kotlin | SymbolLanguage::Java)
         );
-        if !jvm && !Self::unsupported_navigation_source(path) {
+        if !jvm
+            && language != Some(SymbolLanguage::Lua)
+            && !Self::unsupported_navigation_source(path)
+        {
             return;
         }
         // Only pin a search when the requested path identifies one repository file.
@@ -731,6 +757,51 @@ impl FriggMcpServer {
         let (Some((corpus, file)), None) = (files.next(), files.next()) else {
             return;
         };
+        if language == Some(SymbolLanguage::Lua) {
+            let name = &selection.symbol_query;
+            if !corpus
+                .symbols_by_name()
+                .named(name)
+                .any(|i| corpus.symbols[i].language == SymbolLanguage::Lua)
+            {
+                return;
+            }
+            *recovery = RecoveryFields::unresolved_name(name);
+            recovery.message = Some(format!(
+                "Frigg found declarations named `{name}` but cannot link this occurrence to one of them."
+            ));
+            recovery.correction_hint = Some(
+                "Check the receiver before treating a same-name declaration as the target."
+                    .to_owned(),
+            );
+            recovery.related_tools.insert(0, "search_symbol".to_owned());
+            recovery.set_next_actions([
+                canonical_next_action(
+                    "inspect-lua-declarations",
+                    NextActionRole::Inspect,
+                    0,
+                    NextActionTarget::SearchSymbol(SearchSymbolParams {
+                        repository_id: Some(corpus.repository_id.clone()),
+                        query: name.clone(),
+                        path_class: Some(SearchSymbolPathClass::Any),
+                        ..Default::default()
+                    }),
+                    "inspect possible declarations without assuming a resolved link",
+                ),
+                canonical_next_action(
+                    "search-lua-uses",
+                    NextActionRole::VerifyExact,
+                    1,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        repository_id: Some(corpus.repository_id.clone()),
+                        query: name.clone(),
+                        ..Default::default()
+                    }),
+                    "compare how the repository uses this name",
+                ),
+            ]);
+            return;
+        }
         if jvm {
             let Some(params) =
                 self.android_resource_files(corpus, &file, cursor, &selection.symbol_query)

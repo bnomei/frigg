@@ -101,7 +101,17 @@ impl Resolver<'_, '_, '_> {
     fn run(&mut self) {
         let mut links = Vec::new();
         let mut bases = Vec::new();
+        let mut implementations = FxHashMap::default();
         for (scope, number) in self.code.scopes.iter().zip(0..) {
+            // Keep the head for symbol identity and inference. Only an overload
+            // implementation, not a property accessor, moves the definition.
+            if scope.head != number
+                && scope.kind == ScopeKind::Function
+                && !scope.flags.has(Flags::OVERLOAD)
+                && !scope.flags.has(Flags::ACCESSOR)
+            {
+                implementations.insert(scope.head, number);
+            }
             let id = self.scope_id(number);
             for is_header in [true, false] {
                 let file = &self.project.files[self.module.0 as usize];
@@ -118,7 +128,8 @@ impl Resolver<'_, '_, '_> {
         let held = links.iter().map(|link| (link.at, link.ty));
         let held = held.collect::<FxHashMap<_, _>>();
         for ((scope, number), bases) in self.code.scopes.iter().zip(0..).zip(&bases) {
-            self.define_scope(scope, number, bases);
+            let primary = implementations.get(&scope.head).unwrap_or(&scope.head);
+            self.define_scope(scope, number, bases, number == *primary);
             for (variable, place) in scope.variables.iter().zip(0..) {
                 self.define_variable(scope, number, variable, place, &held);
             }
@@ -149,7 +160,7 @@ impl Resolver<'_, '_, '_> {
         }
     }
 
-    fn define_scope(&mut self, scope: &Scope, number: u32, bases: &[Ty]) {
+    fn define_scope(&mut self, scope: &Scope, number: u32, bases: &[Ty], is_primary: bool) {
         let id = self.scope_id(number);
         let head = self.project.head(id);
         let (Some(key), false) = (self.project.key(Target::Scope(head)), scope.at.is_none()) else {
@@ -160,8 +171,7 @@ impl Resolver<'_, '_, '_> {
         if is_known {
             return;
         }
-        if head != id {
-            // Overloads and property accessors share the first definition's symbol.
+        if !is_primary {
             return self.out.refer(range, key);
         }
         let parent = &self.code.scopes[scope.parent as usize];

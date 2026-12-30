@@ -38,14 +38,59 @@ impl FriggMcpServer {
     ) -> Result<ResolvedNavigationTarget, ErrorData> {
         if let Some(target) = target {
             Self::validate_navigation_target_inputs(Some(target), symbol, path, line, column)?;
-            return match repository_id_hint {
+            let mut resolved = match repository_id_hint {
                 Some(repository_id) => self.resolve_target_ref_with_repository_assertion(
                     corpora,
                     target,
                     Some(repository_id),
                 ),
                 None => self.resolve_target_ref(corpora, target),
-            };
+            }?;
+            // A Python overload has its own outline ID but points at the shared body.
+            if let NavigationTargetSelection::Resolved(issued) = &resolved.selection
+                && resolved.precise_graph.is_none()
+                && issued.precise_symbol.is_none()
+                && let (corpus, symbol) = (&issued.corpus, &issued.candidate.symbol)
+                && symbol.language == SymbolLanguage::Python
+                && matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
+                && let path = Self::relative_display_path(&corpus.root, &symbol.path)
+                && corpus
+                    .symbols_by_relative_path
+                    .get(&path)
+                    .is_some_and(|file| {
+                        file.iter().any(|&i| {
+                            let other = &corpus.symbols[i];
+                            other.line != symbol.line
+                                && other.kind == symbol.kind
+                                && other.name == symbol.name
+                        })
+                    })
+                && let Some(name) =
+                    Self::columns_of_name(&corpus.root, &symbol.path, symbol.line, &symbol.name)
+                        .into_iter()
+                        .next()
+            {
+                let (index, found) = self.precise_target_at(
+                    std::slice::from_ref(corpus),
+                    &path,
+                    symbol.line,
+                    *name.start(),
+                );
+                resolved.precise_graph = index;
+                if let Some((direct, Some(declared))) = found
+                    && direct
+                        .graph
+                        .is_file_of_own_index(&corpus.repository_id, &path)
+                    && direct.precise_target.display_name == symbol.name
+                    && matches!(
+                        direct.precise_target.kind.as_str(),
+                        "function" | "method" | "static_method" | "constructor"
+                    )
+                {
+                    resolved.selection = declared.selection;
+                }
+            }
+            return Ok(resolved);
         }
         let (symbol, line, column) =
             self.symbol_or_place(corpora, symbol, (path, line, column), repository_id_hint);
@@ -631,7 +676,7 @@ impl FriggMcpServer {
         }
     }
 
-    fn unique_coordinate_symbol_index(
+    pub(super) fn unique_coordinate_symbol_index(
         corpus: &RepositorySymbolCorpus,
         path: &str,
         line: usize,
@@ -2014,13 +2059,17 @@ impl FriggMcpServer {
                 let candidate = |&index: &usize| {
                     Self::symbol_candidate(corpus, corpus.symbols[index].clone(), 0)
                 };
-                let (symbol_query, scoped_selection) = match named.as_slice() {
-                    [] => (corpus.symbols[around()?].stable_id.to_string(), None),
-                    [only] => (
+                let (symbol_query, scoped_selection) = match named.as_deref() {
+                    Err(keyword) => (
+                        (*keyword).to_owned(),
+                        Some(NavigationTargetSelection::Unresolved(None)),
+                    ),
+                    Ok([]) => (corpus.symbols[around()?].stable_id.to_string(), None),
+                    Ok([only]) => (
                         corpus.symbols[*only].name.clone(),
                         Some(Self::selection_of_only(corpus, candidate(only))),
                     ),
-                    [first, ..] => (
+                    Ok(named @ [first, ..]) => (
                         corpus.symbols[*first].name.clone(),
                         Some(NavigationTargetSelection::DisambiguationRequired(
                             DisambiguationRequiredSymbolTarget {

@@ -14,8 +14,8 @@ pub enum Kind {
     TypeParameter,
     /// `const for` bindings carry the last block ID before entering the expansion.
     Constant(u32),
-    /// Stands for a field or variant in `const for`.
-    Accessor(u32),
+    Field(u32),
+    Variant(u32),
     ExpandedType(u32),
     /// Implicit block parameter `it`.
     Implicit,
@@ -26,9 +26,10 @@ pub enum Kind {
 impl Kind {
     fn expanded_after(self) -> Option<u32> {
         match self {
-            Self::Constant(block) | Self::Accessor(block) | Self::ExpandedType(block) => {
-                Some(block)
-            }
+            Self::Constant(block)
+            | Self::Field(block)
+            | Self::Variant(block)
+            | Self::ExpandedType(block) => Some(block),
             _ => None,
         }
     }
@@ -137,7 +138,11 @@ impl<'a> Scopes<'a> {
     /// Variables do not hide types.
     pub fn type_parameter(&self, name: &str) -> Option<&Local> {
         let mut all = self.locals.get(name)?.iter().rev();
-        all.find(|local| local.kind.is_type_parameter() || matches!(local.kind, Kind::Accessor(_)))
+        // Both `fields<V>` and `has_default<A>` parse their arguments as types.
+        all.find(|local| {
+            local.kind.is_type_parameter()
+                || matches!(local.kind, Kind::Field(_) | Kind::Variant(_))
+        })
     }
 
     /// Selects overloads from the innermost matching block.

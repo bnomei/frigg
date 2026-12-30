@@ -4,7 +4,8 @@ use frigg_scip::SymbolKind;
 use frigg_syntax::Node;
 
 use crate::code::UNKNOWN;
-use crate::engine::{Engine, Mention, only_type};
+use crate::engine::{Again, Binding, Engine, Mention, only_type};
+use crate::facts::name_of;
 use crate::lower::{Lower, list};
 use crate::project::address;
 use crate::syntax::{Kind, NodeExt};
@@ -164,7 +165,8 @@ impl Engine<'_, '_> {
                     }
                 }
             }
-            Kind::Concept | Kind::EnumType => {}
+            Kind::Concept => self.concept(node),
+            Kind::EnumType => {}
             Kind::Curly => node
                 .field("left")
                 .into_iter()
@@ -182,6 +184,44 @@ impl Engine<'_, '_> {
             Kind::Pragmas => self.pragmas(node),
             _ => _ = self.value(node, UNKNOWN),
         }
+    }
+
+    pub(crate) fn concept(&mut self, node: Node<'_>) {
+        self.open_scope();
+        let subject = Ty::Typedesc(Ty::Unknown.into());
+        if let Some(parameters) = node.field("parameters") {
+            for parameter in parameters.parts() {
+                // Modifiers such as `var` and `type` wrap the name in a parameter node.
+                let name = match parameter.k() {
+                    Kind::Error => continue,
+                    Kind::Identifier | Kind::Quoted => Some(parameter),
+                    _ => parameter.parts().next(),
+                };
+                let (kind, ty) = match parameter.k() {
+                    Kind::TypeParameter => (SymbolKind::TypeParameter, subject.clone()),
+                    _ => (SymbolKind::Parameter, Ty::Unknown),
+                };
+                if let Some(name) = name {
+                    self.declare_local(name, kind, ty, false);
+                }
+            }
+        } else {
+            // Parameterless concepts have an implicit subject type.
+            self.bind(
+                name_of("Self"),
+                Binding::Implicit(subject, Mention::Outside),
+            );
+        }
+        if let Some(bases) = node.field("refines") {
+            bases.parts().for_each(|base| self.type_names(base));
+        }
+        if let Some(body) = node.field("body") {
+            let was = (self.again, self.in_concept);
+            (self.again, self.in_concept) = (Again::Dotted, true);
+            self.value(body, UNKNOWN);
+            (self.again, self.in_concept) = was;
+        }
+        self.close_scope();
     }
 
     fn type_name(&mut self, node: Node<'_>) {

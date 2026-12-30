@@ -639,7 +639,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         // `const for <N, V> in variants<Shape>` declares names for variants.
         if let Some(local) = self
             .expression_local(name)
-            .filter(|local| matches!(local.kind, Kind::Accessor(_)))
+            .filter(|local| matches!(local.kind, Kind::Variant(_)))
         {
             let number = local.number;
             self.say(name, Some(Target::Local(number)));
@@ -876,17 +876,26 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let written = node.child_by_field_name("type").map(|ty| self.ty(ty));
         let names = all(node, "name").collect::<Vec<_>>();
         let nodes = all(node, "value").collect::<Vec<_>>();
+        let gap = first_gap(node);
+        // Paired initializers see earlier bindings, but not their own. A shared
+        // multi-result call must run before any of its names enter scope.
+        let paired = gap.is_none() && nodes.len() == names.len();
         let mut types = match *nodes {
+            _ if paired => Vec::new(),
             [value] if names.len() > 1 => self.results(value),
             _ => nodes.iter().map(|value| self.value(*value)).collect(),
         };
-        let gap = first_gap(node);
         if gap.is_some() {
             types.clear();
         }
-        types.resize(names.len(), Type::Unknown);
+        let mut types = types.into_iter();
         let is_constant = node.children().all(|child| child.kind() != "var");
-        for (name, ty) in names.into_iter().zip(types) {
+        for (position, name) in names.into_iter().enumerate() {
+            let ty = if paired {
+                self.value(nodes[position])
+            } else {
+                types.next().unwrap_or(Type::Unknown)
+            };
             // Recovery can drop `a ==` from `let a == b` or accept an invalid `let a::b`.
             if name.kind() != "identifier" || gap.is_some_and(|gap| gap < name.start_byte()) {
                 let source = self.source;
@@ -970,9 +979,14 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     Kind::Constant(self.blocks),
                     Type::bytes(ListKind::Slice),
                 ),
-                ("fields" | "variants", 1) => (
+                ("fields", 1) => (
                     SymbolKind::Constant,
-                    Kind::Accessor(self.blocks),
+                    Kind::Field(self.blocks),
+                    Type::Unknown,
+                ),
+                ("variants", 1) => (
+                    SymbolKind::Constant,
+                    Kind::Variant(self.blocks),
                     Type::Unknown,
                 ),
                 ("[", _) => (
@@ -1593,7 +1607,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         // `const for <N, A> in fields<T>` declares names for fields.
         if let Some(local) = self
             .expression_local(name)
-            .filter(|local| matches!(local.kind, Kind::Accessor(_)))
+            .filter(|local| matches!(local.kind, Kind::Field(_)))
         {
             let number = local.number;
             self.say(name, Some(Target::Local(number)));

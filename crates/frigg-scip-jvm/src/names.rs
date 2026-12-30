@@ -79,6 +79,14 @@ fn is_operator(found: &Candidate<'_>) -> bool {
         || info.flags.has(Flags::OVERRIDE)
 }
 
+/// Only operator methods can make a Kotlin value callable.
+pub(super) fn is_invoke(found: &Candidate<'_>) -> bool {
+    found.info.kind == MemberKind::Method
+        && found.info.name == Name::of("invoke")
+        && (!is_static(found) || found.info.is_top)
+        && is_operator(found)
+}
+
 pub(super) fn extends(found: &Candidate<'_>) -> bool {
     found.types.is_some_and(|types| types.receiver.is_some())
 }
@@ -1191,6 +1199,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let name = call.name;
         let types = call.types.iter().map(|ty| self.ty(*ty)).collect::<Vec<_>>();
         let mut calling = self.calling(name, &types, &call.arguments, call.has_trailing);
+        calling.opening = call.opening;
         calling.is_alone = is_alone;
         calling.is_qualifier = is_qualifier;
         self.null = Null::Unknown;
@@ -2035,9 +2044,10 @@ impl<'p> Coder<'_, '_, 'p> {
                 let extensions = extensions.filter(|found| self.accepts(found, ty) != Likely::No);
                 // A nearer function can take precedence over an `invoke` extension.
                 let extensions = extensions.map(|found| (found, Likely::Maybe));
-                let members = members.found.iter().map(|found| (found, Likely::Yes));
+                let members = members.found.iter().filter(|found| !extends(found));
+                let members = members.map(|found| (found, Likely::Yes));
                 let found = members.chain(extensions);
-                let found = found.filter(|(found, _)| is_operator(found));
+                let found = found.filter(|(found, _)| is_invoke(found));
                 let found = found.collect::<Vec<_>>();
                 if !self.view.spend(found.len() * calling.steps()) {
                     return Likely::Maybe;
@@ -2204,6 +2214,7 @@ impl<'p> Coder<'_, '_, 'p> {
     pub(super) fn call_on(&mut self, on: On, call: &Call, is_qualifier: bool) -> On {
         let types = call.types.iter().map(|ty| self.ty(*ty)).collect::<Vec<_>>();
         let mut calling = self.calling(call.name, &types, &call.arguments, call.has_trailing);
+        calling.opening = call.opening;
         calling.is_qualifier = is_qualifier;
         let name = call.name;
         self.null = Null::Unknown;

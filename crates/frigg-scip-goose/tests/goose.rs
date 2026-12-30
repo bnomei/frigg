@@ -653,10 +653,24 @@ fn main() {
 fn compile_time_loops_declare_names_for_fields_and_types() {
     check(&[(
         "main.goose",
-        "struct Pair { a: i64, b: i64 }
+        "struct Pair { First‹=literal›: i64, Second: i64 }
+enum Pick<T> { First‹=first›, Other‹=other› { value: T } }
 fn main() {
-    let pair = Pair { a: 1, b: 2 };
-    const for <Name‹=Name›, Field‹=Field›> in fields<Pair> { print(Name‹Name›, pair.Field‹Field›); }
+    let pair = Pair { First: 1, Second: 2 };
+    const for <Name‹=Name›, First‹=field›> in fields<Pair> {
+        let pick: Pick<i64> = Pick<i64>.First‹first›;
+        match pick {
+            First‹first› => print(Name‹Name›, pair.First‹field›),
+            Other‹other› item => print(item.value),
+        }
+        match pick {
+            const for <Label, First‹=variant›> in variants<Pick<i64>> {
+                First‹variant› v => print(Label, v, pair.First‹literal›),
+            }
+        }
+        let First‹=local› = pair.First‹field›;
+        print(First‹local›, pair.First‹literal›);
+    }
 }
 ",
     )]);
@@ -675,6 +689,25 @@ fn main() {
     { let step‹=inner› = step‹outer› + 1; print(step‹inner›); }
     for step‹=each› in step‹outer› { print(step‹each›); }
     print(step‹outer›, grow(1));
+}
+",
+    )]);
+}
+
+#[test]
+fn local_names_are_visible_to_later_initializers_but_not_their_own() {
+    check(&[(
+        "main.goose",
+        "struct Point { x‹=x›: i64 }
+fn pair(n: i64) -> i64, Point { return n, Point { x: n }; }
+fn main() {
+    const for <C‹=outer›> in [99] {
+        let first = C‹outer›;
+        let C‹=local›, second‹=second› = 1, C‹local›;
+        print(first, C‹local›, second‹second›);
+        { let C‹=inner›, copy = C‹local›, C‹inner›; print(C‹inner›, copy); }
+        { let C‹=result›, point = pair(C‹local›); print(C‹result›, point.x‹x›); }
+    }
 }
 ",
     )]);

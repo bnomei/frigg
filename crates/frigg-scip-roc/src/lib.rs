@@ -36,7 +36,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 14;
+    const VERSION: u64 = 16;
 
     type Facts = Facts;
     type Project = Project;
@@ -52,8 +52,13 @@ impl Language for Roc {
     }
 
     fn open_name<'n>(&self, written: &'n str) -> Cow<'n, str> {
-        // Only an implicit record-builder call uses a bare dot as its span.
-        Cow::Borrowed(if written == "." { "map2" } else { written })
+        // Implicit calls use the syntax that triggers them as their spans.
+        Cow::Borrowed(match written {
+            "." => "map2",
+            "${" => "from_interpolation",
+            "(" => "to_inspect",
+            _ => written,
+        })
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {

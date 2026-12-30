@@ -344,7 +344,7 @@ pub(crate) fn write(
             _ => None,
         };
         let kind = match (local.kind, value) {
-            (LocalKind::Parameter, _) => SymbolKind::Parameter,
+            (LocalKind::Parameter { .. }, _) => SymbolKind::Parameter,
             (_, Some(Expr::Function(_))) => SymbolKind::Function,
             (_, Some(Expr::Table(_))) => SymbolKind::Object,
             _ => SymbolKind::Variable,

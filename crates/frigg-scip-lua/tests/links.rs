@@ -436,6 +436,121 @@ end
 }
 
 #[test]
+fn argument_keys_refer_to_the_parameter_fields_not_the_result() {
+    let parser = "\
+---@class LuaParser.Ast
+---@field version string
+
+---@class (shape) LuaParser.CompileOptions
+---@field version? string
+---@field jit? boolean
+
+---@param text string
+---@param options? LuaParser.CompileOptions
+---@return LuaParser.Ast
+local function parse(text, options)
+  if options?.jit then print(text) end
+  return { version = '5.1' }
+end
+return { parse = parse }
+";
+    let main = "\
+local parser = require 'parser'
+local function run(text)
+    local ast = parser.parse(text, {
+        version = '5.1',
+        jit = true,
+    })
+    print(ast.version, ast.jit)
+end
+";
+    let run = resolve(&[("parser/init.lua", parser), ("main.lua", main)]);
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: parser/init.lua/
+3: parser/init.lua/return#parse().
+4: @class/LuaParser.CompileOptions#version.
+5: @class/LuaParser.CompileOptions#jit.
+7: @class/LuaParser.Ast#version. ?jit"
+    );
+    // Starting at the field declaration must find both the read and the argument key.
+    let document = &run.documents["parser/init.lua"];
+    let field = document
+        .occurrences
+        .iter()
+        .find(|o| o.is_definition && o.place.start_line + 1 == 6)
+        .expect("jit field");
+    let symbol = &document.symbols[field.symbol as usize];
+    let mut references = Vec::new();
+    for (path, document) in &run.documents {
+        for o in &document.occurrences {
+            if !o.is_definition && &document.symbols[o.symbol as usize] == symbol {
+                references.push((
+                    path.as_str(),
+                    o.place.start_line + 1,
+                    o.place.start_column + 1,
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        references,
+        [("main.lua", 5, 9), ("parser/init.lua", 12, 15)]
+    );
+}
+
+#[test]
+fn argument_keys_need_a_unique_annotated_parameter_at_the_call_position() {
+    let text = "\
+---@class Options
+---@field flag boolean
+---@class Other
+---@field flag boolean
+
+local M = {}
+---@param options Options
+function M:use(options) end
+---@param options Other
+local function other(options) end
+---@param options Options|Other
+local function either(options) end
+M:use { flag = true }
+M.use(M, { ['flag'] = false })
+M.use({ flag = true })
+M:use(nil, { flag = true })
+M:use(adapt({ flag = true }))
+either({ flag = true })
+local f = choose and other or M.use
+f({ flag = true })
+---@param options Options
+---@overload fun(options: Other)
+local function overloaded(options) end
+overloaded({ flag = true })
+local function replace(options)
+  ---@type Other
+  options = {}
+end
+replace({ flag = true })
+---@class Product
+local product = unknown({ flag = true })
+print(product.flag)
+";
+    let run = resolve(&[("main.lua", text)]);
+    let document = &run.documents["main.lua"];
+    let names = names(&run, "main.lua");
+    let linked = "main.lua/M#use(). @class/Options#flag.";
+    assert!(
+        names.contains(&format!("13: {linked}\n14: {linked}")),
+        "{names}"
+    );
+    // Only the two calls above should borrow an identity. Each other key is its own.
+    let flags = document.declarations.iter().filter(|d| d.name == "flag");
+    assert_eq!(flags.count(), 10, "{names}");
+    assert!(names.ends_with("32: ?flag"), "{names}");
+}
+
+#[test]
 fn returned_keys_refer_to_fields_and_only_the_values_refer_to_local_functions() {
     let text = "\
 ---@class Feature.SourceNode

@@ -206,9 +206,7 @@ struct Arguments<'t> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Binds {
     All,
-    /// A bare `Broken` after `is` is a comparison, not a binding.
-    Lowercase,
-    /// Like `Lowercase`, but shorthand fields in `let`, `match` and `catch` also define locals.
+    /// Bind lowercase names and shorthand fields. A bare `Broken` is a comparison.
     Destructure,
 }
 
@@ -2504,7 +2502,7 @@ impl<'a> Resolver<'a> {
         match operator {
             "is" => {
                 let value = self.value(left, &Type::Unknown);
-                self.pattern(right, &value, Binds::Lowercase);
+                self.pattern(right, &value, Binds::Destructure);
                 boolean
             }
             "&&" => {

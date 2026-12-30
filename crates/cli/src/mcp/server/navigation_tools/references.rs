@@ -4,17 +4,13 @@ use super::*;
 use crate::languages::GooseReferences;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::ResultUnit;
-use std::sync::LazyLock;
 
 /// Keep path order inside each group, before appending guesses or applying a page offset.
 fn production_references_first(rows: &mut [ReferenceMatch]) {
-    static TEST_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(TEST_MENTION_PATH_REGEX).expect("valid test path regex")
-    });
     if let [first, .., last] = rows
         && first.path != last.path
     {
-        rows.sort_by_cached_key(|row| TEST_PATH.is_match(&row.path));
+        rows.sort_by_cached_key(|row| TEST_MENTION_PATH.is_match(&row.path));
     }
 }
 

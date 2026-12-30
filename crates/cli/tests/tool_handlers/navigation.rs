@@ -5885,10 +5885,22 @@ async fn impact_bundle_composes_symbol_refs_and_callers() {
 async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
     let root = fresh_fixture_root("impact-bundle-test-paths");
     let test_files = [
+        (
+            "app/src/androidHostTest/kotlin/HostTest.kt",
+            "fun testHost() = greeting()\n",
+        ),
         ("app/src/androidTest/fixture.dat", "\0greeting\0"),
         (
             "app/src/androidTest/java/ScreenTest.kt",
             "fun testGreeting() = greeting()\n",
+        ),
+        (
+            "app/src/jvmTest/kotlin/TaskTest.kt",
+            "fun testTask() = greeting()\n",
+        ),
+        (
+            "app/src/testDemo/kotlin/FlavorTest.kt",
+            "fun testFlavor() = greeting()\n",
         ),
         (
             "pkg/value_test.go",

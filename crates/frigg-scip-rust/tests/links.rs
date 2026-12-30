@@ -794,6 +794,55 @@ fn an_impl_for_something_unknown_is_not_the_only_one() {
 }
 
 #[test]
+fn a_possible_derive_does_not_hide_an_exact_conversion() {
+    let source = "
+        use std::path::Path;
+        #[derive(outside::Tag)] enum Language { Text }
+        struct Source;
+        impl<P: AsRef<Path>> From<P> for Source { fn from(_: P) -> Self { Source } }
+        impl From<Language> for Source { fn from(_: Language) -> Self { Source } }
+        struct Mapping;
+        impl Mapping {
+            fn get(&self, path: &Path) -> Option<Language> { None }
+            fn source(&self, path: &Path) -> Source {
+                match self.get(path) {
+                    None => Source::<<from>>(path),
+                    Some(language) => Source::<<from>>(language),
+                }
+            }
+        }
+        fn unknown() { Source::<<from>>(outside::get()); }
+    ";
+    let generic = "lib/impl#[`From<P> for Source`]from().";
+    let exact = "lib/impl#[`From<Language> for Source`]from().";
+    assert_eq!(links(&[("src/lib.rs", source)]), [generic, exact, "open"]);
+}
+
+#[test]
+fn competing_conversions_stay_open() {
+    let source = "
+        use std::path::Path;
+        #[derive(outside::Tag)] struct Input;
+        struct Output;
+        impl From<Input> for Output { fn from(_: Input) -> Self { Output } }
+        impl<T: AsRef<Path>> From<T> for Output { fn from(_: T) -> Self { Output } }
+        fn run(input: Input) { Output::<<from>>(input); }
+    ";
+    // Even in broken code, neither a proven bound nor a second direct impl can be ignored.
+    for extra in [
+        "impl AsRef<Path> for Input { fn as_ref(&self) -> &Path { todo!() } }",
+        "impl From<Input> for Output { fn from(_: Input) -> Self { Output } }",
+    ] {
+        let text = format!("{source}{extra}");
+        assert_eq!(links(&[("src/lib.rs", &text)]), ["open"], "{extra}");
+    }
+    // The build script could disable the direct impl, leaving a generated bound.
+    let script = ("build.rs", "fn main() {}\n");
+    let text = source.replace("impl From<Input>", "#[cfg(direct)] impl From<Input>");
+    assert_eq!(links(&[("src/lib.rs", &text), script]), ["open"]);
+}
+
+#[test]
 fn a_type_at_the_end_of_a_very_long_header_is_not_guessed() {
     let variants = (0..5000).map(|number| format!("V{number}(Of<A>), "));
     let source = format!(

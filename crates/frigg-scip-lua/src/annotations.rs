@@ -15,7 +15,7 @@ pub(crate) struct Notes {
     pub class: Option<u32>,
     pub parameters: Vec<(Name, Span, TypeId)>,
     returns: Vec<TypeId>,
-    overloads: Vec<TypeId>,
+    pub overloads: Vec<TypeId>,
     /// Shared result list for functions covered by this annotation block.
     pub results: List,
     /// From `@type`, one for each variable.

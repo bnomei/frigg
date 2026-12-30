@@ -1385,6 +1385,7 @@ impl<'s> Reader<'s> {
             on,
             types: self.type_arguments(node),
             name: self.name(node),
+            opening: Span::NONE,
             arguments: match node.child_by_field_name("arguments") {
                 Some(list) => self.arguments(list),
                 None => Box::default(),

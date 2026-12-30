@@ -3515,7 +3515,7 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 9] = [
     ),
     (
         "resources/views/cart.blade.php",
-        "<x-price.missing />\n<script>refresh();</script>\n<x-input :attributes=\"['x-on:change' => 'refresh()']\" />\n",
+        "<x-price.missing />\n<script>refresh();</script>\n<x-input :attributes=\"['x-on:change' => 'refresh()']\"\n    maxWidth=\"300\" />\n",
     ),
 ];
 
@@ -3569,6 +3569,46 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
         generate_for_command_line(&server, &workspace.repository_id, &[]);
         test(&server);
         let _ = fs::remove_dir_all(&workspace_root);
+    });
+}
+
+#[test]
+fn goose_const_queries_do_not_navigate_to_the_enclosing_function() {
+    let source = "struct Item { value: bool }
+fn fields() {}
+fn main() {
+    const for <N, A> in fields<Item> { print(N); }
+    fields();
+}
+";
+    with_indexed_files(&[("main.goose", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "fields".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("generator and ordinary function")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 3);
+        for hit in hits.into_iter().filter(|hit| hit.line >= 4) {
+            for query in [
+                json!({"target": hit.target_ref}),
+                json!({"path": hit.path, "line": hit.line, "column": hit.column}),
+            ] {
+                let answer = &navigation_answers(server, &query)[0].1;
+                if hit.line == 4 {
+                    assert_eq!(answer["matches"], json!([]));
+                    assert_eq!(answer["completeness"]["complete"], false);
+                } else {
+                    assert_eq!(answer["matches"][0]["line"], 2);
+                    assert_eq!(answer["mode"], "precise");
+                }
+            }
+        }
     });
 }
 
@@ -5165,7 +5205,7 @@ fn typescript_method_and_destructured_binding_keep_distinct_callers() {
 
 #[test]
 fn overload_signatures_and_body_share_only_their_own_callers() {
-    let source = "export class Client {\n  send(x: string): void;\n  send(x: number): void;\n  send(x: string | number) {}\n  run() { this.send(3); }\n}\n";
+    let source = "export class Client {\n  async send(x: string): Promise<void>;\n  async send(x: number): Promise<void>;\n  async send(x: string | number) { write(x); }\n  run() { this.send(3); }\n}\nfunction write(x: string | number) {}\n";
     let unrelated = "class Other { send() {} run() { this.send(); } }\n";
     with_indexed_files(
         &[("client.ts", source), ("other.ts", unrelated)],
@@ -5182,6 +5222,31 @@ fn overload_signatures_and_body_share_only_their_own_callers() {
                 .0
                 .matches;
             assert_eq!(hits.len(), 3);
+            let definitions = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: hits[0].target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("follow signature")
+                .0;
+            assert_eq!(definitions.matches.len(), 3);
+            for definition in definitions.matches {
+                let hit = hits
+                    .iter()
+                    .find(|hit| hit.line == definition.line)
+                    .expect("declaration");
+                assert_eq!(definition.stable_symbol_id, hit.stable_symbol_id);
+                let calls = runtime
+                    .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                        target: definition.target_ref,
+                        ..Default::default()
+                    })))
+                    .expect("follow method overload")
+                    .0;
+                assert_eq!(calls.matches.len(), 1);
+                assert_eq!(calls.matches[0].target_symbol, "write");
+                assert_eq!(calls.matches[0].call_line, Some(4));
+            }
             for hit in hits {
                 let params = FindReferencesParams {
                     target: hit.target_ref,
@@ -5201,6 +5266,40 @@ fn overload_signatures_and_body_share_only_their_own_callers() {
             }
         },
     );
+}
+
+#[test]
+fn typescript_overload_targets_find_the_calls_in_the_implementation() {
+    let source = "function parse(value: string) { return Number(value); }
+export function read(value: string): number;
+export function read(value: string) { return parse(value); }
+read('1');
+";
+    with_indexed_files(&[("client.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definitions = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("client.ts".into()),
+                line: Some(4),
+                column: Some(1),
+                ..Default::default()
+            })))
+            .expect("read definitions")
+            .0;
+        assert_eq!(definitions.matches.len(), 2);
+        for definition in definitions.matches {
+            let calls = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target: definition.target_ref,
+                    ..Default::default()
+                })))
+                .expect("calls in read")
+                .0;
+            assert_eq!(calls.matches.len(), 1);
+            assert_eq!(calls.matches[0].target_symbol, "parse");
+            assert_eq!(calls.matches[0].call_line, Some(3));
+        }
+    });
 }
 
 #[test]
@@ -5914,6 +6013,35 @@ fn kotlin_trailing_lambda_calls_exclude_imports_and_function_values() {
 }
 
 #[test]
+fn kotlin_invoke_callers_exclude_named_arguments_and_value_reads() {
+    let path = "src/main/kotlin/Search.kt";
+    let source = "class Search { operator fun invoke(query: String) = query }
+class Screen(val search: Search) {
+    fun run() = search(\"query\")
+}
+fun create(search: Search) = Screen(search = search)
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let calls = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(path.into()),
+                line: Some(1),
+                column: Some(column_of(source, 1, "invoke")),
+                ..Default::default()
+            })))
+            .expect("operator callers")
+            .0;
+        assert_eq!(calls.matches.len(), 1);
+        assert_eq!(calls.matches[0].call_line, Some(3));
+        assert_eq!(
+            calls.matches[0].call_column,
+            Some(column_of(source, 3, "(\""))
+        );
+    });
+}
+
+#[test]
 fn kotlin_object_methods_own_their_calls_instead_of_the_factory() {
     let path = "src/main/kotlin/Catalog.kt";
     let source = "interface Query { fun users(): Int }
@@ -6329,6 +6457,7 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("resources/views/cart.blade.php", 1, Some("price.missing")),
         ("resources/views/cart.blade.php", 2, Some("refresh")),
         ("resources/views/cart.blade.php", 3, Some("refresh")),
+        ("resources/views/cart.blade.php", 4, Some("maxWidth")),
     ];
     ask_beside_open_names(&questions, |question, tool, answer| {
         let selection = &answer["target_selection"];
@@ -6338,7 +6467,7 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
                 _,
                 Some(
                     name @ ("empty" | "size" | "Self" | "Pixel" | "price.missing"
-                    | "x-price.missing" | "display" | "refresh"),
+                    | "x-price.missing" | "display" | "refresh" | "maxWidth"),
                 ),
             ) => {
                 let name = name.strip_prefix("x-").unwrap_or(name);
@@ -6346,6 +6475,16 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
                 assert_eq!(answer["matches"], json!([]), "{tool} {name}");
                 assert_eq!(selection["status"], "unresolved", "{tool} {name}");
                 assert_eq!(selection["symbol_query"], name, "{tool}");
+                if name == "display" && matches!(tool, "go_to_definition" | "find_declarations") {
+                    let actions = &answer["next_actions"];
+                    assert_eq!(actions[0]["tool"], "search_symbol");
+                    assert_eq!(actions[0]["arguments"]["query"], name);
+                    assert_eq!(actions[1]["tool"], "search_text");
+                    assert_eq!(
+                        actions[1]["arguments"]["repository_id"],
+                        actions[0]["arguments"]["repository_id"]
+                    );
+                }
             }
             (path, ..) => {
                 assert_eq!(selection["status"], "resolved", "{tool} {question:?}");
@@ -7558,6 +7697,76 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
         }
 
         let _ = fs::remove_dir_all(workspace_root);
+    });
+}
+
+#[test]
+fn python_overload_targets_share_the_body_but_signatures_are_not_calls() {
+    let source = "from typing import overload
+@overload
+def convert(
+    value: int,
+) -> int: ...
+@overload
+def convert(value: str) -> str: ...
+@overload
+def convert(value: float) -> float: ...
+def convert(value): return convert(0) if value else value
+def run(): return convert('x')
+";
+    let other = "def convert(value): return value\nconvert(2)\n";
+    with_indexed_files(&[("values.py", source), ("other.py", other)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "convert".into(),
+                path_regex: Some("^values[.]py$".into()),
+                path_class: Some(crate::mcp::types::SearchSymbolPathClass::Runtime),
+                ..Default::default()
+            })))
+            .expect("search overloads")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 4);
+        let body = hits
+            .iter()
+            .find(|hit| hit.line == 10)
+            .expect("implementation");
+        let id = body.stable_symbol_id.as_deref().expect("body identity");
+        let direct = json!({"symbol":"convert", "path":"values.py", "line":3, "column":5});
+        let targets = hits.iter().map(|hit| json!({"target":hit.target_ref}));
+        for question in std::iter::once(direct).chain(targets) {
+            for (tool, answer) in navigation_answers(server, &question) {
+                let rows = answer["matches"].as_array().expect("matches");
+                match tool {
+                    "go_to_definition" | "find_declarations" => {
+                        assert_eq!(rows.len(), 1);
+                        assert_eq!(rows[0]["path"], "values.py");
+                        assert_eq!(rows[0]["line"], 10);
+                        assert_eq!(rows[0]["column"], 5);
+                    }
+                    "find_references" => {
+                        let refs = rows.iter().filter(|row| row["match_kind"] == "reference");
+                        let lines = refs.map(|row| row["line"].as_u64().expect("line"));
+                        assert_eq!(lines.collect::<Vec<_>>(), [3, 7, 9, 10, 11]);
+                    }
+                    "incoming_calls" | "outgoing_calls" => {
+                        assert_eq!(answer["target_selection"]["selected_stable_symbol_id"], id);
+                        let lines = rows
+                            .iter()
+                            .map(|row| row["call_line"].as_u64().expect("call"));
+                        let expected: &[u64] = if tool == "incoming_calls" {
+                            &[10, 11]
+                        } else {
+                            &[10]
+                        };
+                        assert_eq!(lines.collect::<Vec<_>>(), expected, "{tool} {question}");
+                    }
+                    _ => continue,
+                }
+                assert_eq!(answer["mode"], "precise", "{tool} {question}");
+            }
+        }
     });
 }
 

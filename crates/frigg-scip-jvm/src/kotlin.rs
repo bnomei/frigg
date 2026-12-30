@@ -2488,6 +2488,12 @@ impl<'s> Reader<'s> {
             false => Vec::new(),
         };
         let is_labeled = self.is_at_label();
+        // In `action label@{ ... }` the label belongs to the lambda, not to `invoke`.
+        let span = if !has_arguments && is_labeled {
+            self.peek(2).span()
+        } else {
+            span
+        };
         let is_block = self.at("{");
         // A trailing lambda may start on the line after the argument list.
         let is_near = !self.is_first() || is_block && (has_arguments || !types.is_empty());
@@ -2520,6 +2526,7 @@ impl<'s> Reader<'s> {
                 on: None,
                 is_safe: false,
                 name,
+                opening: span,
                 types,
                 arguments,
                 has_trailing,
@@ -2528,6 +2535,7 @@ impl<'s> Reader<'s> {
                 on: Some(on),
                 is_safe,
                 name,
+                opening: span,
                 types,
                 arguments,
                 has_trailing,

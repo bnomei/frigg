@@ -178,6 +178,9 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         };
         let default = match inner.k() {
             Kind::String | Kind::MultilineString | Kind::TypedString => {
+                let mut first = None;
+                let mut values = Vec::new();
+                let mut suffix = None;
                 for part in inner.descendants() {
                     if !self.budget.spend(1) {
                         return;
@@ -189,16 +192,29 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     };
                     match part.k() {
                         Kind::Interpolation if part.parent().is_some_and(is_own) => {
-                            part.parts().for_each(|value| drop(self.any(value)));
+                            first.get_or_insert(at(part).0);
+                            values.extend(part.parts().map(|value| self.any(value)));
                         }
                         Kind::LiteralSuffix if part.parent() == Some(inner) => {
                             let path = self.path(part);
                             let named = self.type_path(&path, true);
-                            let of = self.type_of(named, Vec::new());
-                            return self.unify(ty, &of);
+                            suffix = Some(self.type_of(named, Vec::new()));
                         }
                         _ => {}
                     }
+                }
+                // The first `${` represents one call for the entire literal, not one per value.
+                if let Some(start) = first
+                    && !inner.has_error()
+                {
+                    let at = (start, start + 2);
+                    self.apply(
+                        suffix.as_ref().unwrap_or(ty),
+                        Use::Interpolation { at, values },
+                    );
+                }
+                if let Some(of) = suffix {
+                    return self.unify(ty, &of);
                 }
                 "Str"
             }
@@ -484,6 +500,30 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let types: Vec<_> = values.iter().map(|_| self.fresh()).collect();
         let mut parameters: Vec<_> = sent.iter().chain(&piped).cloned().collect();
         parameters.extend(types.iter().cloned());
+        // One explicit argument, no implicit leading arguments. A shorthand
+        // `{ value }` can parse as a block returning the value inside the record.
+        if let ([value], [argument]) = (values.as_slice(), parameters.as_slice())
+            && caller.k() == Kind::Variable
+            && caller.text(self.text) == "Str.inspect"
+            && !node.has_error()
+            && record_in_braces(*value).is_none()
+            && let Named::Key {
+                key,
+                is_builtin: true,
+                ..
+            } = self.find_type(Name::of("Str"))
+            && let Some(Answer::Value(ValueAnswer::Declared {
+                is_builtin: true, ..
+            })) = self.view.ask(Question::Behind {
+                file: self.file,
+                of: key,
+                name: Name::of("inspect"),
+            })
+        {
+            // The immediate `(` leaves Str, inspect and the argument's links intact.
+            let start = at(caller).1;
+            self.apply(argument, Use::Inspect((start, start + 1)));
+        }
         match (caller.k(), sent) {
             // `$value->name(a)`
             (Kind::Variable, Some(receiver)) => {

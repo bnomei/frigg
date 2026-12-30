@@ -873,12 +873,18 @@ impl FriggMcpServer {
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
                 let mut precise_sources = CallSources::default();
-                let callable_outline = matches!(
-                    target.symbol.kind,
-                    SymbolKind::Function | SymbolKind::Method
-                ) && target_corpus
-                    .symbol_index(target.symbol.stable_id)
-                    .is_some();
+                let source = if target.symbol.language == SymbolLanguage::TypeScript
+                    && target.symbol.kind == SymbolKind::Method
+                    && let [method] = precise_targets.as_slice()
+                {
+                    Self::typescript_overload_body(&graph, &target_corpus, &target.symbol, method)
+                        .unwrap_or(&target.symbol)
+                } else {
+                    &target.symbol
+                };
+                let callable_outline =
+                    matches!(source.kind, SymbolKind::Function | SymbolKind::Method)
+                        && target_corpus.symbol_index(source.stable_id).is_some();
                 // An assigned callback can lack a SCIP declaration. A contextual method's
                 // declaration can be in a different file from its implementation.
                 let follow_body = params_for_blocking.target.is_some()
@@ -894,7 +900,7 @@ impl FriggMcpServer {
                         graph.as_ref(),
                         target_corpus.as_ref(),
                         &target.root,
-                        &target.symbol,
+                        source,
                         precise_coverage,
                         precise_target,
                         &mut precise_occurrence_cache,
@@ -912,7 +918,7 @@ impl FriggMcpServer {
                     graph.as_ref(),
                     target_corpus.as_ref(),
                     &target.root,
-                    &target.symbol,
+                    source,
                     &mut precise_occurrence_cache,
                     &mut precise_sources,
                 );

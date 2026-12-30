@@ -57,9 +57,10 @@
 //! Implementation searches reserve budget for other work and cap results at 200 interfaces
 //! per concrete type and 1,000 links per method. Truncation marks the file unfinished. Results
 //! exclude interfaces unavailable in the type's build and implementations that rely on unknown
-//! external methods. If a known project method matches and an unavailable embedding could supply
-//! the remaining exported methods, implementation coverage for the interface and matching methods
-//! is incomplete. Interfaces list only their embedded interfaces.
+//! external methods. Coverage for an interface and its matching methods is incomplete when an
+//! unknown signature component prevents proof, or when a project method matches and a missing
+//! embedding could supply the remaining exported methods. Interfaces list only their embedded
+//! interfaces.
 
 use std::sync::LazyLock;
 
@@ -112,7 +113,7 @@ static LIBRARY: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
 
 impl Language for Go {
     const NAME: &'static str = "go";
-    const VERSION: u64 = 7;
+    const VERSION: u64 = 8;
 
     type Facts = Facts;
     type Project = Project;

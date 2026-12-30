@@ -955,6 +955,7 @@ async fn search_symbol_only_blames_scope_when_it_excluded_a_matching_name() {
     let excluded = server
         .search_symbol(Parameters(SearchSymbolParams {
             query: "reetin".to_owned(),
+            repository_id: Some("repo-001".to_owned()),
             path_regex: Some("^tests/".to_owned()),
             ..Default::default()
         }))
@@ -966,6 +967,15 @@ async fn search_symbol_only_blames_scope_when_it_excluded_a_matching_name() {
         excluded.recovery.zero_hit_reason,
         Some(ZeroHitReason::ScopeExcludedAllCandidates)
     );
+    let actions = &excluded.recovery.next_actions;
+    assert!(
+        matches!(&actions[0].target, NextActionTarget::SearchText(params)
+        if params.query == "reetin" && params.word == Some(true)
+            && params.repository_id.as_deref() == Some("repo-001")
+            && params.path_regex.as_deref() == Some("^tests/"))
+    );
+    assert!(actions.iter().any(|action| matches!(&action.target,
+        NextActionTarget::SearchText(params) if params.path_regex.is_none())));
 }
 
 #[tokio::test]

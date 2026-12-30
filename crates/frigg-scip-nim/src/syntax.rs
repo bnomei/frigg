@@ -117,6 +117,7 @@ node_kinds! {
     TupleType = "tuple_type",
     TypeDeclaration = "type_declaration",
     TypeExpression = "type_expression",
+    TypeParameter = "type_parameter",
     TypeSection = "type_section",
     TypeSymbol = "type_symbol_declaration",
     TypeOf = "typeof",

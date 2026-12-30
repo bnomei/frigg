@@ -10,7 +10,7 @@ use crate::ast::{
     MAX_PARAMETERS, MemberKind, New, Primitive, Span, TypeRef,
 };
 use crate::code::{Coder, Hint, Implied, On, Shape, Stable, Value};
-use crate::names::extends;
+use crate::names::{extends, is_invoke};
 use crate::project::CONSTRUCTOR;
 use crate::references::Behind;
 use crate::types::{Args, Likely, Null, Ty, Wild};
@@ -22,6 +22,7 @@ const COPY: &str = "copy";
 #[derive(Debug, Default)]
 pub(super) struct Calling {
     pub name: Ident,
+    pub opening: Span,
     pub types: Vec<Ty>,
     pub passed: Vec<Passed>,
     pub has_trailing: bool,
@@ -1797,28 +1798,39 @@ impl<'p> Coder<'_, '_, 'p> {
             value => {
                 let name = Ident {
                     name: Name::of("invoke"),
-                    span: Span::NONE,
+                    span: calling.opening,
                 };
-                let found = self.view.members(value, name.name).found;
-                match self.choose(&found, Some(value), calling) {
-                    Choice::One(found) => self.apply(&found, Some(value), calling),
-                    Choice::Open(among) => self.apply_any(&among, calling),
+                let mut members = self.view.members(value, name.name);
+                members
+                    .found
+                    .retain(|found| is_invoke(found) && !extends(found));
+                let mut is_open = members.is_open;
+                let found = match self.choose(&members.found, Some(value), calling) {
+                    Choice::One(found) => found,
+                    Choice::Open(among) => return self.apply_any(&among, calling),
                     Choice::None => {
                         let tiers = self.tiers(name.name);
+                        is_open |= tiers.iter().any(|tier| tier.is_open || tier.is_outside);
                         let extensions = tiers.iter().flat_map(|tier| &tier.found);
                         let extensions = extensions
+                            .filter(|found| is_invoke(found))
                             .filter(|found| self.accepts(found, value) == Likely::Yes)
                             .cloned()
                             .collect::<Vec<_>>();
-                        match self.choose(&extensions, Some(value), calling) {
-                            Choice::One(found) => self.apply(&found, Some(value), calling),
-                            _ => {
-                                self.loose(calling);
-                                Ty::Unknown
-                            }
-                        }
+                        let Choice::One(found) = self.choose(&extensions, Some(value), calling)
+                        else {
+                            self.loose(calling);
+                            return Ty::Unknown;
+                        };
+                        found
                     }
+                };
+                // The identifier already links to the value. Only a unique project operator
+                // gets a second occurrence, on the call delimiter rather than on that name.
+                if !is_open && !found.is_doubtful && !found.info.is_std {
+                    self.say_member(name, &found);
                 }
+                self.apply(&found, Some(value), calling)
             }
         }
     }

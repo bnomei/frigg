@@ -59,6 +59,8 @@ stored! {
         /// `one or other`.
         Either { one: ExprId, other: ExprId },
         Typed(TypeId),
+        /// Expected type for a table argument. Position includes implicit `self`.
+        Parameter { callee: ExprId, position: u32 },
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +78,9 @@ stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum LocalKind {
         Variable,
-        Parameter,
+        /// Only a unique formal annotation constrains a caller. `Local::ty`
+        /// can also come from an assignment inside the function body.
+        Parameter { has_input_type: bool },
         /// `self` in a function that is declared with `:`.
         Receiver,
         Step,
@@ -375,6 +379,7 @@ impl Facts {
                 Expr::Step { iterator, .. } => iterator < id,
                 Expr::Either { one, other } => one < id && other < id,
                 Expr::Typed(id) => ty(id),
+                Expr::Parameter { callee, .. } => callee < id,
             })
             && self.locals.iter().all(|local| {
                 real_name(local.name)

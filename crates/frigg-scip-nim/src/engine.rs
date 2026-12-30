@@ -189,6 +189,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub placeholders: Vec<(Name, Id)>,
     pub labels: Vec<(Name, Id)>,
     pub again: Again,
+    /// A concept tests requirements rather than assuming calls are valid.
+    pub in_concept: bool,
     /// A dirty template resolves names at the call site.
     pub is_dirty: bool,
     /// Prefer iterator overloads for the next loop source expression.
@@ -255,6 +257,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             placeholders: Vec::new(),
             labels: Vec::new(),
             again: Again::Never,
+            in_concept: false,
             is_dirty: false,
             is_loop: false,
             was_iterator: false,

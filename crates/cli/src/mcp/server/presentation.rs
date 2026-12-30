@@ -1177,6 +1177,43 @@ impl FriggMcpServer {
                     .recovery
                     .with_diagnostics(ZeroHitDiagnostics { scope, index })
             };
+            // Locals and fields can occur inside the requested paths without an outline entry.
+            if let Some(params) = params
+                && params.path_regex.is_some()
+                && matches!(
+                    response.recovery.zero_hit_reason,
+                    Some(
+                        ZeroHitReason::IndexedSearchComplete
+                            | ZeroHitReason::ScopeExcludedAllCandidates
+                    )
+                )
+                && params
+                    .query
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_')
+            {
+                let mut actions = std::mem::take(&mut response.recovery.next_actions);
+                for action in &mut actions {
+                    action.order += 1;
+                }
+                actions.push(canonical_next_action(
+                    "verify-scoped-name",
+                    NextActionRole::VerifyExact,
+                    0,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        query: params.query.clone(),
+                        repository_id: params.repository_id.clone(),
+                        path_regex: params.path_regex.clone(),
+                        word: Some(true),
+                        ..Default::default()
+                    }),
+                    "check the same paths for this name before widening the search",
+                ));
+                response.recovery.set_next_actions(actions);
+                response.recovery.correction_hint = Some(
+                    "Try search_text with word=true and the same path_regex before widening the search.".to_owned(),
+                );
+            }
             crate::mcp::routing_stats::record_zero_hit();
         }
         if held_corpora.iter().any(|corpus| corpus.is_incomplete) {

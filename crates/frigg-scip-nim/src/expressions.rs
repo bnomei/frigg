@@ -252,7 +252,7 @@ impl<'p> Engine<'_, 'p> {
                 let right = node.field("right");
                 return right.map_or(Ty::Unknown, |right| self.value(right, UNKNOWN));
             }
-            Kind::Concept => {}
+            Kind::Concept => self.concept(node),
             // Do not infer bindings from parser recovery nodes.
             Kind::Error => return Ty::Unknown,
             _ => {
@@ -1065,6 +1065,16 @@ impl<'p> Engine<'_, 'p> {
         }
         let selection = match self.select(candidates, &arguments, explicit, is_loop) {
             Selection::One(chosen, true) => {
+                // A requirement such as `read(x)` can be supplied by the eventual
+                // type of `x`. A sole visible routine is not evidence that it fits.
+                if self.in_concept
+                    && (candidates.is_late
+                        || candidates.maybe.contains(&chosen.decl.id)
+                        || chosen.fits.contains(&Fit::Unknown)
+                        || arguments.iter().any(|arg| arg.ty.is_unknown()))
+                {
+                    return (Selection::One(chosen, false), arguments);
+                }
                 // A sole overload may survive a mismatch. A union receiver must
                 // actually fit in every instantiation, not just one of them.
                 if has_receiver

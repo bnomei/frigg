@@ -837,6 +837,80 @@ fn generating_the_rarest_method_clears_open_implementation_markers() {
 }
 
 #[test]
+fn unknown_signatures_leave_only_compatible_implementations_open() {
+    let (mut texts, _) = project(&[
+        // The package exists, but the generated message type is not available yet.
+        ("proto/item_test.go", "package proto_test\n"),
+        (
+            "api/api.go",
+            "package api\nimport pb \"example.com/app/proto\"\n\
+             type Inference interface { Stream(func(*pb.Item), ...int) error; Ready() bool }\n\
+             type Control interface { Close() }\n\
+             type Backend interface { Inference; Control }\n\
+             type Collector interface { Collect() }\n",
+        ),
+        (
+            "client.go",
+            "package app\nimport \"example.com/app/api\"\nimport pb \"example.com/app/proto\"\n\
+             type Client struct { api.Control }\n\
+             var _ api.Backend = (*Client)(nil)\n\
+             func (*Client) Stream(f func(*pb.Item), opts ...int) error { return nil }\n\
+             func (*Client) Ready() bool { return true }\n\
+             func (*Client) Collect() {}\n",
+        ),
+        (
+            "wrong.go",
+            "package app\nimport pb \"example.com/app/proto\"\n\
+             type Wrong struct{}\n\
+             func (Wrong) Stream(f func(*pb.Item), opts ...string) error { return nil }\n\
+             func (Wrong) Ready() bool { return true }\n",
+        ),
+    ]);
+    let before = run(&Go, &texts, None);
+    texts.insert(
+        "proto/generated.go".to_owned(),
+        "package proto\ntype Item struct{}\n".to_owned(),
+    );
+    let after = run(&Go, &texts, Some(&before));
+    for (snapshot, generated) in [(&before, false), (&after, true)] {
+        assert_eq!(snapshot.summary.unfinished, 0);
+        let api = &snapshot.documents["api/api.go"];
+        let client = &snapshot.documents["client.go"];
+        let wrong = &snapshot.documents["wrong.go"];
+        for declaration in &api.declarations {
+            let target = &api.symbols[declaration.symbol as usize];
+            let marker = frigg_scip::open_implementation_symbol("go", target);
+            let name = declaration.name.as_str();
+            let affected = matches!(name, "Inference" | "Backend" | "Stream" | "Ready");
+            assert_eq!(
+                client.symbols.contains(&marker),
+                affected && !generated,
+                "{name}"
+            );
+            assert!(!wrong.symbols.contains(&marker), "{name}");
+            let implements = |doc: &Document| {
+                doc.declarations.iter().any(|d| {
+                    d.implements
+                        .iter()
+                        .any(|&i| doc.symbols[i as usize] == *target)
+                })
+            };
+            assert_eq!(
+                implements(api),
+                matches!(name, "Inference" | "Control"),
+                "{name}"
+            );
+            assert_eq!(
+                implements(client),
+                affected && generated || matches!(name, "Control" | "Collector" | "Collect"),
+                "{name}"
+            );
+            assert!(!implements(wrong), "{name}");
+        }
+    }
+}
+
+#[test]
 fn modules_find_each_other_and_what_is_vendored() {
     let use_all = "import (\n\t\"example.com/lib/net\"\n\t\"example.org/ven\"\n)\n\
                    var _ = <<net>>.<<Dial>>\nvar _ = <<ven>>.<<Get>>\n";

@@ -666,6 +666,8 @@ stored! {
         /// Whether it is behind `?.`, and may not run.
         pub is_safe: bool,
         pub name: Ident,
+        /// Opening `(` or `{` for Kotlin's implicit `invoke`, distinct from the value name.
+        pub opening: Span,
         pub types: Box<[TypeId]>,
         pub arguments: Box<[Argument]>,
         /// Whether the last argument is a lambda behind the parentheses.

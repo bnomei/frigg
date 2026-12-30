@@ -260,6 +260,34 @@ fn import2(code: str) fails { Error } {
 }
 
 #[test]
+fn nested_is_shorthand_shadows_only_in_the_then_branch() {
+    let sites = sites_in(
+        "enum Cache { Some { value: str }, None }
+fn read_launch(home: str, key: str) -> Cache { .None }
+fn launch(value: str, home: str, key: Option<str>, saved: Option<str>) {
+    if key is .Some { value } {
+        if read_launch(home, value) is .Some { value } {
+            let entry = value
+        } else { let _ = value }
+    } else { let _ = value }
+    if saved is .Some { value } {
+        remember_launch(home, value)
+    }
+    let _ = value
+}
+fn remember_launch(home: str, key: str) { }
+",
+    );
+    // The inner scrutinee and its else see the outer binding, not the shadow.
+    assert_eq!(uses_of(&sites, (4, 23)), [(5, 30), (7, 26)]);
+    assert_eq!(uses_of(&sites, (5, 48)), [(6, 25)]);
+    assert_eq!(uses_of(&sites, (9, 25)), [(10, 31)]);
+    assert_eq!(uses_of(&sites, (3, 11)), [(8, 22), (12, 13)]);
+    // The inner shorthand also references the variant field.
+    assert_eq!(uses_of(&sites, (1, 21)), [(5, 48)]);
+}
+
+#[test]
 fn nested_match_shorthand_shadows_only_in_the_guard_and_body() {
     let source = r#"struct Error { que: str }
 fn importa(move item: Result<u64, Error>, que: str) fails { Error } {

@@ -168,19 +168,23 @@ impl<'a> GooseReferences<'a> {
     }
 }
 
-/// Keep equally compatible overloads in the nearest scope. Locals and fields have no candidates.
+/// Keep equally compatible overloads in the nearest scope. A generator keyword
+/// forbids fallback to either an ordinary function or the enclosing declaration.
 pub(crate) fn goose_symbols_at(
     symbols: GooseSymbols<'_>,
     path: &Path,
     source: &str,
     offset: usize,
     read_source: impl Fn(&Path) -> Option<String>,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, &'static str> {
     with_file(source, |file| {
-        let node = file
-            .root
-            .descendants()
-            .find(|node| node.kind() == "identifier" && node.byte_range().contains(&offset))?;
+        let node = file.root.descendants().find(|node| {
+            matches!(node.kind(), "identifier" | "fields" | "types" | "variants")
+                && node.byte_range().contains(&offset)
+        })?;
+        if node.kind() != "identifier" {
+            return Some(Err(node.kind()));
+        }
         let mention = file.mention(node)?;
         let name = match mention {
             // Namespace aliases need the expanded name rather than the source spelling.
@@ -210,11 +214,11 @@ pub(crate) fn goose_symbols_at(
             if targets.iter().any(here) {
                 targets.retain(here);
             }
-            (!targets.is_empty()).then_some(targets)
+            (!targets.is_empty()).then_some(Ok(targets))
         })
     })
     .flatten()
-    .unwrap_or_default()
+    .unwrap_or_else(|| Ok(Vec::new()))
 }
 
 /// Symbol lookup restricted to a set of program files.

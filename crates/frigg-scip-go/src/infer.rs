@@ -143,7 +143,7 @@ impl Resolver<'_, '_> {
             (true, false) if !matches!(self.form(other), Form::Basic(_)) => one,
             (false, true) if !matches!(self.form(one), Form::Basic(_)) => other,
             // Distinct literals can denote identical types.
-            _ if self.matches(one, other, None, &mut [], 0) => one,
+            _ if self.matches(one, other) => one,
             _ => Ty::UNKNOWN,
         }
     }

@@ -363,6 +363,24 @@ impl<'p> Eval<'p> {
             Expr::Step { iterator, position } => self.step(iterator, position as usize),
             Expr::Either { one, other } => self.either(one, other),
             Expr::Typed(ty) => self.type_value(self.id, ty, 0),
+            Expr::Parameter { callee, position } => {
+                let Some(Kind::Function(file, id)) = self.eval(callee).single().map(Val::kind)
+                else {
+                    return Vals::NOTHING;
+                };
+                let facts = &self.project.files[file as usize].facts;
+                let parameters = facts.functions[id as usize].parameters;
+                let Some(&local) = facts.values[parameters.range()].get(position as usize) else {
+                    return Vals::NOTHING;
+                };
+                let local = facts.locals[local as usize];
+                match local.kind {
+                    LocalKind::Parameter {
+                        has_input_type: true,
+                    } if local.ty != NONE => self.type_value(file, local.ty, 0),
+                    _ => Vals::NOTHING,
+                }
+            }
         }
     }
 
@@ -426,7 +444,10 @@ impl<'p> Eval<'p> {
             // Keep overflow sticky to prevent oscillation in later rounds.
             return earlier;
         }
-        let is_given = matches!(local.kind, LocalKind::Parameter | LocalKind::Receiver);
+        let is_given = matches!(
+            local.kind,
+            LocalKind::Parameter { .. } | LocalKind::Receiver
+        );
         let mut out = match is_given {
             true => Vals::one(own),
             false => Vals::NOTHING,
@@ -1843,16 +1864,21 @@ impl<'p> Eval<'p> {
             Expr::Table(id) if set.kind == SetKind::Key => self.facts.tables[id as usize].expected,
             _ => NONE,
         };
+        // An untyped call such as `adapt({ name = obj.name })` still permits
+        // ordinary same-name re-exports.
+        let expected = self.facts.exprs.get(expected as usize).and_then(|expr| {
+            let value = self.eval(expected);
+            (!matches!(expr, Expr::Parameter { .. }) || value != Vals::NOTHING).then_some(value)
+        });
         // A typed constructor initializes the declared field, not a same-named
         // field that supplied its value. Keep the literal's own key if uncertain.
         let alias = match expected {
-            NONE => match self.alias(value_expr, set.name, value, 0) {
+            None => match self.alias(value_expr, set.name, value, 0) {
                 // In `{ f = f }`, only the value names the local function.
                 Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
                 alias => alias,
             },
-            _ => self
-                .eval(expected)
+            Some(expected) => expected
                 .single()
                 .filter(|owner| self.is_annotated(*owner, set.name))
                 .map(|owner| Target::Field(owner, set.name)),

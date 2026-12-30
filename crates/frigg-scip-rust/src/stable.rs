@@ -390,6 +390,8 @@ impl Prints<'_> {
                 ..
             } => {
                 mix_flag(to, *is_negative);
+                // A potentially active `cfg` impl cannot rule out an opaque derive.
+                mix_flag(to, item.cfg.is_some());
                 // External traits lack local definition IDs; include their final path names.
                 let bounds = item.generics.bounds();
                 let bounds = bounds.flat_map(|list| &project.ast(id).bounds[list.range()]);

@@ -506,6 +506,37 @@ fun String.size§top() {}";
 }
 
 #[test]
+fn kotlin_links_an_implicit_invoke_on_the_opening_parenthesis_not_the_value() {
+    let domain = "package domain
+class Result(val text§text: String)
+class Search§type {
+  operator fun invoke§search(query§arg: String) = Result(query)
+  operator fun invoke§number(id: Int) = Result(id.toString())
+}";
+    let screen = "package app
+import domain.Search
+class Screen(search§input: Search§type) {
+  val results = listOf(\"text\").map { query -> search§input(§search query).text§text }
+}
+class Holder(val search§member: Search)
+fun use(holder: Holder, action§action: (String) -> Unit) {
+  holder.search§member /* gap */ (§number 1)
+  (holder.search§member)(§search query§arg = \"text\")
+  holder.search§member.invoke§search(§_\"text\")
+  holder.search§member(§_outside.unknown())
+  action§action(§_\"text\")
+}";
+    let test = "package app
+import domain.Search
+fun setup(search§value: Search) = Screen(§_search§input = search§value)";
+    check(&[
+        ("domain/src/main/kotlin/Search.kt", domain),
+        ("app/src/main/kotlin/Screen.kt", screen),
+        ("app/src/test/kotlin/ScreenTest.kt", test),
+    ]);
+}
+
+#[test]
 fn kotlin_looks_further_outside_for_a_class() {
     let text = "package a
 import b.*

@@ -1318,12 +1318,13 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             }
             Expr::Invoke(invoke) => {
                 let value = self.value_of(on);
-                let calling = self.calling(
+                let mut calling = self.calling(
                     Ident::default(),
                     &[],
                     &invoke.arguments,
                     invoke.has_trailing,
                 );
+                calling.opening = invoke.span;
                 let ty = self.invoke(&value.ty, &calling);
                 On::Value(self.result(ty))
             }

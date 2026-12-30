@@ -683,7 +683,7 @@ impl<'a> Lower<'a> {
             if let Some(&ty) = self.facts.type_lists[types.range()].get(position as usize)
                 && !part.has_error()
             {
-                self.expect_table(value, ty);
+                self.expect_table(value, Expr::Typed(ty));
             }
             self.returned
                 .push((self.function, Returned { position, value }));
@@ -804,13 +804,13 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// Only the result itself has this type, not tables passed to a call.
-    fn expect_table(&mut self, value: ExprId, ty: TypeId) {
+    /// Attach the expectation only to this literal, not to any nested tables.
+    fn expect_table(&mut self, value: ExprId, expectation: Expr) {
         if let Expr::Table(id) = self.facts.exprs[value as usize]
             && !self.facts.tables[id as usize].is_empty
             && self.facts.tables[id as usize].class == NONE
         {
-            let expected = self.add_expr(Expr::Typed(ty));
+            let expected = self.add_expr(expectation);
             self.facts.tables[id as usize].expected = expected;
         }
     }
@@ -820,7 +820,7 @@ impl<'a> Lower<'a> {
             return NONE;
         };
         if let Some(ty) = notes.types.get(index) {
-            self.expect_table(value, *ty);
+            self.expect_table(value, Expr::Typed(*ty));
             return *ty;
         }
         match notes.class {
@@ -898,7 +898,7 @@ impl<'a> Lower<'a> {
                             Type::Named { .. } | Type::Shape
                         )
                     {
-                        self.expect_table(value, element);
+                        self.expect_table(value, Expr::Typed(element));
                     }
                 }
                 let kind = match name == NONE && !numeric {
@@ -1204,6 +1204,19 @@ impl<'a> Lower<'a> {
             return UNKNOWN;
         };
         let callee = self.expr(name);
+        let is_method = name.k() == Kind::MethodIndex;
+        let function = match self.facts.exprs[callee as usize] {
+            Expr::Global(name) => name,
+            Expr::Local(local) => self.facts.locals[local as usize].name,
+            _ => NONE,
+        };
+        let constructor = match self.facts.exprs[callee as usize] {
+            Expr::Field { name, .. } => self.facts.text(name),
+            _ => self.facts.text(function),
+        };
+        let names_first = crate::project::CLASS_FACTORIES.contains(&constructor)
+            || matches!(self.facts.exprs[callee as usize], Expr::Global(_))
+                && matches!(constructor, "setmetatable" | "assert");
         let mut arguments = Vec::new();
         if let Some(list) = node.child_by_field_name("arguments") {
             let mut parts = list.parts().peekable();
@@ -1223,28 +1236,26 @@ impl<'a> Lower<'a> {
                     arguments.push(UNKNOWN);
                     continue;
                 }
-                // In `Base:extend { .. }`, the argument table inherits the result's name.
-                let is_named = part.k() == Kind::Table && purpose.name != NONE;
-                let purpose = match is_named {
-                    true => Purpose {
-                        owner: NONE,
-                        ..purpose
-                    },
-                    false => Purpose {
-                        parent: self.around,
-                        name: NONE,
-                        owner: NONE,
-                        notes: None,
-                    },
+                // Keep the name in `Child = Base:extend { .. }`, but ordinary
+                // arguments must not inherit the result's name or class annotation.
+                let value = if names_first && arguments.is_empty() && part.k() == Kind::Table {
+                    self.value(
+                        part,
+                        Purpose {
+                            owner: NONE,
+                            ..purpose
+                        },
+                    )
+                } else {
+                    self.expr(part)
                 };
-                arguments.push(self.value(part, purpose));
+                if !node.has_error() && matches!(part.k(), Kind::Table | Kind::Parenthesized) {
+                    let position = arguments.len() as u32 + u32::from(is_method);
+                    self.expect_table(value, Expr::Parameter { callee, position });
+                }
+                arguments.push(value);
             }
         }
-        let function = match self.facts.exprs[callee as usize] {
-            Expr::Global(name) => name,
-            Expr::Local(local) => self.facts.locals[local as usize].name,
-            _ => NONE,
-        };
         match self.facts.text(function) {
             "module" if !arguments.is_empty() => self.facts.is_old_module = true,
             "setfenv" => self.facts.has_environment = true,
@@ -1258,7 +1269,7 @@ impl<'a> Lower<'a> {
         self.add_expr(Expr::Call(Call {
             callee,
             arguments,
-            is_method: name.k() == Kind::MethodIndex,
+            is_method,
             is_top_level: self.function == 0,
             entity,
         }))
@@ -1411,15 +1422,19 @@ impl<'a> Lower<'a> {
         self.open_scope();
         let annotated = |name: Name| {
             let parameters = notes.map_or(&[][..], |notes| &notes.parameters);
-            parameters.iter().find(|parameter| parameter.0 == name)
+            parameters
+                .iter()
+                .filter(move |parameter| parameter.0 == name)
         };
         let mut parameters = Vec::new();
         if is_method {
             let name = self.around_name("self");
-            let ty = annotated(name).map_or(NONE, |parameter| parameter.2);
+            let ty = annotated(name).next().map_or(NONE, |parameter| parameter.2);
             parameters.push(self.declare(name, Span::default(), LocalKind::Receiver, ty));
         }
         if let Some(list) = node.child_by_field_name("parameters") {
+            let unique_signature =
+                !list.has_error() && notes.is_some_and(|notes| notes.overloads.is_empty());
             for part in list.parts().filter(|part| part.k() == Kind::Identifier) {
                 let name = self.name_of(part);
                 if !self
@@ -1432,9 +1447,14 @@ impl<'a> Lower<'a> {
                 if is_receiver {
                     self.facts.functions[id as usize].takes_self = true;
                 }
-                let (ty, span) =
-                    annotated(name).map_or((NONE, None), |(_, span, ty)| (*ty, Some(*span)));
-                let local = self.declare(name, part.place(), LocalKind::Parameter, ty);
+                let mut annotations = annotated(name);
+                let (ty, span) = annotations
+                    .next()
+                    .map_or((NONE, None), |(_, span, ty)| (*ty, Some(*span)));
+                let has_input_type =
+                    unique_signature && span.is_some() && annotations.next().is_none();
+                let kind = LocalKind::Parameter { has_input_type };
+                let local = self.declare(name, part.place(), kind, ty);
                 if let Some(span) = span {
                     self.places.locals.push((span, local, false));
                 }

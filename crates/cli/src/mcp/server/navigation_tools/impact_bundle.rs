@@ -642,7 +642,7 @@ impl FriggMcpServer {
             let mut lookup = SearchTextParams {
                 query: symbol.clone(),
                 repository_id: selected_repository_id.clone(),
-                path_regex: Some(TEST_MENTION_PATH_REGEX.to_owned()),
+                path_regex: Some(TEST_MENTION_PATH.as_str().to_owned()),
                 pattern_type: Some(SearchPatternType::Literal),
                 limit: Some(SECTION_LIMIT),
                 response_mode: params.response_mode,

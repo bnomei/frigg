@@ -1340,22 +1340,37 @@ impl RecoveryFields {
         let tokens = hybrid_pivot_candidate_tokens(query, matches);
         let mut suggested_next = Vec::new();
 
-        let symbol_tokens: Vec<&String> = tokens
-            .iter()
-            .filter(|token| is_shaped_code_identifier(token))
-            .collect();
-        if let Some(primary) = symbol_tokens.first() {
+        if let Some(primary) = tokens.iter().find(|token| is_shaped_code_identifier(token)) {
             suggested_next.push(
                 legacy_suggestion("search_symbol")
-                    .with_query((*primary).clone())
+                    .with_query(primary.clone())
                     .with_reason("exact symbol pivot after hybrid discovery"),
             );
-            let text_query = tokens.get(1).cloned().unwrap_or_else(|| (*primary).clone());
-            suggested_next.push(
-                legacy_suggestion("search_text")
-                    .with_query(text_query)
-                    .with_reason("exact text pivot after hybrid discovery"),
-            );
+            let text_query = tokens.get(1).unwrap_or(primary);
+            // A short query word can identify a file even when it is too weak for text search.
+            if text_query == primary
+                && query.contains(char::is_whitespace)
+                && let Some(pivot) = pivot_path
+                && let Some(other) = matches.iter().take(HYBRID_PIVOT_TOP_MATCHES).find(|row| {
+                    row.path != pivot
+                        && path_file_stem(row.path).is_some_and(|stem| {
+                            !is_reserved_pivot_keyword(stem)
+                                && extract_code_like_tokens(query).any(|term| term == stem)
+                        })
+                })
+            {
+                suggested_next.push(
+                    legacy_suggestion("read_file")
+                        .with_path(other.path)
+                        .with_reason("inspect another ranked file whose name matches a query term"),
+                );
+            } else {
+                suggested_next.push(
+                    legacy_suggestion("search_text")
+                        .with_query(text_query.clone())
+                        .with_reason("exact text pivot after hybrid discovery"),
+                );
+            }
         } else if let Some(primary) = tokens.first() {
             suggested_next.push(
                 legacy_suggestion("search_text")
@@ -2628,6 +2643,46 @@ mod tests {
                 .is_some_and(|query| query == "read_match_impl" || query == "content"),
             "text pivot should be a short code-like token, got {:?}",
             text.query
+        );
+    }
+
+    #[test]
+    fn recovery_hybrid_discovery_exact_pivot_replaces_repeated_probe_with_distinct_file() {
+        let matches = [
+            HybridPivotMatchSource {
+                path: "tools/cache.rs",
+                excerpt: "maxCacheBytes",
+                prefers_exact: true,
+            },
+            HybridPivotMatchSource {
+                path: "src/cache.rs",
+                excerpt: "module storage",
+                prefers_exact: false,
+            },
+            HybridPivotMatchSource {
+                path: "api/cache.rs",
+                excerpt: "module api",
+                prefers_exact: false,
+            },
+        ];
+        let recovery = RecoveryFields::hybrid_discovery_exact_pivot(
+            "cache update mode",
+            Some(matches[0].path),
+            &matches,
+        );
+        assert_recovery_actionable(&recovery);
+        assert_eq!(recovery.next_actions.len(), 3);
+        assert!(matches!(
+            &recovery.next_actions[0].target,
+            NextActionTarget::SearchSymbol(params) if params.query == "maxCacheBytes"
+        ));
+        assert!(matches!(
+            &recovery.next_actions[1].target,
+            NextActionTarget::ReadFile(params) if params.path == "src/cache.rs"
+        ));
+        assert_eq!(
+            recovery.suggested_next[2].path.as_deref(),
+            Some(matches[0].path)
         );
     }
 

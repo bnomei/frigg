@@ -230,6 +230,12 @@ mod tests {
 
         for path in [
             "app/src/androidTest/java/tasks/TasksScreenTest.kt",
+            "app/src/androidHostTest/kotlin/tasks/HostTest.kt",
+            "app/src/androidDeviceTest/kotlin/tasks/DeviceTest.kt",
+            "app/src/testDemo/kotlin/tasks/FlavorTest.kt",
+            "app/src/androidTestProdDebug/java/tasks/DeviceTest.java",
+            "app/src/jvmTest/kotlin/tasks/TaskTest.kt",
+            "shared/src/commonTest/kotlin/tasks/SharedTest.kt",
             "src/test/kotlin/tasks/TasksViewModelTest.kt",
             "sdk/src/test/java/tasks/TaskTest.java",
         ] {
@@ -238,6 +244,12 @@ mod tests {
         }
         for path in [
             "app/src/main/java/tasks/TasksViewModel.kt",
+            "app/src/androidMain/kotlin/tasks/Task.kt",
+            "app/src/demo/kotlin/tasks/Task.kt",
+            "app/src/prod/kotlin/tasks/Task.kt",
+            "app/src/testament/kotlin/tasks/Task.kt",
+            "app/src/jvmMain/kotlin/tasks/Task.kt",
+            "shared/src/commonMain/kotlin/tasks/Shared.kt",
             "shared-test/src/main/java/tasks/FakeTaskRepository.kt",
             "src/main/java/com/example/androidTest/Activity.java",
             "src/test/tasks.rs",

@@ -109,6 +109,79 @@ fn imports_lead_to_their_modules() {
 }
 
 #[test]
+fn a_concept_can_use_a_private_type_predicate_without_exporting_it() {
+    let rules = "\
+type Sample = object
+proc hasDefaultValue(t: typedesc): bool = true
+type Ready* = concept type Sample
+  hasDefaultValue(Sample)
+discard hasDefaultValue(Sample)
+type Self = object
+type Factory = concept
+  proc build(x: Self): Sample
+";
+    let client = "\
+import rules
+from std/typetraits import hasDefaultValue
+type Checked = concept type Item of Ready
+  hasDefaultValue(Item)
+discard hasDefaultValue(int)
+";
+    let run = resolve(&[
+        ("rules.nim", rules),
+        ("client.nim", client),
+        (
+            "other.nim",
+            "import rules\ntype Needs = concept type T\n  hasDefaultValue(T)\n",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "rules.nim", ..),
+        "\
+4: rules.nim/hasDefaultValue(). 3:27
+5: rules.nim/hasDefaultValue(). rules.nim/Sample#
+8: rules.nim/Sample#"
+    );
+    assert_eq!(
+        names(&run, "client.nim", 3..),
+        "3: rules.nim/Ready#\n4: 3:28"
+    );
+    assert_eq!(names(&run, "other.nim", 3..), "3: ?hasdefaultvalue 2:26");
+}
+
+#[test]
+fn a_concept_requirement_is_not_a_call_on_a_known_value() {
+    let code = "\
+let entry = 1
+proc accepts(x: int): bool = true
+proc acceptsType(t: typedesc[int]): bool = true
+proc checkKind(x: int): bool = true
+proc checkKind(t: typedesc): bool = true
+type Rule = concept entry, var dest, type Key
+  accepts(entry)
+  dest.accepts()
+  acceptsType(Key)
+  checkKind(Key)
+  accepts(Key)
+  later(Key)
+proc later(t: typedesc): bool = true
+discard accepts(entry)
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 6..).replace("app.nim/", ""),
+        "\
+7: ?accepts 6:20
+8: 6:31 ?accepts
+9: ?acceptstype 6:42
+10: checkKind(+1). 6:42
+11: ?accepts 6:42
+12: ?later 6:42
+14: accepts(). entry."
+    );
+}
+
+#[test]
 fn an_unrelated_library_import_does_not_hide_a_reexported_operator() {
     let run = resolve(&[
         (

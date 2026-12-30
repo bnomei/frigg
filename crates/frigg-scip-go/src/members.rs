@@ -120,12 +120,18 @@ pub(crate) struct Needed {
     methods: Vec<(MemberName, SetMethod)>,
 }
 
+struct Candidate {
+    pairs: Vec<(Target, Target)>,
+    /// A missing embedding or an unknown signature component prevents proof.
+    is_open: bool,
+}
+
 /// Implemented interfaces and pairs of concrete and required method keys.
 #[derive(Debug, Default)]
 pub(crate) struct Implements {
     pub interfaces: Vec<Key>,
     pub methods: Vec<(Key, Key)>,
-    /// Interface and method targets for which a missing embed prevents proof.
+    /// Interface and method targets that could have additional implementations.
     pub open: Vec<Key>,
 }
 
@@ -696,21 +702,25 @@ impl Resolver<'_, '_> {
     fn implemented_with(&mut self, set: &MethodSet, own: Option<&FxHashSet<Key>>) -> Implements {
         let mut all = Implements::default();
         let names = set.methods.keys().map(|(name, _)| *name).collect();
-        // Only the concrete type's document reports uncertainty, not reverse method searches.
-        let check_open = set.is_open && own.is_none();
-        self.each_interface(names, check_open, |this, needed| {
-            let Some(mut pairs) = this.has_needed(needed, set, check_open && !needed.is_std) else {
+        // Only a missing embedding can supply a missing method name.
+        let check_missing = set.is_open && own.is_none();
+        self.each_interface(names, check_missing, |this, needed| {
+            let Some(candidate) = this.has_needed(needed, set, check_missing && !needed.is_std)
+            else {
                 return ControlFlow::Continue(false);
             };
-            if needed.is_std {
+            // Only the concrete type's document reports uncertainty, not reverse searches.
+            if needed.is_std || candidate.is_open && own.is_some() {
                 return ControlFlow::Continue(true);
             }
-            if pairs.len() < needed.methods.len() {
+            let mut pairs = candidate.pairs;
+            if candidate.is_open {
                 // No edges until every requirement is proven. Only known project methods
                 // could be missing from the results for the corresponding requirements.
                 if !this.spend(PAIR_WORK * (1 + pairs.len())) {
                     return ControlFlow::Break(());
                 }
+                let has_all_names = pairs.len() == needed.methods.len();
                 let before = all.open.len();
                 for (own, target) in pairs {
                     if let (Target::Key(own), Target::Key(target)) = (own, target)
@@ -719,7 +729,7 @@ impl Resolver<'_, '_> {
                         all.open.push(target);
                     }
                 }
-                if all.open.len() == before {
+                if !has_all_names && all.open.len() == before {
                     return ControlFlow::Continue(false);
                 }
                 all.open.extend(needed.interface);
@@ -869,7 +879,7 @@ impl Resolver<'_, '_> {
                     continue;
                 }
                 // Generic compatibility can depend on the embedding type.
-                if needed.owner.is_some() || this.matches(other.ty, own.ty, None, &mut [], 0) {
+                if needed.owner.is_some() || this.matches(other.ty, own.ty) {
                     can_add = true;
                     return ControlFlow::Break(());
                 }
@@ -1025,17 +1035,17 @@ impl Resolver<'_, '_> {
         needed
     }
 
-    /// A shorter list is evidence of a possible implementation, never a proven one.
+    /// Reject known mismatches even if a different requirement is uncertain.
     fn has_needed(
         &mut self,
         needed: &Needed,
         set: &MethodSet,
-        check_open: bool,
-    ) -> Option<Vec<(Target, Target)>> {
+        check_missing: bool,
+    ) -> Option<Candidate> {
         // Keep the cheap name filter for complete sets and reverse searches.
         let _ = self.spend(needed.methods.len() / 8);
         let has = |(name, _): &(MemberName, SetMethod)| set.methods.contains_key(name);
-        if needed.methods.is_empty() || !check_open && !needed.methods.iter().all(has) {
+        if needed.methods.is_empty() || !check_missing && !needed.methods.iter().all(has) {
             return None;
         }
         let params = needed
@@ -1043,14 +1053,16 @@ impl Resolver<'_, '_> {
             .map_or(Tys::NONE, |owner| self.owner(owner).params);
         let mut types = vec![None; self.types.list(params).len()];
         let mut pairs = Vec::with_capacity(needed.methods.len());
+        let mut is_open = false;
         for (name, other) in &needed.methods {
             let Some(own) = set.methods.get(name) else {
                 if !name.0.is_exported() || set.hidden.contains(name) {
                     return None;
                 }
+                is_open = true;
                 continue;
             };
-            if !self.matches(other.ty, own.ty, needed.owner, &mut types, 0) {
+            if !self.compatible(other.ty, own.ty, needed.owner, &mut types, &mut is_open, 0) {
                 return None;
             }
             pairs.push((own.target, other.target));
@@ -1062,7 +1074,7 @@ impl Resolver<'_, '_> {
                 return None;
             }
         }
-        Some(pairs)
+        Some(Candidate { pairs, is_open })
     }
 
     /// Proves only `any`, empty interfaces and `comparable` constraints.
@@ -1100,22 +1112,37 @@ impl Resolver<'_, '_> {
         })
     }
 
-    /// Checks type identity under a consistent substitution for `owner`'s parameters
-    /// in the first type.
-    pub(crate) fn matches(
+    /// Inference and reverse searches require proven identity.
+    pub(crate) fn matches(&mut self, one: Ty, other: Ty) -> bool {
+        let mut is_open = false;
+        self.compatible(one, other, None, &mut [], &mut is_open, 0) && !is_open
+    }
+
+    /// Check identity under a consistent substitution for `owner`'s parameters. An unknown
+    /// component leaves the comparison open; continue checking the rest for contradictions.
+    fn compatible(
         &mut self,
         one: Ty,
         other: Ty,
         owner: Option<Owner>,
         types: &mut [Option<Ty>],
+        is_open: &mut bool,
         depth: u32,
     ) -> bool {
-        if one.is_vague() || other.is_vague() || depth > 30 || !self.spend(1) {
+        if depth > 30 || !self.spend(1) {
             return false;
+        }
+        if one.is_vague() || other.is_vague() {
+            *is_open = true;
+            return true;
         }
         if let Form::Param(own, number) = self.form(one)
             && Some(own) == owner
         {
+            if !self.types.is_certain(other) {
+                *is_open = true;
+                return true;
+            }
             return match types.get_mut(number as usize) {
                 Some(Some(ty)) => *ty == other,
                 Some(empty) => {
@@ -1127,8 +1154,12 @@ impl Resolver<'_, '_> {
         }
         // Interned IDs suffice when no parameters or structural literals need comparison.
         if one == other && !self.types.has_params(one) {
-            return self.types.is_certain(one);
+            *is_open |= !self.types.is_certain(one);
+            return true;
         }
+        let mut compare = |this: &mut Self, one, other| {
+            this.compatible(one, other, owner, types, is_open, depth + 1)
+        };
         let mut all = |this: &mut Self, one: Tys, other: Tys| {
             let (one, other) = (
                 this.types.list(one).to_vec(),
@@ -1138,7 +1169,7 @@ impl Resolver<'_, '_> {
                 && one
                     .into_iter()
                     .zip(other)
-                    .all(|(one, other)| this.matches(one, other, owner, types, depth + 1))
+                    .all(|(one, other)| compare(this, one, other))
         };
         match (self.form(one), self.form(other)) {
             (Form::Param(..), Form::Param(..)) => one == other,
@@ -1149,19 +1180,19 @@ impl Resolver<'_, '_> {
                 one == other && all(self, args, others)
             }
             (Form::Pointer(one), Form::Pointer(other)) | (Form::Slice(one), Form::Slice(other)) => {
-                self.matches(one, other, owner, types, depth + 1)
+                compare(self, one, other)
             }
             (Form::Array(one, length), Form::Array(other, other_length)) => {
-                length == other_length
-                    && length != u64::MAX
-                    && self.matches(one, other, owner, types, depth + 1)
+                let unknown = length == u64::MAX || other_length == u64::MAX;
+                let compatible = (unknown || length == other_length) && compare(self, one, other);
+                *is_open |= unknown;
+                compatible
             }
             (Form::Chan(way, one), Form::Chan(other_way, other)) => {
-                way == other_way && self.matches(one, other, owner, types, depth + 1)
+                way == other_way && compare(self, one, other)
             }
             (Form::Map(key, value), Form::Map(other_key, other_value)) => {
-                self.matches(key, other_key, owner, types, depth + 1)
-                    && self.matches(value, other_value, owner, types, depth + 1)
+                compare(self, key, other_key) && compare(self, value, other_value)
             }
             (
                 Form::Function {
@@ -1202,7 +1233,7 @@ impl Resolver<'_, '_> {
                     && (0..fields.len()).all(|at| {
                         let one = self.field_type(one, at, args);
                         let other = self.field_type(other, at, others);
-                        self.matches(one, other, owner, types, depth + 1)
+                        compare(self, one, other)
                     })
             }
             (Form::Interface(..), Form::Interface(..)) => {
@@ -1218,7 +1249,7 @@ impl Resolver<'_, '_> {
                         names.into_iter().all(|name| {
                             other_set.methods.get(&name).is_some_and(|other| {
                                 let one = one_set.methods[&name].ty;
-                                self.matches(one, other.ty, owner, types, depth + 1)
+                                compare(self, one, other.ty)
                             })
                         })
                     }

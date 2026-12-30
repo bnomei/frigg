@@ -81,6 +81,10 @@ pub(crate) enum Use {
         fields: Vec<(Name, Ty, u32)>,
         is_whole: bool,
     },
+    /// Wait for the literal's type before looking up its interpolation hook.
+    Interpolation { at: At, values: Vec<Ty> },
+    /// Only the immediate argument of `Str.inspect` can select a hook here.
+    Inspect(At),
     /// Default literal type when unconstrained.
     Literal(&'static str),
 }
@@ -92,9 +96,9 @@ impl Use {
             Self::Method { ty, .. } | Self::Field { ty, .. } | Self::Part { ty, .. } => {
                 vec![ty.clone()]
             }
-            Self::Tag { values, .. } => values.clone(),
+            Self::Tag { values, .. } | Self::Interpolation { values, .. } => values.clone(),
             Self::Record { fields, .. } => fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
-            Self::Literal(_) => Vec::new(),
+            Self::Inspect(_) | Self::Literal(_) => Vec::new(),
         }
     }
 }
@@ -536,6 +540,43 @@ impl Reader<'_, '_, '_> {
         match what {
             Use::Method { name, ty, site } => self.method(&known, name, &ty, site),
             Use::Literal(_) => {}
+            Use::Inspect(at) => {
+                // Inspection can always fall back to structural rendering. Do not
+                // impose a method requirement or search for a unique method by name.
+                let Ty::Named { id, .. } = known else { return };
+                let (mention, scheme) = self.named_method(id, Name::of("to_inspect"));
+                if let (Some(Mention::Refer(target)), Some(scheme)) = (mention, scheme)
+                    && let Ty::Function(signature) = &scheme.ty
+                    && let [Ty::Named { id: owner, .. }] = signature.parameters.as_slice()
+                    && *owner == id
+                    && signature.result == self.builtin("Str", Vec::new())
+                {
+                    self.say(at, Mention::Refer(target));
+                }
+            }
+            Use::Interpolation { at, values } => {
+                // A default Str or an unknown owner must not select a project method by name.
+                let Ty::Named { id, .. } = known else {
+                    return;
+                };
+                if self.definition(id).is_none_or(|ty| ty.is_builtin) {
+                    return;
+                }
+                // The hook returns Try((Iter(item) -> Owner), err). Only its item type
+                // can constrain references inside the interpolations.
+                let item = self.fresh();
+                let iter = self.builtin("Iter", vec![item.clone()]);
+                let assemble = Ty::function(vec![iter], known.clone());
+                let result = self.builtin("Try", vec![assemble, Ty::Unknown]);
+                let used = Ty::function(vec![Ty::Unknown], result);
+                let site = self.site(at);
+                self.method(&known, Name::of("from_interpolation"), &used, Some(site));
+                if !matches!(self.known(&item), Ty::Open(_)) {
+                    for value in values {
+                        self.join(&value, &item);
+                    }
+                }
+            }
             Use::Tag { name, values, site } => self.tag(&known, name, values, site),
             Use::Part { index, ty } => {
                 if let Some(Ty::Tuple(parts)) = self.inside(&known)
@@ -623,6 +664,22 @@ impl Reader<'_, '_, '_> {
         }
     }
 
+    fn named_method(&mut self, id: Id, name: Name) -> (Option<Mention>, Option<Scheme>) {
+        match id {
+            Id::Key(of) => {
+                let answer = self.view.ask(Question::Member { of, name });
+                self.answered(answer)
+            }
+            Id::Local(number) => {
+                let local = self.local_types.get(&number);
+                let member = local.and_then(|local| local.members.get(&name)).cloned();
+                let (id, scheme) = member.unzip();
+                (id.map(local_mention), scheme)
+            }
+            Id::Outside | Id::Site(_) => (None, None),
+        }
+    }
+
     fn method(&mut self, receiver: &Ty, name: Name, used: &Ty, site: Option<u32>) {
         match receiver {
             Ty::Outside => {
@@ -646,19 +703,7 @@ impl Reader<'_, '_, '_> {
                 }
             }
             Ty::Named { id, .. } => {
-                let (mention, scheme) = match id {
-                    Id::Key(key) => {
-                        let answer = self.view.ask(Question::Member { of: *key, name });
-                        self.answered(answer)
-                    }
-                    Id::Local(number) => {
-                        let local = self.local_types.get(number);
-                        let member = local.and_then(|local| local.members.get(&name)).cloned();
-                        let (id, scheme) = member.unzip();
-                        (id.map(local_mention), scheme)
-                    }
-                    Id::Outside | Id::Site(_) => return,
-                };
+                let (mention, scheme) = self.named_method(*id, name);
                 if let (Some(site), Some(mention)) = (site, mention) {
                     self.mean(site, mention);
                 }

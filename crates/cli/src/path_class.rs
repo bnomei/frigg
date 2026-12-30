@@ -90,14 +90,15 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     }
 }
 
+/// Gradle appends a capitalized variant to test source sets, e.g. `src/testDemo/`.
+pub(crate) const JVM_TEST_SOURCE_ROOT: &str = r"(?:^|/)src/(?i:(?:android(?:Host|Device|Unit|Instrumented)?|jvm|common)?Test)(?:[A-Z][[:alnum:]_]*)?/";
+
 pub(crate) fn is_jvm_test_source(path: &str) -> bool {
-    if !(path.ends_with(".java") || path.ends_with(".kt") || path.ends_with(".kts")) {
-        return false;
-    }
-    let parts = path.split('/');
-    parts.clone().zip(parts.skip(1)).any(|(root, set)| {
-        root == "src" && (set == "test" || set.eq_ignore_ascii_case("androidTest"))
-    })
+    static TEST_ROOT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(JVM_TEST_SOURCE_ROOT).expect("valid JVM source set regex")
+    });
+    (path.ends_with(".java") || path.ends_with(".kt") || path.ends_with(".kts"))
+        && TEST_ROOT.is_match(path)
 }
 
 fn is_generic_support_component(component: &str) -> bool {

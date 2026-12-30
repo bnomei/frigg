@@ -110,7 +110,7 @@ fn read(path: &str, text: &str, budget: &Budget) -> Option<ast::Ast> {
 
 impl Language for Jvm {
     const NAME: &'static str = "jvm";
-    const VERSION: u64 = 17;
+    const VERSION: u64 = 18;
 
     type Facts = ast::Facts;
     type Project = project::Project;

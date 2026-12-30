@@ -787,7 +787,7 @@ impl FriggMcpServer {
                     .nodes
                     .into_iter()
                     .find(|node| {
-                        matches!(node.kind, "raw_text" | "attribute_value")
+                        matches!(node.kind, "raw_text" | "attribute_name" | "attribute_value")
                             && node.range.contains(&offset)
                     })?;
             } else {
@@ -1428,27 +1428,41 @@ impl FriggMcpServer {
             &precise_target.symbol,
         )?;
         let name = Self::precise_symbol_label(precise_target);
-        // A local function can have both a SCIP identity and an outline owning its calls.
-        // Keep the issued identity, but use the outline span only for an exact declaration.
-        let candidate =
-            Self::corpus_symbol_of(corpus, &precise_graph.graph, precise_target, &definition)
-                .filter(|symbol| {
-                    // TypeScript outlines start at `async` or `function`, SCIP at the name.
-                    // `corpus_symbol_of` already matched the file, line and first such name.
-                    symbol.span.start_column == definition.range.start_column
-                        || symbol.language == SymbolLanguage::TypeScript
-                            && symbol.kind == SymbolKind::Function
-                            && precise_target.kind == "function"
-                            && crate::graph::is_local_symbol(&precise_target.symbol)
-                            && Self::source_span_contains_precise_range(
-                                &symbol.span,
-                                &definition.range,
-                            )
-                })
-                .map(|symbol| Self::symbol_candidate(corpus, symbol.clone(), 0))
-                .or_else(|| {
-                    Self::candidate_outside_corpus(corpus, precise_target, &definition, &name)
-                })?;
+        let graph = &precise_graph.graph;
+        let ts_function = precise_target.kind == "function"
+            && SymbolLanguage::from_path(Path::new(&definition.path))
+                == Some(SymbolLanguage::TypeScript)
+            && graph.is_file_of_own_index(&corpus.repository_id, &definition.path);
+        let outline = |site: &crate::graph::PreciseOccurrenceRecord| {
+            let symbol = Self::corpus_symbol_of(corpus, graph, precise_target, site)?;
+            // TypeScript outlines start at `async` or `function`, SCIP at the name.
+            (symbol.span.start_column == site.range.start_column
+                || ts_function
+                    && symbol.kind == SymbolKind::Function
+                    && Self::source_span_contains_precise_range(&symbol.span, &site.range))
+            .then_some(symbol)
+        };
+        let candidate = outline(&definition)
+            .or_else(|| {
+                // Overload signatures and their body share an identity. Only the body
+                // has a function outline that can own outgoing calls.
+                if !ts_function {
+                    return None;
+                }
+                let sites = graph
+                    .precise_definitions_for_symbol(&corpus.repository_id, &precise_target.symbol);
+                let mut bodies = sites
+                    .iter()
+                    .skip(1)
+                    .filter(|site| site.path == definition.path)
+                    .filter_map(outline);
+                let body = bodies.next()?;
+                bodies.next().is_none().then_some(body)
+            })
+            .map(|symbol| Self::symbol_candidate(corpus, symbol.clone(), 0))
+            .or_else(|| {
+                Self::candidate_outside_corpus(corpus, precise_target, &definition, &name)
+            })?;
         Some(Self::resolved_target_of_index(
             corpus,
             candidate,
@@ -2224,11 +2238,27 @@ impl CallSources {
             return false;
         };
         let range = &occurrence.range;
-        // The Roc resolver puts an implicit map2 call on the dot in `{ a, b }.Builder`.
-        // The following type name has its own occurrence.
-        if language == Some(SymbolLanguage::Roc)
-            && source.text_at(range) == Some(".")
-            && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path)
+        // Overload signatures and property accessors are references to the primary
+        // definition. Exclude only the name after `def`, not calls on the same line.
+        if language == Some(SymbolLanguage::Python)
+            && source
+                .line(range.start_line.saturating_sub(1))
+                .and_then(|line| line.get(..range.start_column.saturating_sub(1)))
+                .and_then(|before| before.split_whitespace().next_back())
+                == Some("def")
+        {
+            return false;
+        }
+        // Implicit calls use punctuation so the adjacent type or callable value keeps its link.
+        let implicit_call = match language {
+            Some(SymbolLanguage::Roc) => matches!(source.text_at(range), Some("." | "${" | "(")),
+            Some(SymbolLanguage::Kotlin) => {
+                matches!(source.text_at(range), Some("(" | "{"))
+                    && target.is_some_and(|method| method.display_name == "invoke")
+            }
+            _ => false,
+        };
+        if implicit_call && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path)
         {
             return true;
         }
@@ -2741,6 +2771,46 @@ impl FriggMcpServer {
             })
         });
         places
+    }
+
+    /// Only one method definition can own the body shared by a TypeScript overload set.
+    pub(super) fn typescript_overload_body<'a>(
+        graph: &SymbolGraph,
+        corpus: &'a RepositorySymbolCorpus,
+        selected: &SymbolDefinition,
+        target: &crate::graph::PreciseSymbolRecord,
+    ) -> Option<&'a SymbolDefinition> {
+        let path = Self::relative_display_path(&corpus.root, &selected.path);
+        if !graph.is_file_of_own_index(&corpus.repository_id, &path) {
+            return None;
+        }
+        let mut sites = graph.precise_definitions_for_symbol(&corpus.repository_id, &target.symbol);
+        sites.retain(|site| site.path == path);
+        if sites.len() < 2
+            || !sites
+                .iter()
+                .any(|site| Self::source_span_contains_precise_range(&selected.span, &site.range))
+        {
+            return None;
+        }
+        let text = read_text(&corpus.root, &selected.path)?;
+        let mut parser =
+            crate::languages::parser_for_path(SymbolLanguage::TypeScript, &selected.path).ok()?;
+        let tree = parser.parse(&text)?;
+        let mut bodies = tree
+            .root_node()
+            .descendants()
+            .filter(|node| node.kind() == "method_definition")
+            .filter_map(|node| node.child_by_field_name("name"))
+            .filter_map(|name| {
+                let range = call_name_range(name);
+                sites.binary_search_by_key(&range, |site| site.range).ok()
+            });
+        let index = bodies.next()?;
+        if bodies.next().is_some() {
+            return None;
+        }
+        Self::annotated_outline(corpus, graph, target, &sites[index])
     }
 
     /// Count unresolved calls omitted from outgoing edges. `None` means the file lacks

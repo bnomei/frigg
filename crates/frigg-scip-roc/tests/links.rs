@@ -1237,6 +1237,137 @@ partial = |combine| { combine <-
 }
 
 #[test]
+fn an_interpolation_links_its_first_marker_to_the_expected_types_hook() {
+    let run = resolve(&[
+        (
+            "Sqlite.roc",
+            r#"Sqlite :: [].{
+    Value : [Text(Str), Null]
+    Query :: { sql : Str }.{
+        from_quote = |sql| Ok(Query.{ sql })
+        from_interpolation : List(Str) -> Try((Iter(Value) -> Query), [InvalidInterpolation(Str)])
+        from_interpolation = |_| Ok(|_| Query.{ sql: "" })
+        new : Str -> Query
+        new = |sql| Query.{ sql }
+    }
+    Db := [].{
+        execute! : Db, Query => {}
+        execute! = |_, _| {}
+    }
+}
+"#,
+        ),
+        (
+            "main.roc",
+            r#"import Sqlite
+import Sqlite.Query
+Other := [Other].{ from_interpolation = |_| Ok(|_| Other) }
+run! : Sqlite.Db, Str => {}
+run! = |db, name| {
+    db.execute!("add ${Text(name)}, ${Null}")
+    db.execute!("plain")
+    db.execute!("escaped \${name}")
+    db.execute!(Query.new("select ${name}"))
+    prepared = "later ${Text("${name}")}"
+    db.execute!(prepared)
+}
+other = |name| "${name}".Other
+untyped = |name| "${name}"
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 6..),
+        "\
+6: 5:8 Sqlite/Sqlite#Db#execute!(). Sqlite/Sqlite#Query#from_interpolation(). Sqlite/Sqlite#Value#Text. 5:12 Sqlite/Sqlite#Value#Null.
+7: 5:8 Sqlite/Sqlite#Db#execute!().
+8: 5:8 Sqlite/Sqlite#Db#execute!().
+9: 5:8 Sqlite/Sqlite#Db#execute!(). Sqlite/Sqlite#Query# Sqlite/Sqlite#Query#new(). 5:12
+10: Sqlite/Sqlite#Query#from_interpolation(). Sqlite/Sqlite#Value#Text. 5:12
+11: 5:8 Sqlite/Sqlite#Db#execute!(). 10:4
+13: main/Other#from_interpolation(). 13:9 main/Other#
+14: 14:11"
+    );
+    let document = &run.documents["main.roc"];
+    let calls = document.occurrences.iter().filter(|occurrence| {
+        !occurrence.is_definition
+            && document.symbols[occurrence.symbol as usize].ends_with("#from_interpolation().")
+    });
+    let spans: Vec<_> = calls
+        .map(|call| {
+            let place = call.place;
+            (place.start_line + 1, place.start_column, place.end_column)
+        })
+        .collect();
+    assert_eq!(spans, [(6, 21, 23), (10, 22, 24), (13, 16, 18)]);
+}
+
+#[test]
+fn builtin_str_inspect_links_only_the_direct_arguments_hook() {
+    let run = resolve(&[
+        (
+            "Duration.roc",
+            r#"Duration :: { nanos : U64 }.{
+    zero : Duration
+    zero = Duration.{ nanos: 0 }
+    millis : U64 -> Duration
+    millis = |n| Duration.{ nanos: n }
+    to_str : Duration -> Str
+    to_str = |_| ""
+    to_inspect : Duration -> Str
+    to_inspect = |d| d.to_str()
+}
+expect Duration.millis(1500).to_inspect() == ""
+expect Str.inspect(Duration.millis(1500)) == ""
+expect Str.inspect(Duration.zero) == ""
+expect Str.inspect(Duration.zero.to_str()) == ""
+expect Str.inspect(TooSlow(Duration.zero)) == ""
+expect Str.inspect({ timeout: Duration.zero }) == ""
+timeout = Duration.zero
+expect Str.inspect({ timeout }) == ""
+unknown = |d| Str.inspect(d)
+inspect = |_| ""
+expect inspect(Duration.zero) == ""
+expect Str.inspect(Other.{ n: 0 }) == ""
+Other :: { n : U64 }.{
+    to_inspect : Duration -> Str
+    to_inspect = |_| ""
+}
+"#,
+        ),
+        (
+            "Shadow.roc",
+            r#"import Duration
+Str :: [].{ inspect = |_| "" }
+expect Str.inspect(Duration.zero) == ""
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "Duration.roc", 11..=14),
+        "\
+11: Duration/Duration# Duration/Duration#millis(). Duration/Duration#to_inspect().
+12: Duration/Duration#to_inspect(). Duration/Duration# Duration/Duration#millis().
+13: Duration/Duration#to_inspect(). Duration/Duration# Duration/Duration#zero.
+14: Duration/Duration# Duration/Duration#zero. Duration/Duration#to_str()."
+    );
+    let controls = names(&run, "Duration.roc", 15..=22);
+    assert!(!controls.contains("to_inspect"), "{controls}");
+    assert_eq!(
+        names(&run, "Shadow.roc", 3..),
+        "3: Shadow/Str# Shadow/Str#inspect(). Duration/Duration# Duration/Duration#zero."
+    );
+    let document = &run.documents["Duration.roc"];
+    let spans: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.place.start_line == 11)
+        .map(|occurrence| (occurrence.place.start_column, occurrence.place.end_column))
+        .collect();
+    assert_eq!(spans, [(7, 10), (11, 18), (18, 19), (19, 27), (28, 34)]);
+}
+
+#[test]
 fn a_record_builder_links_its_dot_to_the_owners_map2() {
     let run = resolve(&[
         (

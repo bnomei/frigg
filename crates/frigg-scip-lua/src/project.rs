@@ -24,6 +24,10 @@ const FREE_ROUNDS: usize = 7;
 const WORK: usize = 100;
 const MIN_WORK: usize = 1_000;
 
+/// Class factories whose leading table can describe the class being defined.
+pub(crate) const CLASS_FACTORIES: &[&str] =
+    &["class", "Class", "extend", "extends", "subclass", "derive"];
+
 #[derive(Debug)]
 pub(crate) struct File {
     pub path: Box<str>,
@@ -241,7 +245,7 @@ impl Project {
             }
         }
         let mut set = |words: &[&str]| words.iter().map(|word| names.add(word)).collect();
-        let makes_class = set(&["class", "Class", "extend", "extends", "subclass", "derive"]);
+        let makes_class = set(CLASS_FACTORIES);
         let makes_instance = set(&["new", "New", "create", "instance", "allocate", "clone"]);
         let adds_parent = set(&["include", "implement", "with", "mixin"]);
         let merges = set(&["tbl_deep_extend", "tbl_extend", "deepcopy", "deep_copy"]);

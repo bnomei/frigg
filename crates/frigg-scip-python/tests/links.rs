@@ -950,7 +950,7 @@ fn attributes_belong_to_the_class_that_declares_them() {
              \x20       self.<<count>> = 0\n\
              \x20       self.shape = None\n\
              \x20   @property\n\
-             \x20   def width(self): ...\n\
+             \x20   def <<width>>(self): ...\n\
              \x20   @width.setter\n\
              \x20   def <<width>>(self, value): ...\n\
              class Derived(Base):\n\
@@ -962,6 +962,7 @@ fn attributes_belong_to_the_class_that_declares_them() {
              \x20   def grow(self): self.<<count>> += 1; self.<<shape>>\n",
         )],
         &[
+            "defined",
             "defined",
             "a.py/Base#width().",
             "a.py/Base#kind.",
@@ -1159,6 +1160,41 @@ fn a_base_that_is_not_known_hides_the_bases_after_it() {
         )],
         // Instance attributes take precedence over ordinary class attributes.
         &["?", "a.py/A#run().", "?", "a.py/A#size."],
+    );
+}
+
+#[test]
+fn overloads_link_to_the_implementation_or_the_first_signature() {
+    check(
+        &[
+            (
+                "base.py",
+                "from typing import overload\n\
+                 @overload\ndef <<make>>(x: int) -> int: ...\n\
+                 @overload\ndef <<make>>(x: str) -> str: ...\n\
+                 def <<make>>(x): return x\n",
+            ),
+            (
+                "other.pyi",
+                "from typing import overload\n\
+                 @overload\ndef <<pick>>(x: int) -> int: ...\n\
+                 @overload\ndef <<pick>>(x: str) -> str: ...\n",
+            ),
+            (
+                "factory.py",
+                "from base import <<make>>\nfrom other import pick\n<<make>>(1); <<pick>>('')\n",
+            ),
+        ],
+        &[
+            "base.py/make().",
+            "base.py/make().",
+            "defined",
+            "defined",
+            "other.pyi/pick().",
+            "base.py/make().",
+            "base.py/make().",
+            "other.pyi/pick().",
+        ],
     );
 }
 
