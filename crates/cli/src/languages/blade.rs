@@ -130,6 +130,17 @@ pub(crate) fn collect_symbols_from_source(
 
     collect_property_symbols(source, path, symbols, "@props");
     collect_property_symbols(source, path, symbols, "@aware");
+
+    for (name, range) in frigg_scip_php::blade_function_definitions(source) {
+        push_symbol_definition(
+            symbols,
+            SymbolLanguage::Blade,
+            SymbolKind::Function,
+            path,
+            name,
+            source_span_from_offsets(source, range.start, range.end),
+        );
+    }
 }
 
 /// Template construct that introduced a reference.

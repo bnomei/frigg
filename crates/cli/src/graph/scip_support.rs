@@ -75,6 +75,8 @@ pub(crate) fn scip_index_covers(
 pub struct ScipOverlay<'g> {
     /// Scope local symbol IDs to their defining file. See [`local_symbol_file`].
     pub(crate) separates_local_symbols: bool,
+    /// Built-in resolver name, absent for external artifacts.
+    pub(crate) resolver: Option<&'static str>,
     /// Supplies source text for column conversion. Without it, offsets are treated as bytes.
     pub(crate) read_source: Option<ReadText<'g>>,
     target: &'g mut PreciseRepository,
@@ -141,6 +143,7 @@ impl<'g> ScipOverlay<'g> {
             .collect();
         Self {
             separates_local_symbols: true,
+            resolver: None,
             read_source: None,
             target,
             paths: Interner::new(stored.paths),
@@ -249,6 +252,7 @@ impl<'g> ScipOverlay<'g> {
                     let document = DecodedDocument::new(
                         artifact_label,
                         self.separates_local_symbols,
+                        None,
                         &document.relative_path,
                         document.occurrences.into_iter().map(Ok),
                         document.symbols.into_iter().map(Ok),
@@ -267,6 +271,7 @@ impl<'g> ScipOverlay<'g> {
                         })?;
                 enforce_document_limit(count)?;
                 let separates_local_symbols = self.separates_local_symbols;
+                let resolver = self.resolver;
                 let read_source = self.read_source;
                 // Raw bytes and decoded documents coexist until the batch merges.
                 let piece_bytes = (size / 4).clamp(MIN_PIECE_BYTES, MAX_PIECE_BYTES);
@@ -291,6 +296,7 @@ impl<'g> ScipOverlay<'g> {
                             let mut decoded = DecodedDocument::new(
                                 artifact_label,
                                 separates_local_symbols,
+                                resolver,
                                 path,
                                 document.occurrences(),
                                 document.symbols(),
@@ -521,6 +527,7 @@ impl DecodedDocument {
     fn new<'a>(
         artifact_label: &str,
         separates_local_symbols: bool,
+        resolver: Option<&str>,
         relative_path: &str,
         occurrence_records: impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>>,
         symbol_records: impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>>,
@@ -576,9 +583,15 @@ impl DecodedDocument {
             let display_name = labels
                 .intern(record.display_name.trim())
                 .map_err(table_full)?;
-            let kind = labels
-                .intern(&symbol_kind(record.kind.as_ref()))
-                .map_err(table_full)?;
+            let mut kind = symbol_kind(record.kind.as_ref());
+            // Only Frigg's Go resolver reserves the unspecified local kind for jump labels.
+            if resolver == Some("go")
+                && kind == ScipSymbolKind::Unspecified.name()
+                && is_local_symbol(symbol)
+            {
+                kind = "label".into();
+            }
+            let kind = labels.intern(&kind).map_err(table_full)?;
             descriptions.push((from, SymbolLabels { display_name, kind }));
             for relationship in &record.relationships {
                 let (target, kinds) =

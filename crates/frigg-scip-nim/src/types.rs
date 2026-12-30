@@ -5,7 +5,7 @@ use std::sync::Arc;
 use frigg_scip::{Budget, Key, Name, written};
 use rustc_hash::FxHashSet;
 
-use crate::facts::{Pointer, RoutineKind};
+use crate::facts::{Injection, Pointer, RoutineKind};
 
 /// Generic substitution can grow exponentially. Oversized types become unknown.
 pub(crate) const MAX_PARTS: usize = 200;
@@ -155,8 +155,8 @@ written! {
         pub parameters: Vec<ParameterDecl>,
         pub result: Ty,
         pub injects: Vec<Name>,
-        /// Declared arguments sorted by position, with a flag for body-only visibility.
-        pub declares: Vec<(u32, bool)>,
+        /// Declared arguments sorted by parameter position.
+        pub declares: Vec<(u32, Injection)>,
         /// Arguments that may introduce names.
         pub hides: Vec<u32>,
         /// Arguments used outside the scope of some `declares` binding.
@@ -566,8 +566,7 @@ impl RoutineDecl {
         !(self.declares.is_empty() && self.hides.is_empty())
     }
 
-    /// `Some(true)` restricts the declared argument to the supplied code.
-    pub(crate) fn declares(&self, place: u32) -> Option<bool> {
+    pub(crate) fn declares(&self, place: u32) -> Option<Injection> {
         let declares = &self.declares;
         let found = declares.binary_search_by_key(&place, |(position, _)| *position);
         found.ok().map(|number| declares[number].1)

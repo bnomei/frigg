@@ -22,7 +22,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "function_declaration" => |source, node| {
             node_field_text(node, source, "name").map(|name| (SymbolKind::Function, name))
         },
-        "method_declaration" => |source, node| {
+        "method_declaration" | "method_elem" => |source, node| {
             node_field_text(node, source, "name").map(|name| (SymbolKind::Method, name))
         },
         "type_spec" => |source, node| {
@@ -30,7 +30,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             let kind = match node.child_by_field_name("type").map(|value| value.kind()) {
                 Some("struct_type") => SymbolKind::Struct,
                 Some("interface_type") => SymbolKind::Interface,
-                _ => SymbolKind::TypeAlias,
+                _ => SymbolKind::Type,
             };
             Some((kind, name))
         },

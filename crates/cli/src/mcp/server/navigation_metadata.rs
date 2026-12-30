@@ -192,9 +192,11 @@ impl FriggMcpServer {
         let path = Self::relative_display_path(&candidate.root, &candidate.symbol.path);
         let column =
             (candidate.symbol.span.start_column > 0).then_some(candidate.symbol.span.start_column);
-        let excerpt = signature
-            .clone()
-            .or_else(|| Some(format!("{} {}", candidate.kind, candidate.symbol.name)));
+        let excerpt = Some(
+            signature
+                .clone()
+                .unwrap_or_else(|| Self::symbol_excerpt(&candidate.kind, &candidate.symbol.name)),
+        );
         SymbolMatch {
             match_id: None,
             target_ref: None,

@@ -379,9 +379,56 @@ fn main() {
     print(name‹cat›(cat), name‹dog›(dog), cat.name‹cat›(), dog.name‹dog›(), name‹number›(1));
     print(name‹any›(cat, 1), name‹any›(1.5, 2), cat.name‹any›(3));
     print(scale‹whole›(1), scale‹whole›(1, 3), scale‹real›(1.5), young(cat));
+    print(\"/*\", /* outer /* inner */ */ scale‹whole›(2));
 }
 ",
     )]);
+}
+
+#[test]
+fn callback_parameters_keep_their_result_positions_for_overloads() {
+    check(&[(
+        "main.goose",
+        "struct Form { amount: f64 }
+fn read(form: Form&) -> f64, bool { return form.amount, true; }
+fn require<F>(form: Form&) { let v, ok = form.read(); if ok { F(v); } }
+fn inspect<F>(form: Form&) { let v, ok = form.read(); F(ok, v); }
+fn both<F>(form: Form&) { let v, ok = form.read(); F(v); F(ok); }
+fn set‹=text›(form: Form&, key: const u8[:], value: const u8[:]) {}
+fn set‹=real›(form: Form&, key: const u8[:], value: f64) {}
+fn set‹=flag›(form: Form&, key: const u8[:], value: bool) {}
+fn main() {
+    var form = Form { amount: 1.0 };
+    form.require() { price =>
+        form.inspect() { valid, ratio =>
+            form.set‹real›(\"price\", price);
+            form.set‹real›(\"ratio\", ratio);
+            form.set‹flag›(\"valid\", valid);
+        };
+    };
+    form.both() { value => form.set‹?›(\"either\", value); };
+}
+",
+    )]);
+}
+
+/// Only one program has the exact match for `send(1)`; the other converts to a float.
+#[test]
+fn a_callback_cannot_inherit_a_type_from_just_one_program() {
+    check(&[
+        (
+            "one.goose",
+            "import shared;\nfn main() { run(); }\nfn send<F>(n: i64) { F(true); }\n",
+        ),
+        (
+            "two.goose",
+            "import shared;\nfn main() { run(); }\nfn send<F>(n: f64) { F(n); }\n",
+        ),
+        (
+            "shared.goose",
+            "fn emit(n: bool) {}\nfn emit(n: f64) {}\nfn run() { send‹?›(1) { x => emit‹?›(x); }; }\n",
+        ),
+    ]);
 }
 
 #[test]

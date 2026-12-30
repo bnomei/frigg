@@ -690,7 +690,7 @@ impl Project {
         }
     }
 
-    /// Resolves a call's first result or a positional argument passed to its block.
+    /// Resolves a positional result of a call or an argument passed to its block.
     fn given(
         &self,
         call: &Called,
@@ -718,11 +718,13 @@ impl Project {
             return Type::Unknown;
         }
         let seen = self.see(Space::Functions, file, within, name, budget);
-        let results = |results: Vec<Type>| match gives {
-            Gives::Result => results.into_iter().next().unwrap_or(Type::Unknown),
+        let built_in = || match gives {
+            Gives::Result(position) => builtins::results(name, &call.types, &call.arguments)
+                .into_iter()
+                .nth(position as usize)
+                .unwrap_or(Type::Unknown),
             Gives::Passed(_) => Type::Unknown,
         };
-        let built_in = || results(builtins::results(name, &call.types, &call.arguments));
         if is_built_in && (seen.all.is_empty() || call.is_of_array(name)) {
             return built_in();
         }
@@ -743,8 +745,8 @@ impl Project {
             Choice::One(position, types) if seen.all[position].1 => {
                 let signature = signatures[position];
                 match gives {
-                    Gives::Result => {
-                        let result = signature.results.first();
+                    Gives::Result(position) => {
+                        let result = signature.results.get(position as usize);
                         result.map_or(Type::Unknown, |result| result.with(&types))
                     }
                     Gives::Passed(position) => {

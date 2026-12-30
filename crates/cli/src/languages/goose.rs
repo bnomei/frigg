@@ -14,10 +14,10 @@ use frigg_syntax::Node;
 use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByName, source_span};
 
 use super::blood::BloodNameMatch;
-use super::registry::SymbolLanguage;
+use super::registry::{SymbolLanguage, parser_for_language};
 
 pub(crate) use imports::{GooseImport, GooseImports, goose_imports};
-pub(crate) use mentions::{GooseReferences, GooseSymbols, goose_symbol_at};
+pub(crate) use mentions::{GooseReferences, GooseSymbols, goose_symbols_at};
 
 pub(crate) fn is_goose_path(path: &Path) -> bool {
     path.extension()
@@ -131,6 +131,56 @@ pub(crate) fn goose_symbol_names(
         names.push((index, name));
     }
     names
+}
+
+/// Keep only the part after the function name, never a body or a second copy of the
+/// qualified name. Use syntax boundaries: defaults can contain braces and semicolons.
+pub(crate) fn goose_signature_suffixes(
+    source: &str,
+    symbols: &[SymbolDefinition],
+    file_symbol_indices: &[usize],
+) -> Vec<(usize, Box<str>)> {
+    const MAX_BYTES: usize = 256;
+    let functions = file_symbol_indices
+        .iter()
+        .copied()
+        .filter(|&index| symbols[index].kind == SymbolKind::Function)
+        .map(|index| (symbols[index].span.start_byte, index))
+        .collect::<HashMap<_, _>>();
+    if functions.is_empty() {
+        return Vec::new();
+    }
+    let Some(tree) = parser_for_language(SymbolLanguage::Goose)
+        .ok()
+        .and_then(|mut parser| parser.parse(source))
+    else {
+        return Vec::new();
+    };
+    tree.root_node()
+        .descendants()
+        .filter(|node| matches!(node.kind(), "function_declaration" | "extern_member"))
+        .filter_map(|node| {
+            let &index = functions.get(&node.start_byte())?;
+            let parameters = node.child_by_field_name("parameters")?;
+            let first = node
+                .child_by_field_name("type_parameters")
+                .unwrap_or(parameters);
+            let last = node
+                .children_by_field_name("result")
+                .last()
+                .unwrap_or(parameters);
+            let text = source.get(first.start_byte()..last.end_byte())?;
+            let mut suffix = text[..text.floor_char_boundary(MAX_BYTES)]
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if text.len() > MAX_BYTES {
+                suffix.push('…');
+            }
+            Some((index, suffix.into_boxed_str()))
+        })
+        .collect()
 }
 
 /// `fn image::blur` selects `image`, `fn ::main` selects the global namespace (`""`),

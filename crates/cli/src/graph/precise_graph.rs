@@ -227,18 +227,40 @@ impl SymbolGraph {
             return Vec::new();
         };
         let is_local = |symbol| is_local_symbol(precise.symbols.parts(symbol)[0]);
-        let other = precise.occurrences_in(path).iter().find(|other| {
-            let is_same_place = StoredOccurrence {
-                symbol: selected.symbol,
-                ..other.unpack(&precise.wide)
-            } == selected;
-            is_same_place
-                && !is_definition(selected.roles)
-                && is_selectable(precise, other.symbol)
-                && is_local(other.symbol) != is_local(selected.symbol)
-        });
         let mut symbols = vec![selected.symbol];
-        symbols.extend(other.map(|other| other.symbol));
+        if !is_definition(selected.roles) {
+            // A contextual key can belong to several members of a TypeScript union.
+            let labels = precise.symbol_labels[selected.symbol as usize];
+            let union_key = labels
+                .is_some_and(|label| precise.labels.get(label.kind) == "property")
+                && SymbolLanguage::TypeScript.matches_path(Path::new(path));
+            let occurrences = precise.occurrences_in(path);
+            let start = (selected.start_line, selected.start_column);
+            let first = occurrences.partition_point(|item| {
+                let item = item.unpack(&precise.wide);
+                (item.start_line, item.start_column) < start
+            });
+            for item in &occurrences[first..] {
+                let other = item.unpack(&precise.wide);
+                if (other.start_line, other.start_column) != start {
+                    break;
+                }
+                if other.symbol != selected.symbol
+                    && (StoredOccurrence {
+                        symbol: selected.symbol,
+                        ..other
+                    }) == selected
+                    && is_selectable(precise, other.symbol)
+                    && (is_local(other.symbol) != is_local(selected.symbol)
+                        || union_key && precise.symbol_labels[other.symbol as usize] == labels)
+                {
+                    symbols.push(other.symbol);
+                    if !union_key {
+                        break;
+                    }
+                }
+            }
+        }
         symbols.sort_by_key(|symbol| is_local(*symbol));
         let records = symbols.into_iter();
         records
@@ -418,6 +440,24 @@ impl SymbolGraph {
         )
     }
 
+    /// Implementation-only markers belong to an exact target, possibly in another file.
+    pub(crate) fn open_implementation_places(
+        &self,
+        repository_id: &str,
+        target: &PreciseSymbolRecord,
+    ) -> Option<usize> {
+        let mut count = self.open_places_with_name_of(repository_id, target)?;
+        if let Some(resolver) = resolver_of_symbol(&target.symbol)
+            && resolver.name() == "go"
+        {
+            let marker = frigg_scip::open_implementation_symbol(resolver.name(), &target.symbol);
+            if let Some(part) = self.part_with_symbol(repository_id, &marker) {
+                count += part.positions_of(&marker).len();
+            }
+        }
+        Some(count)
+    }
+
     /// Restricts unresolved references to nearby files. Another nonlocal symbol with the
     /// same display name in this part suppresses the fallback.
     pub(crate) fn open_places_near(
@@ -428,7 +468,10 @@ impl SymbolGraph {
         let Some(resolver) = resolver_of_symbol(&target.symbol) else {
             return Vec::new();
         };
-        let Some(precise) = self.part_with_symbol(repository_id, &target.symbol) else {
+        let Some((precise, symbol)) = self
+            .precise_parts(repository_id)
+            .find_map(|part| Some((part, part.symbols.find(&target.symbol)?)))
+        else {
             return Vec::new();
         };
         let open = resolver.open_symbol(&target.display_name);
@@ -446,8 +489,8 @@ impl SymbolGraph {
         if open.is_empty() || same_names.any(has_same_name) {
             return Vec::new();
         }
-        let mut is_near = precise.files_near(&target.symbol);
-        let open = open.iter().filter(|position| is_near(**position));
+        let mut can_guess = precise.guess_candidates_for(symbol);
+        let open = open.iter().filter(|position| can_guess(**position));
         open.map(|position| precise.occurrence_record(repository_id, *position))
             .collect()
     }

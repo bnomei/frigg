@@ -649,7 +649,8 @@ pub struct SearchSymbolParams {
     pub query: String,
     /// Optional repository scope.
     pub repository_id: Option<String>,
-    /// Optional path class filter. Omit to search runtime code, and everything if it has no match.
+    /// Omit to search runtime code first and all files only if it has no match.
+    /// Use `any` to include tests alongside runtime matches, or restrict to `runtime`, `project` or `support`.
     pub path_class: Option<SearchSymbolPathClass>,
     /// Repository-relative path regex filter.
     pub path_regex: Option<String>,
@@ -799,11 +800,12 @@ impl SearchBatchMatchStrength {
 #[schemars(extend("oneOf" = [
     {"properties": {"kind": {"const": "text"}, "path_class": {"type": "null"}}},
     {"properties": {
-        "kind": {"const": "symbol"}, "glob": {"type": "null"}, "pattern_type": {"type": "null"}
+        "kind": {"const": "symbol"}, "glob": {"type": "null"}, "pattern_type": {"type": "null"},
+        "include_hidden": {"type": "null"}
     }},
     {"properties": {
         "kind": {"const": "hybrid"}, "glob": {"type": "null"}, "pattern_type": {"type": "null"},
-        "path_regex": {"type": "null"}, "path_class": {"type": "null"}
+        "include_hidden": {"type": "null"}, "path_regex": {"type": "null"}, "path_class": {"type": "null"}
     }}
 ]))]
 pub struct SearchBatchProbe {
@@ -822,6 +824,9 @@ pub struct SearchBatchProbe {
     /// Optional include glob (text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glob: Option<String>,
+    /// Include hidden paths allowed by repository policy (text only; default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
     /// Optional path class filter (symbol only). Use `path_regex` or `glob` for text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_class: Option<SearchSymbolPathClass>,

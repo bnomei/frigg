@@ -39,7 +39,7 @@ pub(crate) fn extract_symbols_and_tree(
     let mut symbols = Vec::new();
     let path = &Arc::from(path);
     let tree = if language == SymbolLanguage::Blade {
-        // Blade symbols are scanned from the text, so a syntax tree would go unused.
+        // The embedded PHP tree uses generated offsets, not offsets into the template.
         collect_blade_symbols_from_source(path, source, &mut symbols);
         None
     } else {
@@ -228,12 +228,19 @@ fn collect_symbols_from_tree(
         if let Some(read) = readers.get(node)
             && let Some((kind, name)) = read(source, node)
         {
-            // The tree walk visits assignments in source order. Only the first binds the name.
+            // Keep the first assignment per name in each module or class body.
             if language == SymbolLanguage::Python
-                && matches!(kind, SymbolKind::Static | SymbolKind::Const)
-                && !python_bindings.insert(name.clone())
+                && matches!(
+                    kind,
+                    SymbolKind::Static | SymbolKind::Const | SymbolKind::Property
+                )
             {
-                continue;
+                let class = std::iter::successors(node.parent(), |parent| parent.parent())
+                    .find(|parent| parent.kind() == "class_definition")
+                    .map(|parent| parent.id());
+                if !python_bindings.insert((class, name.clone())) {
+                    continue;
+                }
             }
             push(kind, name, source_span(node));
         }

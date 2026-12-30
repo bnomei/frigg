@@ -68,6 +68,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
     pub blade_evidence_by_relative_path: BTreeMap<String, BladeSourceEvidence>,
     pub goose_imports: GooseImports,
+    /// Display-only headers after the name, keyed by Goose function position.
+    pub goose_signature_suffixes: BTreeMap<usize, Box<str>>,
     /// Lazy PHP and Blade relation graph, independent of the repository's SCIP indexes.
     pub relations: OnceLock<SymbolGraph>,
     pub diagnostics: RepositoryDiagnosticsSummary,
@@ -101,6 +103,12 @@ impl RepositorySymbolCorpus {
             + php_evidence_map_bytes(&self.php_evidence_by_relative_path)
             + blade_evidence_map_bytes(&self.blade_evidence_by_relative_path)
             + goose_imports_bytes(&self.goose_imports)
+            + self.goose_signature_suffixes.len() * map_slot_bytes::<usize, Box<str>>()
+            + self
+                .goose_signature_suffixes
+                .values()
+                .map(|s| s.len())
+                .sum::<usize>()
     }
 }
 

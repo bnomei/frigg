@@ -204,10 +204,10 @@ struct Arguments<'t> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Binds {
     All,
-    /// `Broken` in `match` or after `is` is a comparison, not a binding.
+    /// A bare `Broken` after `is` is a comparison, not a binding.
     Lowercase,
-    /// Like `Lowercase`, but shorthand fields also define arm-local symbols.
-    Catch,
+    /// Like `Lowercase`, but shorthand fields in `let`, `match` and `catch` also define locals.
+    Destructure,
 }
 
 /// Type positions exclude value-only declarations during path lookup.
@@ -514,9 +514,7 @@ impl<'a> Resolver<'a> {
                         self.value(default, &written);
                     }
                     self.settle_field(child, "name");
-                    parts(child)
-                        .filter(|part| part.kind() == "attribute")
-                        .for_each(|attribute| self.attribute(attribute));
+                    self.attributes(child);
                 }
                 "variant" => {
                     self.settle_field(child, "name");
@@ -577,6 +575,7 @@ impl<'a> Resolver<'a> {
             if parameter.kind() != "parameter" {
                 continue;
             }
+            self.attributes(parameter);
             let written = self.annotation(parameter, "type");
             if let Some(default) = parameter.child_by_field_name("default") {
                 self.value(default, &written);
@@ -596,6 +595,12 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn attributes(&mut self, node: Node<'a>) {
+        parts(node)
+            .filter(|part| part.kind() == "attribute")
+            .for_each(|attribute| self.attribute(attribute));
+    }
+
     /// Distinguishes compiler options, trait references and values in attributes such as
     /// `@inline(always)`, `@derive(Eq)` and `@std.Json(omit_empty: true)`.
     fn attribute(&mut self, attribute: Node<'a>) {
@@ -608,18 +613,45 @@ impl<'a> Resolver<'a> {
             },
             _ => None,
         };
-        self.attribute_name(&owner, ItemKind::Trait);
+        let schema = self.attribute_name(&owner, ItemKind::Trait).and_then(|id| {
+            let Shape::Type(TypeExpr::Item(schema, _)) = self.project.item(id).shape else {
+                return None;
+            };
+            let item = self.project.item(schema);
+            match &item.shape {
+                Shape::Fields(fields) if item.kind == ItemKind::Struct => Some((schema, fields)),
+                _ => None,
+            }
+        });
         for argument in parts(attribute) {
             if argument.kind() != "attribute_argument" {
                 continue;
             }
-            self.settle_field(argument, "key");
-            let has_key = argument.child_by_field_name("key").is_some();
+            if let Some(key) = argument.child_by_field_name("key") {
+                let name = name_text(key, self.source);
+                if let Some((id, fields)) = schema
+                    && let Some(index) = self.index_of_field(fields, name)
+                    && self.index_of_field(&fields[index + 1..], name).is_none()
+                    && !self.is_spent()
+                {
+                    self.record(key, Target::Field(id, index as u32));
+                } else {
+                    // Field names need not be project items. Always emit the open occurrence.
+                    self.settle(key);
+                    self.names.unsettled.push((Position::of(key), name.into()));
+                }
+                if let Some(value) = argument.child_by_field_name("value") {
+                    self.value(value, &Type::Unknown);
+                }
+                continue;
+            }
             for value in parts(argument).filter(|part| !is_name(part)) {
                 match (self.path_names(value), kind_of_arguments) {
-                    (Some(names), Some(kind)) if !has_key => self.attribute_name(&names, kind),
+                    (Some(names), Some(kind)) => {
+                        self.attribute_name(&names, kind);
+                    }
                     // A bare option like `always` is not a source reference.
-                    (Some(names), None) if !has_key && names.len() == 1 => self.settle(names[0]),
+                    (Some(names), None) if names.len() == 1 => self.settle(names[0]),
                     _ => {
                         self.value(value, &Type::Unknown);
                     }
@@ -630,21 +662,23 @@ impl<'a> Resolver<'a> {
 
     /// Require the expected declaration kind. Unqualified lowercase attributes like
     /// `inline` default to compiler directives when no matching trait resolves.
-    fn attribute_name(&mut self, names: &[Node<'_>], kind: ItemKind) {
+    fn attribute_name(&mut self, names: &[Node<'_>], kind: ItemKind) -> Option<ItemId> {
         if is_long_path(names) {
-            return;
+            return None;
         }
         let starts = self.starts_of(names);
-        let Some(path) = starts.last() else {
-            return;
-        };
+        let path = starts.last()?;
         let is_word = kind == ItemKind::Trait && names.len() == 1 && !starts_uppercase(path);
         match self.project.resolve(self.scope(), path) {
-            Found::One(id) if self.project.item(id).kind == kind => self.record_path(names, id),
+            Found::One(id) if self.project.item(id).kind == kind => {
+                self.record_path(names, id);
+                return Some(id);
+            }
             Found::Unclear if !is_word => {}
             Found::Nothing if !is_word && self.is_declared(&starts) => {}
             _ => names.iter().for_each(|name| self.settle(*name)),
         }
+        None
     }
 
     fn type_paths_in(&mut self, clause: Node<'_>) {
@@ -900,7 +934,7 @@ impl<'a> Resolver<'a> {
 
     fn declare(&mut self, node: Node<'_>, declared: Type, kind: ScipSymbolKind) {
         let name = name_text(node, self.source);
-        // Shorthand patterns such as `.Paid { by }` already use this span for the field.
+        // A settled name still shadows outer bindings, but gets no new symbol.
         let number = if self.is_settled(node.start_byte()) || matches!(name, "" | "_") {
             None
         } else {
@@ -2436,17 +2470,13 @@ impl<'a> Resolver<'a> {
 
     fn arms(&mut self, node: Node<'a>, kind: &str, matched: &Type, expected: &Type) -> Type {
         let mut result = expected.clone();
-        let binds = match kind {
-            "catch_arm" => Binds::Catch,
-            _ => Binds::Lowercase,
-        };
         for arm in parts(node) {
             if arm.kind() != kind {
                 continue;
             }
             let own_locals = self.locals.len();
             if let Some(pattern) = arm.child_by_field_name("pattern") {
-                self.pattern(pattern, matched, binds);
+                self.pattern(pattern, matched, Binds::Destructure);
             }
             if let Some(guard) = arm.child_by_field_name("guard") {
                 self.condition(guard, &Type::Scalar("bool"));
@@ -2619,7 +2649,7 @@ impl<'a> Resolver<'a> {
         for pattern in patterns.collect::<Vec<_>>() {
             let binds = match self.path_names(pattern) {
                 Some(_) => Binds::All,
-                None => Binds::Lowercase,
+                None => Binds::Destructure,
             };
             self.pattern(pattern, &bound, binds);
         }
@@ -2783,7 +2813,7 @@ impl<'a> Resolver<'a> {
             {
                 field_type = self.lower(&fields[index].written_type, &bindings);
                 let target = field_target(id, variant, index);
-                if binds == Binds::Catch && value.is_none() {
+                if binds == Binds::Destructure && value.is_none() {
                     // Give `code` in `Error { code, .. }` a local ID before the field settles it.
                     self.declare(name, field_type, ScipSymbolKind::Variable);
                     self.record(name, target);

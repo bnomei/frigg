@@ -10,13 +10,183 @@ use frigg_scip::Name;
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::facts::{Branch, Routine, is_certain, name_of};
-use crate::lower::{Lower, alternatives, can_be_given, count_of_all, routine_kind};
+use crate::engine::Engine;
+use crate::facts::{Branch, Injection, Routine, is_certain, name_of};
+use crate::lower::{Lower, alternatives, count_of_all, is_value_name, routine_kind};
 use crate::syntax::{Kind, NodeExt};
-use crate::types::MAX_INJECTS;
+use crate::types::{Decl, Id, MAX_INJECTS, Meaning, Nominal};
+
+/// A fixed `let` at the substitution site, not a name declared by an argument.
+#[derive(Clone, Copy)]
+pub(crate) struct FixedLocal {
+    pub id: Id,
+    /// `when parameter isnot Excluded` before the supplied block.
+    pub except: Option<(Name, Name)>,
+}
+
+impl Engine<'_, '_> {
+    /// A second substitution might see a different binding or none at all.
+    pub(crate) fn unique_splice(&self, body: Node<'_>) -> Option<(usize, Id)> {
+        let &(name, id) = self.placeholders.last()?;
+        if self.is_silent || body.has_error() || !self.budget().spend(8 * body.descendants().len())
+        {
+            return None;
+        }
+        let mut uses = body
+            .descendants()
+            .filter(|part| part.is_name() && self.name_in(*part) == name);
+        let node = uses.next()?;
+        (node.parent()?.k() == Kind::Statements && uses.next().is_none())
+            .then_some((node.start_byte(), id))
+    }
+
+    /// Capture the actual local IDs while resolving the template. A local ID has no
+    /// meaning in another file, so these bindings never enter project facts.
+    pub(crate) fn capture_locals(&mut self, node: Node<'_>) {
+        let Some((at, id)) = self.frames.last().and_then(|frame| frame.splice) else {
+            return;
+        };
+        if node.start_byte() != at
+            || self.is_silent
+            || self.macros != 0
+            || !self.branches.is_empty()
+        {
+            return;
+        }
+        let Some(scope) = node.parent() else { return };
+        let mut locals = FxHashMap::default();
+        let mut seen = FxHashSet::default();
+        // Restrict this proof to preceding siblings. A `when` shares that
+        // scope; another `if`, trailing block, or nested routine does not.
+        for statement in scope.parts().take_while(|part| part.start_byte() < at) {
+            let (list, except) = match statement.k() {
+                Kind::Let => (statement, None),
+                Kind::When => {
+                    let Some(guard) = self.exclusion(statement) else {
+                        continue;
+                    };
+                    let Some(list) = statement.field("consequence") else {
+                        continue;
+                    };
+                    (list, Some(guard))
+                }
+                _ => continue,
+            };
+            let lets = list.parts().filter(|part| part.k() == Kind::Let);
+            let sections = lets.chain((list.k() == Kind::Let).then_some(list));
+            let variables = sections
+                .flat_map(NodeExt::parts)
+                .filter(|part| part.k() == Kind::Variable);
+            let symbols = variables
+                .filter_map(|part| part.part(Kind::Symbols))
+                .flat_map(NodeExt::parts);
+            for symbol in symbols.filter(|part| part.k() == Kind::Symbol) {
+                let Some(ident) = symbol.field("name") else {
+                    continue;
+                };
+                let name = self.name_in(ident);
+                if !seen.insert(name) {
+                    locals.remove(&name);
+                    continue;
+                }
+                if ident.k() != Kind::Identifier || symbol.part(Kind::Pragmas).is_some() {
+                    continue;
+                }
+                let found = self.candidates(name, false);
+                if let [(_, decl)] = found.all.as_slice()
+                    && !found.is_behind
+                    && matches!(decl.id, Id::Local(_))
+                    && found.maybe.is_empty() == except.is_none()
+                    && matches!(decl.meaning, Meaning::Value { .. })
+                {
+                    locals.insert(
+                        name,
+                        FixedLocal {
+                            id: decl.id,
+                            except,
+                        },
+                    );
+                }
+            }
+        }
+        if !locals.is_empty() && locals.len() <= MAX_INJECTS {
+            self.fixed_locals.insert(id, locals);
+        }
+    }
+
+    /// Only the left side may be substituted. The right must not be a local
+    /// type in the template that caller-side lookup would resolve differently.
+    fn exclusion(&mut self, node: Node<'_>) -> Option<(Name, Name)> {
+        if alternatives(node).nth(1).is_some() || !self.budget().spend(self.placeholders.len()) {
+            return None;
+        }
+        let condition = node
+            .field("condition")
+            .filter(|part| part.k() == Kind::Infix)?;
+        let left = condition.field("left")?;
+        let right = condition.field("right")?;
+        if condition.field("operator")?.text(self.text) != "isnot"
+            || left.k() != Kind::Identifier
+            || right.k() != Kind::Identifier
+        {
+            return None;
+        }
+        let excluded = self.name_in(right);
+        let found = self.candidates(excluded, false);
+        if self.placeholders.iter().any(|(name, _)| *name == excluded)
+            || found.implicit.is_some()
+            || found
+                .all
+                .iter()
+                .any(|(_, decl)| matches!(decl.id, Id::Local(_)))
+        {
+            return None;
+        }
+        Some((self.name_in(left), excluded))
+    }
+
+    /// Reject aliases, value arguments and conditional or competing declarations.
+    pub(crate) fn guarded_local(&mut self, actual: Name, excluded: Name, local: Name) -> bool {
+        if actual == excluded || self.file.is_none_or(|file| file.is_incomplete) {
+            return false;
+        }
+        let [given, other] = [actual, excluded].map(|name| self.candidates(name, false));
+        let is_nominal = |decl: &Decl| {
+            matches!(
+                decl.meaning,
+                Meaning::Type(
+                    Nominal::Object { parent: None, .. } | Nominal::Distinct(_) | Nominal::Enum
+                )
+            )
+        };
+        match (given.all.as_slice(), other.all.as_slice()) {
+            ([(_, a)], [(_, b)]) => {
+                given.maybe.is_empty()
+                    && other.maybe.is_empty()
+                    && a.id != b.id
+                    && is_nominal(a)
+                    && is_nominal(b)
+            }
+            // External macros can supply both types. This does not establish
+            // type inequality: use the same valid-source rule as `is_maybe`
+            // only when the conditional let is the sole visible target.
+            ([], [])
+                if given.is_open
+                    && other.is_open
+                    && given.implicit.is_none()
+                    && other.implicit.is_none() =>
+            {
+                let outer = self.candidates(local, false);
+                outer.all.is_empty() && outer.implicit.is_none()
+            }
+            _ => false,
+        }
+    }
+}
 
 /// Visibility of a single declaration within a template.
 struct Reach {
+    is_variable: bool,
     /// From the declaration to the end of its scope or `when` branch.
     seen: Range<usize>,
     /// `None` denotes the caller's scope.
@@ -51,9 +221,28 @@ impl Lower<'_> {
             let is_name = matches!(symbol.k(), Kind::Identifier | Kind::Quoted | Kind::Operator);
             if is_name && self.budget.spend(8) {
                 let name = name_of(symbol.text(self.text));
-                *names.entry(name).or_default() |= can_be_given(symbol);
-                let position = parameters.get(&name);
-                used.extend(position.map(|position| (symbol.start_byte(), *position)));
+                let parent = symbol.parent().map(NodeExt::k);
+                let is_value = is_value_name(symbol);
+                // `f(x[key])` passes the expression, not the name `x`. A separate
+                // nested template that declares arguments cannot bind that base.
+                let is_argument = matches!(
+                    parent,
+                    Some(
+                        Kind::Arguments
+                            | Kind::Equal
+                            | Kind::Colon
+                            | Kind::Dot
+                            | Kind::DotGeneric
+                            | Kind::Infix
+                            | Kind::Prefix
+                            | Kind::Parenthesized
+                            | Kind::List
+                    )
+                );
+                *names.entry(name).or_default() |= is_value && is_argument;
+                if let Some(position) = parameters.get(&name) {
+                    used.push((symbol.start_byte(), *position, is_value));
+                }
             }
             if symbol.k() == Kind::Infix {
                 let mut given = FxHashSet::default();
@@ -133,7 +322,7 @@ impl Lower<'_> {
     fn find_blind(
         &self,
         declared: &[(u32, Option<Reach>)],
-        used: &[(usize, u32)],
+        used: &[(usize, u32, bool)],
         routine: &mut Routine,
     ) {
         if declared.is_empty() || !self.budget.spend(16 * (declared.len() + used.len())) {
@@ -142,26 +331,45 @@ impl Lower<'_> {
                 .extend(declared.iter().map(|(position, _)| position));
             return;
         }
-        let mut is_inner: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut injections = BTreeMap::new();
+        let mut variables = FxHashSet::default();
         let mut scopes: FxHashMap<_, Vec<&Reach>> = FxHashMap::default();
         let mut seen = Vec::new();
         for (position, reach) in declared {
-            is_inner.insert(*position, true);
+            injections.insert(
+                *position,
+                Injection {
+                    is_inner: true,
+                    reads_input: false,
+                },
+            );
             if let Some(reach) = reach {
+                if reach.is_variable {
+                    variables.insert(*position);
+                }
                 let scope = scopes.entry((*position, reach.scope.clone()));
                 scope.or_default().push(reach);
                 seen.push((*position, reach.seen.clone()));
+            } else {
+                routine.hides.push(*position);
             }
         }
         for ((position, scope), all) in scopes {
             let branches = all.iter().map(|reach| &*reach.branches);
-            if is_certain(&branches.collect::<Vec<_>>(), self.budget) {
+            if scope.as_ref().is_some_and(Range::is_empty) {
+                routine.hides.push(position);
+            } else if is_certain(&branches.collect::<Vec<_>>(), self.budget) {
                 let rest = all.iter().map(|reach| reach.rest).max().unwrap_or(0);
                 let end = scope.as_ref().map_or(usize::MAX, |scope| scope.end);
                 seen.push((position, rest..end));
-                if scope.is_none() {
-                    is_inner.insert(position, false);
+                if scope.is_none()
+                    && let Some(injection) = injections.get_mut(&position)
+                {
+                    injection.is_inner = false;
                 }
+            } else if scope.is_none() {
+                // A conditional caller-scope declaration could outlive the call.
+                routine.hides.push(position);
             }
         }
         // Sweep visibility intervals in source order; ranges for one name can overlap.
@@ -172,7 +380,7 @@ impl Lower<'_> {
         edges.sort_unstable();
         let mut edges = edges.into_iter().peekable();
         let mut open: FxHashMap<u32, usize> = FxHashMap::default();
-        for (at, position) in used {
+        for (at, position, is_value) in used {
             while let Some((_, name, is_start)) = edges.next_if(|(edge, ..)| edge <= at) {
                 let count = open.entry(name).or_default();
                 match is_start {
@@ -183,17 +391,27 @@ impl Lower<'_> {
                     open.remove(&name);
                 }
             }
-            if open.len() < is_inner.len() && !is_inner.contains_key(position) {
+            if let Some(injection) = injections.get_mut(position) {
+                // In `var x = convert(x)` only the RHS consumes the caller's value.
+                injection.reads_input |=
+                    *is_value && variables.contains(position) && !open.contains_key(position);
+            } else if open.len() < injections.len() {
                 routine.blind.push(*position);
             }
         }
         routine.blind.sort_unstable();
         routine.blind.dedup();
-        routine.declares = is_inner.into_iter().collect();
+        routine.hides.sort_unstable();
+        routine.hides.dedup();
+        routine.declares = injections
+            .into_iter()
+            .filter(|(position, _)| routine.hides.binary_search(position).is_err())
+            .collect();
     }
 
     fn reach(&self, declared: Node<'_>, body: Node<'_>, whens: &mut Whens) -> Option<Reach> {
         let mut from = declared.end_byte();
+        let mut is_variable = false;
         let mut scope = None;
         if declared.k() == Kind::Infix {
             let sign = self.child(declared, "operator")?;
@@ -215,6 +433,7 @@ impl Lower<'_> {
             scope = match parent.k() {
                 // A binding is not visible in its own initializer.
                 Kind::Variable => {
+                    is_variable = true;
                     from = parent.end_byte();
                     None
                 }
@@ -273,6 +492,7 @@ impl Lower<'_> {
         let last = scope.as_ref().map_or(usize::MAX, |scope| scope.end);
         let start = scope.as_ref().map_or(from, |scope| from.max(scope.start));
         Some(Reach {
+            is_variable,
             seen: start..end.unwrap_or(last).min(last),
             scope,
             branches,

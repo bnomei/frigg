@@ -642,11 +642,14 @@ impl<'p> Eval<'p> {
     /// tables for the child lookup fallback.
     fn find_above(&mut self, table: Val, name: Name) -> (FoundField, Vec<Val>) {
         let mut tables = vec![table];
+        let mut root = table;
+        let mut bases: &[Val] = &[];
         let mut owners = Vals::NOTHING;
         let mut outside = None::<Vals>;
         let mut is_open = !self.world.is_complete();
         // A possible shadowing assignment prevents a definitive parent link.
         let mut is_hidden = false;
+        let mut computed_base = false;
         let mut index = 0;
         while let Some(table) = tables.get(index).copied() {
             index += 1;
@@ -658,6 +661,9 @@ impl<'p> Eval<'p> {
             let special = match table.kind() {
                 Kind::Local(file, local) => {
                     if let Some(receiver) = self.receiver_of(file, local) {
+                        if index == 1 {
+                            root = receiver.single().unwrap_or(table);
+                        }
                         tables.extend(receiver.list());
                         is_open |= receiver.is_open;
                         if !receiver.is_empty() {
@@ -710,15 +716,31 @@ impl<'p> Eval<'p> {
                             }
                         }
                         is_open |= link.parents.is_open || link.is_computed;
-                        is_hidden |= link.is_computed || link.parents.is_open && !link.is_class;
+                        let is_class = matches!(table.kind(), Kind::Class(_));
+                        if table == root && is_class {
+                            bases = link.parents.list();
+                        }
+                        let on_base = table != root && is_class;
+                        computed_base |= link.is_computed && on_base;
+                        is_hidden |=
+                            link.is_computed && !on_base || link.parents.is_open && !link.is_class;
                     }
                     is_open |= matches!(table.kind(), Kind::Local(..) | Kind::Nested);
                 }
             }
         }
+        if computed_base {
+            // Prefer a direct base's named method over computed keys on a sibling.
+            // Competing definitions and writes on the receiver still count.
+            let method = owners
+                .single()
+                .filter(|owner| matches!(owner.kind(), Kind::Class(_)) && bases.contains(owner))
+                .and_then(|owner| self.world.field(owner, name));
+            is_hidden |= !method.is_some_and(|field| field.takes_self && field.home_sets == 1);
+        }
         if owners != Vals::NOTHING {
             // A class can inherit from both project and external parents.
-            let is_outside = outside.is_some() && !matches!(table.kind(), Kind::Class(_));
+            let is_outside = outside.is_some() && !matches!(root.kind(), Kind::Class(_));
             // Annotated fields apply to every subclass.
             let is_hidden = |owner| {
                 let is_annotated = self.world.is_complete() && self.is_annotated(owner, name);
@@ -1803,7 +1825,20 @@ impl<'p> Eval<'p> {
         };
         let is_function = function.is_some();
         let takes_self = function.is_some_and(|function| function.takes_self);
-        let alias = self.alias(value_expr, set.name, value, 0);
+        let expected = match self.facts.exprs[set.table as usize] {
+            Expr::Table(id) if set.kind == SetKind::Key => self.facts.tables[id as usize].expected,
+            _ => NONE,
+        };
+        // A typed constructor initializes the declared field, not a same-named
+        // field that supplied its value. Keep the literal's own key if uncertain.
+        let alias = match expected {
+            NONE => self.alias(value_expr, set.name, value, 0),
+            _ => self
+                .eval(expected)
+                .single()
+                .filter(|owner| self.is_annotated(*owner, set.name))
+                .map(|owner| Target::Field(owner, set.name)),
+        };
         let mut targets = Vec::<(Val, bool)>::new();
         for table in self.escape(tables).list() {
             if !table.has_fields() {

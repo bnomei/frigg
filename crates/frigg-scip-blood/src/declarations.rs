@@ -246,7 +246,7 @@ pub(super) enum Shape {
     /// Fields of a struct, or constructor parameters of a layer.
     Fields(Box<[Field]>),
     Variants(Box<[Variant]>),
-    /// The type of a constant, or what an alias stands for.
+    /// A constant's type, an alias target or a trait's attribute schema.
     Type(TypeExpr),
     Nothing,
 }
@@ -1384,6 +1384,7 @@ impl Collector<'_> {
                 "fn_item" => Shape::Function(signature(node, source)),
                 "struct_item" => Shape::Fields(fields(node, "field", source)),
                 "enum_item" => Shape::Variants(variants(node, source)),
+                "trait_item" => deriver_schema(node, source).map_or(Shape::Nothing, Shape::Type),
                 "const_item" => Shape::Type(field_type(node, "type", source)),
                 "type_item" => Shape::Type(field_type(node, "value", source)),
                 "layer_item" => {
@@ -1586,6 +1587,42 @@ fn variants(node: Node<'_>, source: &str) -> Box<[Variant]> {
             })
         })
         .collect()
+}
+
+/// Keep `@deriver(f, attrs: T)`'s path on the trait so `T` is looked up in the
+/// declaring file's scope and changes to it invalidate attribute uses.
+fn deriver_schema(node: Node<'_>, source: &str) -> Option<TypeExpr> {
+    let mut deriver = None;
+    for attribute in node.children().filter(|child| child.kind() == "attribute") {
+        let mut names = attribute.children().filter(is_name);
+        let name = text(names.next()?, source);
+        if names.next().is_some() {
+            continue;
+        }
+        match name {
+            "deriver" if deriver.is_none() && !attribute.has_error() => deriver = Some(attribute),
+            // A duplicate deriver or a separate `@attrs` cannot prove a unique inline schema.
+            "deriver" | "attrs" => return None,
+            _ => {}
+        }
+    }
+    let mut schema = None;
+    for argument in deriver?.children() {
+        let Some(key) = argument.child_by_field_name("key") else {
+            continue;
+        };
+        match name_text(key, source) {
+            "attrs" if schema.is_none() => schema = argument.child_by_field_name("value"),
+            "attrs" | "attr_owner" => return None,
+            _ => {}
+        }
+    }
+    let path = child_of_kind(schema?, "path")?;
+    let names = path
+        .named_children()
+        .filter_map(|part| part.child_by_field_name("name"));
+    let (name, _) = path_of(names, source)?;
+    Some(TypeExpr::Name(name.into(), Box::default()))
 }
 
 fn derived_traits(node: Node<'_>, source: &str) -> Box<[TypeExpr]> {

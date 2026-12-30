@@ -13,7 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::graph::Graph;
 use super::{Binding, ClassInfo, Project, Values};
 use crate::code::{Flags, ScopeKind};
-use crate::machine::{Machine, Output};
+use crate::machine::{Machine, Origin, Output};
 use crate::types::{Atom, List, ModuleId, ScopeId, Sources, Ty};
 use crate::view::View;
 
@@ -82,6 +82,7 @@ impl<'a> Rounds<'a> {
             values: Values {
                 slots: first.clone(),
                 classes: vec![ClassInfo::default(); project.class_scopes.len()],
+                subclasses: vec![Default::default(); project.class_scopes.len()],
                 cut: FxHashSet::default(),
             },
             writers: Graph::default(),
@@ -287,17 +288,20 @@ impl<'a> Rounds<'a> {
         {
             return Binding::UNKNOWN;
         }
-        let writes = self.writers.edges_of(slot).iter().filter_map(|unit| {
+        let writers = self.writers.edges_of(slot);
+        let writes = writers.iter().filter_map(|unit| {
             let writes = &self.outputs[*unit as usize].writes;
             let place = writes.binary_search_by_key(&slot, |write| write.slot);
             writes.get(place.ok()?)
         });
         let types = &self.project.types;
-        let is_declared = writes.clone().any(|write| write.is_declared);
+        let is_declared = writes.clone().any(|write| write.origin == Origin::Declared);
+        let mut forwarded = false;
         let mut out = Binding::NOTHING;
         for write in writes {
+            forwarded |= write.origin == Origin::Forwarded;
             // Explicit annotations take precedence over inferred assignment types.
-            if write.is_declared || !is_declared {
+            if write.origin == Origin::Declared || !is_declared {
                 out.ty = types.join(out.ty, write.binding.ty);
             }
             out.sources = types.join_sources(out.sources, write.binding.sources);
@@ -305,7 +309,11 @@ impl<'a> Rounds<'a> {
         if out == Binding::NOTHING {
             out = self.first[slot as usize];
         }
-        if let Some(replaces) = self.project.patched.get(&slot) {
+        // A name-only write on another receiver is weaker evidence than a sole
+        // constructor assignment from an explicitly typed parameter.
+        if let Some(replaces) = self.project.patched.get(&slot)
+            && !(forwarded && writers.len() == 1)
+        {
             out.ty = types.join(out.ty, Ty::UNKNOWN);
             if *replaces {
                 out.sources = Sources::OPEN;

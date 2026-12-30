@@ -122,6 +122,8 @@ stored! {
         pub is_empty: bool,
         /// Class annotation on the receiving variable.
         pub class: Name,
+        /// Shared `@type` expression for the constructor's keys, or [`NONE`].
+        pub expected: ExprId,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +236,8 @@ stored! {
         pub(crate) open: Vec<Name>,
         /// Directories that the file adds to the search path, such as `src` from `src/?.lua`.
         pub(crate) search: Vec<Name>,
+        /// LuaLS `runtime.pathStrict` disables implicit directory searches.
+        pub(crate) path_strict: bool,
         /// LuaRocks module names and package-relative paths.
         pub(crate) modules: Vec<Module>,
         /// The name in `---@meta name`, by which other files can load the file.
@@ -388,10 +392,11 @@ impl Facts {
                     && types(function.types)
             })
             && self.returns.iter().all(|returned| expr(returned.value))
-            && self
-                .tables
-                .iter()
-                .all(|table| entity(table.entity) && name(table.class))
+            && self.tables.iter().all(|table| {
+                entity(table.entity)
+                    && name(table.class)
+                    && (table.expected == NONE || expr(table.expected))
+            })
             && self.sets.iter().all(|set| {
                 expr(set.table) && name(set.name) && expr(set.value) && some_type(set.ty)
             })

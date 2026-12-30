@@ -42,6 +42,7 @@ pub(crate) struct Modules {
     /// Manifest and `@meta` names scoped by package directory.
     named: FxHashMap<Box<str>, Vec<(Directory, u32)>>,
     roots: Vec<Directory>,
+    strict_roots: Vec<Directory>,
     sources: Vec<Part>,
     init: Part,
     /// Path suffixes with `None` for ambiguous matches.
@@ -115,6 +116,9 @@ impl Modules {
                 named.push((0, id));
             }
             out.add_manifest(id, file, &by_path, &text);
+            if file.facts.path_strict {
+                out.strict_roots.push(out.homes[id as usize].0);
+            }
             for root in &file.facts.search {
                 // Resolve settings relative to their file. For runtime `package.path`
                 // the working directory is unknown, so use the repository root.
@@ -251,16 +255,22 @@ impl Modules {
         let path = path.trim_start_matches('/');
         let mut found = Only::Nothing;
         named.iter().for_each(|(_, file)| found.add(Some(*file)));
+        let strict = !self.strict_roots.is_empty()
+            && self
+                .all_around(asking)
+                .any(|dir| self.strict_roots.contains(&dir));
         let parts = path.split('/').map(|name| self.parts.get(name).copied());
         if let Some(parts) = parts.collect::<Option<Vec<_>>>() {
             for root in &self.roots {
                 found.add(self.file(*root, &parts));
             }
-            for directory in self.all_around(asking) {
-                found.add(self.file(directory, &parts));
-                for source in &self.sources {
-                    let source = self.directories.get(&(directory, *source));
-                    found.add(source.and_then(|source| self.file(*source, &parts)));
+            if !strict {
+                for directory in self.all_around(asking) {
+                    found.add(self.file(directory, &parts));
+                    for source in &self.sources {
+                        let source = self.directories.get(&(directory, *source));
+                        found.add(source.and_then(|source| self.file(*source, &parts)));
+                    }
                 }
             }
         }
@@ -272,7 +282,9 @@ impl Modules {
                 Found::File(file)
             }
             // A bare filename is too weak for suffix-only lookup.
-            (Only::Nothing, Some(Some(file))) if path.contains('/') => Found::File(*file),
+            (Only::Nothing, Some(Some(file))) if !strict && path.contains('/') => {
+                Found::File(*file)
+            }
             (Only::Nothing, None) if path.split('/').count() <= MAX_ENDING => Found::Outside,
             _ => Found::Open,
         }

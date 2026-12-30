@@ -659,6 +659,26 @@ class Screen {
 }
 
 #[test]
+fn generated_app_resources_can_have_local_xml_definitions() {
+    check(&[
+        (
+            "app/ui/Screen.kt",
+            "package app.ui\nimport app.R\nfun label() = R.string.clear§?\n\
+             fun system() = android.R.string.cancel§-",
+        ),
+        (
+            "app/ui/Imported.kt",
+            "package app.ui\nimport app.R.string\nimport android.R.string as systemStrings\n\
+             fun message() = string.empty§?\nfun cancel() = systemStrings.cancel§-",
+        ),
+        (
+            "app/Menu.java",
+            "package app; import app.R; class Menu { int id = R.id.item§?; }",
+        ),
+    ]);
+}
+
+#[test]
 fn kotlin_can_delegate_to_a_longer_override_on_this() {
     let text = "package app
 import outside.View
@@ -714,6 +734,113 @@ class Screen : PreferenceFragmentCompat() {
 }
 
 #[test]
+fn a_view_model_can_call_a_package_function_in_a_when_branch() {
+    let helpers = "package app
+internal fun stats§stats(items: List<Int>) = items.size
+fun onCleared() {}
+fun pick(i: Int?) {}
+fun pick(s: String?) {}";
+    let screen = "package app
+import androidx.lifecycle.ViewModel
+class Loaded(val data: List<Int>)
+class Screen : ViewModel() {
+  private fun state(load: Any) = when (load) {
+    is Loaded -> { val count = stats§stats(load.data); count }
+    else -> 0
+  }
+  fun check() { onCleared§-(); pick§?(null) }
+}
+class Unknown : outside.ViewModel() { fun state(load: Loaded) = stats§?(load.data) }";
+    check(&[("app/Helpers.kt", helpers), ("app/Screen.kt", screen)]);
+}
+
+#[test]
+fn component_activity_resolves_package_functions_inside_nested_lambdas() {
+    let ui = "package app
+import androidx.compose.runtime.Composable
+@Composable fun AppTheme§theme(content: @Composable () -> Unit) { content() }
+@Composable fun NavGraph§graph(start: Int = 0) {}";
+    let activity = "package app
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+class Main : ComponentActivity() {
+  override fun onCreate(state: Bundle?) {
+    super.onCreate§-(state)
+    setContent§- { AppTheme§theme { NavGraph§graph() } }
+  }
+}
+class Unknown : outside.ComponentActivity() {
+  @Composable fun show() { AppTheme§? { NavGraph§?() } }
+}";
+    let preview = "package app.preview
+import androidx.compose.runtime.Composable
+import app.AppTheme§theme
+@Composable fun preview() { AppTheme§theme {} }";
+    check(&[
+        ("app/Ui.kt", ui),
+        ("app/Main.kt", activity),
+        ("app/preview/Preview.kt", preview),
+    ]);
+}
+
+#[test]
+fn compose_delegation_preserves_the_state_flow_element_type() {
+    let model = "package app
+import kotlinx.coroutines.flow.StateFlow
+data class Form(val title§title: String, val description§description: String)
+class Model(val uiState§flow: StateFlow<Form>)";
+    let screen = "package app
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+fun screen(model: Model) {
+  val uiState§local by model.uiState§flow.collectAsStateWithLifecycle§-()
+  content(title§first = uiState§local.title§title, description§second = uiState§local.description§description)
+}
+fun content(title§first: String, description§second: String) {}";
+    check(&[("app/Model.kt", model), ("app/Screen.kt", screen)]);
+}
+
+#[test]
+fn compose_extensions_require_the_imports_and_matching_receivers() {
+    let no_get = "package app
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
+class Form(val title§title: String)
+fun read(flow: StateFlow<Form>) {
+  val state = flow.collectAsStateWithLifecycle()
+  state.value§-.title§title
+  val form by state
+  form.title§?
+}";
+    let no_collect = "package app
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.StateFlow
+fun readWithoutImport(flow: StateFlow<Form>) {
+  val form by flow.collectAsStateWithLifecycle()
+  form.title§?
+}";
+    let unrelated = "package other
+import app.Form
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+class StateFlow<T>
+class State<T>(val value: T)
+fun read(flow: StateFlow<Form>, state: State<Form>) {
+  val first by flow.collectAsStateWithLifecycle()
+  val second by state
+  first.title§?
+  second.title§?
+}";
+    check(&[
+        ("app/NoGet.kt", no_get),
+        ("app/NoCollect.kt", no_collect),
+        ("other/Unrelated.kt", unrelated),
+    ]);
+}
+
+#[test]
 fn a_file_observer_copies_listeners_without_losing_the_element_type() {
     let kotlin = "package app
 import android.os.FileObserver
@@ -755,6 +882,48 @@ class Adapter extends BaseRecyclerViewAdapter<rikka.recyclerview.ClassCreatorPoo
   }
 }",
     )]);
+}
+
+#[test]
+fn kotlin_follows_self_bounds_on_nested_java_builders() {
+    let screen = "package api;
+public class Screen {
+  public static class CaptureArgs {
+    public static class Builder<T extends CaptureArgs.Builder<T>> {
+      public T setSourceCrop§crop(int crop) { return null; }
+      public CaptureArgs build§screen() { return null; }
+      public <T> T other() { return null; }
+    }
+  }
+  public static class Display extends CaptureArgs.Builder<Display> {
+    public CaptureArgs build§display() { return null; }
+  }
+}";
+    let internal = "package api;
+public class Internal {
+  public static class CaptureArgs {
+    public static class Builder<T extends Internal.CaptureArgs.Builder<T>> {
+      public T setSourceCrop§inside(int crop) { return null; }
+      public Internal.CaptureArgs build§internal() { return null; }
+    }
+  }
+}";
+    let kotlin = "package app
+import api.Screen
+import api.Internal
+fun capture(crop: Int) {
+  Screen.CaptureArgs.Builder().setSourceCrop§crop(crop).build§screen()
+  Internal.CaptureArgs.Builder().setSourceCrop§inside(crop).build§internal()
+  val builder = Screen.Display()
+  builder.build§display()
+  builder.setSourceCrop§crop(crop).build§display()
+  Screen.CaptureArgs.Builder().other().build§?()
+}";
+    check(&[
+        ("api/Screen.java", screen),
+        ("api/Internal.java", internal),
+        ("app/Use.kt", kotlin),
+    ]);
 }
 
 #[test]
@@ -2652,6 +2821,79 @@ abstract class More : AbstractMutableList<Int>(), Row<Int> {
     ];
     let wanted = wanted.map(|(one, above)| (one.to_owned(), above.to_owned()));
     assert_eq!(found, BTreeSet::from(wanted));
+}
+
+#[test]
+fn android_callback_overloads_link_to_separate_java_methods() {
+    let java = "package android.app;
+public interface Listener {
+  abstract class Stub extends android.os.Binder implements Listener {}
+  void moved(int id);
+  void moved(ActivityManager.RunningTaskInfo info);
+}";
+    let kotlin = "package screen
+import android.app.ActivityManager
+import android.app.Listener
+object Observer : Listener.Stub() {
+  override fun moved(info: ActivityManager.RunningTaskInfo) {}
+  override fun moved(id: Int) {}
+}";
+    let texts = [("Listener.java", java), ("Observer.kt", kotlin)];
+    let texts = texts.map(|(path, text)| (path.to_owned(), text.to_owned()));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let listener = &run.documents["Listener.java"];
+    let observer = &run.documents["Observer.kt"];
+    let expected = listener.declarations.iter().filter(|d| d.name == "moved");
+    let actual = observer.declarations.iter().filter(|d| d.name == "moved");
+    let expected: Vec<_> = expected
+        .map(|d| &listener.symbols[d.symbol as usize])
+        .collect();
+    let actual: Vec<_> = actual
+        .map(|d| {
+            assert_eq!(d.implements.len(), 1);
+            &observer.symbols[d.implements[0] as usize]
+        })
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(actual, [expected[1], expected[0]]);
+}
+
+#[test]
+fn kotlin_links_each_binder_factory_to_its_own_java_stub() {
+    let display = "package android.view;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.IInterface;
+public interface IDisplay§display extends IInterface {
+  abstract class Stub§displayStub extends Binder implements IDisplay {
+    public static IDisplay asInterface§displayFactory(IBinder obj) { return null; }
+  }
+  void refresh§refresh();
+}";
+    // The project also declares types in android.os, alongside the platform classes.
+    let user = "package android.os;
+public interface IUser§user extends IInterface {
+  abstract class Stub§userStub extends Binder implements IUser {
+    public static IUser asInterface§userFactory(IBinder obj) { return null; }
+  }
+}";
+    let kotlin = "package app
+import android.os.IUser
+import android.view.IDisplay
+import outside.Services
+class Screen {
+  val display by lazy {
+    IDisplay§display.Stub§displayStub.asInterface§displayFactory(requireNotNull(Services.display()))
+  }
+  val user: IUser =
+    IUser§user.Stub§userStub.asInterface§userFactory(requireNotNull(Services.user()))
+  fun draw() = display.refresh§refresh()
+}";
+    check(&[
+        ("android/view/IDisplay.java", display),
+        ("android/os/IUser.java", user),
+        ("app/Screen.kt", kotlin),
+    ]);
 }
 
 #[test]

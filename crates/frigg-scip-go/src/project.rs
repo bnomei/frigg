@@ -61,6 +61,8 @@ stored! {
         ByEmbedded(Name),
         /// Reverse dependencies through embedding or type definitions.
         Embedders { package: Key, name: Name },
+        /// A missing embedded type could supply an interface's rarest method.
+        ByOtherMethod(Name),
     }
 }
 
@@ -427,6 +429,8 @@ pub struct Project {
     required: FxHashSet<Name>,
     /// Index each interface by its rarest declared method to narrow candidate searches.
     by_method: FxHashMap<Name, Vec<TypeName>>,
+    /// Other declared methods of project interfaces, queried only for open method sets.
+    by_other_method: FxHashMap<Name, Vec<TypeName>>,
     by_embedded: FxHashMap<Name, Vec<TypeName>>,
     embedders: FxHashMap<(Key, Name), Vec<TypeName>>,
 }
@@ -1192,9 +1196,16 @@ impl Project {
                         let methods = ty.methods.iter().map(|method| method.name.ident.name);
                         parts.extend(&ty.elements);
                         // Zero local declarations do not rule out promotion from an external type.
-                        let rarest = methods.min_by_key(|name| (counts.get(name), *name));
+                        let rarest = methods.clone().min_by_key(|name| (counts.get(name), *name));
                         match rarest {
-                            Some(method) => self.by_method.entry(method).or_default().push(own),
+                            Some(method) => {
+                                self.by_method.entry(method).or_default().push(own);
+                                if !info.package.is_std {
+                                    for other in methods.filter(|name| *name != method) {
+                                        self.by_other_method.entry(other).or_default().push(own);
+                                    }
+                                }
+                            }
                             None => {
                                 for (_, name) in ty.elements.iter().filter_map(type_name) {
                                     self.by_embedded.entry(name).or_default().push(own);
@@ -1242,6 +1253,7 @@ impl Project {
         let lists = self
             .by_method
             .values_mut()
+            .chain(self.by_other_method.values_mut())
             .chain(self.by_embedded.values_mut());
         for list in lists.chain(embedders) {
             list.sort_unstable();
@@ -1315,6 +1327,7 @@ impl Project {
             }
             Question::Required(name) => self.required.contains(name).then_some(Answer::Yes)?,
             Question::ByMethod(name) => Answer::Types(self.by_method.get(name)?),
+            Question::ByOtherMethod(name) => Answer::Types(self.by_other_method.get(name)?),
             Question::ByEmbedded(name) => Answer::Types(self.by_embedded.get(name)?),
             Question::Embedders { package, name } => {
                 Answer::Types(self.embedders.get(&(*package, *name))?)

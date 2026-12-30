@@ -148,6 +148,11 @@ pub(crate) fn read_settings(text: &str) -> Facts {
     let Ok(settings) = serde_json::from_str::<serde_json::Value>(text) else {
         return out;
     };
+    out.path_strict = settings
+        .get("runtime.pathStrict")
+        .or_else(|| settings.get("runtime")?.get("pathStrict"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
     let nested = settings.get("runtime").and_then(|part| part.get("path"));
     let paths = settings.get("runtime.path").or(nested);
     for path in paths
@@ -181,6 +186,13 @@ fn search_root(path: &str) -> Option<&str> {
     let root = path.trim().strip_suffix("?.lua")?;
     let root = root.trim_start_matches("./").trim_end_matches('/');
     (!root.starts_with('/') && !root.contains(['?', '%', '$', '\\', ':'])).then_some(root)
+}
+
+/// The grammar also accepts punctuation like `?` as an identifier.
+fn is_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
 impl<'a> Lower<'a> {
@@ -725,6 +737,14 @@ impl<'a> Lower<'a> {
             return NONE;
         };
         if let Some(ty) = notes.types.get(index) {
+            // Only the initializer itself has this type, not tables passed to a call.
+            if let Expr::Table(id) = self.facts.exprs[value as usize]
+                && !self.facts.tables[id as usize].is_empty
+                && self.facts.tables[id as usize].class == NONE
+            {
+                let expected = self.add_expr(Expr::Typed(*ty));
+                self.facts.tables[id as usize].expected = expected;
+            }
             return *ty;
         }
         match notes.class {
@@ -1013,10 +1033,7 @@ impl<'a> Lower<'a> {
     fn variable(&mut self, node: Node<'_>) -> ExprId {
         let name = self.name_of(node);
         match self.binding(name) {
-            Binding::Local(local) => {
-                self.places.locals.push((node.place(), local, false));
-                self.add_expr(Expr::Local(local))
-            }
+            Binding::Local(local) => self.local_read(local, node.place()),
             Binding::Global => match self.environment() {
                 Some(local) => {
                     let table = self.add_expr(Expr::Local(local));
@@ -1027,7 +1044,40 @@ impl<'a> Lower<'a> {
         }
     }
 
+    fn local_read(&mut self, local: LocalId, span: Span) -> ExprId {
+        self.places.locals.push((span, local, false));
+        self.add_expr(Expr::Local(local))
+    }
+
+    /// A contiguous LuaLS `?.field` suffix starting at the end of the receiver.
+    fn optional_field<'t>(&self, node: Node<'t>, start: usize) -> Option<Node<'t>> {
+        if node.k() != Kind::DotIndex || node.has_error() {
+            return None;
+        }
+        let field = node.child_by_field_name("field")?;
+        (self.text.get(start..field.start_byte()) == Some("?.")
+            && is_identifier(field.text(self.text)))
+        .then_some(field)
+    }
+
     fn index(&mut self, node: Node<'_>) -> ExprId {
+        // In `opts?.flags` the lexer includes `?` in the table identifier. Only
+        // split it for a read through a bound local; normal field lookup decides certainty.
+        if node.k() == Kind::DotIndex
+            && let Some(table) = node.child_by_field_name("table")
+            && table.k() == Kind::Identifier
+            && let Some(receiver) = table.text(self.text).strip_suffix('?')
+            && is_identifier(receiver)
+            && let Some(field) = self.optional_field(node, table.end_byte() - 1)
+            && let Some(&name) = self.names.get(receiver)
+            && let Binding::Local(local) = self.binding(name)
+        {
+            let mut span = table.place();
+            span.end -= 1;
+            let base = self.local_read(local, span);
+            let name = self.name_of(field);
+            return self.add_expr_at(Expr::Field { base, name }, field.place());
+        }
         match self.target(node) {
             Some((GLOBALS, name, span)) => self.add_expr_at(Expr::Global(name), span),
             Some((table, NONE, _)) => self.add_expr(Expr::Element(table)),
@@ -1052,12 +1102,7 @@ impl<'a> Lower<'a> {
                     && index.byte_range() == part.byte_range()
                     && !index.has_error()
                     && let Some(suffix) = parts.peek()
-                    && suffix.k() == Kind::DotIndex
-                    && !suffix.has_error()
-                    && let Some(field) = suffix.child_by_field_name("field")
-                    && self.text.get(index.end_byte()..field.start_byte()) == Some("?.")
-                    // The grammar also accepts punctuation like `?` as an identifier.
-                    && field.text(self.text).chars().all(|c| c == '_' || c.is_alphanumeric())
+                    && let Some(field) = self.optional_field(*suffix, index.end_byte())
                 {
                     parts.next();
                     self.expr(index);
@@ -1116,6 +1161,7 @@ impl<'a> Lower<'a> {
             is_top_level: self.function == 0,
             is_empty: true,
             class: class.unwrap_or(NONE),
+            expected: NONE,
         });
         let table = self.add_expr(Expr::Table(id));
         let mut fields = node.parts().peekable();

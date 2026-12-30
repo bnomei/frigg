@@ -33,8 +33,8 @@ pub(crate) use blood::{
 };
 pub(crate) use goose::{
     GooseImport, GooseImports, GooseReferences, GooseSymbols, assign_goose_containers,
-    goose_declarations, goose_imports, goose_symbol_at, goose_symbol_names, goose_symbols_named,
-    is_goose_path, is_goose_test_path,
+    goose_declarations, goose_imports, goose_signature_suffixes, goose_symbol_names,
+    goose_symbols_at, goose_symbols_named, is_goose_path, is_goose_test_path,
 };
 pub(crate) use lua::is_called as lua_is_called;
 #[allow(unused_imports)]
@@ -64,6 +64,7 @@ pub(crate) use rust::{
     RustIndexedSourceAnalysis, RustNavigationQueryHint, RustSelf, RustSymbolContext,
     analyze_indexed_source as analyze_rust_indexed_source,
     enclosing_symbol_context as rust_enclosing_symbol_context,
+    field_after_visibility as rust_field_after_visibility,
     heuristic_implementation_candidates as heuristic_rust_implementation_candidates,
     impl_type_of_member as rust_impl_type_of_member,
     implementation_candidates_from_facts as rust_implementation_candidates_from_facts,
@@ -74,6 +75,7 @@ pub(crate) use rust::{
     source_suffix_looks_like_call as rust_source_suffix_looks_like_call,
     whole_item_macro as rust_whole_item_macro,
 };
+pub(crate) use typescript::is_anonymous_callback as typescript_is_anonymous_callback;
 
 #[cfg(test)]
 mod tests {

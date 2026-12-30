@@ -59,11 +59,14 @@ type Point = (i64, i64);
 type Site = (Point, String, i64);
 
 fn sites_in(source: &str) -> Vec<Site> {
-    use frigg_scip_codec::reader::{ScipDocumentReader, ScipIndexReader};
-
     let (index, summary) = run(&[("main.blood", Some(source))], None);
     assert_eq!(summary.unfinished, 0);
-    let bytes = &index.documents["main.blood"];
+    document_sites(&index.documents["main.blood"])
+}
+
+fn document_sites(bytes: &[u8]) -> Vec<Site> {
+    use frigg_scip_codec::reader::{ScipDocumentReader, ScipIndexReader};
+
     let (_, parts) = ScipIndexReader::new(io::Cursor::new(bytes), bytes.len())
         .find_documents(1)
         .expect("a valid SCIP index");
@@ -82,7 +85,7 @@ fn sites_in(source: &str) -> Vec<Site> {
         .collect()
 }
 
-/// Both fixtures declare their fields on line one and locals below it.
+/// These fixtures declare their fields on line one and locals below it.
 fn uses_of(sites: &[Site], definition: Point) -> Vec<Point> {
     let (_, symbol, _) = sites
         .iter()
@@ -149,6 +152,111 @@ fn import2(code: str) fails { Error } {
     assert_eq!(uses_of(&sites, (1, 16)), [(4, 24), (5, 17), (6, 52)]);
     // The guarded expression, sibling arm and following statement see the parameter.
     assert_eq!(uses_of(&sites, (3, 12)), [(4, 24), (8, 34), (10, 23)]);
+}
+
+#[test]
+fn nested_match_shorthand_shadows_only_in_the_guard_and_body() {
+    let source = r#"struct Error { que: str }
+fn importa(move item: Result<u64, Error>, que: str) fails { Error } {
+    match move item {
+        .Err(Error { que }) if que != "" => {
+            let motivo = "$que"
+            fail Error { que: motivo }
+        }
+        _ => { let _ = "$que" }
+    }
+    let _ = "$que"
+}
+"#;
+    let sites = sites_in(source);
+    assert_eq!(uses_of(&sites, (4, 22)), [(4, 32), (5, 28)]);
+    assert_eq!(uses_of(&sites, (1, 16)), [(4, 22), (6, 26)]);
+    assert_eq!(uses_of(&sites, (2, 43)), [(8, 26), (10, 15)]);
+}
+
+#[test]
+fn nested_let_shorthand_shadows_only_after_the_initializer_and_else() {
+    let source = r#"struct Row { name: str, size: u64 }
+fn find(name: str) -> Option<Row> { .None }
+fn load(name: str) -> str {
+    let .Some(Row { name, size: n }) = find(name) else { return name }
+    if n == 0 { return name }
+    name
+}
+"#;
+    let sites = sites_in(source);
+    assert_eq!(uses_of(&sites, (3, 9)), [(4, 45), (4, 65)]);
+    assert_eq!(uses_of(&sites, (4, 21)), [(5, 24), (6, 5)]);
+    assert_eq!(uses_of(&sites, (1, 14)), [(4, 21)]);
+    assert_eq!(uses_of(&sites, (4, 33)), [(5, 8)]);
+    assert_eq!(uses_of(&sites, (1, 25)), [(4, 27)]);
+}
+
+#[test]
+fn attribute_keys_follow_only_the_trait_deriver_schema() {
+    let derive = "namespace blood;
+pub struct TokenAttrs { pub spell: str }
+@deriver(derive_tokens, attrs: TokenAttrs)
+pub trait Tokens { }
+pub fn derive_tokens() { }
+";
+    // The unqualified schema is relative to the trait, not the site of the key.
+    let kinds = r#"namespace syntax;
+struct TokenAttrs { spell: str }
+@derive(blood.Tokens)
+pub enum ContextWord {
+    @blood.Tokens(spell: "in") In
+    @blood.Tokens(spell: "where") Where
+    @blood.Tokens(unknown: "from") From
+}
+"#;
+    let kinds = ("kinds.blood", Some(kinds));
+    let files = [("derive.blood", Some(derive)), kinds];
+    let (index, summary) = run(&files, None);
+    assert_eq!(summary.unfinished, 0);
+    let sites = document_sites(&index.documents["kinds.blood"]);
+    let line = sites.iter().filter(|(at, _, _)| at.0 == 6);
+    let line = line.map(|(at, symbol, roles)| (at.1, symbol.as_str(), *roles));
+    // The key is a field use, the literal has no occurrence, and the variant defines itself.
+    assert_eq!(
+        line.collect::<Vec<_>>(),
+        [
+            (12, "frigg blood . . blood/Tokens#", 0),
+            (19, "frigg blood . . blood/TokenAttrs#spell.", 0),
+            (35, "frigg blood . . syntax/ContextWord#Where.", 1),
+        ]
+    );
+    assert!(sites.contains(&((7, 19), Blood.open_symbol("unknown"), 0)));
+
+    // A change to either declaration must invalidate the unchanged use site.
+    for changed in [
+        derive.replace(", attrs: TokenAttrs", ""),
+        derive.replace(
+            "attrs: TokenAttrs",
+            "attrs: TokenAttrs, attrs: syntax.TokenAttrs",
+        ),
+        derive.replace("pub spell", "pub label_text"),
+    ] {
+        let files = [("derive.blood", Some(&*changed)), kinds];
+        let (updated, _) = run(&files, Some(&index));
+        assert!(updated == run(&files, None).0);
+        let sites = document_sites(&updated.documents["kinds.blood"]);
+        assert!(sites.contains(&((6, 19), Blood.open_symbol("spell"), 0)));
+    }
+}
+
+#[test]
+fn a_parameter_attribute_key_and_its_value_have_separate_targets() {
+    let sites = sites_in(
+        r#"struct Options { key: str }
+@deriver(build, attrs: Options) trait Write { }
+fn build() { }
+fn emit(@Write(key: key) x: u64) { }
+const key: str = "text"
+"#,
+    );
+    assert_eq!(uses_of(&sites, (1, 18)), [(4, 16)]);
+    assert!(sites.contains(&((4, 21), "frigg blood . . key.".into(), 0)));
 }
 
 #[test]

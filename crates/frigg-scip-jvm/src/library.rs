@@ -14,9 +14,14 @@ macro_rules! files {
 }
 
 pub(crate) const FILES: &[(&str, &str)] = files![
+    "android/app.java",
     "android/content.java",
     "android/os.java",
+    "androidx/activity.kt",
+    "androidx/compose/runtime.kt",
     "androidx/fragment/app.java",
+    "androidx/lifecycle.kt",
+    "androidx/lifecycle/compose.kt",
     "androidx/preference.java",
     "java/io.java",
     "java/lang.java",

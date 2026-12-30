@@ -174,14 +174,18 @@ impl FriggMcpServer {
         Ok(Arc::new(FileContentSnapshot::from_bytes(bytes)))
     }
 
-    /// Computes a match revision without decoding or splitting the source into lines.
-    pub(super) fn file_source_revision(
+    /// Exact search counts binary hits, but a file containing NULs is not a text proof.
+    pub(super) fn text_proof_revision(
         &self,
         root: &Path,
         canonical_path: &Path,
-    ) -> Result<ResultHandleSourceRevision, ErrorData> {
-        let bytes = self.read_file_content_bytes_bounded(root, canonical_path)?;
-        Ok(ResultHandleSourceRevision::of(&bytes))
+    ) -> Option<ResultHandleSourceRevision> {
+        let bytes = self
+            .read_file_content_bytes_bounded(root, canonical_path)
+            .ok()?;
+        memchr::memchr(0, &bytes)
+            .is_none()
+            .then(|| ResultHandleSourceRevision::of(&bytes))
     }
 
     pub(super) fn runtime_cache_contract_summary(&self, families: &[RuntimeCacheFamily]) -> Value {

@@ -20,12 +20,25 @@ there is one.
 | `kotlin/test.kt` | `kotlin-test` 2.3.21 |
 | `kotlinx`, except for `test.kt` | `kotlinx-coroutines-core` 1.9.0 |
 | `kotlinx/test.kt` | `kotlinx-coroutines-test` 1.10.2 |
-| `androidx` | AndroidX `fragment` 1.8.7 and `preference` 1.2.1 |
+| `androidx/fragment`, `androidx/preference.java` | AndroidX `fragment` 1.8.7 and `preference` 1.2.1 |
 | `rikka` | RikkaX `core-ktx` 1.4.1 and `recyclerview-adapter` 1.3.0 |
 
+`androidx/activity.kt` and `android/app.java` model the ancestry of
+[`ComponentActivity`](https://developer.android.com/reference/kotlin/androidx/activity/ComponentActivity)
+through `Activity` to `Context`, including `Activity.onCreate`.
+`android/app.java` identifies [`ActivityManager.RunningTaskInfo`](https://developer.android.com/reference/android/app/ActivityManager.RunningTaskInfo) in overloaded callbacks.
 `android/content.java` describes the two Android `Context.getString` overloads used for resources.
 `android/os.java` describes the public API of
-[`FileObserver`](https://developer.android.com/reference/android/os/FileObserver).
+[`FileObserver`](https://developer.android.com/reference/android/os/FileObserver) and identifies
+[`Binder`](https://developer.android.com/reference/android/os/Binder), `IBinder` and `IInterface`
+so Kotlin calls to `Stub.asInterface` can link to the project's Java methods.
+`androidx/lifecycle.kt` describes the public and protected methods of
+[`ViewModel`](https://developer.android.com/reference/kotlin/androidx/lifecycle/ViewModel).
+`androidx/compose/runtime.kt` describes Compose
+[`State` and its `getValue` extension](https://developer.android.com/reference/kotlin/androidx/compose/runtime/State).
+`androidx/lifecycle/compose.kt` describes the `StateFlow` overload of
+[`collectAsStateWithLifecycle`](https://developer.android.com/reference/kotlin/androidx/lifecycle/compose/collectAsStateWithLifecycle.composable)
+that takes an optional `LifecycleOwner`.
 
 `kotlin/numbers.kt` and `kotlin/builtin.kt` describe what the language builds in, for which there are no
 such classes.

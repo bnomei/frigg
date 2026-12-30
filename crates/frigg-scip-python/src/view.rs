@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use frigg_scip::{Budget, Out, Written, stored};
+use rayon::iter::Either;
 use rustc_hash::FxHashMap;
 
 use crate::Python;
@@ -165,6 +166,7 @@ impl Written for Answer<'_> {
                     gap,
                     is_magic,
                     is_enum,
+                    is_protocol,
                 } = info;
                 order.len().write(out);
                 for (class, arguments) in order {
@@ -177,7 +179,7 @@ impl Written for Answer<'_> {
                 metaclass.map(|class| types.scope_hash(class)).write(out);
                 let gap = gap.map(|gap| (gap.place, types.scope_hash(gap.class)));
                 gap.write(out);
-                (*is_magic, *is_enum).write(out);
+                (*is_magic, *is_enum, *is_protocol).write(out);
             }
             Content::Function(function) => {
                 let view = View::for_answer(project);
@@ -726,9 +728,19 @@ impl Project {
         read: impl Fn(u32),
     ) -> (Ty, usize) {
         let all = self.classes_with(name);
+        // Scan the smaller side of the intersection. Common names can otherwise
+        // charge a leaf method for thousands of unrelated classes on every pass.
+        let candidates = if let Some(number) = self.class_number(class)
+            && values.subclasses[number].len() < all.len()
+        {
+            read(self.class_reading(number));
+            Either::Left(values.subclasses[number].iter())
+        } else {
+            Either::Right(all.iter().map(|(_, other)| other))
+        };
         let mut steps = 1;
         let mut out = Ty::NEVER;
-        for (_, other) in all {
+        for other in candidates {
             let Some(number) = self.class_number(*other).filter(|_| *other != class) else {
                 continue;
             };

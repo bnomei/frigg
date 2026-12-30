@@ -1462,7 +1462,24 @@ impl<'p> Coder<'_, '_, 'p> {
             (false, None) => Null::Unknown,
         };
         self.implied = self.promises(found, calling);
-        let result = known(self.type_of(found.key));
+        let result = self.type_of(found.key);
+        // In Java's `B<T extends B<T>>`, a method returning T still exposes B's
+        // members when the receiver supplies no concrete T. Check before substitution
+        // loses the parameter, and substitute into the bound just once.
+        if let Ty::Parameter(key) = result
+            && found.info.language == crate::ast::Language::Java
+            && let Some(index) = found
+                .parameters
+                .iter()
+                .position(|own| own.key == key && own.is_bounded)
+            && found.args.get(index).is_none_or(Ty::is_unknown)
+            && let Ty::Class(class, args) = self.view.bound(&result)
+            && Some(class) == found.info.owner
+            && args.get(index) == Some(&result)
+        {
+            return known(Ty::Class(class, args));
+        }
+        let result = known(result);
         // In `fetch(i).method()` with `<T> T fetch(int i)`, only T's upper bound
         // constrains inference. An unknown argument to `<T> T fetch(T i)` is different.
         if calling.is_qualifier

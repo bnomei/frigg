@@ -116,6 +116,13 @@ stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Keyword { Let, Var, Const }
 
+    /// A template can both consume the caller's value and bind a new one under its name.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub(crate) struct Injection {
+        pub is_inner: bool,
+        pub reads_input: bool,
+    }
+
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Routine {
         pub kind: RoutineKind,
@@ -126,8 +133,8 @@ stored! {
         pub has_body: bool,
         /// Fixed names injected into the caller's scope.
         pub injects: Vec<Name>,
-        /// Argument positions declared as names. The flag restricts visibility to supplied code.
-        pub declares: Vec<(u32, bool)>,
+        /// Argument positions declared as names, in parameter order.
+        pub declares: Vec<(u32, Injection)>,
         /// Argument positions that may introduce names.
         pub hides: Vec<u32>,
         /// Arguments used at least once outside the scope of some `declares` binding.

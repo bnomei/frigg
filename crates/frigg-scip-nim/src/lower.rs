@@ -162,15 +162,17 @@ fn is_open_choice(node: Node<'_>, text: &str) -> bool {
     sign.is_some_and(|sign| matches!(sign.text(text), "|" | "or"))
 }
 
-/// Only names in value position can be passed to a template as arguments.
-pub(crate) fn can_be_given(name: Node<'_>) -> bool {
-    let around = name.parent();
-    let is_type = around.is_some_and(|around| around.k() == Kind::TypeExpression);
-    let is_member = around.is_some_and(|around| around.k() == Kind::Dot);
+/// Exclude declarations, labels, selectors and components of quoted names.
+pub(crate) fn is_value_name(name: Node<'_>) -> bool {
+    let around = name.parent().map(NodeExt::k);
     match name.field_name() {
         Some("function" | "operator" | "name") => false,
-        Some("right") => !is_member,
-        _ => !is_type,
+        Some("left") => !matches!(around, Some(Kind::Equal | Kind::Colon)),
+        Some("right") => around != Some(Kind::Dot),
+        _ => !matches!(
+            around,
+            Some(Kind::TypeExpression | Kind::Quoted | Kind::Exported)
+        ),
     }
 }
 

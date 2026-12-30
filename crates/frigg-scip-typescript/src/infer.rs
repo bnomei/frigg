@@ -2717,6 +2717,31 @@ impl Checker<'_, '_> {
                 parts = kept;
             }
         }
+        // A required key can distinguish otherwise identical alternatives. Check presence
+        // without inferring values that may themselves need this context. JSX children
+        // and damaged syntax can supply keys not recorded in the member list.
+        if parts.len() > 1 && !self.decl(object).has(flags::ATTRIBUTES | flags::BROKEN) {
+            let source = self.type_of_decl(object);
+            let mut kept = Vec::with_capacity(parts.len());
+            for &part in &parts {
+                let names = self.some_names(part);
+                if !self.spend(names.len() + 1) {
+                    return Ty::UNKNOWN;
+                }
+                let missing = names.iter().any(|&name| match self.property(part, name) {
+                    Lookup::Found(wanted) if !wanted.is_optional && !wanted.is_open => {
+                        matches!(self.property(source, name), Lookup::No)
+                    }
+                    _ => false,
+                });
+                if !missing {
+                    kept.push(part);
+                }
+            }
+            if !kept.is_empty() {
+                parts = kept;
+            }
+        }
         let told = parts.iter().filter_map(|part| is_sure.get(part));
         let told = told.collect::<Vec<_>>();
         if told.len() > 1 && told.contains(&&false) {

@@ -300,8 +300,9 @@ impl FriggMcpServer {
                 }
                 stack.pop();
             }
-            containers[index] = stack.last().copied();
-            let listed_under = &stack[..stack.len().min(MAX_OUTLINE_DEPTH - 1)];
+            let ancestors = Self::outline_ancestors(symbols, index, &stack);
+            containers[index] = ancestors.last().copied();
+            let listed_under = &ancestors[..ancestors.len().min(MAX_OUTLINE_DEPTH - 1)];
             match listed_under.last() {
                 Some(parent) => children[*parent].push(index),
                 None => roots.push(index),

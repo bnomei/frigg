@@ -88,7 +88,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.bind_decl(decl);
     }
 
-    fn local_decl(&self, id: Id, name: Name, meaning: Meaning) -> DeclRef<'p> {
+    pub(crate) fn local_decl(&self, id: Id, name: Name, meaning: Meaning) -> DeclRef<'p> {
         DeclRef::Local(Rc::new(Decl {
             id,
             name,
@@ -513,8 +513,14 @@ impl<'a, 'p> Engine<'a, 'p> {
             let binding = Binding::Implicit(result.clone().var(), Mention::Outside);
             self.bind(name_of("result"), binding);
         }
+        let splice = if kind == RoutineKind::Template && self.is_dirty && self.frames.is_empty() {
+            self.unique_splice(body)
+        } else {
+            None
+        };
         self.frames.push(Frame {
             result: result.clone(),
+            splice,
         });
         let ty = self.scoped(|engine| engine.value(body, &result));
         self.frames.pop();

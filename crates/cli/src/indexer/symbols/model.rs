@@ -31,11 +31,12 @@ pub enum SymbolKind {
     PhpEnum,
     Property,
     Constant,
+    Type,
 }
 
 impl SymbolKind {
     /// Every kind, in the order of the declaration.
-    pub(crate) const ALL: [Self; 20] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::Module,
         Self::Component,
         Self::Section,
@@ -56,6 +57,7 @@ impl SymbolKind {
         Self::PhpEnum,
         Self::Property,
         Self::Constant,
+        Self::Type,
     ];
 
     /// Stable snake_case label for the symbol kind used in ids, logs, and wire formats.
@@ -81,6 +83,7 @@ impl SymbolKind {
             Self::PhpEnum => "php_enum",
             Self::Property => "property",
             Self::Constant => "constant",
+            Self::Type => "type",
         }
     }
 }

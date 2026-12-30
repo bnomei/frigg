@@ -92,6 +92,12 @@ pub fn open_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OPEN_PREFIX, language, name)
 }
 
+/// A separate SCIP version component keeps implementation gaps out of reference counts.
+/// Fingerprint the full target symbol so namesakes and build variants remain independent.
+pub fn open_implementation_symbol(language: &str, target: &str) -> String {
+    format!("{OPEN_PREFIX}{language} impl {:016x}.", Name::of(target).0)
+}
+
 /// Marks a name as external without implying that equal spellings share a target.
 pub fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OUTSIDE_PREFIX, language, name)

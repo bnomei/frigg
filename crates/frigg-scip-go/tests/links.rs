@@ -790,6 +790,53 @@ fn a_method_implements_what_others_need_that_embed_its_type() {
 }
 
 #[test]
+fn generating_the_rarest_method_clears_open_implementation_markers() {
+    let (mut texts, _) = project(&[
+        (
+            "api.go",
+            "package app\ntype Stream interface { AddCleanup(func()); GeneratedContext() }\n",
+        ),
+        (
+            "client.go",
+            "package app\nimport pb \"example.com/app/proto\"\n\
+             type Client struct { pb.Generated }\nfunc (*Client) AddCleanup(func()) {}\n",
+        ),
+    ]);
+    let before = run(&Go, &texts, None);
+    assert_eq!(before.summary.unfinished, 0);
+    let api = &before.documents["api.go"];
+    let client = &before.documents["client.go"];
+    for declaration in &api.declarations {
+        let target = &api.symbols[declaration.symbol as usize];
+        let marker = frigg_scip::open_implementation_symbol("go", target);
+        assert_eq!(
+            client.symbols.contains(&marker),
+            matches!(declaration.name.as_str(), "Stream" | "AddCleanup")
+        );
+    }
+    assert!(client.declarations.iter().all(|d| d.implements.is_empty()));
+
+    texts.insert(
+        "proto/generated.go".to_owned(),
+        "package proto\ntype Generated struct{}\nfunc (Generated) GeneratedContext() {}\n"
+            .to_owned(),
+    );
+    let after = run(&Go, &texts, Some(&before));
+    assert_eq!(after.summary.unfinished, 0);
+    let client = &after.documents["client.go"];
+    assert!(
+        !client
+            .symbols
+            .iter()
+            .any(|s| s.starts_with(frigg_scip::OPEN_PREFIX))
+    );
+    for name in ["Client", "AddCleanup"] {
+        let declaration = client.declarations.iter().find(|d| d.name == name);
+        assert_eq!(declaration.expect("declaration").implements.len(), 1);
+    }
+}
+
+#[test]
 fn modules_find_each_other_and_what_is_vendored() {
     let use_all = "import (\n\t\"example.com/lib/net\"\n\t\"example.org/ven\"\n)\n\
                    var _ = <<net>>.<<Dial>>\nvar _ = <<ven>>.<<Get>>\n";

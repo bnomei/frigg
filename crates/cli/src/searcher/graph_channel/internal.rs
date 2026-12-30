@@ -84,7 +84,7 @@ struct HybridGraph {
     graph: SymbolGraph,
     symbols: Vec<SymbolDefinition>,
     symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
-    /// Fingerprint of all `.php` paths and file states before query filtering, absent
+    /// Fingerprint of all PHP and Blade paths and file states before query filtering, absent
     /// when no request-local listing was available at build time.
     listed_files: Option<u64>,
 }
@@ -150,7 +150,10 @@ impl HybridGraphStore {
             .candidates
             .iter()
             // Both PHP and Blade pass this cheap filter before language detection.
-            .filter(|file| file.relative_path.ends_with(".php"))
+            .filter(|file| {
+                file.relative_path.ends_with(".php")
+                    || frigg_scip_php::is_artisan_path(&file.absolute_path)
+            })
             .filter(|file| {
                 SymbolLanguage::from_path(&file.absolute_path)
                     .is_some_and(language_supports_relation_evidence)
@@ -1091,7 +1094,7 @@ fn hybrid_graph_key(
 fn hash_of_listed_files(live: &LiveFiles) -> u64 {
     let files = live.entries.par_iter().enumerate().filter(|(_, file)| {
         let path = file.path.as_os_str().as_encoded_bytes();
-        path.ends_with(b".php")
+        path.ends_with(b".php") || frigg_scip_php::is_artisan_path(&file.path)
     });
     let hashes = files.map(|(place, file)| {
         // State alone misses directory renames and is unavailable on Windows.

@@ -8,13 +8,13 @@ use rayon::prelude::*;
 
 use super::*;
 use crate::indexer::{
-    Names, SourceEvidence, SourceFacts, StoredSourceFacts, SymbolsByFullName, SymbolsByName,
-    name_order,
+    Names, SourceEvidence, SourceFacts, StoredSourceFacts, SymbolKind, SymbolsByFullName,
+    SymbolsByName, name_order,
 };
 use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseSymbols, PhpSourceEvidence, RustIndexedSourceAnalysis,
     analyze_rust_indexed_source, assign_blood_containers, assign_goose_containers,
-    blood_symbol_names, goose_imports, goose_symbol_names,
+    blood_symbol_names, goose_imports, goose_signature_suffixes, goose_symbol_names,
 };
 use crate::manifest_validation::{
     ValidatedManifestSnapshot, forget_file_checks, latest_validated_manifest_snapshot, live_files,
@@ -68,7 +68,11 @@ struct OpenFile<'a> {
 enum SymbolFacts {
     Rust(RustIndexedSourceAnalysis),
     Blood(Vec<(usize, String)>),
-    Goose(Vec<(usize, String)>, Vec<GooseImport>),
+    Goose {
+        names: Vec<(usize, String)>,
+        imports: Vec<GooseImport>,
+        suffixes: Vec<(usize, Box<str>)>,
+    },
     /// Source changed after symbol extraction.
     Outdated,
 }
@@ -589,6 +593,15 @@ impl RepositorySymbolCorpus {
             fact.source_symbol_index = new_positions[fact.source_symbol_index];
             fact.source_symbol_index != REMOVED
         });
+        if moved {
+            self.goose_signature_suffixes = std::mem::take(&mut self.goose_signature_suffixes)
+                .into_iter()
+                .filter_map(|(old, suffix)| {
+                    let new = new_positions[old];
+                    (new != REMOVED).then_some((new, suffix))
+                })
+                .collect();
+        }
     }
 
     /// Analyze files in parallel, then merge language facts in path order.
@@ -625,8 +638,13 @@ impl RepositorySymbolCorpus {
                             .splice(place..place, analysis.implementation_facts);
                     }
                     SymbolFacts::Blood(names) => self.set_full_names(names),
-                    SymbolFacts::Goose(names, imports) => {
+                    SymbolFacts::Goose {
+                        names,
+                        imports,
+                        suffixes,
+                    } => {
                         self.set_full_names(names);
+                        self.goose_signature_suffixes.extend(suffixes);
                         self.goose_imports
                             .by_file
                             .insert(self.source_paths[file].clone(), imports);
@@ -665,10 +683,11 @@ impl RepositorySymbolCorpus {
                 &self.symbols,
                 file_symbol_indices,
             )),
-            SymbolLanguage::Goose => SymbolFacts::Goose(
-                goose_symbol_names(&source, &self.symbols, file_symbol_indices),
-                goose_imports(&source),
-            ),
+            SymbolLanguage::Goose => SymbolFacts::Goose {
+                names: goose_symbol_names(&source, &self.symbols, file_symbol_indices),
+                imports: goose_imports(&source),
+                suffixes: goose_signature_suffixes(&source, &self.symbols, file_symbol_indices),
+            },
             _ => SymbolFacts::Blood(blood_symbol_names(
                 &source,
                 &self.symbols,
@@ -679,6 +698,27 @@ impl RepositorySymbolCorpus {
 }
 
 impl FriggMcpServer {
+    /// TypeScript parameter properties span just the identifier inside the constructor.
+    /// List them on the class without popping the constructor for subsequent local symbols.
+    pub(super) fn outline_ancestors<'a>(
+        symbols: &[SymbolDefinition],
+        index: usize,
+        stack: &'a [usize],
+    ) -> &'a [usize] {
+        let symbol = &symbols[index];
+        if symbol.language == SymbolLanguage::TypeScript
+            && symbol.kind == SymbolKind::Property
+            && symbol.span.end_byte.saturating_sub(symbol.span.start_byte) == symbol.name.len()
+            && let [.., class, method] = stack
+            && symbols[*method].kind == SymbolKind::Method
+            && symbols[*method].name == "constructor"
+            && symbols[*class].kind == SymbolKind::Class
+        {
+            return &stack[..stack.len() - 1];
+        }
+        stack
+    }
+
     fn container_symbol_index_by_index(
         symbols: &[SymbolDefinition],
         symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
@@ -706,7 +746,10 @@ impl FriggMcpServer {
                 }) {
                     open_containers.pop();
                 }
-                containers[symbol_index] = open_containers.last().copied();
+                containers[symbol_index] =
+                    Self::outline_ancestors(symbols, symbol_index, &open_containers)
+                        .last()
+                        .copied();
                 open_containers.push(symbol_index);
             }
         }

@@ -75,6 +75,51 @@ fn unresolved_impact_sections() -> Vec<ImpactSectionResult> {
 }
 
 impl FriggMcpServer {
+    fn impact_without_symbol(
+        &self,
+        symbol: String,
+        path_class: SearchSymbolPathClass,
+        target_selection: Option<NavigationTargetSelectionSummary>,
+        mut recovery: RecoveryFields,
+    ) -> Json<ImpactBundleResponse> {
+        self.validate_recovery_actions(&mut recovery);
+        Json(ImpactBundleResponse {
+            symbol,
+            path_class: path_class.as_str().to_owned(),
+            target_selection,
+            summary: ImpactBundleResponse::compute_summary(
+                &[],
+                &[],
+                &[],
+                &[],
+                NavigationMode::UnavailableNoPrecise,
+                NavigationMode::UnavailableNoPrecise,
+                None,
+                false,
+            ),
+            sections: unresolved_impact_sections(),
+            proof_targets: Vec::new(),
+            symbols: Vec::new(),
+            symbols_completeness: unavailable_section(ResultUnit::Symbol),
+            symbols_result_handle: None,
+            references: Vec::new(),
+            references_completeness: unavailable_section(ResultUnit::Reference),
+            references_result_handle: None,
+            references_mode: NavigationMode::UnavailableNoPrecise,
+            incoming_calls: Vec::new(),
+            incoming_calls_completeness: unavailable_section(ResultUnit::IncomingCall),
+            incoming_calls_result_handle: None,
+            incoming_calls_mode: NavigationMode::UnavailableNoPrecise,
+            implementations: Vec::new(),
+            implementations_completeness: None,
+            implementations_result_handle: None,
+            implementations_mode: None,
+            implementations_included: false,
+            completeness: unavailable_section(ResultUnit::ImpactSection),
+            recovery,
+        })
+    }
+
     pub(in crate::mcp::server) async fn impact_bundle_impl(
         &self,
         mut params: ImpactBundleParams,
@@ -146,44 +191,11 @@ impl FriggMcpServer {
                 }),
                 "inspect the active workspace before supplying an exact impact symbol",
             )]);
-            self.validate_recovery_actions(&mut recovery);
-            return Ok(Json(
-                ImpactBundleResponse {
-                    symbol: String::new(),
-                    path_class: "runtime".to_owned(),
-                    target_selection: None,
-                    summary: ImpactBundleResponse::compute_summary(
-                        &[],
-                        &[],
-                        &[],
-                        &[],
-                        NavigationMode::UnavailableNoPrecise,
-                        NavigationMode::UnavailableNoPrecise,
-                        None,
-                        false,
-                    ),
-                    sections: unresolved_impact_sections(),
-                    proof_targets: Vec::new(),
-                    symbols: Vec::new(),
-                    symbols_completeness: unavailable_section(ResultUnit::Symbol),
-                    symbols_result_handle: None,
-                    references: Vec::new(),
-                    references_completeness: unavailable_section(ResultUnit::Reference),
-                    references_result_handle: None,
-                    references_mode: NavigationMode::UnavailableNoPrecise,
-                    incoming_calls: Vec::new(),
-                    incoming_calls_completeness: unavailable_section(ResultUnit::IncomingCall),
-                    incoming_calls_result_handle: None,
-                    incoming_calls_mode: NavigationMode::UnavailableNoPrecise,
-                    implementations: Vec::new(),
-                    implementations_completeness: None,
-                    implementations_result_handle: None,
-                    implementations_mode: None,
-                    implementations_included: false,
-                    completeness: unavailable_section(ResultUnit::ImpactSection),
-                    recovery,
-                }
-                .with_computed_summary(),
+            return Ok(self.impact_without_symbol(
+                symbol,
+                SearchSymbolPathClass::Runtime,
+                None,
+                recovery,
             ));
         }
 
@@ -242,9 +254,25 @@ impl FriggMcpServer {
         };
         let symbols_response = if let Some(resolved_target) = resolved_target.as_ref() {
             let NavigationTargetSelection::Resolved(target) = &resolved_target.selection else {
-                return Err(Self::invalid_params(
-                    "impact target must select exactly one symbol",
-                    Some(json!({"error_code":"TARGET_ANCHOR_INSUFFICIENT"})),
+                // A valid result coordinate can point at an unresolved or external name.
+                // Report that selection without searching for a namesake or running children.
+                let selection = Self::navigation_target_selection_summary_for_selection(
+                    &target_corpora,
+                    &symbol,
+                    &resolved_target.selection,
+                    resolved_target.resolution_source,
+                );
+                let recovery = Self::navigation_zero_hit_recovery(
+                    "impact_bundle",
+                    NavigationMode::UnavailableNoPrecise,
+                    Some(&selection),
+                    None,
+                );
+                return Ok(self.impact_without_symbol(
+                    symbol,
+                    path_class,
+                    Some(selection),
+                    recovery,
                 ));
             };
             let candidate = &target.candidate;
@@ -260,7 +288,10 @@ impl FriggMcpServer {
                 line: candidate.symbol.line,
                 column: (candidate.symbol.span.start_column > 0)
                     .then_some(candidate.symbol.span.start_column),
-                excerpt: Some(format!("{} {}", candidate.kind, candidate.symbol.name)),
+                excerpt: Some(Self::symbol_excerpt(
+                    &candidate.kind,
+                    &candidate.symbol.name,
+                )),
                 path_class: Some(candidate.path_class.to_owned()),
                 container: None,
                 signature: None,
@@ -516,6 +547,11 @@ impl FriggMcpServer {
                     "Issue a fresh exact symbol result before composing impact.",
                 )
             })?;
+        let target_selection = Self::navigation_target_selection_summary_for_resolved(
+            &child_target.symbol_query,
+            &target,
+            child_target.resolution_source,
+        );
         let selected_repository_id = Some(selected_symbol.repository_id.clone());
         let selected_path = Some(selected_symbol.path.clone());
         let selected_line = Some(selected_symbol.line);
@@ -797,33 +833,7 @@ impl FriggMcpServer {
         let symbols_completeness = symbols_response.completeness.clone();
         let references_completeness = references_response.completeness.clone();
         let incoming_calls_completeness = incoming_response.completeness.clone();
-        let target_selection = if let Some(resolved_target) = resolved_target.as_ref() {
-            let NavigationTargetSelection::Resolved(target) = &resolved_target.selection else {
-                return Err(Self::target_invalid_params(
-                    "TARGET_ANCHOR_INSUFFICIENT",
-                    "impact target must select exactly one symbol",
-                    "Issue a fresh exact target.",
-                ));
-            };
-            Some(Self::navigation_target_selection_summary_for_resolved(
-                &resolved_target.symbol_query,
-                target,
-                resolved_target.resolution_source,
-            ))
-        } else {
-            legacy_selection.as_ref().map(|(resolved_target, corpora)| {
-                Self::navigation_target_selection_summary_for_selection(
-                    corpora,
-                    &resolved_target.symbol_query,
-                    &resolved_target.selection,
-                    resolved_target.resolution_source,
-                )
-            })
-        };
-        let resolution_source = target_selection
-            .as_ref()
-            .expect("selected impact target has selection evidence")
-            .resolution_source;
+        let resolution_source = target_selection.resolution_source;
         let test_mentions = test_response
             .as_ref()
             .map(|response| response.matches.clone())
@@ -945,7 +955,7 @@ impl FriggMcpServer {
         let response = ImpactBundleResponse {
             symbol: symbol.clone(),
             path_class: path_class_label,
-            target_selection,
+            target_selection: Some(target_selection),
             summary: ImpactBundleResponse::compute_summary(
                 &symbols_response.matches,
                 &references_response.matches,

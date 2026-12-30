@@ -1234,10 +1234,40 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let boolean = Ty::Primitive(Primitive::Boolean);
         match &code.exprs[id.at()] {
             Expr::Field {
+                on: parent,
                 name,
                 is_safe: false,
-                ..
-            } => self.field(on, *name, is_type_allowed),
+            } => {
+                // Android generates R.<type> fields from XML. An unresolved R in an
+                // app package can still have a local resource, unlike android.R.
+                let from_app = |path: &[Name]| {
+                    matches!(path, [.., class, _] if *class == Name::of("R"))
+                        && !path.starts_with(&[Name::of("android"), Name::of("R")])
+                };
+                let resource = match &on {
+                    On::Outside(path) => from_app(path),
+                    On::Open
+                    | On::Value(Value {
+                        ty: Ty::Unknown, ..
+                    }) => match &code.exprs[parent.at()] {
+                        Expr::Field { on: class, .. } => {
+                            matches!(&code.exprs[class.at()], Expr::Name(root) if root.name == Name::of("R"))
+                        }
+                        Expr::Name(root) => self
+                            .view
+                            .imports_of(root.name)
+                            .iter()
+                            .any(|i| from_app(&self.view.facts.imports[*i as usize].path)),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if resource {
+                    self.say(name.span, Link::Open);
+                    return On::Open;
+                }
+                self.field(on, *name, is_type_allowed)
+            }
             Expr::Call(call) if !call.is_safe => self.call_on(on, call, is_type_allowed),
             Expr::Field { .. } | Expr::Call(_) => {
                 // A safe call can short-circuit, so its flow facts are conditional.

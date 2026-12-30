@@ -4,8 +4,8 @@ use super::*;
 use crate::indexer::StoredSourceFacts;
 use crate::languages::{
     BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
-    blood_receiver_type, blood_symbols_named, goose_symbol_at, goose_symbols_named,
-    is_member_of_rust_type, rust_self_at,
+    blood_receiver_type, blood_symbols_named, goose_symbols_at, goose_symbols_named,
+    is_member_of_rust_type, rust_field_after_visibility, rust_self_at,
 };
 use crate::mcp::server::precise_graph::read_text;
 use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
@@ -241,6 +241,76 @@ impl FriggMcpServer {
         self.resolve_target_ref_with_repository_assertion(corpora, target, None)
     }
 
+    /// Rust outlines omit fields. Only redirect a `pub` hit when the syntax and the
+    /// precise definition agree on the entire field name, not just its line.
+    fn rust_field_for_match(
+        corpus: &Arc<RepositorySymbolCorpus>,
+        index: &CachedPreciseGraph,
+        anchor: &ResultHandleMatchAnchor,
+        snapshot: &FileContentSnapshot,
+    ) -> Option<ResolvedNavigationTarget> {
+        let (line, column) = (anchor.line, anchor.column?);
+        let path = Path::new(&anchor.path);
+        if !SymbolLanguage::Rust.matches_path(path)
+            || !snapshot
+                .line_text(line)?
+                .get(column.checked_sub(1)?..)?
+                .starts_with("pub")
+        {
+            return None;
+        }
+        // Avoid parsing the file for ordinary `pub fn`, `pub struct`, etc.
+        let id = &corpus.repository_id;
+        let positions = (line, column)..=(line, usize::MAX);
+        let mut definitions = index
+            .graph
+            .precise_definitions_in(id, &anchor.path, positions);
+        let definition = definitions.next()?;
+        let range = &definition.range;
+        let field = index.graph.precise_symbol(id, &definition.symbol)?;
+        if Self::display_symbol_kind(&field.kind).as_deref() != Some("field")
+            || !range.is_name()
+            || definitions
+                .next()
+                .is_some_and(|other| other.range.start_column == range.start_column)
+        {
+            return None;
+        }
+        let source = snapshot.read_file_content();
+        let (start, name) = rust_field_after_visibility(path, &source, line, column)?;
+        if range.start_column != start
+            || range.end_column != start + name.len()
+            || Self::precise_symbol_label(&field) != name.strip_prefix("r#").unwrap_or(name)
+        {
+            return None;
+        }
+        Self::resolved_target_by_precise_id(corpus, &field, index)
+    }
+
+    /// A search can start on the separator, which can also touch the receiver's range.
+    /// Keep the original match coordinates for `read_match`.
+    pub(super) fn jvm_member_at(text: &str, column: usize) -> Option<(usize, &str)> {
+        let (before, after) = text.split_at_checked(column.checked_sub(1)?)?;
+        let name = if let Some(name) = after
+            .strip_prefix("::")
+            .or_else(|| after.strip_prefix("?."))
+        {
+            name
+        } else if !before.ends_with('.') {
+            after.strip_prefix('.')?
+        } else {
+            return None;
+        };
+        if !name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
+            return None;
+        }
+        Some((
+            column + (after.len() - name.len()),
+            name.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
+                .next()?,
+        ))
+    }
+
     fn resolve_target_ref_with_repository_assertion(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -286,7 +356,8 @@ impl FriggMcpServer {
                         "Remove the repository assertion or use the target's original repository.",
                     ));
                 }
-                self.verify_result_target_anchor_freshness(result_handle, match_id, &anchor)?;
+                let snapshot =
+                    self.verify_result_target_anchor_freshness(result_handle, match_id, &anchor)?;
                 let corpus = corpora
                     .iter()
                     .find(|c| c.repository_id == anchor.repository_id)
@@ -297,6 +368,17 @@ impl FriggMcpServer {
                             "Attach the target repository and issue a fresh result.",
                         )
                     })?;
+                let member = anchor.column.and_then(|column| {
+                    if anchor.stable_symbol_id.is_some()
+                        || !matches!(
+                            SymbolLanguage::from_path(Path::new(&anchor.path)),
+                            Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
+                        )
+                    {
+                        return None;
+                    }
+                    Self::jvm_member_at(snapshot.line_text(anchor.line)?, column)
+                });
                 // A result may name a SCIP-only symbol or point at a use inside another
                 // declaration. Never replace an issued identity with a nearby name.
                 let mut precise_graph = None;
@@ -319,16 +401,50 @@ impl FriggMcpServer {
                             std::slice::from_ref(corpus),
                             &anchor.path,
                             anchor.line,
-                            column,
+                            member.map_or(column, |(start, _)| start),
                         );
                         precise_graph = loaded;
-                        resolved
+                        resolved.or_else(|| {
+                            Self::rust_field_for_match(
+                                corpus,
+                                precise_graph.as_ref()?,
+                                &anchor,
+                                &snapshot,
+                            )
+                        })
                     }),
                 };
                 if let Some(resolved) = resolved {
                     return Ok(ResolvedNavigationTarget {
                         resolution_source: "result_match",
                         ..resolved
+                    });
+                }
+                if let Some((_, name)) = member {
+                    return Ok(ResolvedNavigationTarget {
+                        symbol_query: name.to_owned(),
+                        selection: NavigationTargetSelection::Unresolved(None),
+                        resolution_source: "result_match",
+                        precise_graph,
+                    });
+                }
+                if anchor.stable_symbol_id.is_none()
+                    && crate::languages::is_goose_path(Path::new(&anchor.path))
+                    && let Some(column) = anchor.column
+                    && let Some(hint) = Self::navigation_symbol_query_token_from_location(
+                        std::slice::from_ref(corpus),
+                        None,
+                        &anchor.path,
+                        anchor.line,
+                        column,
+                    )
+                    && let Some(selection) = hint.scoped_selection
+                {
+                    return Ok(ResolvedNavigationTarget {
+                        symbol_query: hint.symbol_query,
+                        selection,
+                        resolution_source: hint.resolution_source,
+                        precise_graph,
                     });
                 }
                 let outlined = Self::anchor_symbol_index(corpus, &anchor)
@@ -721,12 +837,18 @@ impl FriggMcpServer {
             .map(|symbol| symbol.name.as_str())
             .filter(fits)
             .map(str::to_owned);
-        let signature = corpus
+        let name = corpus
             .canonical_symbol_names
             .get(symbol_index)
-            .and_then(|name| name.as_deref())
-            .filter(fits)
-            .map(str::to_owned);
+            .and_then(|name| name.as_deref());
+        let signature = if let Some(suffix) = corpus.goose_signature_suffixes.get(&symbol_index) {
+            // Nested Goose functions have a local name but no project-wide name.
+            let name = name.unwrap_or(&corpus.symbols[symbol_index].name);
+            (name.len() + suffix.len() <= Self::MAX_SYMBOL_CONTEXT_BYTES)
+                .then(|| format!("{name}{suffix}"))
+        } else {
+            name.filter(fits).map(str::to_owned)
+        };
         (container, signature)
     }
 
@@ -779,6 +901,14 @@ impl FriggMcpServer {
         })
     }
 
+    pub(super) fn symbol_excerpt(kind: &str, name: &str) -> String {
+        if kind == "impl" && name.starts_with("impl ") {
+            name.to_owned()
+        } else {
+            format!("{kind} {name}")
+        }
+    }
+
     /// Omit unknown columns. Substituting column 1 could select the wrong symbol on a shared line.
     pub(in crate::mcp::server) fn symbol_match(ranked: RankedSymbolMatch<'_>) -> SymbolMatch {
         let corpus = ranked.corpus;
@@ -794,9 +924,11 @@ impl FriggMcpServer {
             path: ranked.path.to_string(),
             line: symbol.line,
             column: (symbol.span.start_column > 0).then_some(symbol.span.start_column),
-            excerpt: signature
-                .clone()
-                .or_else(|| Some(format!("{} {}", symbol.kind.as_str(), symbol.name))),
+            excerpt: Some(
+                signature
+                    .clone()
+                    .unwrap_or_else(|| Self::symbol_excerpt(symbol.kind.as_str(), &symbol.name)),
+            ),
             path_class: Some(ranked.path_class.to_owned()),
             container,
             signature,
@@ -855,6 +987,17 @@ impl FriggMcpServer {
         ranked_matches.dedup_by(|left, right| left.row_key() == right.row_key());
     }
 
+    /// Prose can mention names from any language. In source without outline support,
+    /// a language family (e.g. JavaScript and TypeScript) is not evidence of a binding.
+    pub(super) fn unsupported_navigation_source(path: &str) -> bool {
+        let path = Path::new(path);
+        supported_language_for_path(path, LanguageCapability::SymbolCorpus).is_none()
+            && !matches!(
+                crate::languages::semantic_chunk_language_for_path(path),
+                Some("text" | "markdown")
+            )
+    }
+
     /// Prefer the requested file's language. With `require_disambiguation`, report tied
     /// top candidates instead of selecting the first.
     fn resolve_navigation_symbol_target(
@@ -866,6 +1009,13 @@ impl FriggMcpServer {
         require_disambiguation: bool,
         path_class_filter: Option<SearchSymbolPathClass>,
     ) -> Result<NavigationTargetSelection, ErrorData> {
+        // Precise cursor links were tried before this fallback. Keep the spelling for
+        // recovery, but never turn an unsupported source token into a global name query.
+        if location_relative_path.is_some_and(Self::unsupported_navigation_source)
+            && StableSymbolId::parse(symbol_query).is_none()
+        {
+            return Ok(NavigationTargetSelection::Unresolved(None));
+        }
         let mut files = RankedFiles::default();
         let mut ranked = Vec::new();
         // One exact match per repository and language suffices to check cross-language coverage.
@@ -1761,6 +1911,7 @@ impl FriggMcpServer {
                         resolution_source: "location_token_rust",
                         helper_kind: None,
                         rust_hint: Some(rust_hint),
+                        scoped_selection: None,
                     });
                 }
                 let Some(offset) = byte_offset_for_line_column(&source, line, column) else {
@@ -1776,6 +1927,7 @@ impl FriggMcpServer {
                         resolution_source: "location_token",
                         helper_kind: None,
                         rust_hint: None,
+                        scoped_selection: None,
                     });
                 }
                 continue;
@@ -1799,6 +1951,7 @@ impl FriggMcpServer {
                     resolution_source: "location_token_php_helper",
                     helper_kind: Some(helper_kind),
                     rust_hint: None,
+                    scoped_selection: None,
                 });
             }
             if language == Some(SymbolLanguage::Blood)
@@ -1813,12 +1966,13 @@ impl FriggMcpServer {
                     resolution_source: "location_token_blood",
                     helper_kind: None,
                     rust_hint: None,
+                    scoped_selection: None,
                 });
             }
             if language == Some(SymbolLanguage::Goose) {
                 let source = workspace_file::read_to_string(&corpus.root, &absolute_path).ok()?;
                 let offset = byte_offset_for_line_column(&source, line, column)?;
-                let named = goose_symbol_at(
+                let named = goose_symbols_at(
                     corpus.goose_symbols(),
                     &absolute_path,
                     &source,
@@ -1836,16 +1990,42 @@ impl FriggMcpServer {
                         })
                         .max_by_key(|index| span(index).start_byte)
                 };
-                let (symbol, resolution_source) = match named {
-                    Some(symbol) => (symbol, "location_token_goose"),
-                    None => (around()?, "location_enclosing_symbol"),
+                // Ranking the spelling again would reintroduce incompatible overloads.
+                let candidate = |&index: &usize| {
+                    Self::symbol_candidate(corpus, corpus.symbols[index].clone(), 0)
+                };
+                let (symbol_query, scoped_selection) = match named.as_slice() {
+                    [] => (corpus.symbols[around()?].stable_id.to_string(), None),
+                    [only] => (
+                        corpus.symbols[*only].name.clone(),
+                        Some(Self::selection_of_only(corpus, candidate(only))),
+                    ),
+                    [first, ..] => (
+                        corpus.symbols[*first].name.clone(),
+                        Some(NavigationTargetSelection::DisambiguationRequired(
+                            DisambiguationRequiredSymbolTarget {
+                                candidates: named
+                                    .iter()
+                                    .take(Self::MAX_LISTED_CANDIDATES)
+                                    .map(candidate)
+                                    .collect(),
+                                candidate_count: named.len(),
+                                selected_rank_candidate_count: named.len(),
+                            },
+                        )),
+                    ),
                 };
                 return Some(NavigationLocationTokenHint {
-                    symbol_query: corpus.symbols[symbol].stable_id.to_string(),
+                    symbol_query,
                     relative_path: requested_path,
-                    resolution_source,
+                    resolution_source: if scoped_selection.is_some() {
+                        "location_token_goose"
+                    } else {
+                        "location_enclosing_symbol"
+                    },
                     helper_kind: None,
                     rust_hint: None,
+                    scoped_selection,
                 });
             }
             let Some(token) = Self::identifier_token_around_offset(&line_source, offset) else {
@@ -1858,6 +2038,7 @@ impl FriggMcpServer {
                     resolution_source: "location_token",
                     helper_kind: None,
                     rust_hint: None,
+                    scoped_selection: None,
                 });
             }
         }
@@ -2269,28 +2450,27 @@ impl FriggMcpServer {
             line,
             repository_id_hint,
         )?;
-        let own = location_hint
-            .as_ref()
-            .zip(column)
-            .and_then(|(hint, column)| {
-                let place = (hint.relative_path.as_str(), line, column);
-                Self::symbol_with_name_at(corpora, &hint.symbol_query, place)
-            });
         if let Some(location_hint) = location_hint
-            && let Ok(target) = own.map_or_else(
-                || {
-                    Self::resolve_navigation_symbol_target(
-                        corpora,
-                        &location_hint.symbol_query,
-                        repository_id_hint,
-                        Some(location_hint.relative_path.as_str()),
-                        location_hint.rust_hint.as_ref(),
-                        false,
-                        None,
-                    )
-                },
-                Ok,
-            )
+            && let Ok(target) = location_hint
+                .scoped_selection
+                .or_else(|| {
+                    let place = (location_hint.relative_path.as_str(), line, column?);
+                    Self::symbol_with_name_at(corpora, &location_hint.symbol_query, place)
+                })
+                .map_or_else(
+                    || {
+                        Self::resolve_navigation_symbol_target(
+                            corpora,
+                            &location_hint.symbol_query,
+                            repository_id_hint,
+                            Some(location_hint.relative_path.as_str()),
+                            location_hint.rust_hint.as_ref(),
+                            false,
+                            None,
+                        )
+                    },
+                    Ok,
+                )
         {
             return Ok(ResolvedNavigationTarget {
                 symbol_query: location_hint.symbol_query,

@@ -129,6 +129,51 @@ return Child
 }
 
 #[test]
+fn a_computed_key_on_another_base_does_not_define_a_method() {
+    let host = "\
+---@class GCHost
+local Host = Class 'GCHost'
+function Host:bindGC(obj) end
+";
+    let document = "\
+---@class Document: Class.Base, GCHost
+local M = Class 'Document'
+Extends('Document', 'GCHost')
+function M:__init(other)
+  other:bindGC()
+  self:bindGC(unsubscribe)
+  self:bindGC(function () end)
+end
+";
+    let base = "\
+---@class Class.Base
+local Base = {}
+---@param obj Class.Base
+local function preset(obj, key, value) obj[key] = value end
+";
+    let files = |base, main| [("gc.lua", host), ("base.lua", base), ("main.lua", main)];
+    let run = resolve(&files(base, document));
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: =@class/Document# @class/Class.Base# @class/GCHost#
+4: =@class/Document#__init().
+5: ?bindGC
+6: @class/GCHost#bindGC().
+7: @class/GCHost#bindGC()."
+    );
+    assert_eq!(
+        last(&files("", document), "bindGC"),
+        "@class/GCHost#bindGC()."
+    );
+    let open = "frigg open lua . bindGC.";
+    let competing = format!("{base}function Base:bindGC() end\n");
+    assert_eq!(last(&files(&competing, document), "bindGC"), open);
+    let shadowed = format!("{document}M[key] = function () end\n");
+    assert_eq!(last(&files(base, &shadowed), "bindGC"), open);
+}
+
+#[test]
 fn annotations_say_what_a_value_is() {
     let run = resolve(&[
         (
@@ -180,6 +225,58 @@ end
 }
 
 #[test]
+fn a_typed_table_key_is_not_a_reexport_of_its_value() {
+    let run = resolve(&[
+        (
+            "document.lua",
+            "\
+---@class Converter
+---@class Document
+local M = {}
+---@type Converter
+M.converter = nil
+",
+        ),
+        (
+            "main.lua",
+            "\
+---@class Diagnostic.Param
+---@field converter Converter
+
+---@param document Document
+local function diagnose(document)
+  local converter = document.converter
+  ---@type Diagnostic.Param
+  local param = { converter = converter }
+  print(param.converter)
+  ---@type Diagnostic.Param|Document
+  local either = { converter = converter }
+  ---@type Diagnostic.Param
+  local wrapped = adapt({ converter = document.converter })
+  return { converter = converter }
+end
+",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: =@class/Diagnostic.Param#
+2: =@class/Diagnostic.Param#converter. @class/Converter#
+4: @class/Document#
+6: =main.lua/diagnose().converter. @class/Document#converter.
+7: @class/Diagnostic.Param#
+8: @class/Diagnostic.Param#converter. main.lua/diagnose().converter.
+9: @class/Diagnostic.Param#converter.
+10: @class/Diagnostic.Param# @class/Document#
+11: =main.lua/diagnose().either#converter. main.lua/diagnose().converter.
+12: @class/Diagnostic.Param#
+13: @class/Document#converter. @class/Document#converter.
+14: @class/Document#converter. main.lua/diagnose().converter."
+    );
+}
+
+#[test]
 fn what_the_code_does_not_settle_stays_open() {
     let run = resolve(&[
         (
@@ -225,6 +322,43 @@ print(sizes.state, sizes.only)
     assert_eq!(
         names(&run, "e_spec.lua"),
         "1: b.lua/ b.lua/M#start(). ?stop"
+    );
+}
+
+#[test]
+fn optional_fields_follow_the_bound_receiver() {
+    let run = resolve(&[(
+        "main.lua",
+        "\
+---@class (shape) Parser.Options
+---@field flags? string[]
+---@field fallback? string[]
+
+---@class Other
+---@field flags? string[]
+
+---@param opts? Parser.Options
+---@param either Parser.Options|Other
+local function parse(opts, either)
+  for _, flag in ipairs(opts?.flags or opts?.fallback or {}) do end
+  print(opts??.flags, opts? .fallback, opts?.3flags)
+  local opts = either
+  print(opts?.flags)
+end
+",
+    )]);
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: =@class/Parser.Options#
+2: =@class/Parser.Options#flags.
+3: =@class/Parser.Options#fallback.
+5: =@class/Other#
+6: =@class/Other#flags.
+8: @class/Parser.Options#
+9: @class/Parser.Options# @class/Other#
+11: @class/Parser.Options#flags. @class/Parser.Options#fallback.
+14: ?flags"
     );
 }
 
@@ -499,6 +633,22 @@ fn a_module_is_certain_only_if_no_other_file_can_be_meant() {
         last(&[("main.lua", plugin), ("util.lua", util)], "size"),
         open
     );
+
+    // A test named after the module it imports must not shadow a strict search path.
+    let mut configured = [
+        (
+            ".luarc.json",
+            r#"{"runtime":{"path":["script/?.lua"],"pathStrict":true}}"#,
+        ),
+        ("script/util.lua", util),
+        ("test/util.lua", ask),
+    ];
+    assert_eq!(
+        names(&resolve(&configured), "test/util.lua"),
+        "1: script/util.lua/\n2: script/util.lua/return#size."
+    );
+    configured[0].1 = r#"{"runtime.path":["script/?.lua","test/?.lua"],"runtime.pathStrict":true}"#;
+    assert!(names(&resolve(&configured), "test/util.lua").contains("?size"));
 
     // A late search root can invalidate an otherwise unique match.
     let mut files = vec![("main.lua".to_owned(), ask.to_owned())];

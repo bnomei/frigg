@@ -28,7 +28,8 @@ frigg_scip::stored! {
         File(Name),
         /// Search the enclosing types and file scope.
         Type { file: Name, around: Option<Key>, name: Name },
-        InnerType { of: Key, name: Name },
+        /// `module` supplies the importing file and qualifier for `Module.Type`.
+        InnerType { of: Key, name: Name, module: Option<(Name, Name)> },
         /// A type exposed by an explicitly imported dotted module.
         DottedType { file: Name, path: Vec<Name> },
         /// An exported top-level value, not a method on a type.
@@ -44,6 +45,8 @@ frigg_scip::stored! {
         Import { file: Name, number: u32 },
         /// Module exposed by the file header.
         Exposed { file: Name, name: Name },
+        /// A module header names its own top-level declarations, not imports.
+        Export { file: Name, space: Space, name: Name },
         /// Platform-required type of an app value.
         Required { file: Name, name: Name },
         /// Built-in lookup ignores shadowing.
@@ -97,6 +100,7 @@ written! {
         Value(ValueAnswer),
         Where(WhereSet),
         Import(ImportAnswer),
+        Export(Key),
         Required(Ty),
         Known(KnownAnswer),
     }
@@ -359,7 +363,7 @@ impl Project {
                 let mut found = vec![self.module_type(*place)];
                 for name in &import.nested {
                     let next = match found.last() {
-                        Some(Found::Type(around)) => self.inner(*around, *name),
+                        Some(Found::Type(around)) => self.inner(*around, *name, None),
                         Some(Found::Outside) => Found::Outside,
                         _ => Found::Unknown,
                     };
@@ -558,13 +562,22 @@ impl Project {
             let file = &self.files[from.file as usize];
             let mut found = imports.iter().map(|position| {
                 let position = *position as usize;
+                let import = &file.imports[position];
                 let last = file.imported[position].last().copied();
                 let last = last.unwrap_or(Found::Unknown);
-                match (last, file.imports[position].name == name) {
-                    (last, true) => last,
-                    // `exposing [Request]`
-                    (Found::Type(around), false) => self.inner(around, name),
-                    (last, false) => last,
+                // `import Net.Wire` alone does not expose a top-level `Wire`.
+                if import.name == name
+                    && (last != Found::Unknown
+                        || !budget.spend(import.exposing.len())
+                        || !import.exposing.contains(&name))
+                {
+                    return last;
+                }
+                let export = self.imported_export(from.file, import, name, Space::Type, budget);
+                match last {
+                    Found::Type(around) => self.inner(around, name, export),
+                    Found::Unknown => export.map_or(Found::Unknown, Found::Type),
+                    Found::Outside => Found::Outside,
                 }
             });
             let first = found.next().unwrap_or(Found::Unknown);
@@ -594,21 +607,27 @@ impl Project {
         }
     }
 
-    /// `Module.Module` can also denote the module type itself.
-    fn inner(&self, around: u32, name: Name) -> Found {
-        if let Some(found) = self.entry(Around::Type(around), Space::Type, name) {
-            return Found::Type(found);
+    /// Nested types take precedence over a legacy module's top-level exports.
+    fn inner(&self, around: u32, name: Name, export: Option<u32>) -> Found {
+        if let Some(entry) = self.by_name.get(&(Around::Type(around), Space::Type, name)) {
+            return match entry.is_alone {
+                true => Found::Type(entry.first),
+                false => Found::Unknown,
+            };
         }
         let declared = &self.declared[around as usize];
         let file = &self.files[declared.file as usize];
-        let is_module = declared.around.is_none() && file.stem == name;
-        let has_none = !self
-            .by_name
-            .contains_key(&(Around::Type(around), Space::Type, name));
-        match is_module && has_none && declared.item.ident().name() == name {
-            true => Found::Type(around),
-            false => Found::Unknown,
+        if declared.around.is_some() || declared.item.ident().name() != file.stem {
+            return Found::Unknown;
         }
+        // `Module.Module` can also denote the module type itself.
+        if name == file.stem {
+            return Found::Type(around);
+        }
+        // A local alias and the explicit import must lead to the same module.
+        export
+            .filter(|number| self.declared[*number as usize].file == declared.file)
+            .map_or(Found::Unknown, Found::Type)
     }
 
     fn type_item(&self, number: u32) -> Option<&TypeItem> {
@@ -655,16 +674,32 @@ impl Project {
         Found::Unknown
     }
 
+    fn imported_export(
+        &self,
+        file: u32,
+        import: &Import,
+        name: Name,
+        space: Space,
+        budget: &Budget,
+    ) -> Option<u32> {
+        let path: Vec<_> = import.dotted_path(budget)?.chain([name]).collect();
+        self.dotted(file, &path, space, budget)
+    }
+
     fn dotted(&self, file: u32, path: &[Name], space: Space, budget: &Budget) -> Option<u32> {
         let (name, module) = path.split_last()?;
         if !budget.spend(path.len()) {
             return None;
         }
         let target = self.files[file as usize].dotted.get(module).copied()??;
-        if !self.files[target as usize].exports.contains(name) || self.is_uncertain(target, *name) {
+        self.export(target, space, *name)
+    }
+
+    fn export(&self, file: u32, space: Space, name: Name) -> Option<u32> {
+        if !self.files[file as usize].exports.contains(&name) || self.is_uncertain(file, name) {
             return None;
         }
-        self.entry(Around::File(target), space, *name)
+        self.entry(Around::File(file), space, name)
     }
 
     fn type_at(&self, from: From, path: &[Name], budget: &Budget) -> Found {
@@ -686,10 +721,14 @@ impl Project {
                 .dotted(from.file, path, Space::Type, budget)
                 .map_or(Found::Unknown, Found::Type);
         }
+        let export = match others {
+            [_] => self.dotted(from.file, path, Space::Type, budget),
+            _ => None,
+        };
         for name in others {
             let next = budget.deeper(|| self.origin(found, budget));
             found = match next.unwrap_or(Found::Unknown) {
-                Found::Type(around) => self.inner(around, *name),
+                Found::Type(around) => self.inner(around, *name, export),
                 found => found,
             };
         }
@@ -930,8 +969,7 @@ impl Project {
             Some(Found::Unknown) => {
                 let mut values = imports.iter().map(|position| {
                     let import = &file.imports[*position as usize];
-                    let path: Vec<_> = import.dotted_path(budget)?.chain([name]).collect();
-                    self.dotted(from.file, &path, Space::Value, budget)
+                    self.imported_export(from.file, import, name, Space::Value, budget)
                 });
                 match values.next()? {
                     Some(value) if values.all(|other| other == Some(value)) => {
@@ -1047,10 +1085,13 @@ impl Project {
                 let number = self.dotted(file(path)?, names, Space::Value, budget)?;
                 Answer::Value(self.value_answer(number, budget))
             }
-            Question::InnerType { of, name } => {
+            Question::InnerType { of, name, module } => {
                 let around = Found::Type(*self.by_key.get(of)?);
+                let export = module.and_then(|(path, prefix)| {
+                    self.dotted(file(&path)?, &[prefix, *name], Space::Type, budget)
+                });
                 let found = match self.origin(around, budget) {
-                    Found::Type(around) => self.inner(around, *name),
+                    Found::Type(around) => self.inner(around, *name, export),
                     found => found,
                 };
                 Answer::Type(self.type_answer(found))
@@ -1094,6 +1135,14 @@ impl Project {
                 }
                 let place = file.exposes.iter().find(|(exposed, _)| exposed == name);
                 Answer::Type(self.type_answer(self.module_type(place?.1)))
+            }
+            Question::Export {
+                file: path,
+                space,
+                name,
+            } => {
+                let number = self.export(file(path)?, *space, *name)?;
+                Answer::Export(self.declared[number as usize].key)
             }
             Question::Required { file: path, name } => {
                 Answer::Required(self.required(file(path)?, *name, budget)?)

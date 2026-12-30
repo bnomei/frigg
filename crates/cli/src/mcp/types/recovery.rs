@@ -814,6 +814,16 @@ impl RecoveryFields {
     pub fn indexed_search_complete(tool: &str, query: Option<&str>) -> Self {
         let tool = tool.trim();
         let query_label = query.unwrap_or("<empty>");
+        let navigation = matches!(
+            tool,
+            "find_references"
+                | "go_to_definition"
+                | "find_declarations"
+                | "find_implementations"
+                | "incoming_calls"
+                | "outgoing_calls"
+                | "impact_bundle"
+        );
         let mut suggested_next = vec![
             legacy_suggestion("workspace")
                 .with_reason("confirm repository adoption and index freshness"),
@@ -836,25 +846,19 @@ impl RecoveryFields {
                         .with_query(query)
                         .with_reason("exact text pivot after hybrid zero"),
                 );
-            } else if matches!(
-                tool,
-                "find_references"
-                    | "go_to_definition"
-                    | "find_declarations"
-                    | "find_implementations"
-                    | "incoming_calls"
-                    | "outgoing_calls"
-                    | "impact_bundle"
-            ) {
+            } else if navigation {
+                suggested_next.insert(
+                    0,
+                    legacy_suggestion("search_text")
+                        .with_query(query)
+                        .with_reason(
+                            "check for indirect uses such as names in attributes or templates",
+                        ),
+                );
                 suggested_next.push(
                     legacy_suggestion("search_symbol")
                         .with_symbol(query)
                         .with_reason("resolve symbol before navigation retry"),
-                );
-                suggested_next.push(
-                    legacy_suggestion("search_text")
-                        .with_query(query)
-                        .with_reason("textual fallback after navigation zero"),
                 );
             } else {
                 suggested_next.push(
@@ -881,6 +885,8 @@ impl RecoveryFields {
             )),
             correction_hint: Some(if tool == "search_symbol" {
                 "Check workspace and index freshness, or try search_text for textual matches.".to_owned()
+            } else if navigation {
+                "No indexed links matched. Before renaming or deleting, use search_text to check for indirect uses in strings, attributes or templates.".to_owned()
             } else {
                 "Trust this zero when scope and index look right; broaden path_regex/path_class, check workspace, or pivot tools before shell grep."
                     .to_owned()
@@ -1998,14 +2004,21 @@ fn hybrid_pivot_candidate_tokens(
     let mut best: std::collections::BTreeMap<String, (i32, String)> =
         std::collections::BTreeMap::new();
 
+    let terms: std::collections::BTreeSet<_> = extract_code_like_tokens(query).collect();
     let mut push_token = |raw: &str, boost: i32| {
         let Some(token) = normalize_pivot_token(raw) else {
             return;
         };
-        let score = pivot_token_quality(&token) + boost;
-        if score < 0 {
+        let in_query = terms.contains(token.as_str());
+        // A capital at the start of a sentence is not evidence of a symbol.
+        if !token.contains('_')
+            && !token.bytes().skip(1).any(|b| b.is_ascii_uppercase())
+            && token != query
+            && !(in_query && is_weak_text_pivot_token(&token))
+        {
             return;
         }
+        let score = pivot_token_quality(&token) + boost + if in_query { 4 } else { 0 };
         let key = token.to_ascii_lowercase();
         best.entry(key)
             .and_modify(|(existing_score, existing_token)| {
@@ -2023,7 +2036,7 @@ fn hybrid_pivot_candidate_tokens(
             push_token(stem, row_boost);
         }
         for token in extract_code_like_tokens(matched.excerpt) {
-            push_token(&token, row_boost + 1);
+            push_token(token, row_boost + 1);
         }
     }
 
@@ -2035,7 +2048,6 @@ fn hybrid_pivot_candidate_tokens(
     scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
     scored
         .into_iter()
-        .filter(|(score, _)| *score >= 0)
         .take(HYBRID_PIVOT_MAX_TOKENS)
         .map(|(_, token)| token)
         .collect()
@@ -2189,29 +2201,10 @@ fn is_ascii_identifier(raw: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn extract_code_like_tokens(excerpt: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let flush = |current: &mut String, tokens: &mut Vec<String>| {
-        if current.is_empty() {
-            return;
-        }
-        if is_ascii_identifier(current) || current.contains("::") {
-            tokens.push(std::mem::take(current));
-        } else {
-            current.clear();
-        }
-    };
-
-    for ch in excerpt.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':') {
-            current.push(ch);
-        } else {
-            flush(&mut current, &mut tokens);
-        }
-    }
-    flush(&mut current, &mut tokens);
-    tokens
+fn extract_code_like_tokens(excerpt: &str) -> impl Iterator<Item = &str> {
+    excerpt
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | ':'))
+        .filter(|token| is_ascii_identifier(token) || token.contains("::"))
 }
 
 #[cfg(test)]
@@ -2509,6 +2502,12 @@ mod tests {
                 reason_override: None,
             });
             assert_recovery_actionable(&recovery);
+            if tool == "find_references" {
+                assert!(matches!(
+                    &recovery.next_actions[0].target,
+                    NextActionTarget::SearchText(params) if params.query == "MissingSymbol"
+                ));
+            }
             assert_eq!(
                 recovery.zero_hit_reason,
                 Some(ZeroHitReason::IndexedSearchComplete),
@@ -2647,10 +2646,10 @@ mod tests {
     }
 
     #[test]
-    fn recovery_hybrid_discovery_exact_pivot_path_only_without_code_tokens() {
+    fn recovery_hybrid_discovery_exact_pivot_uses_query_words_instead_of_sentence_starts() {
         let matches = [HybridPivotMatchSource {
             path: "docs/readme.md",
-            excerpt: "see the overview of how things work in practice",
+            excerpt: "Line 3 skips prose. The overview describes other examples.",
             prefers_exact: false,
         }];
         let recovery = RecoveryFields::hybrid_discovery_exact_pivot(
@@ -2659,6 +2658,14 @@ mod tests {
             &matches,
         );
         assert_recovery_actionable(&recovery);
+        let text = recovery
+            .suggested_next
+            .iter()
+            .find(|next| next.tool == "search_text");
+        assert_eq!(
+            text.and_then(|next| next.query.as_deref()),
+            Some("overview")
+        );
         assert!(
             recovery
                 .suggested_next

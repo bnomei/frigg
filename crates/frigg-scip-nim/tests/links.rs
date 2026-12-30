@@ -165,6 +165,273 @@ macro `->`(route, at, body: untyped): untyped = discard
 }
 
 #[test]
+fn an_optional_macro_field_is_not_a_routine_value_from_the_includer() {
+    let schema = "\
+import pkg/schema
+describe:
+  Notice extends Packet:
+    report ?: Details
+";
+    let app = "\
+type Details = object
+include fields
+proc report(n: int) = discard
+let callback = report
+";
+    let operator = "\
+proc `?:`(a, b: int) = discard
+let value = 1
+example:
+  value ?: 2
+";
+    let run = resolve(&[
+        ("fields.nim", schema),
+        ("app.nim", app),
+        ("op.nim", operator),
+    ]);
+    assert_eq!(
+        names(&run, "fields.nim", 4..),
+        "4: ?report ?`?:` app.nim/Details#"
+    );
+    assert_eq!(names(&run, "app.nim", 4..), "4: app.nim/report().");
+    assert_eq!(names(&run, "op.nim", 4..), "4: op.nim/value. op.nim/?:().");
+}
+
+#[test]
+fn a_template_can_read_an_input_and_rebind_it_for_each_body() {
+    let code = r#"template narrow(data, kind, body) =
+  if data.len > 0:
+    var data = kind(data)
+    body
+template unpack(message, name, body) {.dirty.} =
+  if message[0] != ' ':
+    let name = message[0..0]
+    narrow(name, string):
+      body
+proc dispatch() =
+  let message = "request"
+  let payload = "outer"
+  narrow(message, string):
+    discard message
+    message.unpack(payload):
+      discard message
+      discard payload
+  narrow(message, string):
+    message.unpack(textDoc):
+      discard message
+      discard textDoc
+      block:
+        let message = "first"
+        discard message
+      block:
+        let message = "second"
+        discard message
+      discard message
+  discard message
+  discard payload
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    // The two `narrow` arguments are both inputs and distinct definitions.
+    // `payload` and `textDoc` are definitions only, even with a same-named outer value.
+    assert_eq!(
+        names(&run, "app.nim", 13..).replace("app.nim/", ""),
+        "\
+13: narrow! 11:6
+14: 13:9
+15: 13:9 unpack!
+16: 13:9
+17: 15:19
+18: narrow! 11:6
+19: 18:9 unpack!
+20: 18:9
+21: 19:19
+24: 23:12
+27: 26:12
+28: 18:9
+29: 11:6
+30: 12:6"
+    );
+}
+
+#[test]
+fn dirty_template_locals_follow_the_selected_block() {
+    let code = r#"import pkg/schema
+template checked(data, kind, code) =
+  if data.len > 0:
+    var data = kind(data)
+    code
+proc stash(fileuri: string): string = fileuri
+template request(message, kind, name, body) {.dirty.} =
+  if message.len > 0:
+    let name = message
+    checked(name, kind):
+      let
+        fileuri = name.uri
+        filestash = stash(fileuri)
+      when kind isnot OutlineParams:
+        let
+          rawLine = name.line
+          rawChar = name.character
+      body
+template notification(message, kind, name, body) {.dirty.} =
+  if message.len > 0:
+    let name = message
+    checked(name, kind):
+      if name.valid:
+        let fileuri = name.uri
+        let filestash = stash(fileuri)
+        body
+proc dispatch(message: string) =
+  block:
+    message.request(PositionParams, payload):
+      discard (fileuri, filestash, rawLine + 1, rawChar)
+      block:
+        let rawLine = 1
+        discard rawLine
+      discard raw_line
+  block:
+    message.request(PositionParams, again):
+      discard (rawLine, rawChar)
+  block:
+    message.request(Outline_Params, outline):
+      discard (fileuri, filestash, rawLine, rawChar)
+  block:
+    message.notification(ChangeParams, change):
+      discard (fileuri, filestash)
+  discard (fileuri, filestash, rawLine, rawChar)
+  block:
+    let rawLine = 0
+    message.request(PositionParams, another):
+      discard (rawLine, rawChar)
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    let lines = |line| names(&run, "app.nim", line..=line);
+    assert_eq!(lines(6), "6: app.nim/stash().(fileuri)");
+    assert_eq!(lines(30), "30: 12:8 13:8 16:10 17:10");
+    assert_eq!(lines(33), "33: 32:12");
+    assert_eq!(lines(34), "34: 16:10");
+    assert_eq!(lines(37), "37: 16:10 17:10");
+    assert_eq!(lines(40), "40: 12:8 13:8 ?rawline ?rawchar");
+    assert_eq!(lines(43), "43: 24:12 25:12");
+    assert_eq!(lines(44), "44: ?fileuri ?filestash ?rawline ?rawchar");
+    // The imported types could alias one another. Only rawChar has no alternative.
+    assert_eq!(lines(48), "48: ?rawline 17:10");
+}
+
+#[test]
+fn a_dirty_template_does_not_lend_uncertain_bindings() {
+    let code = "\
+type Skip = object
+type Alias = Skip
+type Take = object
+template guarded(kind, body) {.dirty.} =
+  block:
+    when kind isnot Skip:
+      let position = 1
+    when defined(feature):
+      let optional = 1
+    if true:
+      let sibling = 1
+    let privateName {.gensym.} = 1
+    body
+    let later = 1
+template twice(body) {.dirty.} =
+  body
+  block:
+    let repeated = 1
+    body
+proc useIt(kind: typedesc) =
+  guarded(Take):
+    discard (position, optional, sibling, privateName, later)
+  guarded(Alias):
+    discard position
+  guarded(kind):
+    discard position
+  twice:
+    discard repeated
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 22..=22),
+        "22: 7:10 ?optional ?sibling ?privatename ?later"
+    );
+    assert_eq!(names(&run, "app.nim", 24..=24), "24: ?position");
+    assert_eq!(names(&run, "app.nim", 26..=26), "26: ?position");
+    assert_eq!(names(&run, "app.nim", 28..=28), "28: ?repeated");
+}
+
+#[test]
+fn a_conditional_template_input_stays_open() {
+    let code = "\
+when defined(readFirst):
+  template prepare(n, body) =
+    block:
+      let n = n + 1
+      body
+else:
+  template prepare(n, body) =
+    block:
+      let n = 1
+      body
+proc useIt() =
+  let value = 1
+  prepare(value):
+    discard value
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert!(names(&run, "app.nim", 13..=13).ends_with(" ?value"));
+}
+
+#[test]
+fn union_calls_are_not_hidden_by_an_unrelated_field() {
+    let code = r#"import std/[asyncdispatch, asyncfile, streams], pkg/unknown
+type Envelope = object
+  report: string
+proc report(s: Stream | AsyncFile, msg: string) {.multisync.} = discard
+proc deliver(s: Stream | AsyncFile) {.multisync.} =
+  await s.report("first")
+  await s.report("second")
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 6..).replace("app.nim/", ""),
+        "6: deliver().(s) report().\n7: deliver().(s) report()."
+    );
+}
+
+#[test]
+fn a_union_call_needs_a_common_target_and_no_competing_field() {
+    let code = "\
+type A = object
+type B = object
+type C = object
+  report: proc(n: int)
+  send, save, show: int
+proc report(s: A | B | C, n: int) = discard
+proc send(s: A, n: int) = discard
+proc save(s: A | B, text: string) = discard
+proc show(s: A | B, n: int) = discard
+proc show(s: A | B, n: Missing) = discard
+proc run(s: A | C, t: A | Missing, u: A | B) =
+  s.report(1)
+  t.report(1)
+  u.send(1)
+  u.save(1)
+  u.show(1)
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 12..).replace("app.nim/", ""),
+        "\
+12: run().(s) ?report
+13: run().(t) ?report
+14: run().(u) ?send
+15: run().(u) ?save
+16: run().(u) ?show"
+    );
+}
+
+#[test]
 fn a_repeated_defined_guard_makes_an_earlier_routine_visible() {
     // std/xmltree also supplies newElement(sink string).
     let code = r#"import std/xmltree
@@ -313,17 +580,28 @@ proc readBox*(box: Box[int]): int = box.value
 }
 
 #[test]
-fn only_standard_fmt_interpolates_names_in_the_callers_scope() {
+fn only_standard_strformat_interpolates_names_in_the_callers_scope() {
     let helpers = "import std/strformat\nexport strformat\nconst SPA_MAIN_FILE* = \"main\"\n";
-    let app = r#"import ./helpers
+    let app = r#"import ./helpers, std/options
 echo fmt"{SPA_MAIN_FILE}.js"
 echo fmt"{{SPA_MAIN_FILE}}"
 echo """renderVdom({SPA_MAIN_FILE})"""
 proc build(spa: string) =
   let SPA_MAIN_FILE = spa
   echo fmt"""📦 { SPA_MAIN_FILE } {spa:>10}"""
+  let seenTimes = 2
+  if seenTimes > 1:
+    discard some(&"[{seenTimes} overloads]")
+  echo &"{{seenTimes}}"
+  echo "prefix" & "{seenTimes}"
 "#;
-    let custom = "template fmt(s: string): string = s\nlet file = 1\necho fmt\"{file}\"\n";
+    let custom = r#"import std/strformat
+template fmt(s: string): string = s
+template `&`(s: string): string = s
+let file = 1
+echo fmt"{file}"
+echo &"{file}"
+"#;
     let run = resolve(&[
         ("helpers.nim", helpers),
         ("app.nim", app),
@@ -333,16 +611,73 @@ proc build(spa: string) =
         names(&run, "app.nim", 2..=4),
         "2: helpers.nim/SPA_MAIN_FILE."
     );
-    assert_eq!(names(&run, "app.nim", 7..), "7: 6:6 app.nim/build().(spa)");
-    let line = app.lines().nth(6).expect("the formatted string");
-    let fields = run.documents["app.nim"]
-        .occurrences
-        .iter()
-        .filter(|occ| occ.place.start_line == 6 && occ.place.start_column > 12);
-    let fields =
-        fields.map(|occ| &line[occ.place.start_column as usize..occ.place.end_column as usize]);
-    assert_eq!(fields.collect::<Vec<_>>(), ["SPA_MAIN_FILE", "spa"]);
-    assert_eq!(names(&run, "custom.nim", 3..), "3: custom.nim/fmt!");
+    assert_eq!(
+        names(&run, "app.nim", 7..),
+        "7: 6:6 app.nim/build().(spa)\n9: 8:6\n10: 8:6"
+    );
+    let doc = &run.documents["app.nim"];
+    let fields = doc.occurrences.iter().filter(|occ| {
+        matches!(occ.place.start_line, 6 | 9)
+            && !doc.symbols[occ.symbol as usize].starts_with(OUTSIDE_PREFIX)
+    });
+    let lines = app.lines().collect::<Vec<_>>();
+    let fields = fields.map(|occ| {
+        let line = lines[occ.place.start_line as usize];
+        &line[occ.place.start_column as usize..occ.place.end_column as usize]
+    });
+    assert_eq!(
+        fields.collect::<Vec<_>>(),
+        ["SPA_MAIN_FILE", "spa", "seenTimes"]
+    );
+    assert_eq!(
+        names(&run, "custom.nim", 5..),
+        "5: custom.nim/fmt!\n6: custom.nim/&!"
+    );
+}
+
+#[test]
+fn format_expressions_link_the_receiver_in_the_current_scope() {
+    let code = r#"import std/strformat
+proc render(suggest: Suggest) =
+  let len = 1
+  echo &"""📦 {suggest.path.join(".")} {suggest.kind
+  }, {suggest.line}"""
+  echo fmt"{suggest.path[^1]}__{suggest.kind.name}"
+  block:
+    let suggest = "local"
+    echo &" and { suggest.len-10:04} more"
+  echo fmt"""{suggest.path.join("}:{len}")} {'}'} {suggest.len}"""
+  echo &"""{"\"}{len}"} {suggest.line}"""
+  echo &"{{suggest.len}}"
+  echo "{suggest.len}" & "{suggest.len}"
+  echo fmt"{other.suggest} {1:len} {suggest + len} {suggest..len}"
+  echo fmt"{suggest.len:{len}}"
+  echo fmt"""{suggest.path.join("}{len}}"""
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 4..).replace("app.nim/render().", ""),
+        "\
+4: (suggest) (suggest)
+5: (suggest)
+6: (suggest) (suggest)
+9: 8:8
+10: (suggest) (suggest)
+11: (suggest)"
+    );
+    let lines = code.lines().collect::<Vec<_>>();
+    let doc = &run.documents["app.nim"];
+    for occ in &doc.occurrences {
+        if occ.place.start_line < 3
+            || occ.is_definition
+            || doc.symbols[occ.symbol as usize].starts_with(OUTSIDE_PREFIX)
+        {
+            continue;
+        }
+        let line = lines[occ.place.start_line as usize];
+        let span = occ.place.start_column as usize..occ.place.end_column as usize;
+        assert_eq!(&line[span], "suggest");
+    }
 }
 
 #[test]

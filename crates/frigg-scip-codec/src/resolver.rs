@@ -163,6 +163,8 @@ fn kind(kind: SymbolKind) -> ScipSymbolKind {
         SymbolKind::EnumMember => ScipSymbolKind::EnumMember,
         SymbolKind::Object => ScipSymbolKind::Object,
         SymbolKind::Impl => ScipSymbolKind::Instance,
+        // SCIP has no jump label kind. Only labels use Unspecified in built-in Go.
+        SymbolKind::Label => ScipSymbolKind::Unspecified,
         SymbolKind::Field => ScipSymbolKind::Field,
         SymbolKind::Property => ScipSymbolKind::Property,
         SymbolKind::Getter => ScipSymbolKind::Getter,
@@ -176,6 +178,7 @@ fn kind(kind: SymbolKind) -> ScipSymbolKind {
         SymbolKind::Variable => ScipSymbolKind::Variable,
         SymbolKind::StaticVariable => ScipSymbolKind::StaticVariable,
         SymbolKind::Parameter => ScipSymbolKind::Parameter,
+        SymbolKind::Type => ScipSymbolKind::Type,
         SymbolKind::TypeAlias => ScipSymbolKind::TypeAlias,
         SymbolKind::AssociatedType => ScipSymbolKind::AssociatedType,
         SymbolKind::TypeParameter => ScipSymbolKind::TypeParameter,

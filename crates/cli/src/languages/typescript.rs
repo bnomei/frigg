@@ -67,10 +67,81 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "public_field_definition" | "property_signature" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::Property, name))
         },
+        "identifier" => parameter_property,
+        "assignment_expression" => |source, node| {
+            let function = node.child_by_field_name("right")?;
+            if !matches!(function.kind(), "arrow_function" | "function_expression") {
+                return None;
+            }
+            let left = node.child_by_field_name("left")?;
+            let name = match left.kind() {
+                "member_expression" => left.child_by_field_name("property")?,
+                "identifier" => left,
+                _ => return None,
+            };
+            Some((
+                SymbolKind::Function,
+                name.utf8_text(source.as_bytes()).ok()?.to_owned(),
+            ))
+        },
         "variable_declarator" => variable_declarator_symbol,
         _ => return None,
     };
     Some(reader)
+}
+
+/// An unnamed expression can still have an outline identity through its binding.
+pub(crate) fn is_anonymous_callback(source: &str, function: Node<'_>) -> bool {
+    if function.child_by_field_name("name").is_some() {
+        return false;
+    }
+    let Some(mut binding) = function.parent() else {
+        return false;
+    };
+    // Only the first argument can be the bound function of a wrapper like useCallback.
+    if binding.kind() == "arguments"
+        && binding.named_children().find(|arg| !arg.is_extra()) == Some(function)
+        && let Some(declaration) = binding.parent().and_then(|call| call.parent())
+        && declaration.kind() == "variable_declarator"
+    {
+        binding = declaration;
+    }
+    !matches!(
+        symbol_reader(binding.kind()).and_then(|read| read(source, binding)),
+        Some((SymbolKind::Function | SymbolKind::Property, _))
+    )
+}
+
+// Read the binding itself so the outline spans the name, not the modifier or initializer.
+fn parameter_property(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
+    if node.field_name() != Some("pattern") || node.is_missing() {
+        return None;
+    }
+    let parameter = node.parent()?;
+    if !matches!(
+        parameter.kind(),
+        "required_parameter" | "optional_parameter"
+    ) || !parameter.children().any(|child| {
+        matches!(
+            child.kind(),
+            "accessibility_modifier" | "readonly" | "override_modifier"
+        )
+    }) {
+        return None;
+    }
+    let parameters = parameter.parent()?;
+    let method = parameters.parent()?;
+    if parameters.kind() != "formal_parameters"
+        || method.kind() != "method_definition"
+        || method.parent()?.kind() != "class_body"
+        || source.get(method.child_by_field_name("name")?.byte_range())? != "constructor"
+    {
+        return None;
+    }
+    Some((
+        SymbolKind::Property,
+        source.get(node.byte_range())?.to_owned(),
+    ))
 }
 
 fn variable_declarator_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
@@ -83,9 +154,30 @@ fn variable_declarator_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKin
         return None;
     }
 
-    let kind = match node.child_by_field_name("value").map(|value| value.kind()) {
-        Some("arrow_function" | "function_expression") => SymbolKind::Function,
-        _ if !is_supported_module_scope_variable(node) => return None,
+    let value = node.child_by_field_name("value");
+    // Unlike useMemo, useCallback returns the function itself, so the binding owns its body.
+    let function = if let Some(call) = value
+        && call.kind() == "call_expression"
+        && let Some(callee) = call.child_by_field_name("function")
+        && matches!(
+            source.get(callee.byte_range()),
+            Some("useCallback" | "React.useCallback")
+        )
+        && let Some(args) = call.child_by_field_name("arguments")
+    {
+        args.named_children().find(|arg| !arg.is_extra())
+    } else {
+        value
+    };
+    if let Some(expr) = function
+        && matches!(expr.kind(), "arrow_function" | "function_expression")
+    {
+        return Some((SymbolKind::Function, name.to_owned()));
+    }
+    if !is_supported_module_scope_variable(node) {
+        return None;
+    }
+    let kind = match value.map(|value| value.kind()) {
         Some("class") => SymbolKind::Class,
         _ => match variable_declaration_kind(source, node) {
             Some(VariableDeclarationKind::Const) => SymbolKind::Const,

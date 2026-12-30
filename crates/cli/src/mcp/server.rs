@@ -360,13 +360,13 @@ pub(in crate::mcp::server) enum NavigationPhpHelperKind {
 }
 
 /// Cursor token and language-specific context for resolving it beyond a plain name lookup.
-#[derive(Debug, Clone)]
 pub(in crate::mcp::server) struct NavigationLocationTokenHint {
     symbol_query: String,
     relative_path: String,
     resolution_source: &'static str,
     helper_kind: Option<NavigationPhpHelperKind>,
     rust_hint: Option<crate::languages::RustNavigationQueryHint>,
+    scoped_selection: Option<NavigationTargetSelection>,
 }
 
 /// Streamable HTTP transport with an in-process session manager.
@@ -2349,7 +2349,7 @@ impl FriggMcpServer {
     /// Known-name symbol lookup over the adopted index; completeness + continuation for exhaustive pages.
     #[tool(
         name = "search_symbol",
-        description = "Find named APIs/types/functions. Copy target_ref into navigation or use read_match for proof. Pages expose completeness and continuation.",
+        description = "Find symbols by name. Use path_class=any to include tests and target_ref to navigate. Pages expose completeness and continuation.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2366,7 +2366,7 @@ impl FriggMcpServer {
     /// Concurrent multi-hypothesis probes (text/symbol/hybrid) with per-probe and aggregate completeness.
     #[tool(
         name = "search_batch",
-        description = "Run 2-8 text/symbol/hybrid probes concurrently. Per-probe and aggregate completeness expose caps and continuation.",
+        description = "Run 2-8 text/symbol/hybrid probes concurrently. Only text accepts include_hidden. Check per-probe and batch completeness and continuation.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

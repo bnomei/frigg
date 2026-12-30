@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use self::Origin::{Declared, Forwarded, Inferred};
 use crate::code::{
     Argument, ArgumentKind, At, Const, DisplayKind, FileCode, Flags, NONE, Op, ParameterKind,
     Place, Scope, ScopeKind, Test, VariableKind,
@@ -23,13 +24,21 @@ use crate::view::{Member, View};
 /// Cap loop convergence passes per scope program.
 const MAX_PASSES: usize = 5;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Inferred,
+    /// A single `self.field = parameter` with an explicit constructor parameter type.
+    Forwarded,
+    /// An annotation on the target takes precedence over inferred assignments.
+    Declared,
+}
+
 /// Contribution to a project binding slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Write {
     pub slot: u32,
     pub binding: Binding,
-    /// Annotation-backed writes take precedence over inferred types.
-    pub is_declared: bool,
+    pub origin: Origin,
 }
 
 /// Dependencies and writes from one inference unit.
@@ -226,11 +235,11 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             let size = 8 * self.scope.parameters.len() + self.scope.variables.len() / 4;
             _ = self.infer.spend(size);
             self.start(is_header);
-            for op in program {
+            for (index, op) in program.iter().enumerate() {
                 if !self.infer.spend(1) {
                     break;
                 }
-                self.step(*op);
+                self.step(*op, &program[..index]);
             }
             if self.next_heads == self.heads || self.is_exhausted() {
                 break;
@@ -292,18 +301,18 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         match (self.scope.kind, is_header) {
             (ScopeKind::Class, true) => {
                 let bases = self.one(Atom::Tuple(self.types().list(&self.bases)));
-                self.write(Some(project.result_slot(self.id)), write(bases), false);
+                self.write(Some(project.result_slot(self.id)), write(bases), Inferred);
                 let metaclass = write(self.metaclass);
-                self.write(Some(project.value_slot(self.id)), metaclass, false);
+                self.write(Some(project.value_slot(self.id)), metaclass, Inferred);
             }
             (ScopeKind::Module | ScopeKind::Class, false) => self.keep_last(),
             (ScopeKind::Function, true) if flags.has(Flags::DECORATED) => {
                 let decorated = write(self.decorated);
-                self.write(Some(project.value_slot(self.id)), decorated, false);
+                self.write(Some(project.value_slot(self.id)), decorated, Inferred);
             }
             (ScopeKind::Function | ScopeKind::Lambda, false) if !flags.has(Flags::TYPED_RESULT) => {
                 let result = write(self.result());
-                self.write(Some(project.result_slot(self.id)), result, false);
+                self.write(Some(project.result_slot(self.id)), result, Inferred);
             }
             _ => {}
         }
@@ -323,7 +332,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             let last = self.held(variable).unwrap_or(deleted);
             if let Some(slot) = self.shared_slot(variable)
                 && let Some(write) = self.writes.get_mut(&slot)
-                && !write.is_declared
+                && write.origin != Declared
             {
                 write.binding = last;
             }
@@ -835,21 +844,22 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    fn write(&mut self, slot: Option<u32>, binding: Binding, is_declared: bool) {
+    fn write(&mut self, slot: Option<u32>, binding: Binding, origin: Origin) {
         let Some(slot) = slot.filter(|_| !self.infer.view.is_resolving()) else {
             return;
         };
         let write = Write {
             slot,
             binding,
-            is_declared,
+            origin,
         };
         let old = self.writes.get(&slot).copied();
         let write = old.map_or(write, |old| {
-            let ty = match (old.is_declared, is_declared) {
-                (true, false) => old.binding.ty,
-                (false, true) => binding.ty,
-                _ => self.join(old.binding.ty, binding.ty),
+            let (ty, origin) = match (old.origin, origin) {
+                (Declared, Declared) => (self.join(old.binding.ty, binding.ty), Declared),
+                (Declared, _) => (old.binding.ty, Declared),
+                (_, Declared) => (binding.ty, Declared),
+                _ => (self.join(old.binding.ty, binding.ty), Inferred),
             };
             let sources = self
                 .types()
@@ -857,7 +867,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             Write {
                 slot,
                 binding: Binding { ty, sources },
-                is_declared: old.is_declared | is_declared,
+                origin,
             }
         });
         self.writes.insert(slot, write);
@@ -973,7 +983,11 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 None => self.definitions(variable),
             };
         }
-        self.write(self.shared_slot(variable), Binding { ty, sources }, false);
+        self.write(
+            self.shared_slot(variable),
+            Binding { ty, sources },
+            Inferred,
+        );
         self.link_stored(at, Binding { ty, sources });
         let ty = match self.declared.get(&variable) {
             Some(declared) => self.assigned(*declared, ty),
@@ -983,7 +997,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
     }
 
     fn bind(&mut self, variable: u32, binding: Binding) {
-        self.write(self.shared_slot(variable), binding, false);
+        self.write(self.shared_slot(variable), binding, Inferred);
         self.set(variable, Some(binding));
     }
 
@@ -1008,11 +1022,48 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let name = name.and_then(|own| self.file.names.get(own.name as usize));
         let ty = self.named_value(id, name.copied().unwrap_or(Name::none()), ty);
         let slot = self.project().slot(id.scope, variable);
-        self.write(slot, Binding { ty, sources }, false);
+        self.write(slot, Binding { ty, sources }, Inferred);
         self.link_stored(at, Binding { ty, sources });
     }
 
-    fn store_self(&mut self, variable: u32, at: At, value: Ty, is_declared: bool) -> Ty {
+    /// Only trust the parameter's own project type, optionally narrowed by removing `None`.
+    fn initializer_origin(&self, previous: &[Op], object: Ty, value: Ty) -> Origin {
+        if self.infer.view.is_resolving()
+            || self.project().name_of(self.id) != self.infer.known().init
+        {
+            return Inferred;
+        }
+        let [rhs @ .., Op::Local { variable: 0, .. }] = previous else {
+            return Inferred;
+        };
+        // `Grow` may be inserted for unrelated mutations of the same name in this file.
+        let rhs = rhs.strip_suffix(&[Op::Grow]).unwrap_or(rhs);
+        let Some(Op::Local { variable, .. }) = rhs.last() else {
+            return Inferred;
+        };
+        let parameter = self.scope.parameters.get(*variable as usize);
+        if *variable == 0 || !parameter.is_some_and(|parameter| parameter.has_type) {
+            return Inferred;
+        }
+        let Some(&declared) = self.declared.get(variable) else {
+            return Inferred;
+        };
+        let atoms = self.types().atoms(declared).iter();
+        let mut classes = atoms.filter(|atom| **atom != Atom::None);
+        if let [Atom::Own(owner, Form::Instance)] = self.types().atoms(object)
+            && self.class == Some(*owner)
+            && let (Some(&instance @ Atom::Instance(class, _)), None) =
+                (classes.next(), classes.next())
+            && !self.project().is_standard(class)
+            && (value == declared || self.types().atoms(value) == [instance])
+        {
+            Forwarded
+        } else {
+            Inferred
+        }
+    }
+
+    fn store_self(&mut self, variable: u32, at: At, value: Ty, origin: Origin) -> Ty {
         let Some(class) = self.class else {
             return value;
         };
@@ -1024,7 +1075,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let mut sources = self.own_sources(id, scope);
         let ty = self.named_value(id, Name::none(), value);
         let slot = self.project().slot(class, variable);
-        self.write(slot, Binding { ty, sources }, is_declared);
+        self.write(slot, Binding { ty, sources }, origin);
         let known = scope.variables.get(variable as usize);
         if let Some(member) = self.infer.inherited(id) {
             let sources = member.binding.sources;
@@ -1036,7 +1087,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             sources = self.infer.view.variable(id).sources;
         }
         self.link_stored(at, Binding { ty, sources });
-        match is_typed && !is_declared {
+        match is_typed && origin != Declared {
             true => self.assigned(self.own_attribute(id), ty),
             false => ty,
         }
@@ -1158,7 +1209,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 true => self.held_early(*variable),
                 false => self.outer_value(*scope, *variable, true),
             };
-            self.write(project.early_slot(id, number), value, false);
+            self.write(project.early_slot(id, number), value, Inferred);
         }
     }
 
@@ -1189,9 +1240,41 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         binding.ty
     }
 
-    fn attribute(&mut self, name: u32, at: At, chain: Option<u32>) -> Ty {
+    fn attribute(&mut self, name: u32, at: At, chain: Option<u32>, on_first: bool) -> Ty {
         let object = self.pop();
-        let found = self.infer.attribute(object, self.name(name));
+        let key = self.name(name);
+        let mut found = self.infer.attribute(object, key);
+        // A mixin can annotate `self` with the protocol required of its host. Keep the
+        // protocol's own members; only fill a miss with a definite method of the mixin.
+        let mixin = if found.is_open
+            && on_first
+            && self
+                .scope
+                .parameters
+                .first()
+                .is_some_and(|param| param.has_type)
+            && self.declared.get(&0) == Some(&object)
+            && let [Atom::Instance(protocol, _)] = self.types().atoms(object)
+            && let Some((class, Form::Instance)) = self.infer.receiver(self.id)
+            && class != *protocol
+            && let Some(info) = self.infer.view.class(*protocol)
+            && info.is_protocol
+            && !info.is_open()
+        {
+            Some(class)
+        } else {
+            None
+        };
+        if let Some(class) = mixin
+            && let Some(member) = self.infer.view.member(class, key, false)
+            && !member.can_be_absent
+            && let [Target::Scope(method)] = self.types().targets(member.binding.sources)
+            && self.project().parent(*method) == Some(class)
+            && self.project().scope(*method).kind == ScopeKind::Function
+        {
+            let own = self.infer.view.own_type(class, Form::Instance);
+            found = self.infer.attribute(own, key);
+        }
         self.link_attribute(at, name, found);
         match chain.and_then(|chain| self.held(chain)) {
             Some(known) if !self.is_exhausted() => known.ty,
@@ -1556,7 +1639,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    fn step(&mut self, op: Op) {
+    fn step(&mut self, op: Op, previous: &[Op]) {
         match op {
             Op::Const(value) => self.push(self.project().constant(value)),
             // Unresolved name instructions should not survive lowering.
@@ -1598,7 +1681,9 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 self.push(self.one(Atom::Property(head)));
             }
             Op::Attr { name, at, chain } => {
-                let ty = self.attribute(name, at, chain);
+                // Only a direct load of the first parameter, not another value of its type.
+                let on_first = matches!(previous, [.., Op::Local { variable: 0, .. }]);
+                let ty = self.attribute(name, at, chain, on_first);
                 self.push(ty);
             }
             Op::Call {
@@ -1732,7 +1817,8 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             } => {
                 let object = self.pop();
                 let value = self.pop();
-                let ty = self.store_self(variable, at, value, false);
+                let origin = self.initializer_origin(previous, object, value);
+                let ty = self.store_self(variable, at, value, origin);
                 let names = self.class.map(|class| self.project().scope(class));
                 let name = names.and_then(|scope| scope.variables.get(variable as usize));
                 let name = name.and_then(|own| self.file.names.get(own.name as usize));
@@ -1766,7 +1852,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                     self.pop();
                 }
                 let ty = self.pop();
-                self.store_self(variable, at, ty, true);
+                self.store_self(variable, at, ty, Declared);
             }
             Op::Unpack { count, star } => {
                 let ty = self.pop();
@@ -1877,20 +1963,20 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             }
             Op::Parameter { number } => {
                 let ty = self.pop();
-                self.write_parameter(number, ty, true);
+                self.write_parameter(number, ty, Declared);
             }
             Op::Default { number } => {
                 let mut ty = self.pop();
                 if ty == self.project().constant(Const::Ellipsis) {
                     ty = Ty::UNKNOWN;
                 }
-                self.write_parameter(number, ty, false);
+                self.write_parameter(number, ty, Inferred);
             }
             Op::Returns => {
                 let ty = self.pop();
                 let sources = Sources::EMPTY;
                 let slot = self.project().result_slot(self.id);
-                self.write(Some(slot), Binding { ty, sources }, true);
+                self.write(Some(slot), Binding { ty, sources }, Declared);
             }
             Op::TypeParameter { variable } => {
                 let mut bound = self.pop();
@@ -1901,16 +1987,16 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 let ty = self.one(Atom::Variable(id, Form::Value, bound));
                 let sources = self.types().sources(&[Target::Variable(id)]);
                 let slot = self.project().slot(self.id, variable);
-                self.write(slot, Binding { ty, sources }, false);
+                self.write(slot, Binding { ty, sources }, Inferred);
             }
         }
     }
 
-    fn write_parameter(&mut self, number: u32, ty: Ty, is_declared: bool) {
+    fn write_parameter(&mut self, number: u32, ty: Ty, origin: Origin) {
         let (id, _) = self.own_variable(number);
         let sources = self.types().sources(&[Target::Variable(id)]);
         let slot = self.project().slot(self.id, number);
-        self.write(slot, Binding { ty, sources }, is_declared);
+        self.write(slot, Binding { ty, sources }, origin);
     }
 
     fn declare(&mut self, variable: u32, at: At, has_value: bool) {
@@ -1924,7 +2010,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             ty: declared,
             sources,
         };
-        self.write(self.shared_slot(variable), binding, true);
+        self.write(self.shared_slot(variable), binding, Declared);
         self.link_stored(at, binding);
         self.declared.insert(variable, declared);
         let ty = value.map_or(declared, |value| self.assigned(declared, value));
@@ -1960,6 +2046,28 @@ fn special(name: Name) -> Option<Special> {
 }
 
 impl<'p> Infer<'_, 'p> {
+    fn receiver(&self, function: ScopeId) -> Option<(ScopeId, Form)> {
+        let project = self.view.project;
+        let scope = project.scope(function);
+        let class = project.parent(function)?;
+        if scope.kind != ScopeKind::Function
+            || !project.is_class(class)
+            || !matches!(
+                scope.parameters.first()?.kind,
+                ParameterKind::Plain | ParameterKind::Positional
+            )
+        {
+            return None;
+        }
+        let form = match scope.flags {
+            _ if project.name_of(function) == self.known().new => Form::Class,
+            flags if flags.has(Flags::STATIC) || flags.has(Flags::LOOSE) => return None,
+            flags if flags.has(Flags::CLASS_METHOD) => Form::Class,
+            _ => Form::Instance,
+        };
+        Some((class, form))
+    }
+
     pub(crate) fn parameter(&self, function: ScopeId, number: u32) -> Binding {
         let project = self.view.project;
         let types = self.types();
@@ -1976,24 +2084,11 @@ impl<'p> Infer<'_, 'p> {
         let Some(parameter) = scope.parameters.get(number as usize) else {
             return Binding::UNKNOWN;
         };
-        let is_plain = !matches!(
-            parameter.kind,
-            ParameterKind::Star | ParameterKind::DoubleStar | ParameterKind::KeywordOnly
-        );
-        let class = project.parent(function);
-        let class = class.filter(|class| project.is_class(*class));
-        if let (0, Some(class), ScopeKind::Function, false, true) =
-            (number, class, scope.kind, parameter.has_type, is_plain)
+        if number == 0
+            && !parameter.has_type
+            && let Some((class, form)) = self.receiver(function)
         {
-            let form = match scope.flags {
-                _ if project.name_of(function) == known.new => Some(Form::Class),
-                flags if flags.has(Flags::STATIC) || flags.has(Flags::LOOSE) => None,
-                flags if flags.has(Flags::CLASS_METHOD) => Some(Form::Class),
-                _ => Some(Form::Instance),
-            };
-            if let Some(form) = form {
-                return binding(self.view.own_type(class, form));
-            }
+            return binding(self.view.own_type(class, form));
         }
         let ty = self.view.parameter_type(function, *parameter, number);
         let element = if parameter.has_type { ty } else { Ty::UNKNOWN };

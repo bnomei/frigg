@@ -506,6 +506,8 @@ fn frigg_walk_builder(root: &Path, follow_symlinks: bool, include_hidden: bool) 
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(true)
+        // A separate checkout owns its ignores. A subdirectory still inherits the repository's.
+        .parents(!root.join(".git").exists())
         .require_git(false)
         .follow_links(follow_symlinks);
     if include_hidden {

@@ -229,6 +229,95 @@ async fn document_symbols_returns_typescript_outline_for_tsx_files() {
 }
 
 #[tokio::test]
+async fn typescript_constructor_properties_belong_to_their_classes_in_both_outlines() {
+    let root = temp_workspace_root("typescript-parameter-properties");
+    fs::create_dir_all(root.join("src")).expect("create fixture directory");
+    let source = r#"export class Invocation {
+  constructor(readonly serverName: string, readonly serverToolName: string) {}
+}
+export class Tool extends Invocation {
+  constructor(
+    override readonly serverName: string,
+    override serverToolName: string,
+    public displayName: string,
+    names: readonly string[],
+    private client = names,
+    protected trust?: boolean,
+    isReadOnly?: boolean,
+  ) {
+    super(serverName, serverToolName);
+    function local() {}
+  }
+  get isReadOnly() { return false; }
+}"#;
+    let paths = ["src/tools.ts", "src/view.tsx"];
+    for path in paths {
+        fs::write(root.join(path), source).expect("write TypeScript fixture");
+    }
+    let server = server_for_workspace_root(&root).await;
+    let search = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "server".to_owned(),
+            repository_id: Some("repo-001".to_owned()),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("search for both server properties")
+        .0;
+    assert_eq!(search.matches.len(), 8);
+    for path in paths {
+        let outline = server
+            .document_symbols(Parameters(DocumentSymbolsParams {
+                path: path.to_owned(),
+                repository_id: Some("repo-001".to_owned()),
+                top_level_only: Some(false),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("TypeScript outline")
+            .0;
+        for class in &outline.symbols {
+            for name in ["serverName", "serverToolName"] {
+                let field = class
+                    .children
+                    .iter()
+                    .find(|item| item.symbol == name)
+                    .expect("class property");
+                assert_eq!(field.container.as_ref(), Some(&class.symbol));
+                assert!(search.matches.iter().any(|hit| hit.path == path
+                    && hit.symbol == name
+                    && hit.kind == "property"
+                    && hit.container == field.container
+                    && hit.stable_symbol_id == field.stable_symbol_id
+                    && hit.column == Some(field.column)));
+            }
+        }
+        let members = &outline.symbols[1].children;
+        assert_eq!(
+            members
+                .iter()
+                .map(|m| (m.symbol.as_str(), m.kind.as_str(), m.line, m.column))
+                .collect::<Vec<_>>(),
+            [
+                ("constructor", "method", 5, 3),
+                ("serverName", "property", 6, 23),
+                ("serverToolName", "property", 7, 14),
+                ("displayName", "property", 8, 12),
+                ("client", "property", 10, 13),
+                ("trust", "property", 11, 15),
+                ("isReadOnly", "method", 17, 3),
+            ]
+        );
+        let locals = &members[0].children;
+        assert_eq!(locals.len(), 1);
+        assert_eq!(locals[0].symbol, "local");
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn document_symbols_returns_python_outline() {
     let workspace_root = temp_workspace_root("document-symbols-python");
     let src_root = workspace_root.join("src");

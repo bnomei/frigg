@@ -34,10 +34,12 @@ mod translations;
 mod types;
 mod view;
 
+pub use blade::blade_function_definitions;
 pub use routes::route_definition_offsets;
 pub use translations::{TranslationKey, translation_definition_offsets, translation_key_at};
 
 use std::borrow::Cow;
+use std::path::Path;
 
 use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
@@ -53,9 +55,14 @@ use crate::project::{Answer, Project, Question};
 use crate::syntax::parse;
 use crate::view::ProjectView;
 
-/// Indexes `.php` sources and `composer.json` manifests with [`frigg_scip::update`].
+/// Indexes `.php` files, `artisan` and `composer.json` manifests with [`frigg_scip::update`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Php;
+
+/// Laravel's extensionless CLI entry point, including in nested projects.
+pub fn is_artisan_path(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "artisan")
+}
 
 fn is_manifest(path: &str) -> bool {
     path == "composer.json" || path.ends_with("/composer.json")
@@ -69,7 +76,7 @@ const LIBRARY: &[(&str, &str)] = &[
 
 impl Language for Php {
     const NAME: &'static str = "php";
-    const VERSION: u64 = 11;
+    const VERSION: u64 = 12;
 
     type Facts = Facts;
     type Project = Project;
@@ -80,7 +87,7 @@ impl Language for Php {
         if is_manifest(path) {
             return Some(Role::Manifest);
         }
-        path.ends_with(".php").then_some(Role::Source)
+        (path.ends_with(".php") || is_artisan_path(Path::new(path))).then_some(Role::Source)
     }
 
     fn library(&self) -> &[(&str, &str)] {

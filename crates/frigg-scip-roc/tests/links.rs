@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use frigg_scip::check::{self, Run, Texts, run};
-use frigg_scip::{File, OUTSIDE_PREFIX, update};
+use frigg_scip::{File, Guess, Language, OUTSIDE_PREFIX, update};
 use frigg_scip_roc::Roc;
 
 fn texts(files: &[(&str, &str)]) -> Texts {
@@ -245,6 +245,239 @@ fn dotted_module_paths_require_an_import_and_an_exported_type() {
 }
 
 #[test]
+fn a_module_type_can_qualify_an_exported_sibling_through_a_local_alias() {
+    let wrapper = "src/Pg/Cmd.roc";
+    let run = resolve(&[
+        ("src/main.roc", "package [Pg.Cmd] {}\n"),
+        (
+            wrapper,
+            r#"module [Cmd, Binding]
+import Cmd
+Cmd a err : Cmd.Cmd a err
+Binding := Cmd.Binding implements [Eq]
+bind : Cmd a err, List Binding -> Cmd a err
+Hidden : Cmd.Private
+Unclear : Cmd.Duplicate
+Other a err : Cmd.Cmd a err
+NotImported : Other.Binding
+"#,
+        ),
+        (
+            "src/Cmd.roc",
+            r#"module [Cmd, Binding, Duplicate]
+Cmd a err := [Command a err]
+Binding : [Null, Text Str]
+Private : Str
+Duplicate : Str
+Duplicate : U64
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, wrapper, 4..),
+        "\
+4: src/Pg/Cmd/Cmd# src/Cmd/Binding#
+5: src/Pg/Cmd/Cmd# src/Pg/Cmd/Binding# src/Pg/Cmd/Cmd# 5:11 5:13
+6: src/Pg/Cmd/Cmd# ?Private
+7: src/Pg/Cmd/Cmd# ?Duplicate
+8: src/Pg/Cmd/Cmd# src/Cmd/Cmd# 8:6 8:8
+9: src/Pg/Cmd/Other# ?Binding"
+    );
+}
+
+#[test]
+fn opaque_constructors_and_patterns_refer_to_the_local_wrapper_not_a_tag() {
+    let run = resolve(&[
+        (
+            "Cmd.roc",
+            "module [Cmd, Binding]\nCmd := []\nBinding : [Null]\n",
+        ),
+        (
+            "Wrapper.roc",
+            r#"module [Binding]
+import Cmd
+Binding := Cmd.Binding implements [Eq]
+empty : Binding
+empty = @Binding(Null)
+unwrap = |@Binding(inner)| inner
+wrap = @Binding
+Choice : [Binding, AbsentTag]
+plain : Choice
+plain = Binding
+unknown : Choice
+unknown = @AbsentTag
+Alias : Binding
+invalid = (@Alias, @Cmd)
+untyped = Binding
+Repeated := U8
+Repeated := U64
+ambiguous = @Repeated(1)
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "Wrapper.roc", 3..),
+        "\
+3: Cmd/Cmd# Cmd/Binding#
+4: Wrapper/empty. Wrapper/Binding#
+5: Wrapper/Binding# Cmd/Binding#Null.
+6: Wrapper/Binding# 6:19
+7: Wrapper/Binding#
+9: Wrapper/plain. Wrapper/Choice#
+10: Wrapper/Choice#Binding.
+11: Wrapper/unknown. Wrapper/Choice#
+12: ?AbsentTag
+13: Wrapper/Binding#
+14: ?Alias ?Cmd
+15: ?Binding
+18: ?Repeated"
+    );
+    assert!(!Roc.can_guess(&Guess {
+        symbol: "frigg roc . . Wrapper/Choice#AbsentTag.",
+        name: "AbsentTag",
+        before: "unknown = @",
+        written: "AbsentTag",
+        after: "",
+    }));
+}
+
+#[test]
+fn a_closure_inside_an_opaque_constructor_captures_outer_parameters() {
+    let run = resolve(&[(
+        "M.roc",
+        r#"Row : { name : Str }
+Lookup := Row -> Str
+make = |fn|
+    |name|
+        @Lookup(|f|
+            when f.name == name is
+                True -> fn(name)
+                False -> name,
+        )
+broken = |name| @name
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "M.roc", 6..),
+        "\
+6: 5:17 M/Row#name. 4:5
+7: 3:8 4:5
+8: 4:5
+10: ?name"
+    );
+}
+
+#[test]
+fn exposed_types_link_the_header_import_and_uses_across_package_wrappers() {
+    let result = "src/Pg/Result.roc";
+    let mut files = texts(&[
+        ("src/main.roc", "package [Pg.Cmd, Pg.Batch, Pg.Result] {}\n"),
+        (
+            result,
+            "module [\n    CmdResult,\n    create,\n]\nCmdResult := U64\ncreate = @CmdResult\n",
+        ),
+        (
+            "src/Pg/Batch.roc",
+            "module [Batch]\nimport Batch\nBatch : Batch.Batch\n",
+        ),
+        (
+            "src/Pg/Cmd.roc",
+            "module [Cmd]\nimport Cmd\nimport Pg.Result exposing [CmdResult]\nCmd : Cmd.Cmd\nItem : CmdResult\n",
+        ),
+        (
+            "src/Cmd.roc",
+            "module [Cmd]\nimport Pg.Result exposing [CmdResult]\nCmd := CmdResult\n",
+        ),
+        (
+            "src/Batch.roc",
+            "module [Batch]\nimport Pg.Result exposing [CmdResult]\nBatch := { items : List CmdResult }\n",
+        ),
+        (
+            "other/Pg/Result.roc",
+            "module [CmdResult]\nCmdResult := Str\n",
+        ),
+    ]);
+    let first = run(&Roc, &files, None);
+    assert_eq!(first.summary.unfinished, 0);
+    assert_eq!(
+        names(&first, result, ..),
+        "2: src/Pg/Result/CmdResult#\n3: src/Pg/Result/create.\n6: src/Pg/Result/CmdResult#"
+    );
+    // Removing just the export must invalidate both references in each unchanged caller.
+    files.insert(
+        result.to_owned(),
+        files[result].replace("    CmdResult,\n", ""),
+    );
+    let next = run(&Roc, &files, Some(&first));
+    assert_eq!(next.documents, run(&Roc, &files, None).documents);
+    for (file, import, usage) in [
+        ("src/Cmd.roc", 2, 3),
+        ("src/Batch.roc", 2, 3),
+        ("src/Pg/Cmd.roc", 3, 5),
+    ] {
+        for line in [import, usage] {
+            assert!(names(&first, file, line..=line).ends_with("src/Pg/Result/CmdResult#"));
+            assert!(names(&next, file, line..=line).ends_with("?CmdResult"));
+        }
+    }
+}
+
+#[test]
+fn exposed_types_require_unique_declarations_and_agreeing_imports() {
+    let run = resolve(&[
+        ("main.roc", "package [Caller] {}\n"),
+        (
+            "Caller.roc",
+            r#"module [Wire]
+import Net.Wire exposing [
+    Wire,
+    Hidden,
+    Duplicate,
+    Both,
+    Shadow,
+]
+import Other exposing [Both, Side]
+import Net.Unlisted
+Shadow : U64
+Check : (Wire, Hidden, Duplicate, Both, Shadow, Omitted, Side, Unlisted)
+"#,
+        ),
+        (
+            "Net/Wire.roc",
+            r#"module [Wire, Duplicate, Both, Shadow, Omitted]
+Wire := []
+Hidden : U8
+Duplicate : U8
+Duplicate : U16
+Both : U8
+Shadow : U8
+Omitted : U8
+"#,
+        ),
+        ("Net/Unlisted.roc", "module [Unlisted]\nUnlisted := []\n"),
+        (
+            "Other.roc",
+            "module [Other, Both, Side]\nOther := []\nBoth : U64\nSide : U8\n",
+        ),
+    ]);
+    assert_eq!(names(&run, "Caller.roc", 1..=1), "1: ?Wire");
+    assert_eq!(
+        names(&run, "Caller.roc", 3..=9),
+        "\
+3: Net/Wire/Wire#
+4: ?Hidden
+5: ?Duplicate
+6: Net/Wire/Both#
+7: Net/Wire/Shadow#
+9: Other/Other# Other/Both# Other/Side#"
+    );
+    assert_eq!(
+        names(&run, "Caller.roc", 12..),
+        "12: Net/Wire/Wire# ?Hidden ?Duplicate ?Both Caller/Shadow# ?Omitted Other/Side# ?Unlisted"
+    );
+}
+
+#[test]
 fn exposing_a_dotted_module_links_only_unambiguous_exported_values() {
     let frontend = "src/Protocol/Frontend.roc";
     let run = resolve(&[
@@ -361,6 +594,68 @@ inspect_binding = |val| val
         "8: Cmd/inspect_binding(). 7:12"
     );
     assert_eq!(names(&run, "Cmd.roc", 10..=10), "10: 4:4 5:4");
+}
+
+#[test]
+fn a_legacy_conditional_binding_keeps_the_following_record_in_scope() {
+    let run = resolve(&[
+        ("main.roc", "package [Client] {}\n"),
+        (
+            "Protocol/Frontend.roc",
+            "module [parse]\nparse : { sql : Str, name : Str } -> Str\nparse = |args| args.sql\n",
+        ),
+        (
+            "Client.roc",
+            r#"module [init]
+import Protocol.Frontend
+init = |cmd, reuse|
+    when cmd is
+        Sql(sql) ->
+            name =
+                if reuse then
+                    label(sql)
+                else
+                    ""
+            {
+                messages: sequence([
+                    Protocol.Frontend.parse({ sql, name }),
+                ]),
+            }
+        _ -> { messages: [] }
+label = |s| s
+sequence = |xs| xs
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "Client.roc", 7..=8),
+        "7: 3:13\n8: Client/label(). 5:12"
+    );
+    assert!(names(&run, "Client.roc", 12..=12).ends_with("Client/sequence()."));
+    assert!(names(&run, "Client.roc", 13..=13).ends_with(
+        "Protocol/Frontend/parse(). 5:12 Protocol/Frontend/parse().sql. \
+         6:12 Protocol/Frontend/parse().name."
+    ));
+}
+
+#[test]
+fn then_can_start_an_indented_arm_or_name_a_function() {
+    let run = resolve(&[(
+        "M.roc",
+        r#"then = |x| x
+choose = |flag| if flag then
+    value = then(1)
+    value
+else
+    value = then(2)
+    value
+modern = |flag| if flag then(1) else 0
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "M.roc", 2..),
+        "2: 2:10\n3: M/then().\n4: 3:4\n6: M/then().\n7: 6:4\n8: 8:10 M/then()."
+    );
 }
 
 #[test]
@@ -794,6 +1089,47 @@ fn a_type_without_a_name_is_found_out() {
 22: Store/Store#pair().
 23: 23:12 23:15"
     );
+}
+
+#[test]
+fn a_legacy_record_builder_resolves_the_combiner_and_each_field_value() {
+    let app = "examples/query.roc";
+    let run = resolve(&[
+        ("src/main.roc", "package [Pg.Cmd, Pg.Result] {}\n"),
+        ("src/Pg/Cmd.roc", "module [u8]\nu8 = |n| n\n"),
+        (
+            "src/Pg/Result.roc",
+            "module [combine, str, u8]\ncombine = |a, b, f| f(a, b)\nstr = |s| s\nu8 = |s| s\n",
+        ),
+        (
+            app,
+            r#"app [main!] { pg: "../src/main.roc" }
+import pg.Pg.Cmd
+import pg.Pg.Result
+main! = |_|
+    arg = Pg.Cmd.u8(32)
+    arg |> expect_rows(
+        { Pg.Result.combine <-
+            name: Pg.Result.str("name"),
+            age: Pg.Result.u8("age"),
+        },
+    )
+expect_rows = |_, row| row
+partial = |combine| { combine <-
+    name: Pg.Result.str("name"),
+    age: Pg.Result., u8(1),
+}
+"#,
+        ),
+    ]);
+    assert!(names(&run, app, 5..=5).ends_with("src/Pg/Cmd/u8()."));
+    assert!(names(&run, app, 7..=7).ends_with("src/Pg/Result/combine()."));
+    assert!(names(&run, app, 8..=8).ends_with("src/Pg/Result/str()."));
+    assert!(names(&run, app, 9..=9).ends_with("src/Pg/Result/u8()."));
+    // A broken member access must not borrow the next identifier.
+    assert_eq!(names(&run, app, 13..=13), "13: 13:11");
+    assert!(names(&run, app, 14..=14).ends_with("src/Pg/Result/str()."));
+    assert!(!names(&run, app, 15..=15).contains("/u8()."));
 }
 
 #[test]

@@ -516,7 +516,7 @@ impl FriggMcpServer {
         result_handle: &str,
         match_id: &str,
         anchor: &ResultHandleMatchAnchor,
-    ) -> Result<(), ErrorData> {
+    ) -> Result<Arc<FileContentSnapshot>, ErrorData> {
         let Some(origin_tool) = self.session_result_handle_origin_tool(result_handle, match_id)
         else {
             return Err(Self::resource_not_found(
@@ -541,7 +541,7 @@ impl FriggMcpServer {
             repository_id: anchor.repository_id.clone(),
             path: anchor.path.clone(),
         };
-        let verified = (|| -> Result<(), ErrorData> {
+        let verified = (|| {
             let params = ReadFileParams {
                 path: anchor.path.clone(),
                 repository_id: Some(anchor.repository_id.clone()),
@@ -573,7 +573,7 @@ impl FriggMcpServer {
                     None,
                 ));
             }
-            Ok(())
+            Ok(snapshot)
         })();
         verified.map_err(|_| {
             crate::mcp::routing_stats::record_handle_failure();

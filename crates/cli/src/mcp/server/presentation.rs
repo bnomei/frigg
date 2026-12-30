@@ -18,10 +18,12 @@ use std::hash::{Hash, Hasher};
 /// How much of one line a search row shows. A minified line can be megabytes long.
 pub(super) const MAX_ROW_LINE_BYTES: usize = 500;
 
-/// Clips long lines at UTF-8 boundaries, preserving the match column and the start of context
-/// lines. Returns `None` if no line needs clipping.
+/// Suppress binary excerpts and clip long lines around the match at UTF-8 boundaries.
 pub(super) fn shorten_lines(excerpt: &str, lines_before: usize, column: usize) -> Option<String> {
     const BYTES_BEFORE_MATCH: usize = 100;
+    if excerpt.contains('\0') {
+        return Some("[Binary match: excerpt omitted]".to_owned());
+    }
     if excerpt.len() <= MAX_ROW_LINE_BYTES
         || excerpt
             .split('\n')
@@ -99,7 +101,8 @@ impl FriggMcpServer {
         ]
     }
 
-    /// Finds an unambiguous target without building a repository corpus just for a suggestion.
+    /// Check the outline without loading a corpus or precise graph just for a suggestion.
+    /// On replay, the graph may identify an unresolved name inside the enclosing symbol.
     pub(super) fn first_resolvable_target<'a>(
         &self,
         targets: impl IntoIterator<Item = &'a crate::mcp::types::TargetRef>,
@@ -452,7 +455,7 @@ impl FriggMcpServer {
                 let snapshot = crate::mcp::server_cache::ResultHandleSourceSnapshot {
                     repository_id: file.repository_id,
                     path: path.clone(),
-                    revision: self.file_source_revision(&file.root, &file.path).ok()?,
+                    revision: self.text_proof_revision(&file.root, &file.path)?,
                 };
                 Some(((repository_id.clone(), path), Arc::new(snapshot)))
             };
@@ -1085,6 +1088,14 @@ impl FriggMcpServer {
             response
                 .matches
                 .iter()
+                // An outline can enclose a comment or a string without naming the hit.
+                .filter(|matched| {
+                    matched.anchor.as_ref().is_some_and(|anchor| {
+                        anchor.kind == crate::domain::EvidenceAnchorKind::Symbol
+                    }) || matched
+                        .rank_reasons
+                        .contains(&SearchHybridRankReason::ExactSymbolMatch)
+                })
                 .filter_map(|matched| matched.target_ref.as_ref()),
             &[],
         );
@@ -1179,7 +1190,7 @@ impl FriggMcpServer {
     }
 
     /// An ambiguous target needs disambiguation even when SCIP coverage is missing.
-    fn navigation_zero_hit_recovery(
+    pub(super) fn navigation_zero_hit_recovery(
         tool: &'static str,
         mode: NavigationMode,
         target_selection: Option<&crate::mcp::types::NavigationTargetSelectionSummary>,
@@ -1272,6 +1283,24 @@ impl FriggMcpServer {
         completeness.continuation = None;
     }
 
+    /// A partial graph can miss uses inside macros, callbacks or templates. Keep text
+    /// matches separate from resolved edges, including when the graph found some uses.
+    fn offer_partial_graph_check(recovery: &mut RecoveryFields, repository_id: &str, symbol: &str) {
+        let identifier = symbol.chars().all(|c| c.is_alphanumeric() || c == '_');
+        recovery.next_actions.push(canonical_next_action(
+            "verify-partial-graph",
+            NextActionRole::VerifyExact,
+            0,
+            NextActionTarget::SearchText(SearchTextParams {
+                query: symbol.to_owned(),
+                repository_id: Some(repository_id.to_owned()),
+                word: identifier.then_some(true),
+                ..Default::default()
+            }),
+            "check for possible uses outside the partial graph; verify each text match",
+        ));
+    }
+
     pub(super) fn present_find_references_response(
         &self,
         mut response: FindReferencesResponse,
@@ -1280,6 +1309,15 @@ impl FriggMcpServer {
     ) -> FindReferencesResponse {
         response.result_handle = self
             .assign_result_handle_for_reference_matches("find_references", &mut response.matches);
+        if response.mode == NavigationMode::PrecisePartial
+            && let Some(first) = response.matches.first()
+        {
+            Self::offer_partial_graph_check(
+                &mut response.recovery,
+                &first.repository_id,
+                &first.symbol,
+            );
+        }
         self.append_target_follow_up_actions(
             &mut response.recovery,
             response
@@ -1577,6 +1615,15 @@ impl FriggMcpServer {
             "incoming_calls",
             &mut response.matches,
         );
+        if response.mode == NavigationMode::PrecisePartial
+            && let Some(first) = response.matches.first()
+        {
+            Self::offer_partial_graph_check(
+                &mut response.recovery,
+                &first.repository_id,
+                &first.target_symbol,
+            );
+        }
         self.append_target_follow_up_actions(
             &mut response.recovery,
             response
@@ -2017,6 +2064,7 @@ mod tests {
             call_column: None,
             call_end_line: None,
             call_end_column: None,
+            enclosing_anonymous_callback: None,
             follow_up_structural: Vec::new(),
         }
     }

@@ -61,7 +61,7 @@ impl Resolver for Blood {
 
     /// Bump for resolver, grammar or state changes that affect results for identical sources.
     fn version(&self) -> u64 {
-        13
+        16
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -559,7 +559,7 @@ fn document(
     occurrences.extend(declared.by_ref().take(project_definitions));
     let sites = names.sites.iter();
     occurrences.extend(sites.map(|site| occurrence(&references[&site.target], site.position, 0)));
-    // A catch shorthand has a resolved field use and a local definition at the same range.
+    // A destructuring shorthand has a field use and a local definition at the same range.
     // Keep the field first so recovery deduplication retains both, but drops fallback names.
     occurrences.extend(declared);
     occurrences.extend(

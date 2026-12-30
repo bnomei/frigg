@@ -379,6 +379,40 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let Some((name, at)) = path.pop() else {
             return;
         };
+        // The grammar recovers the legacy `@` separately from the tag. Only an
+        // adjacent marker denotes a wrapper; a bare tag can have the same name.
+        let before = self.text.get(..tag.start_byte());
+        if before.is_some_and(|before| before.ends_with('@')) {
+            if !path.is_empty() || tag.has_error() {
+                return self.say(at, Mention::Open);
+            }
+            let named = self.find_type(name);
+            let id = match named {
+                Named::Key { key, .. } => Id::Key(key),
+                Named::Local(number) => Id::Local(number),
+                _ => return self.say(at, Mention::Open),
+            };
+            // Older Roc spells opaque declarations `:=`, parsed as nominal.
+            if !self.definition(id).is_some_and(|definition| {
+                definition.file == self.file && definition.kind != TypeKind::Alias
+            }) {
+                return self.say(at, Mention::Open);
+            }
+            self.say(at, Mention::Refer(id));
+            let wrapper = self.any_of(named);
+            let backing = self.inside(&wrapper).unwrap_or(Ty::Unknown);
+            if let [value] = values.as_slice() {
+                self.unify(ty, &wrapper);
+                self.unify(value, &backing);
+            } else if values.is_empty()
+                && tag.parent().is_some_and(|parent| {
+                    parent.k() == Kind::TagValue && parent.field_name() != Some("caller")
+                })
+            {
+                self.unify(ty, &Ty::function(vec![backing], wrapper));
+            }
+            return;
+        }
         if !path.is_empty() {
             let named = self.type_path(&path, true);
             let of = self.any_of(named);
@@ -698,12 +732,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     }
 
     fn record(&mut self, node: Node<'t>, ty: &Ty) {
-        let suffix = node.part(Kind::RecordBuilder);
-        let builder = suffix.map(|suffix| {
-            let path = self.path(suffix);
-            let (named, _) = self.type_before(&path, Name::of("map2"));
-            self.any_of(named)
-        });
+        let builder = node.field("builder");
         let (built, made) = (ty, self.fresh());
         let ty = match builder {
             Some(_) => &made,
@@ -736,7 +765,15 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         };
         self.apply(ty, what);
         if let Some(builder) = builder {
-            self.build(&builder, &mut fields, &made, built);
+            // `{ combine <- ... }` names a value, not a type with a `map2` method.
+            if builder.k() == Kind::Variable {
+                self.path_value(builder);
+            } else {
+                let path = self.path(builder);
+                let (named, _) = self.type_before(&path, Name::of("map2"));
+                let owner = self.any_of(named);
+                self.build(&owner, &mut fields, &made, built);
+            }
         }
         for (field, ty) in fields {
             match (field.part(Kind::Body), field.part(Kind::FieldName)) {

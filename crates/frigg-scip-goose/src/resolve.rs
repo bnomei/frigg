@@ -1627,10 +1627,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         let one = &all[position];
                         let all = one.signature.results.iter();
                         results = all.map(|ty| ty.with(&types)).collect();
-                        receives = passed(&one.signature, &types);
-                        match one.is_everywhere {
-                            true => self.say(name, one.target),
-                            false => self.open_unless(name, is_outside),
+                        if one.is_everywhere {
+                            receives = passed(&one.signature, &types);
+                            self.say(name, one.target);
+                        } else {
+                            self.open_unless(name, is_outside);
                         }
                     }
                     // Enum dispatch depends on the runtime variant.

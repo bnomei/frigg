@@ -158,7 +158,7 @@ impl FriggMcpServer {
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
                 precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
                 let open_places = precise_targets.first().and_then(|precise_target| {
-                    graph.open_places_with_name_of(&target_corpus.repository_id, precise_target)
+                    graph.open_implementation_places(&target_corpus.repository_id, precise_target)
                 });
 
                 let mut precise_matches = Vec::new();
@@ -872,20 +872,33 @@ impl FriggMcpServer {
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
                 let mut precise_sources = CallSources::default();
-                for precise_target in &precise_targets {
+                // An assigned callback has an outline body but no separate SCIP declaration.
+                // Follow its issued identity, never a guess from the receiver's name.
+                let outline_only = precise_targets.is_empty()
+                    && params_for_blocking.target.is_some()
+                    && target.symbol.language == SymbolLanguage::TypeScript
+                    && target.symbol.kind == crate::indexer::SymbolKind::Function
+                    && target_corpus
+                        .symbol_index(target.symbol.stable_id)
+                        .is_some();
+                for precise_target in precise_targets
+                    .iter()
+                    .map(Some)
+                    .chain(outline_only.then_some(None))
+                {
                     let matches = Self::precise_outgoing_matches_from_occurrences(
                         graph.as_ref(),
                         target_corpus.as_ref(),
                         &target.root,
-                        &target.symbol.name,
+                        &target.symbol,
                         precise_coverage,
                         precise_target,
-                        target.symbol.stable_id,
                         &mut precise_occurrence_cache,
                         &mut precise_sources,
                     );
                     if !matches.is_empty() {
-                        selected_precise_symbol = Some(precise_target.symbol.clone());
+                        selected_precise_symbol =
+                            precise_target.map(|target| target.symbol.clone());
                         precise_matches = matches;
                         break;
                     }

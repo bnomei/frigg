@@ -13,7 +13,7 @@ use crate::facts::{
     WhereCode,
 };
 use crate::lower::{Lower, cuts, is_lambda, single_name, tag_name};
-use crate::project::{Answer, Question, TypeAnswer, ValueAnswer};
+use crate::project::{Answer, Question, Space as ProjectSpace, TypeAnswer, ValueAnswer};
 use crate::solve::{Mark, Table};
 use crate::syntax::{Kind, NodeExt, words};
 use crate::types::{Definition, Id, PART, Required, Scheme, Scope, Ty, WhereSet};
@@ -249,7 +249,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             self.define(&package.name, SymbolKind::Package);
         }
         self.define_items(&facts.items, false);
-        self.broken = cuts(root, self.budget);
+        self.broken = cuts(self.text, root, self.budget);
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
         let mut imports = 0;
@@ -259,7 +259,10 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             self.place.around = around;
             match node.k() {
-                Kind::AppHeader | Kind::PackageHeader | Kind::PlatformHeader => self.header(node),
+                Kind::AppHeader
+                | Kind::PackageHeader
+                | Kind::PlatformHeader
+                | Kind::ModuleHeader => self.header(node),
                 Kind::Import => {
                     // Only successfully lowered imports receive indices.
                     if let Some(import) = Lower::new(self.text, self.budget).import(node) {
@@ -610,11 +613,13 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.type_of(named, arguments)
     }
 
-    fn inner_type(&self, around: Named, name: Name) -> Named {
+    fn inner_type(&self, around: Named, name: Name, module: Option<Name>) -> Named {
         match around {
-            Named::Key { key, .. } => {
-                Self::found(self.view.ask(Question::InnerType { of: key, name }))
-            }
+            Named::Key { key, .. } => Self::found(self.view.ask(Question::InnerType {
+                of: key,
+                name,
+                module: module.map(|prefix| (self.file, prefix)),
+            })),
             Named::Outside => Named::Outside,
             Named::Local(_) | Named::Rigid { .. } | Named::Unknown => Named::Unknown,
         }
@@ -635,10 +640,11 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     /// Resolve each path segment, including type prefixes of qualified value references.
     pub(crate) fn type_path(&mut self, path: &[(Name, At)], is_code: bool) -> Named {
         let mut found = Named::Unknown;
+        let module = (!is_code && path.len() == 2).then(|| path[0].0);
         for (position, (name, at)) in path.iter().enumerate() {
             found = match position {
                 0 => self.first_type(*name, is_code || path.len() == 1),
-                _ => self.inner_type(found, *name),
+                _ => self.inner_type(found, *name, module),
             };
             // A dotted import can be a module file rather than nested types.
             // Link only its exported declaration, not the directory segments.
@@ -1095,6 +1101,23 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 Kind::Targets => {
                     end = part.end_byte();
                 }
+                Kind::ExposedName if kind == Kind::ModuleHeader => {
+                    end = part.end_byte();
+                    let space = match part.part(Kind::Module) {
+                        Some(_) => ProjectSpace::Type,
+                        None => ProjectSpace::Value,
+                    };
+                    let question = Question::Export {
+                        file: self.file,
+                        space,
+                        name: self.name(part),
+                    };
+                    let mention = match self.view.ask(question) {
+                        Some(Answer::Export(key)) => Mention::Refer(Id::Key(key)),
+                        _ => Mention::Open,
+                    };
+                    self.say(at(part), mention);
+                }
                 Kind::ProvidedNames | Kind::PlatformExposed if kind != Kind::AppHeader => {
                     end = part.end_byte();
                     for (name, at) in self.words(part) {
@@ -1180,19 +1203,23 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 (Some(TypeAnswer::Declared { key, .. }), true) => Question::InnerType {
                     of: key,
                     name: word,
+                    module: (import.dotted.is_some() && import.nested.is_empty())
+                        .then_some((self.file, import.name)),
                 },
                 (Some(TypeAnswer::Declared { key, .. }), false) => Question::Member {
                     of: key,
                     name: word,
                 },
-                (Some(TypeAnswer::Unknown), false) => {
+                (Some(TypeAnswer::Unknown), _) => {
                     let Some(path) = import.dotted_path(self.budget) else {
                         self.say(at, Mention::Open);
                         continue;
                     };
-                    Question::DottedValue {
-                        file: self.file,
-                        path: path.chain([word]).collect(),
+                    let file = self.file;
+                    let path = path.chain([word]).collect();
+                    match is_type {
+                        true => Question::DottedType { file, path },
+                        false => Question::DottedValue { file, path },
                     }
                 }
                 (Some(TypeAnswer::Outside), _) => {
@@ -1247,8 +1274,9 @@ impl Scope for Reader<'_, '_, '_> {
             return Ty::Unknown;
         };
         let mut found = self.first_type(*first, others.is_empty());
+        let module = (others.len() == 1).then_some(*first);
         for name in others {
-            found = self.inner_type(found, *name);
+            found = self.inner_type(found, *name, module);
         }
         self.type_of(found, arguments)
     }

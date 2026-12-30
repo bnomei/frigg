@@ -59,7 +59,7 @@ pub struct Nim;
 
 impl Language for Nim {
     const NAME: &'static str = "nim";
-    const VERSION: u64 = 4;
+    const VERSION: u64 = 9;
 
     type Facts = Facts;
     type Project = Project;
@@ -150,10 +150,11 @@ fn write(
         out.refer(range((start, end)), target(id));
     }
     for (start, _, mention) in &engine.mentions {
-        // Conflicting resolutions at the same offset leave the reference open.
+        // A template argument may both define a local and read its previous value.
+        // Only conflicting references at that offset leave the input open.
         said.entry(*start)
             .and_modify(|known| {
-                if known.is_some_and(|known| known != *mention) {
+                if known.get_or_insert(*mention) != mention {
                     *known = Some(Mention::Open);
                 }
             })

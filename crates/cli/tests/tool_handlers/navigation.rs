@@ -2628,6 +2628,87 @@ async fn navigation_go_to_definition_resolves_same_line_target_by_path_line_and_
 }
 
 #[tokio::test]
+async fn navigation_unsupported_source_requires_a_precise_link_not_a_namesake() {
+    let root = temp_workspace_root("unsupported-source");
+    let path = "test/stdio[1].mjs";
+    fs::create_dir_all(root.join("test")).expect("create fixture");
+    fs::write(root.join(path), "const run = () => {};\nrun();\nrun();\n").expect("write JS");
+    fs::write(root.join("cli.lua"), "function run() end\n").expect("write Lua");
+    // Only the second call is linked. The first must not borrow that link or the Lua name.
+    write_scip_fixture(
+        &root,
+        "script.json",
+        r#"{"documents": [{
+            "relative_path": "test/stdio[1].mjs",
+            "occurrences": [
+                {"symbol": "local 0", "range": [0, 6, 9], "symbol_roles": 1},
+                {"symbol": "local 0", "range": [2, 0, 3]}
+            ],
+            "symbols": [{"symbol": "local 0", "display_name": "run", "kind": "variable"}]
+        }]}"#,
+    );
+    let server = server_for_workspace_root(&root).await;
+    let repository_id = public_repository_id(&server).await;
+    for (symbol, column) in [(None, Some(2)), (Some("run"), Some(2)), (Some("run"), None)] {
+        let answer = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                symbol: symbol.map(str::to_owned),
+                path: Some(format!("./{path}")),
+                line: Some(2),
+                column,
+                ..Default::default()
+            }))
+            .await
+            .expect("an unsupported cursor should return a recoverable miss")
+            .0;
+        assert!(answer.matches.is_empty() && !answer.completeness.complete);
+        let selection = answer.target_selection.expect("unresolved source name");
+        assert_eq!(
+            selection.status,
+            NavigationTargetSelectionStatus::Unresolved
+        );
+        assert!(selection.selected_stable_symbol_id.is_none());
+        let search =
+            answer
+                .recovery
+                .next_actions
+                .into_iter()
+                .find_map(|action| match action.target {
+                    NextActionTarget::SearchText(params) => Some(params),
+                    _ => None,
+                });
+        let search = search.expect("scoped text search");
+        assert_eq!(search.query, "run");
+        assert_eq!(search.repository_id.as_ref(), Some(&repository_id));
+        let hits = server
+            .search_text(Parameters(search))
+            .await
+            .expect("replay")
+            .0;
+        assert!(hits.matches.iter().any(|hit| hit.line == 1));
+        assert!(hits.matches.iter().all(|hit| hit.path == path));
+    }
+
+    for (location, expected) in [(Some((path, 3, 2)), path), (None, "cli.lua")] {
+        let answer = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                symbol: Some("run".to_owned()),
+                path: location.map(|(path, ..)| path.to_owned()),
+                line: location.map(|(_, line, _)| line),
+                column: location.map(|(.., column)| column),
+                ..Default::default()
+            }))
+            .await
+            .expect("SCIP and pathless queries should still resolve")
+            .0;
+        assert_eq!(answer.matches.len(), 1);
+        assert_eq!(answer.matches[0].path, expected);
+        assert_eq!(answer.matches[0].line, 1);
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn navigation_blade_directives_and_routes_do_not_fall_back_to_unrelated_names() {
     let workspace_root = temp_workspace_root("navigation-blade-directive-and-routes");
     let path = "resources/views/action.blade.php";
@@ -4651,6 +4732,134 @@ async fn navigation_incoming_calls_requires_the_typescript_callee_at_each_site()
 }
 
 #[tokio::test]
+async fn typescript_calls_show_anonymous_callbacks_without_retargeting_their_owner() {
+    let root = temp_workspace_root("navigation-typescript-callbacks");
+    fs::create_dir_all(&root).expect("create fixture");
+    let source = r#"function View() {
+  const answer = useCallback(() => 1, []);
+  useEffect(() => {
+    answer();
+  }, []);
+  const select = useCallback(() => answer(), []);
+  const events = { submit: select };
+  events.submit = function () { answer(); };
+  answer();
+  return render(() => <Input onSubmit={(value) => {
+    answer();
+  }} />);
+}"#;
+    fs::write(root.join("view.tsx"), source).expect("write TSX");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable TypeScript");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate TypeScript index");
+    server.finish_precise_generation(run);
+
+    let incoming = server
+        .incoming_calls(Parameters(IncomingCallsParams {
+            path: Some("view.tsx".to_owned()),
+            line: Some(2),
+            column: Some(9),
+            ..Default::default()
+        }))
+        .await
+        .expect("callers of answer")
+        .0;
+    assert_eq!(incoming.completeness.total, Some(5));
+    let outgoing = server
+        .outgoing_calls(Parameters(OutgoingCallsParams {
+            target: incoming.matches[0].target_ref.clone(),
+            ..Default::default()
+        }))
+        .await
+        .expect("follow the effect site to View, not the callback")
+        .0;
+    assert_eq!(outgoing.completeness.total, Some(3));
+    let site = |call: &frigg::mcp::types::CallHierarchyMatch| {
+        assert_eq!(call.relation, "calls");
+        assert_eq!(call.target_symbol, "answer");
+        assert_eq!(call.precision.as_deref(), Some("precise"));
+        let row = serde_json::to_value(call).expect("serialize call");
+        (
+            call.source_symbol.clone(),
+            call.call_line,
+            call.call_column,
+            row.get("enclosing_anonymous_callback").cloned(),
+        )
+    };
+    let sites = incoming.matches.iter().map(site).collect::<Vec<_>>();
+    let at = |line: usize, column: usize| Some(serde_json::json!({"line": line, "column": column}));
+    assert_eq!(
+        sites,
+        [
+            ("View".to_owned(), Some(4), Some(5), at(3, 13)),
+            ("View".to_owned(), Some(9), Some(3), None),
+            ("View".to_owned(), Some(11), Some(5), at(10, 40)),
+            ("select".to_owned(), Some(6), Some(36), None),
+            ("submit".to_owned(), Some(8), Some(33), None),
+        ]
+    );
+    assert_eq!(
+        outgoing.matches.iter().map(site).collect::<Vec<_>>(),
+        sites[..3]
+    );
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
+async fn typescript_local_definition_target_owns_its_recursive_call_inside_a_callback() {
+    let root = temp_workspace_root("navigation-typescript-local-recursion");
+    fs::create_dir_all(&root).expect("create fixture");
+    let source = r#"export function start() {
+  return () => {
+    async function walk(n: number): Promise<void> {
+      if (n) await walk(n - 1);
+    }
+    return walk(1);
+  };
+}"#;
+    fs::write(root.join("tree.ts"), source).expect("write TypeScript");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable TypeScript");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate TypeScript index");
+    server.finish_precise_generation(run);
+
+    for (line, column) in [(6, 12), (4, 20)] {
+        let definition = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("tree.ts".to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            }))
+            .await
+            .expect("resolve walk")
+            .0;
+        let walk = &definition.matches[0];
+        assert_eq!((walk.line, walk.column), (3, 20));
+        let outgoing = server
+            .outgoing_calls(Parameters(OutgoingCallsParams {
+                target: walk.target_ref.clone(),
+                ..Default::default()
+            }))
+            .await
+            .expect("follow the local definition")
+            .0;
+        assert_eq!(outgoing.mode, NavigationMode::Precise);
+        assert_eq!(outgoing.matches.len(), 1);
+        let call = &outgoing.matches[0];
+        assert_eq!(call.source_symbol, "walk");
+        assert_eq!(call.target_symbol, "walk");
+        assert_eq!((call.call_line, call.call_column), (Some(4), Some(20)));
+        assert!(call.enclosing_anonymous_callback.is_none());
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn navigation_incoming_calls_matches_precise_typescript_symbols_without_display_names() {
     let workspace_root = temp_workspace_root("navigation-incoming-typescript-symbol-tail");
     let src_root = workspace_root.join("src");
@@ -5676,6 +5885,7 @@ async fn impact_bundle_composes_symbol_refs_and_callers() {
 async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
     let root = fresh_fixture_root("impact-bundle-test-paths");
     let test_files = [
+        ("app/src/androidTest/fixture.dat", "\0greeting\0"),
         (
             "app/src/androidTest/java/ScreenTest.kt",
             "fun testGreeting() = greeting()\n",
@@ -5726,6 +5936,11 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
             .is_some_and(|c| c.complete && c.total == Some(rows.len()))
     );
     for row in rows {
+        if row.path.ends_with("fixture.dat") {
+            assert!(row.match_id.is_none() && row.target_ref.is_none());
+            assert!(!row.excerpt.contains('\0'));
+            continue;
+        }
         assert_bound_target_pair(
             "test mention",
             tests.result_handle.as_deref(),
@@ -6539,12 +6754,19 @@ async fn goose_navigation_follows_imports_scopes_and_overloads() {
         (
             "cart::total",
             vec![
-                ("shop/cart.goose", 4, "cart::total"),
-                ("shop/cart.goose", 5, "cart::total"),
-                ("shop/cart.goose", 10, "cart::total"),
+                ("shop/cart.goose", 4, "cart::total(line: Line&) -> i64"),
+                ("shop/cart.goose", 5, "cart::total(lines: Line[:]) -> i64"),
+                (
+                    "shop/cart.goose",
+                    10,
+                    "cart::total<F>(lines: Line[:]) -> i64",
+                ),
             ],
         ),
-        ("::total", vec![("shop/main.goose", 4, "total")]),
+        (
+            "::total",
+            vec![("shop/main.goose", 4, "total(n: i64) -> i64")],
+        ),
         (
             "Status.Open",
             vec![("shop/cart.goose", 3, "cart::Status.Open")],
@@ -6563,6 +6785,31 @@ async fn goose_navigation_follows_imports_scopes_and_overloads() {
             .await
             .expect("search_symbol should resolve a full Goose name")
             .0;
+        if query == "cart::total" {
+            let selection = server
+                .go_to_definition(Parameters(GoToDefinitionParams {
+                    symbol: Some(query.to_owned()),
+                    repository_id: repository_id.clone(),
+                    response_mode: Some(ResponseMode::Full),
+                    ..Default::default()
+                }))
+                .await
+                .expect("overloaded Goose name should return candidates")
+                .0
+                .target_selection
+                .expect("target selection");
+            assert_eq!(
+                selection.status,
+                NavigationTargetSelectionStatus::DisambiguationRequired
+            );
+            assert_eq!(selection.candidates.len(), found.matches.len());
+            for (candidate, hit) in selection.candidates.iter().zip(&found.matches) {
+                assert_eq!(candidate.stable_symbol_id, hit.stable_symbol_id);
+                assert_eq!(candidate.signature, hit.signature);
+                assert_eq!(candidate.excerpt, hit.signature);
+                assert_eq!(hit.excerpt, hit.signature);
+            }
+        }
         let found = found
             .matches
             .iter()
@@ -6685,6 +6932,115 @@ async fn goose_navigation_survives_deep_nesting() {
     assert_eq!(references.matches[0].line, 3);
 
     cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn blood_namespace_qualifiers_agree_for_text_targets_and_cursors() {
+    let root = temp_workspace_root("blood-qualifiers");
+    fs::create_dir_all(&root).expect("create fixture");
+    fs::write(
+        root.join("png.blood"),
+        "namespace motor.png\npub fn codifica_rgb() -> u32 { 1 }\n",
+    )
+    .expect("write codec");
+    fs::write(
+        root.join("render.blood"),
+        "namespace motor\npub struct Render { width: u32 }\npub fn Render.png(r: Render) -> u32 {\n    motor.png.codifica_rgb()\n}\n",
+    )
+    .expect("write namesake");
+    let tests = "png_tests.blood";
+    fs::write(
+        root.join(tests),
+        "namespace motor.png_tests\n\npriv fn check() -> u32 {\n    let png = motor.png.codifica_rgb()\n    png\n}\ntest \"round trip\" { assert check() == 1 }\n",
+    )
+    .expect("write caller");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable Blood");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate Blood index");
+    server.finish_precise_generation(run);
+
+    let namespace = Some(("png.blood", 1, 1, "motor.png"));
+    for (file, column, word, expected) in [
+        (tests, 9, "png", Some((tests, 4, 9, "png"))),
+        (
+            tests,
+            25,
+            "codifica_rgb",
+            Some(("png.blood", 2, 8, "codifica_rgb")),
+        ),
+        (tests, 21, "png", namespace),
+        ("render.blood", 11, "png", namespace),
+        (tests, 15, "motor", None),
+    ] {
+        let issued = server
+            .search_text(Parameters(SearchTextParams {
+                query: word.to_owned(),
+                word: Some(true),
+                ..Default::default()
+            }))
+            .await
+            .expect("search source")
+            .0
+            .matches
+            .into_iter()
+            .find(|hit| hit.path == file && hit.line == 4 && hit.column == column)
+            .and_then(|hit| hit.target_ref)
+            .expect("target at the exact occurrence");
+        for target in [Some(issued), None] {
+            let path = target.is_none().then(|| file.to_owned());
+            let line = path.as_ref().map(|_| 4);
+            let column = path.as_ref().map(|_| column);
+            let definition = server
+                .go_to_definition(Parameters(GoToDefinitionParams {
+                    target: target.clone(),
+                    path: path.clone(),
+                    line,
+                    column,
+                    ..Default::default()
+                }))
+                .await
+                .expect("resolve hit")
+                .0;
+            let locations = definition
+                .matches
+                .iter()
+                .map(|row| (row.path.as_str(), row.line, row.column, row.symbol.as_str()));
+            assert_eq!(locations.collect::<Vec<_>>(), expected.as_slice());
+            if expected.is_some() && expected != namespace {
+                assert_eq!(definition.mode, NavigationMode::Precise);
+                continue;
+            }
+            if expected.is_none() {
+                assert_eq!(
+                    definition.target_selection.expect("selection").status,
+                    NavigationTargetSelectionStatus::Unresolved
+                );
+            }
+            assert_eq!(definition.mode, NavigationMode::HeuristicNoPrecise);
+            let references = server
+                .find_references(Parameters(FindReferencesParams {
+                    target,
+                    path,
+                    line,
+                    column,
+                    include_definition: Some(false),
+                    ..Default::default()
+                }))
+                .await
+                .expect("resolve qualifier references")
+                .0;
+            assert!(!references.completeness.complete);
+            assert!(
+                references
+                    .matches
+                    .iter()
+                    .all(|row| row.symbol == "motor.png")
+            );
+        }
+    }
+    cleanup_workspace_root(&root);
 }
 
 #[tokio::test]

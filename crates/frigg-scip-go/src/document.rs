@@ -23,7 +23,7 @@ impl Kind {
             Self::Method => SymbolKind::Method,
             Self::Struct => SymbolKind::Struct,
             Self::Interface => SymbolKind::Interface,
-            Self::Type => SymbolKind::Class,
+            Self::Type => SymbolKind::Type,
             Self::Alias => SymbolKind::TypeAlias,
             Self::Var => SymbolKind::Variable,
             Self::Const => SymbolKind::Constant,
@@ -139,7 +139,11 @@ impl<'a> Resolver<'a, '_> {
         methods.collect()
     }
 
-    fn all_implemented(&mut self, file: &File) -> FxHashMap<Key, Vec<Key>> {
+    fn all_implemented(
+        &mut self,
+        file: &File,
+        open: &mut BTreeMap<Key, u32>,
+    ) -> FxHashMap<Key, Vec<Key>> {
         // Implementation links include test declarations even outside test files.
         self.sees_tests = true;
         let mut all = FxHashMap::<Key, Vec<Key>>::default();
@@ -158,6 +162,10 @@ impl<'a> Resolver<'a, '_> {
                         return all;
                     }
                     all.insert(*key, implemented.interfaces.clone());
+                    // One marker per target in this document, at the first potential implementer.
+                    for target in &implemented.open {
+                        open.entry(*target).or_insert(decl.names[0].ident.at);
+                    }
                 }
                 if Kind::of(decl) == Kind::Interface {
                     with_methods
@@ -223,7 +231,8 @@ pub(crate) fn write(
     // Reserve space for definitions before references: other files may link to them.
     resolver.reserve = 200_000 + 5 * text.len() as u64;
     resolver.embedder_steps = 1_500_000 + 50 * text.len();
-    let implemented = resolver.all_implemented(file);
+    let mut open = BTreeMap::new();
+    let implemented = resolver.all_implemented(file, &mut open);
     resolver.reserve = 0;
     let mut definitions = std::mem::take(&mut resolver.definitions);
     definitions.sort_by_key(|definition| definition.at);
@@ -250,6 +259,9 @@ pub(crate) fn write(
                 _ => out.open(place.clone()),
             }
         }
+    }
+    for (target, at) in open {
+        out.open_implementation(at as usize, target);
     }
 
     let paths = file.imports.iter().map(|import| &*import.path);

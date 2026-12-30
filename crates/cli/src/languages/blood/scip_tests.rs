@@ -158,7 +158,6 @@ impl Indexed {
     }
 }
 
-// `by` in `.Paid { by }` names both a field and a local. The index records the field.
 #[test]
 fn names_lead_to_the_declarations_that_the_compiler_finds() {
     let files = [("cart.blood", CART), ("main.blood", MAIN)];
@@ -178,7 +177,7 @@ fn names_lead_to_the_declarations_that_the_compiler_finds() {
         ("return found.total()", "total", "cart.blood:8"),
         // Patterns take their variants and fields from the matched value.
         (".Open => basket", "Open", "cart.blood:6"),
-        (".Paid { by } =>", "by", "cart.blood:6"),
+        ("=> by.len()", "by", "main.blood:29"),
         (".Failed(item) => item.price", "price", "cart.blood:4"),
         ("patterns(.Open", "Open", "cart.blood:6"),
         ("cart.LIMIT =>", "LIMIT", "cart.blood:3"),
@@ -190,6 +189,14 @@ fn names_lead_to_the_declarations_that_the_compiler_finds() {
     ] {
         assert_eq!(index.target(code, name), expected, "`{name}` in `{code}`");
     }
+    // The pattern defines the local used by `by.len()` and also references the variant field.
+    let by = index
+        .graph
+        .precise_references_for_symbol("shop", "frigg blood . . shop/cart/State#Paid#by.");
+    assert_eq!(by.len(), 1);
+    assert_eq!(by[0].path, "main.blood");
+    let place = &by[0].range;
+    assert_eq!((place.start_line, place.start_column), (29, 17));
     let symbols = index
         .graph
         .precise_occurrences_for_file("shop", "main.blood");

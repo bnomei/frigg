@@ -383,6 +383,118 @@ fn annotations_tell_what_the_code_does_not() {
 }
 
 #[test]
+fn an_unrelated_write_does_not_erase_a_typed_constructor_argument() {
+    check(
+        &[
+            (
+                "options.py",
+                "from dataclasses import dataclass, field\n\
+                 @dataclass\n\
+                 class Options:\n\
+                 \x20   metrics: bool = field(default=False)\n\
+                 \x20   logging: bool = True\n\
+                 class Other:\n\
+                 \x20   metrics: bool = True\n",
+            ),
+            (
+                "graph.py",
+                "def rewrite(node): node.args = tuple(node.args)\n",
+            ),
+            (
+                "trainer.py",
+                "from options import Options, Other\n\
+                 class Trainer:\n\
+                 \x20   def __init__(self, options: Options | None = None):\n\
+                 \x20       if options is None:\n\
+                 \x20           options = Options()\n\
+                 \x20       self.args = options\n\
+                 \x20   def validate(self):\n\
+                 \x20       args = self.args\n\
+                 \x20       return args.<<metrics>>\n\
+                 \x20   def evaluate(self): return self.args.<<metrics>> and self.args.<<logging>>\n\
+                 class Untyped:\n\
+                 \x20   def __init__(self): self.args = Options()\n\
+                 \x20   def evaluate(self): return self.args.<<metrics>>\n\
+                 class Reassigned:\n\
+                 \x20   def __init__(self, options: Options): self.args = options\n\
+                 \x20   def reset(self): self.args = Other()\n\
+                 \x20   def evaluate(self): return self.args.<<metrics>>\n\
+                 def prepare(args): args.update({})\n\
+                 def unknown(args): return args.<<metrics>>\n",
+            ),
+        ],
+        &[
+            "options.py/Options#metrics.",
+            "options.py/Options#metrics.",
+            "options.py/Options#logging.",
+            "?",
+            "?",
+            "?",
+        ],
+    );
+}
+
+#[test]
+fn a_protocol_on_self_describes_the_host_without_hiding_mixin_methods() {
+    check(
+        &[
+            (
+                "host.py",
+                "from typing import Any, Protocol\n\
+                 class Host(Protocol):\n\
+                 \x20   def __getattr__(self, name: str) -> Any: ...\n\
+                 \x20   def forward(self): ...\n\
+                 \x20   def shared(self): ...\n",
+            ),
+            (
+                "generate.py",
+                "from typing import TYPE_CHECKING\n\
+                 if TYPE_CHECKING:\n\
+                 \x20   from host import Host\n\
+                 class Mixin:\n\
+                 \x20   def prepare(self: 'Host'): ...\n\
+                 \x20   def validate(self: 'Host', value): ...\n\
+                 \x20   def shared(self): ...\n\
+                 \x20   def generate(self: '<<Host>>', other: 'Host'):\n\
+                 \x20       value = self.<<prepare>>()\n\
+                 \x20       self.<<validate>>(value)\n\
+                 \x20       self.<<forward>>(); self.<<shared>>()\n\
+                 \x20       other.<<prepare>>()\n",
+            ),
+        ],
+        &[
+            "host.py/Host#",
+            "generate.py/Mixin#prepare().",
+            "generate.py/Mixin#validate().",
+            "host.py/Host#forward().",
+            "host.py/Host#shared().",
+            "?",
+        ],
+    );
+    check_each(&[(
+        "from typing import Protocol\n\
+         class Host(Protocol): pass\n\
+         class Other(Protocol): pass\n\
+         class Concrete(Host): pass\n\
+         class Incomplete(Unknown, Protocol): pass\n\
+         class Mixin:\n\
+         \x20   def run(self): pass\n\
+         \x20   if flag:\n\
+         \x20       def maybe(self): pass\n\
+         \x20   def conditional(self: Host): self.<<maybe>>()\n\
+         \x20   def union(self: Host | Other): self.<<run>>()\n\
+         \x20   def concrete(self: Concrete): self.<<run>>()\n\
+         \x20   def incomplete(self: Incomplete): self.<<run>>()\n\
+         \x20   @staticmethod\n\
+         \x20   def plain(self: Host): self.<<run>>()\n\
+         \x20   def rebound(self: Host):\n\
+         \x20       self = B()\n\
+         \x20       self.<<run>>()\n",
+        "? | ? | ? | ? | ? | B#run().",
+    )]);
+}
+
+#[test]
 fn a_name_is_what_was_assigned_on_the_way_to_it() {
     check(
         &[(
@@ -1417,6 +1529,37 @@ fn any_line_can_be_the_last_one_that_runs() {
             "A#run().",
         ),
     ]);
+}
+
+#[test]
+fn unrelated_methods_do_not_exhaust_a_pipeline_with_a_missing_base() {
+    // Repeated lookups of an uncertain attribute used to scan every unrelated
+    // class defining it, cutting off even the pipeline's own declarations.
+    let models = (0..320)
+        .map(|i| format!("class Model{i}:\n    def forward(self): ...\n"))
+        .collect::<String>();
+    let pipeline = format!(
+        "class Base:\n    def forward(self): ...\n\
+         class Pipeline(Missing, Base):\n\
+         \x20   def <<_preprocess_chat>>(self, inputs): return inputs\n\
+         \x20   def <<preprocess>>(self, inputs): return self.<<_preprocess_chat>>(inputs)\n\
+         \x20   def _preprocess_batch(self, group):\n\
+         \x20       self.<<preprocess>>(group[0])\n\
+         \x20       return self.<<_preprocess_chat>>(group)\n\
+         \x20   def _forward_batches(self): return [self.<<forward>>, {}]\n",
+        "self.forward, ".repeat(256),
+    );
+    check(
+        &[("models.py", &models), ("pipeline.py", &pipeline)],
+        &[
+            "defined",
+            "defined",
+            "pipeline.py/Pipeline#_preprocess_chat().",
+            "pipeline.py/Pipeline#preprocess().",
+            "pipeline.py/Pipeline#_preprocess_chat().",
+            "?",
+        ],
+    );
 }
 
 #[test]

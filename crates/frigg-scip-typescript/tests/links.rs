@@ -764,6 +764,36 @@ texts.push({ kind: 'text', value: '' }); // value = Word#value.
 }
 
 #[test]
+fn object_keys_keep_every_union_member_not_missing_a_required_key() {
+    links(&[
+        ("types.ts", "\
+interface Summary { summary: string }
+export interface Grep extends Summary { matches: string[]; payload?: string }
+export interface List extends Summary { files: string[]; payload?: string }
+export interface Read extends Summary { files: string[]; include?: string[]; payload?: string }
+export type Result = string | Grep | List | Read;
+export interface Call { result: Result | undefined }
+"),
+        ("view.tsx", "\
+import type { Call, Result } from './types';
+const calls: Call[] = [
+  { result: { summary: 'read', payload: 'data', files: ['a'] } }, // payload = List#payload. & Read#payload., files = List#files. & Read#files.
+  { result: { summary: 'find', payload: 'data', matches: [] } }, // payload = Grep#payload.
+];
+declare const extra: any;
+const mixed: Result = { ...extra, summary: 'read', payload: 'data', files: [] }; // payload = Grep#payload. & List#payload. & Read#payload.
+interface PayloadResult { payload: string }
+interface ViewParts { payload?: string }
+declare function hasPayload(value: unknown): value is PayloadResult;
+export function render(value: unknown, view: ViewParts) {
+  if (hasPayload(value)) return value.payload; // payload = PayloadResult#payload.
+  return view.payload; // payload = ViewParts#payload.
+}
+"),
+    ]);
+}
+
+#[test]
 fn a_type_parameter_is_what_the_call_gives_it() {
     links(&[(
         "a.ts",

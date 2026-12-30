@@ -110,6 +110,46 @@ fn symbols_rust_php_extracts_php_definition_metadata() -> FriggResult<()> {
 }
 
 #[test]
+fn symbols_blade_extracts_only_named_php_helpers_at_template_offsets() -> FriggResult<()> {
+    let path = Path::new("resources/views/studio/links.blade.php");
+    let source = r#"<script>function clientOnly() {}</script>
+{{-- @php function commented() {} @endphp --}}
+@verbatim @php function literal() {} @endphp @endverbatim
+@@php function escaped() {} @@endphp
+@php
+if (!function_exists('iconLink')) {
+    function iconLink($icon) { return $icon; }
+}
+// function ignored() {}
+$text = 'function quoted() {}';
+$callback = function () {};
+$object = new class { public function method() {} };
+function icon($name) { return iconLink($name); }
+@endphp
+{!! icon('github') !!}
+é<?php function strp($url) { return $url; } ?>"#;
+    let symbols = extract_symbols_from_source(SymbolLanguage::Blade, path, source)?;
+    assert_eq!(
+        symbols
+            .iter()
+            .map(|s| (s.kind, s.name.as_str(), s.line, s.span.start_column))
+            .collect::<Vec<_>>(),
+        [
+            (SymbolKind::Module, "studio.links", 1, 1),
+            (SymbolKind::Function, "iconLink", 7, 14),
+            (SymbolKind::Function, "icon", 13, 10),
+            (SymbolKind::Function, "strp", 16, 18),
+        ]
+    );
+    let span = &symbols[1].span;
+    assert_eq!(
+        &source[span.start_byte..span.end_byte],
+        "iconLink($icon) { return $icon; }"
+    );
+    Ok(())
+}
+
+#[test]
 fn symbols_blade_extracts_view_component_and_template_metadata() -> FriggResult<()> {
     let path = Path::new("resources/views/components/dashboard/panel.blade.php");
     let symbols =
@@ -289,8 +329,22 @@ fn symbols_python_extracts_definition_metadata() -> FriggResult<()> {
         "    def run(self):\n",
         "        local: int = 1\n",
         "        result = local\n",
+        "    field = 2\n",
+        "class Other:\n",
+        "    field: int\n",
+        "    cache = {}\n",
+        "    first = second = 0\n",
+        "    config.limit = 5\n",
     );
     let symbols = extract_symbols_from_source(SymbolLanguage::Python, path, bindings)?;
+    assert_eq!(
+        symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Property)
+            .map(|s| (s.line, s.name.as_str()))
+            .collect::<Vec<_>>(),
+        [(17, "field"), (18, "enabled"), (24, "field"), (25, "cache")]
+    );
     assert_eq!(
         binding_metadata(&symbols),
         [
@@ -321,6 +375,7 @@ fn symbols_go_extracts_definition_metadata() -> FriggResult<()> {
         find_symbol(&symbols, SymbolKind::Interface, "Runner", 3).is_some(),
         "expected Go interface symbol"
     );
+    assert!(find_symbol(&symbols, SymbolKind::Method, "Run", 3).is_some());
     assert!(
         find_symbol(&symbols, SymbolKind::TypeAlias, "ID", 4).is_some(),
         "expected Go type alias symbol"
@@ -373,6 +428,7 @@ fn symbols_kotlin_extracts_definition_metadata() -> FriggResult<()> {
         find_symbol(&symbols, SymbolKind::Enum, "Role", 1).is_some(),
         "expected Kotlin enum symbol"
     );
+    assert!(find_symbol(&symbols, SymbolKind::EnumCase, "Admin", 1).is_some());
     assert!(
         find_symbol(&symbols, SymbolKind::Class, "Service", 2).is_some(),
         "expected Kotlin class symbol"

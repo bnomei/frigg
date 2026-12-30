@@ -47,7 +47,7 @@ pub struct Declaration {
     pub of_type: Option<u32>,
 }
 
-/// SCIP declaration kinds plus `Impl` for members defined separately from their type.
+/// Declaration kinds used by built-in resolvers before conversion to SCIP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolKind {
     File,
@@ -63,7 +63,10 @@ pub enum SymbolKind {
     EnumMember,
     /// Singleton with members, such as Kotlin's `object`.
     Object,
+    /// Members defined separately from their type.
     Impl,
+    /// Function-local jump target, not a parameter label.
+    Label,
     Field,
     Property,
     Getter,
@@ -82,6 +85,7 @@ pub enum SymbolKind {
     TypeAlias,
     AssociatedType,
     TypeParameter,
+    Type,
 }
 
 /// An open reference and the sole same-named project candidate for [`Language::can_guess`].
@@ -284,6 +288,15 @@ impl<'a, L: Language> Writer<'a, L> {
         let symbol = known.or_else(|| self.push(open_symbol(self.language, name)));
         if let Some(symbol) = symbol {
             self.add(at, symbol, false);
+        }
+    }
+
+    /// Records incomplete implementation coverage without a reference or relationship.
+    pub fn open_implementation(&mut self, at: usize, target: Key) {
+        if let Some(target) = self.symbols.text(target)
+            && let Some(symbol) = self.push(crate::open_implementation_symbol(L::NAME, &target))
+        {
+            self.add(at..at, symbol, false);
         }
     }
 

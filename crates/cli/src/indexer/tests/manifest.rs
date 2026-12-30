@@ -376,6 +376,28 @@ fn manifest_builder_respects_gitignored_contract_artifacts() -> FriggResult<()> 
 }
 
 #[test]
+fn nested_checkout_uses_its_own_excludes() -> FriggResult<()> {
+    let parent = temp_workspace_root("nested-ignores");
+    prepare_workspace(&parent, &[(".git/info/exclude", "public.txt\n")])?;
+    let child = parent.join("child");
+    prepare_workspace(
+        &child,
+        &[
+            (".git/info/exclude", "private.txt\n"),
+            ("src/public.txt", "public"),
+            ("src/private.txt", "private"),
+        ],
+    )?;
+    let manifest = ManifestBuilder::default().build(&child)?;
+    assert_eq!(
+        manifest_relative_paths(&manifest, &child)?,
+        [PathBuf::from("src/public.txt")]
+    );
+    cleanup_workspace(&parent);
+    Ok(())
+}
+
+#[test]
 fn manifest_builder_excludes_target_artifacts_without_gitignore() -> FriggResult<()> {
     let workspace_root = temp_workspace_root("manifest-builder-target-exclusion");
     prepare_workspace(

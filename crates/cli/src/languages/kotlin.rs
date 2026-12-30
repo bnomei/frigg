@@ -32,6 +32,9 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "class_declaration" => |source, node| {
             declaration_name_text(node, source).map(|name| (class_kind(source, node), name))
         },
+        "enum_entry" => |source, node| {
+            declaration_name_text(node, source).map(|name| (SymbolKind::EnumCase, name))
+        },
         "interface_declaration" => |source, node| {
             declaration_name_text(node, source).map(|name| (SymbolKind::Interface, name))
         },

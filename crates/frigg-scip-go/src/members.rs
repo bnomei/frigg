@@ -75,6 +75,8 @@ pub(crate) struct OwnMethods {
 #[derive(Debug, Default)]
 pub(crate) struct MethodSet {
     methods: FxHashMap<MemberName, SetMethod>,
+    /// Fields and ambiguous names also hide deeper methods of the same name.
+    hidden: FxHashSet<MemberName>,
     /// Additional methods may be unknown.
     is_open: bool,
 }
@@ -123,6 +125,8 @@ pub(crate) struct Needed {
 pub(crate) struct Implements {
     pub interfaces: Vec<Key>,
     pub methods: Vec<(Key, Key)>,
+    /// Interface and method targets for which a missing embed prevents proof.
+    pub open: Vec<Key>,
 }
 
 impl Resolver<'_, '_> {
@@ -461,8 +465,6 @@ impl Resolver<'_, '_> {
         let mut set = MethodSet::default();
         let mut level = vec![(ty, false)];
         let mut seen = FxHashSet::default();
-        // Both fields and methods hide deeper methods of the same name.
-        let mut hidden = FxHashSet::<MemberName>::default();
         let (mut has_outside, mut has_unknown) = (false, false);
         let mut levels = 0;
         while !level.is_empty() {
@@ -525,6 +527,7 @@ impl Resolver<'_, '_> {
                         own.extend(methods.map(|(name, method)| (name, Some(method))));
                     }
                     _ => {
+                        set.is_open |= levels > 0 && under.is_vague();
                         has_outside |= under == Ty::OUTSIDE;
                         has_unknown |= under == Ty::UNKNOWN || !is_whole;
                     }
@@ -539,7 +542,7 @@ impl Resolver<'_, '_> {
             for (name, method) in here {
                 // Only exported names can collide with an unknown external embedding.
                 let is_certain = levels == 0 || !has_unknown && !(has_outside && name.1.is_none());
-                if hidden.insert(name)
+                if set.hidden.insert(name)
                     && is_certain
                     && let Some(method) = method
                 {
@@ -693,11 +696,33 @@ impl Resolver<'_, '_> {
     fn implemented_with(&mut self, set: &MethodSet, own: Option<&FxHashSet<Key>>) -> Implements {
         let mut all = Implements::default();
         let names = set.methods.keys().map(|(name, _)| *name).collect();
-        self.each_interface(names, |this, needed| {
-            let Some(mut pairs) = this.has_needed(needed, set) else {
+        // Only the concrete type's document reports uncertainty, not reverse method searches.
+        let check_open = set.is_open && own.is_none();
+        self.each_interface(names, check_open, |this, needed| {
+            let Some(mut pairs) = this.has_needed(needed, set, check_open && !needed.is_std) else {
                 return ControlFlow::Continue(false);
             };
             if needed.is_std {
+                return ControlFlow::Continue(true);
+            }
+            if pairs.len() < needed.methods.len() {
+                // No edges until every requirement is proven. Only known project methods
+                // could be missing from the results for the corresponding requirements.
+                if !this.spend(PAIR_WORK * (1 + pairs.len())) {
+                    return ControlFlow::Break(());
+                }
+                let before = all.open.len();
+                for (own, target) in pairs {
+                    if let (Target::Key(own), Target::Key(target)) = (own, target)
+                        && own != target
+                    {
+                        all.open.push(target);
+                    }
+                }
+                if all.open.len() == before {
+                    return ControlFlow::Continue(false);
+                }
+                all.open.extend(needed.interface);
                 return ControlFlow::Continue(true);
             }
             if let Some(own) = own {
@@ -728,6 +753,7 @@ impl Resolver<'_, '_> {
     fn each_interface(
         &mut self,
         mut names: Vec<Name>,
+        check_open: bool,
         mut look: impl FnMut(&mut Self, &Needed) -> ControlFlow<(), bool>,
     ) {
         names.sort_unstable();
@@ -741,6 +767,9 @@ impl Resolver<'_, '_> {
         };
         for name in names {
             add(self, &mut waiting, Question::ByMethod(name));
+            if check_open {
+                add(self, &mut waiting, Question::ByOtherMethod(name));
+            }
             // The predeclared `error` interface has no indexed source declaration.
             if name.word() == Word::ErrorMethod {
                 add(self, &mut waiting, Question::ByEmbedded(Name::of("error")));
@@ -822,7 +851,7 @@ impl Resolver<'_, '_> {
     ) -> bool {
         let mut can_add = false;
         let all = names.iter().map(|(name, _)| *name).collect();
-        self.each_interface(all, |this, needed| {
+        self.each_interface(all, false, |this, needed| {
             let methods = &needed.methods;
             let _ = this.spend(methods.len() / 8);
             if methods.is_empty() || !methods.iter().all(|(name, _)| names.contains(name)) {
@@ -996,12 +1025,17 @@ impl Resolver<'_, '_> {
         needed
     }
 
-    /// Pairs implementing and required methods only for complete matches.
-    fn has_needed(&mut self, needed: &Needed, set: &MethodSet) -> Option<Vec<(Target, Target)>> {
-        // Reject missing names before comparing signatures.
+    /// A shorter list is evidence of a possible implementation, never a proven one.
+    fn has_needed(
+        &mut self,
+        needed: &Needed,
+        set: &MethodSet,
+        check_open: bool,
+    ) -> Option<Vec<(Target, Target)>> {
+        // Keep the cheap name filter for complete sets and reverse searches.
         let _ = self.spend(needed.methods.len() / 8);
         let has = |(name, _): &(MemberName, SetMethod)| set.methods.contains_key(name);
-        if needed.methods.is_empty() || !needed.methods.iter().all(has) {
+        if needed.methods.is_empty() || !check_open && !needed.methods.iter().all(has) {
             return None;
         }
         let params = needed
@@ -1010,7 +1044,12 @@ impl Resolver<'_, '_> {
         let mut types = vec![None; self.types.list(params).len()];
         let mut pairs = Vec::with_capacity(needed.methods.len());
         for (name, other) in &needed.methods {
-            let own = set.methods[name];
+            let Some(own) = set.methods.get(name) else {
+                if !name.0.is_exported() || set.hidden.contains(name) {
+                    return None;
+                }
+                continue;
+            };
             if !self.matches(other.ty, own.ty, needed.owner, &mut types, 0) {
                 return None;
             }

@@ -102,7 +102,7 @@ stored! {
         Optional(Box<Written>),
         Element(Box<Written>),
         Field { of: Box<Written>, name: Box<str> },
-        /// The first result or an argument passed to a trailing block.
+        /// A result or an argument passed to a trailing block.
         Call { call: Box<Called>, gives: Gives },
     }
 
@@ -118,7 +118,8 @@ stored! {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Gives {
-        Result,
+        /// Zero-based result position, as in `let value, ok = read();`.
+        Result(u32),
         /// Zero-based block parameter position.
         Passed(u32),
     }
@@ -224,8 +225,8 @@ enum Known<'a> {
     Type(Node<'a>),
     Value(Node<'a>),
     ElementOf(Node<'a>),
-    /// Trailing block parameter identified by call site and position.
-    Passed(Node<'a>, u32),
+    /// Destructured result or trailing block parameter at a call site.
+    Call(Node<'a>, Gives),
     /// Missing or ambiguous binding.
     Unclear,
 }
@@ -436,9 +437,16 @@ impl<'a> Reader<'a> {
                     let mut values = all(node, "value");
                     let value = values.next().filter(|_| values.next().is_none());
                     let is_alone = all(node, "name").count() == 1;
-                    let value = value.filter(|_| is_alone).map(Known::Value);
-                    let known = ty.or(value).unwrap_or(Known::Unclear);
-                    all(node, "name").for_each(|name| add(name, known));
+                    for (position, name) in all(node, "name").enumerate() {
+                        let known = match value {
+                            Some(value) if is_alone => Known::Value(value),
+                            Some(call) if call.kind() == "call_expression" && !node.has_error() => {
+                                Known::Call(call, Gives::Result(position as u32))
+                            }
+                            _ => Known::Unclear,
+                        };
+                        add(name, ty.unwrap_or(known));
+                    }
                 }
                 "for_expression" => {
                     let list = node.child_by_field_name("iterable");
@@ -457,12 +465,12 @@ impl<'a> Reader<'a> {
                     let mut names = Vec::new();
                     for (position, parameter) in entries(block, "parameters").enumerate() {
                         let ty = parameter.child_by_field_name("type").map(Known::Type);
-                        let passed = Known::Passed(node, position as u32);
+                        let passed = Known::Call(node, Gives::Passed(position as u32));
                         let name = parameter.child_by_field_name("name");
                         names.extend(name.map(|name| (self.text(name), ty.unwrap_or(passed))));
                     }
                     if names.is_empty() {
-                        names.push(("it", Known::Passed(node, 0)));
+                        names.push(("it", Known::Call(node, Gives::Passed(0))));
                     }
                     for (name, known) in names {
                         let blocks = variables.of_blocks.entry(name).or_default();
@@ -570,7 +578,7 @@ impl<'a> Reader<'a> {
                     element: Box::new(list.element()),
                 },
             },
-            "call_expression" => given(value, Gives::Result),
+            "call_expression" => given(value, Gives::Result(0)),
             "field_expression" => match (field("value").map(follow), field("field")) {
                 (Some(of), Some(name)) if of != Written::Unknown => Written::Field {
                     of: Box::new(of),
@@ -586,7 +594,7 @@ impl<'a> Reader<'a> {
                         Written::Unknown => Written::Unknown,
                         list => list.element(),
                     },
-                    Known::Passed(call, position) => given(call, Gives::Passed(position)),
+                    Known::Call(call, gives) => given(call, gives),
                     Known::Unclear => Written::Unknown,
                 }
             }

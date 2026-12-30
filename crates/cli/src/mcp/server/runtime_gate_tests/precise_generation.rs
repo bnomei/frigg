@@ -3482,7 +3482,7 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 9] = [
     ("Cargo.toml", "[package]\nname = \"demo\"\n"),
     (
         "src/lib.rs",
-        "pub struct Reel { pub size: u8 }\npub fn run() {\nlet _ = missing().size;\n}\n\
+        "pub struct Reel { pub size: u8 }\npub fn run() { // try empty()\nlet _ = missing().size;\n}\n\
          impl Reel {\npub fn empty() -> Self { missing() }\n}\n\
          impl Small for (Reel, u8) {\nfn small() -> Self { missing() }\n}\n\
          pub trait Small {\nfn small() -> Self;\n}\n\
@@ -3513,7 +3513,10 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 9] = [
         "app/Cart.php",
         "<?php\nclass Cart { function price() {} }\n",
     ),
-    ("resources/views/cart.blade.php", "<x-price.missing />\n"),
+    (
+        "resources/views/cart.blade.php",
+        "<x-price.missing />\n<script>refresh();</script>\n",
+    ),
 ];
 
 type QuestionBesideOpenNames = (&'static str, usize, Option<&'static str>);
@@ -3570,16 +3573,68 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
 }
 
 #[test]
+fn generic_goose_arguments_keep_only_compatible_overloads() {
+    let source = "struct Box<T> { value: T }
+fn size(box: Box<bool>) -> u32 { return 1; }
+fn size(box: Box<i32>) -> u32 { return 4; }
+fn size(box: Box<i32>, pad: u32) -> u32 { return 4 + pad; }
+fn measure<T>(item: Box<T>) -> u32 { return size(item); }
+";
+    with_indexed_files(&[("main.goose", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hit = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "size(item)".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("generic call")
+            .0
+            .matches
+            .remove(0);
+        for query in [
+            json!({"target": hit.target_ref}),
+            json!({"path": hit.path, "line": hit.line, "column": hit.column}),
+        ] {
+            for (tool, answer) in navigation_answers(server, &query) {
+                assert_eq!(answer["matches"], json!([]), "{tool}");
+                let selection = &answer["target_selection"];
+                assert_eq!(selection["candidate_count"], 2, "{tool}: {selection}");
+                assert_eq!(selection["candidates"][0]["line"], 2, "{tool}");
+                assert_eq!(selection["candidates"][1]["line"], 3, "{tool}");
+            }
+        }
+    });
+}
+
+#[test]
 fn symbol_targets_identify_php_properties_and_blade_templates() {
     let files = [
+        (
+            "composer.json",
+            r#"{"autoload":{"psr-4":{"App\\":"app/"}}}"#,
+        ),
+        (
+            "app/View/Components/Modal.php",
+            r"<?php namespace App\View\Components; class Modal {}",
+        ),
         (
             "app/Cart.php",
             "<?php\n#[Lazy]\nclass Cart {\n    public $total;\n    function total() { return $this->total; }\n}\nnew Cart();\n",
         ),
+        (
+            "app/Orders.php",
+            "<?php class Orders { public function total() {} }",
+        ),
+        (
+            "routes/web.php",
+            "<?php Route::get('/', [Orders::class, 'total'])->name('total');",
+        ),
         ("app/Views.php", "<?php Blade::directive('icon', $render);"),
         (
             "resources/views/cart.blade.php",
-            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n",
+            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n<x-modal>\n</x-modal>\n",
         ),
         (
             "resources/views/cart/summary.blade.php",
@@ -3588,6 +3643,32 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
     ];
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "'total'".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("quoted action and route name")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 2);
+        for (index, hit) in hits.into_iter().enumerate() {
+            let result =
+                runtime.block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: hit.target_ref,
+                    ..Default::default()
+                })));
+            let action = result.is_ok_and(|answer| {
+                answer
+                    .0
+                    .matches
+                    .iter()
+                    .any(|m| m.path == "app/Orders.php" && m.symbol == "total")
+            });
+            assert_eq!(action, index == 0, "only the callable names a method");
+        }
         for (name, path, line) in [
             ("Cart", "app/Cart.php", 7),
             ("$total", "app/Cart.php", 5),
@@ -3635,29 +3716,36 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
                 assert_eq!(result["matches"][0]["column"], 13, "{tool}");
             }
         }
-        for query in ["@icon", "icon"] {
+        for (query, count, path) in [
+            ("@icon", 1, "app/Views.php"),
+            ("icon", 1, "app/Views.php"),
+            ("<x-modal", 1, "app/View/Components/Modal.php"),
+            ("</x-modal", 1, "app/View/Components/Modal.php"),
+            ("x-modal", 2, "app/View/Components/Modal.php"),
+        ] {
             let params = crate::mcp::types::SearchTextParams {
                 query: query.to_owned(),
                 path_regex: Some("^resources/views/".to_owned()),
                 ..Default::default()
             };
-            let hit = runtime
+            let hits = runtime
                 .block_on(server.search_text(Parameters(params)))
-                .expect("search directive")
+                .expect("search directive or component")
                 .0
-                .matches
-                .remove(0);
-            let target = hit.target_ref.expect("directive search target");
-            let params = GoToDefinitionParams {
-                target: Some(target),
-                ..Default::default()
-            };
-            let definition = runtime
-                .block_on(server.go_to_definition(Parameters(params)))
-                .expect("follow directive")
-                .0;
-            assert_eq!(definition.matches.len(), 1, "{query}");
-            assert_eq!(definition.matches[0].path, "app/Views.php");
+                .matches;
+            assert_eq!(hits.len(), count, "{query}");
+            for hit in hits {
+                let params = GoToDefinitionParams {
+                    target: hit.target_ref,
+                    ..Default::default()
+                };
+                let definition = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("follow the template hit")
+                    .0;
+                assert_eq!(definition.matches.len(), 1, "{query}");
+                assert_eq!(definition.matches[0].path, path);
+            }
         }
     });
 }
@@ -3705,6 +3793,268 @@ fn shorthand_reference_targets_preserve_the_selected_declaration() {
                 if line == 2 { "field" } else { "variable" }
             );
         }
+    });
+}
+
+#[test]
+fn blood_attribute_keys_never_select_the_enum_or_a_previous_variant() {
+    use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
+
+    let derive = "namespace blood;
+pub struct TokenAttrs { pub spell: str }
+@deriver(blood.derive_tokens, attrs: blood.TokenAttrs)
+pub trait Tokens { }
+pub fn derive_tokens() { }
+pub trait Extras { }
+";
+    let kinds = r#"namespace blood;
+@derive(blood.Tokens)
+pub enum ContextWord {
+    @blood.Tokens(spell: "in") In
+    @blood.Tokens(spell: "where") Where
+    @blood.Extras(spell: "from") From
+}
+fn previous() -> ContextWord { ContextWord.In }
+"#;
+    let files = [("derive.blood", derive), ("kinds.blood", kinds)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let search = SearchTextParams {
+            query: "spell".to_owned(),
+            ..Default::default()
+        };
+        let hits = runtime
+            .block_on(server.search_text(Parameters(search)))
+            .expect("search for the attribute keys")
+            .0
+            .matches;
+        for line in [5, 6] {
+            let hit = hits
+                .iter()
+                .find(|hit| hit.path == "kinds.blood" && (hit.line, hit.column) == (line, 19))
+                .expect("key in the variant attribute");
+            let direct = FindReferencesParams {
+                path: Some(hit.path.clone()),
+                line: Some(line),
+                column: Some(19),
+                include_definition: Some(true),
+                ..Default::default()
+            };
+            let replay = FindReferencesParams {
+                target: hit.target_ref.clone(),
+                include_definition: Some(true),
+                ..Default::default()
+            };
+            for params in [direct, replay] {
+                let answer = runtime
+                    .block_on(server.find_references(Parameters(params)))
+                    .expect("follow the attribute key")
+                    .0;
+                if line == 5 {
+                    let places = answer
+                        .matches
+                        .iter()
+                        .map(|row| (row.path.as_str(), row.line, row.column));
+                    assert_eq!(
+                        places.collect::<Vec<_>>(),
+                        [
+                            ("derive.blood", 2, 29),
+                            ("kinds.blood", 4, 19),
+                            ("kinds.blood", 5, 19),
+                        ]
+                    );
+                } else {
+                    assert!(answer.matches.is_empty());
+                    let selection = answer.target_selection.expect("no schema for Extras");
+                    assert_eq!(
+                        selection.status,
+                        NavigationTargetSelectionStatus::Unresolved
+                    );
+                    assert_eq!(selection.symbol_query, "spell");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn blood_let_shorthand_search_targets_distinguish_the_field_and_each_local() {
+    let source = r#"struct Handle { parent_fd: str, leaf: str }
+fn close(move fd: str) {}
+fn finish(first: Handle, second: Option<Handle>) {
+    if first.parent_fd == "" { return }
+    let .Some(h) = second else {
+        let Handle { parent_fd, .. } = first
+        close(move parent_fd)
+        return
+    }
+    let Handle { parent_fd, leaf } = h
+    defer close(move parent_fd)
+    if parent_fd == leaf { return }
+    let _ = parent_fd.len()
+}
+"#;
+    with_indexed_files(&[("main.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let search = crate::mcp::types::SearchTextParams {
+            query: "parent_fd".to_owned(),
+            ..Default::default()
+        };
+        let hits = runtime
+            .block_on(server.search_text(Parameters(search)))
+            .expect("find field and bindings")
+            .0
+            .matches;
+        // A search hit on either shorthand selects the field, not the local it defines.
+        for (declared, uses) in [
+            ((1, 17), &[(4, 14), (6, 22), (10, 18)][..]),
+            ((6, 22), &[(7, 20)][..]),
+            ((10, 18), &[(11, 22), (12, 8), (13, 13)][..]),
+        ] {
+            for &site in uses {
+                let hit = hits
+                    .iter()
+                    .find(|hit| (hit.line, hit.column) == site)
+                    .expect("text hit");
+                let definition = runtime
+                    .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                        target: hit.target_ref.clone(),
+                        ..Default::default()
+                    })))
+                    .expect("follow the search target")
+                    .0;
+                assert_eq!(definition.mode, NavigationMode::Precise, "{site:?}");
+                assert_eq!(definition.matches.len(), 1, "{site:?}");
+                let row = &definition.matches[0];
+                assert_eq!((row.line, row.column), declared, "{site:?}");
+                let references = runtime
+                    .block_on(server.find_references(Parameters(FindReferencesParams {
+                        target: row.target_ref.clone(),
+                        include_definition: Some(false),
+                        ..Default::default()
+                    })))
+                    .expect("follow the selected definition")
+                    .0;
+                let places = references.matches.iter().map(|row| (row.line, row.column));
+                assert_eq!(places.collect::<Vec<_>>(), uses, "{site:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn blood_nested_match_shorthand_keeps_the_local_and_field_separate() {
+    let source = r#"struct Error { que: str }
+fn importa(move item: Result<u64, Error>) fails { Error } {
+    match move item {
+        .Ok(_) => {}
+        .Err(Error { que }) => {
+            let motivo = "$que"
+            fail Error { que: motivo }
+        }
+    }
+}
+"#;
+    with_indexed_files(&[("main.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, declared, uses) in [
+            (6, (5, 22), &[(6, 28)][..]),
+            (7, (1, 16), &[(5, 22), (7, 26)][..]),
+        ] {
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    path: Some("main.blood".to_owned()),
+                    line: Some(line),
+                    column: Some(column_of(source, line, "que")),
+                    ..Default::default()
+                })))
+                .expect("resolve interpolation or field label")
+                .0;
+            assert_eq!(definition.mode, NavigationMode::Precise);
+            assert_eq!(definition.matches.len(), 1);
+            let row = &definition.matches[0];
+            assert_eq!((row.line, row.column), declared);
+            let references = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    target: row.target_ref.clone(),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("follow the selected definition")
+                .0;
+            let places = references.matches.iter().map(|row| (row.line, row.column));
+            assert_eq!(places.collect::<Vec<_>>(), uses);
+        }
+    });
+}
+
+#[test]
+fn blood_catch_navigation_separates_shorthand_literal_and_interpolation() {
+    use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
+
+    let source = r#"namespace motor
+struct Error { codigo: i32 }
+fn atiende() -> str {
+    try { fail Error { codigo: 1 } } catch {
+        Error { codigo } => "{\"codigo\":$codigo,\"atiende\":true}"
+    }
+}
+"#;
+    with_indexed_files(&[("main.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "codigo".to_owned(),
+                ..Default::default()
+            })))
+            .expect("search for all three spellings in the catch arm")
+            .0
+            .matches;
+        let cursor = |column| GoToDefinitionParams {
+            path: Some("main.blood".to_owned()),
+            line: Some(5),
+            column: Some(column),
+            ..Default::default()
+        };
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("resolve catch arm")
+                .0
+        };
+        // The shorthand refers to the field and defines the local used by `$codigo`.
+        for (column, expected) in [(17, Some((2, 16))), (33, None), (43, Some((5, 17)))] {
+            let target = hits
+                .iter()
+                .find(|hit| hit.line == 5 && hit.column == column)
+                .and_then(|hit| hit.target_ref.clone())
+                .expect("target at this occurrence");
+            let follow = GoToDefinitionParams {
+                target: Some(target),
+                ..Default::default()
+            };
+            for params in [follow, cursor(column)] {
+                let answer = definition(params);
+                let places = answer.matches.iter().map(|row| (row.line, row.column));
+                assert_eq!(places.collect::<Vec<_>>(), expected.as_slice(), "{column}");
+                if expected.is_some() {
+                    assert_eq!(answer.mode, NavigationMode::Precise);
+                } else {
+                    let selection = answer.target_selection.expect("unresolved key");
+                    assert_eq!(
+                        selection.status,
+                        NavigationTargetSelectionStatus::Unresolved
+                    );
+                    assert_eq!(selection.symbol_query, "codigo");
+                    assert_eq!(answer.mode, NavigationMode::HeuristicNoPrecise);
+                }
+            }
+        }
+        // Even a key matching a declared name is data. Punctuation can still select the body.
+        let key = definition(cursor(column_of(source, 5, "atiende")));
+        assert!(key.matches.is_empty());
+        let colon = definition(cursor(column_of(source, 5, ":$codigo")));
+        assert_eq!(colon.matches[0].symbol, "atiende");
     });
 }
 
@@ -3815,6 +4165,127 @@ mod tests {
             assert_eq!(answer.matches[0].line, selected);
             assert_eq!(answer.completeness.complete, complete);
             assert_eq!(answer.recovery.correction_hint.is_none(), complete);
+        }
+    });
+}
+
+#[test]
+fn rust_field_search_targets_follow_visibility_without_moving_the_match() {
+    let source = r#"pub struct Color;
+pub struct Palette { pub first: Color,
+    pub secondary: Color,
+    pub(crate) primary: Color, pub(in crate) muted: Color,
+    /* pub decoy: Color */ pub nearby: Color,
+}
+fn read(p: Palette) { let _ = (p.secondary, p.primary, p.muted); }
+struct Swatch { #[serde(serialize_with = "serialize_color")] value: Color }
+fn serialize_color() {}
+"#;
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for query in ["\"serialize_color\"", "serialize_color"] {
+            let hits = runtime
+                .block_on(
+                    server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                        query: query.to_owned(),
+                        ..Default::default()
+                    })),
+                )
+                .expect("search attribute")
+                .0;
+            let hit = hits
+                .matches
+                .iter()
+                .find(|hit| hit.line == 8)
+                .expect("attribute");
+            for (tool, answer) in navigation_answers(server, &json!({"target": hit.target_ref})) {
+                assert_eq!(
+                    answer["target_selection"]["status"], "unresolved",
+                    "{tool} {query}"
+                );
+                assert_eq!(answer["matches"], json!([]), "{tool} {query}");
+            }
+        }
+        for (query, line, name) in [
+            ("pub secondary", 3, Some("secondary")),
+            ("pub secondary: Color", 3, Some("secondary")),
+            ("secondary: Color", 3, Some("secondary")),
+            ("pub(crate) primary", 4, Some("primary")),
+            ("pub(in crate) muted", 4, Some("muted")),
+            ("pub decoy", 5, None),
+            ("pub struct Palette", 2, None),
+        ] {
+            let search = crate::mcp::types::SearchTextParams {
+                query: query.to_owned(),
+                ..Default::default()
+            };
+            let result = runtime
+                .block_on(server.search_text(Parameters(search)))
+                .expect("search")
+                .0;
+            let hit = &result.matches[0];
+            assert_eq!(
+                (hit.line, hit.column),
+                (line, column_of(source, line, query))
+            );
+            let definitions = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: hit.target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("follow search target")
+                .0
+                .matches;
+            let Some(name) = name else {
+                // A field elsewhere on a comment or struct header line is not the target.
+                assert!(
+                    definitions
+                        .iter()
+                        .all(|d| d.kind.as_deref() != Some("field")),
+                    "{query}"
+                );
+                continue;
+            };
+            assert_eq!(definitions.len(), 1, "{query}");
+            let field = &definitions[0];
+            assert_eq!(field.kind.as_deref(), Some("field"));
+            assert_eq!(field.symbol, name, "{query}");
+            assert_eq!(
+                (field.line, field.column),
+                (line, column_of(source, line, name))
+            );
+            assert_eq!(field.precision.as_deref(), Some("precise"));
+            let uses = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    target: hit.target_ref.clone(),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("follow field references")
+                .0
+                .matches;
+            assert_eq!(uses.len(), 1, "{query}");
+            assert_eq!(
+                (uses[0].line, uses[0].column),
+                (7, column_of(source, 7, name))
+            );
+            let read = serde_json::from_value(json!({
+                "result_handle": result.result_handle,
+                "match_id": hit.match_id,
+                "presentation_mode": "json",
+            }))
+            .expect("read_match params");
+            let proof = runtime
+                .block_on(server.read_match(Parameters(read)))
+                .expect("read original match")
+                .structured_content
+                .expect("JSON");
+            assert_eq!(proof["line"], hit.line);
+            assert_eq!(proof["column"], hit.column);
         }
     });
 }
@@ -3948,6 +4419,136 @@ fn go_build_coverage_applies_only_to_the_alternate_declaration() {
 }
 
 #[test]
+fn go_missing_embed_limits_only_compatible_implementation_queries() {
+    let source = concat!(
+        "package app\n",
+        "import \"context\"\n",
+        "type LifecycleStream interface {\n",
+        "    Context() context.Context\n",
+        "    AddCleanup(func())\n",
+        "}\n",
+        "type Audio interface { LifecycleStream; Recv() }\n",
+        "type WatchDog interface { TrackRequest(string) func() }\n",
+        "type Counting interface { AddCleanup(int); Count() }\n",
+        "type Flushing interface { AddCleanup(func()); Flush() }\n",
+        "type Stream struct{}\n",
+        "func (*Stream) Context() context.Context { return nil }\n",
+        "func (*Stream) AddCleanup(func()) {}\n",
+        "func (*Stream) TrackRequest(string) func() { return nil }\n",
+        "func (*Stream) Flush() {}\n",
+        "type Counter struct{}\n",
+        "func (*Counter) AddCleanup(int) {}\n",
+        "func (*Counter) Count() {}\n",
+        "func attach(s LifecycleStream) { s.AddCleanup(func(){}) }\n",
+    );
+    let wrapper = concat!(
+        "package app\n",
+        "import pb \"example.org/app/proto\"\n",
+        "type wrapped struct { pb.GeneratedStream; Flush int }\n",
+        "func (*wrapped) AddCleanup(func()) {}\n",
+    );
+    let files = [
+        ("go.mod", "module example.org/app\n"),
+        ("stream.go", source),
+        ("wrapper.go", wrapper),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, name, mode, expected) in [
+            (
+                3,
+                "LifecycleStream",
+                NavigationMode::PrecisePartial,
+                &[7, 11][..],
+            ),
+            (5, "AddCleanup", NavigationMode::PrecisePartial, &[13]),
+            (8, "TrackRequest", NavigationMode::Precise, &[14]),
+            // A conflicting signature and a direct field both rule out promotion.
+            (9, "AddCleanup", NavigationMode::Precise, &[17]),
+            (10, "Flushing", NavigationMode::Precise, &[11]),
+        ] {
+            let found = runtime
+                .block_on(
+                    server.find_implementations(Parameters(FindImplementationsParams {
+                        path: Some("stream.go".to_owned()),
+                        line: Some(line),
+                        column: Some(column_of(source, line, name)),
+                        ..Default::default()
+                    })),
+                )
+                .expect("implementations")
+                .0;
+            assert_eq!(found.mode, mode, "line {line}");
+            assert_eq!(found.completeness.complete, mode == NavigationMode::Precise);
+            let mut lines = found.matches.iter().map(|row| row.line).collect::<Vec<_>>();
+            lines.sort_unstable();
+            assert_eq!(lines, expected, "line {line}");
+        }
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some("stream.go".to_owned()),
+                line: Some(5),
+                column: Some(column_of(source, 5, "AddCleanup")),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("uses of the interface method")
+            .0;
+        assert_eq!(references.mode, NavigationMode::Precise);
+        assert_eq!(references.total_matches, 1);
+        assert_eq!(references.matches[0].line, 19);
+    });
+}
+
+#[test]
+fn go_jump_labels_are_distinct_from_local_variables() {
+    let source = concat!(
+        "package app\n",
+        "func run(count int) {\n",
+        "nextStart:\n",
+        "\tfor offset := range count {\n",
+        "\t\tif offset == 0 {\n",
+        "\t\t\tcontinue nextStart\n",
+        "\t\t}\n",
+        "\t\tnextStart := offset\n",
+        "\t\tif nextStart < 2 {\n",
+        "\t\t\tcontinue nextStart\n",
+        "\t\t}\n",
+        "\t}\n",
+        "}\n",
+    );
+    let files = [("go.mod", "module example.org/app\n"), ("port.go", source)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, name, at, kind) in [
+            (6, "nextStart", (3, 1), "label"),
+            (10, "nextStart", (3, 1), "label"),
+            (8, "offset", (4, 6), "variable"),
+            (9, "nextStart", (8, 3), "variable"),
+        ] {
+            let cursor =
+                json!({"path": "port.go", "line": line, "column": column_of(source, line, name)});
+            let definition = serde_json::from_value(cursor.clone()).expect("definition params");
+            let declaration = serde_json::from_value(cursor).expect("declaration params");
+            let def = runtime
+                .block_on(server.go_to_definition(Parameters(definition)))
+                .expect("definition");
+            let decl = runtime
+                .block_on(server.find_declarations(Parameters(declaration)))
+                .expect("declaration");
+            for rows in [def.0.matches, decl.0.matches] {
+                assert_eq!(rows.len(), 1, "line {line}");
+                let row = &rows[0];
+                assert_eq!(row.precision.as_deref(), Some("precise"));
+                assert_eq!(row.symbol, name);
+                assert_eq!((row.line, row.column), at);
+                assert_eq!(row.kind.as_deref(), Some(kind), "line {line}");
+            }
+        }
+    });
+}
+
+#[test]
 fn go_conversions_are_references_but_not_calls() {
     let source = concat!(
         "package app\n",
@@ -3968,6 +4569,25 @@ fn go_conversions_are_references_but_not_calls() {
     ];
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        for (name, kind) in [("Key", "type"), ("Label", "type_alias")] {
+            let symbols = runtime
+                .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                    query: name.to_owned(),
+                    ..Default::default()
+                })))
+                .expect("search for a conversion type")
+                .0;
+            let hit = &symbols.matches[0];
+            assert_eq!(hit.kind, kind);
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: hit.target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("follow a conversion type")
+                .0;
+            assert_eq!(definition.matches[0].kind.as_deref(), Some(kind));
+        }
         let definition = runtime
             .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
                 path: Some("decode.go".to_owned()),
@@ -4038,6 +4658,81 @@ fn go_conversions_are_references_but_not_calls() {
                 ("format", Some(10), Some(15))
             ]
         );
+    });
+}
+
+#[test]
+fn go_instantiated_functions_are_calls_only_when_invoked() {
+    let source = concat!(
+        "package app\n",
+        "type TCPGroup struct{}\n",
+        "type Registry[T any] []T\n",
+        "func newGroupRegistry[T any](items ...T) Registry[T] { return items }\n",
+        "func run(handlers []func(), i int) {\n",
+        "\t_, _ = newGroupRegistry[*TCPGroup], newGroupRegistry[*TCPGroup]()\n",
+        "\t_ = newGroupRegistry[Registry[*TCPGroup]](nil)\n",
+        "\t_ = newGroupRegistry[\n",
+        "\t\t[]*TCPGroup,\n",
+        "\t]()\n",
+        "\t_ = newGroupRegistry[*TCPGroup]\n",
+        "\t(newGroupRegistry[*TCPGroup])()\n",
+        "\t_ = Registry[*TCPGroup](nil)\n",
+        "\thandlers[i]()\n",
+        "}\n",
+    );
+    let files = [("go.mod", "module example.org/app\n"), ("group.go", source)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some("group.go".to_owned()),
+                line: Some(4),
+                column: Some(6),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("uses of newGroupRegistry")
+            .0;
+        assert_eq!(references.total_matches, 6);
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("group.go".to_owned()),
+                line: Some(4),
+                column: Some(6),
+                ..Default::default()
+            })))
+            .expect("callers of newGroupRegistry")
+            .0;
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("group.go".to_owned()),
+                line: Some(5),
+                column: Some(6),
+                ..Default::default()
+            })))
+            .expect("calls in run")
+            .0;
+        assert_eq!(incoming.mode, NavigationMode::Precise);
+        assert!(incoming.completeness.complete);
+        assert_eq!(outgoing.mode, NavigationMode::Precise);
+        for calls in [incoming.matches, outgoing.matches] {
+            let sites = calls.iter().map(|call| {
+                (
+                    call.target_symbol.as_str(),
+                    call.call_line,
+                    call.call_column,
+                )
+            });
+            assert_eq!(
+                sites.collect::<Vec<_>>(),
+                [
+                    ("newGroupRegistry", Some(6), Some(38)),
+                    ("newGroupRegistry", Some(7), Some(6)),
+                    ("newGroupRegistry", Some(8), Some(6)),
+                    ("newGroupRegistry", Some(12), Some(3)),
+                ]
+            );
+        }
     });
 }
 
@@ -4115,6 +4810,114 @@ fn typescript_named_arrows_own_their_nested_calls() {
             .0;
         assert_eq!(followed.matches.len(), 1);
         assert_eq!(followed.matches[0].call_line, Some(4));
+    });
+}
+
+#[test]
+fn typescript_deferred_functions_own_calls_but_memoized_values_do_not() {
+    let source = concat!(
+        "import React, { useCallback, useMemo } from 'react';\n",
+        "function useTextBuffer() {\n",
+        "  const newline = useCallback((): void => {}, []);\n",
+        "  const handleInput = useCallback(\n",
+        "    (key: string) => {\n",
+        "      if (key === 'return') newline();\n",
+        "      else newline();\n",
+        "    }, [newline]);\n",
+        "  const enter = React.useCallback(function () { newline(); }, [newline]);\n",
+        "  const result = useMemo(() => newline(), [newline]);\n",
+        "  const buffer = { submit: enter };\n",
+        "  buffer.submit = () => {\n",
+        "    newline();\n",
+        "  };\n",
+        "  return { handleInput, enter, result };\n",
+        "}\n",
+    );
+    with_indexed_files(&[("buffer.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("buffer.ts".to_owned()),
+                line: Some(3),
+                column: Some(9),
+                ..Default::default()
+            })))
+            .expect("callers of newline")
+            .0;
+        let sites = callers
+            .matches
+            .iter()
+            .map(|m| (m.call_line, (m.source_symbol.as_str(), m.line)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            sites,
+            BTreeMap::from([
+                (Some(6), ("handleInput", 4)),
+                (Some(7), ("handleInput", 4)),
+                (Some(9), ("enter", 9)),
+                (Some(10), ("useTextBuffer", 2)),
+                (Some(13), ("submit", 12)),
+            ])
+        );
+        let assigned = callers
+            .matches
+            .iter()
+            .find(|caller| caller.source_symbol == "submit")
+            .expect("assigned callback");
+        let calls = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                target: assigned.target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("follow the callback, not the original method")
+            .0;
+        assert_eq!(calls.matches.len(), 1);
+        assert_eq!(calls.matches[0].target_symbol, "newline");
+        assert_eq!(calls.matches[0].call_line, Some(13));
+    });
+}
+
+#[test]
+fn typescript_union_keys_offer_only_compatible_property_declarations() {
+    let source = concat!(
+        "interface Grep { matches: string[]; payload?: string }\n",
+        "interface List { files: string[]; payload?: string }\n",
+        "interface Read { files: string[]; payload?: string; include?: string[] }\n",
+        "const result: Grep | List | Read = { files: [], payload: 'ok' };\n",
+    );
+    with_indexed_files(&[("app.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "payload:".to_owned(),
+                    ..Default::default()
+                })),
+            )
+            .expect("search contextual key")
+            .0;
+        for question in [
+            json!({"target": hits.matches[0].target_ref}),
+            json!({"path":"app.ts", "line":4, "column":column_of(source,4,"payload")}),
+        ] {
+            for (tool, answer) in navigation_answers(server, &question) {
+                let selection = &answer["target_selection"];
+                assert_eq!(
+                    selection["status"], "disambiguation_required",
+                    "{tool} {question}"
+                );
+                assert_eq!(selection["candidate_count"], 2, "{tool}");
+                assert!(selection["selected_stable_symbol_id"].is_null());
+                let mut lines = selection["candidates"]
+                    .as_array()
+                    .expect("choices")
+                    .iter()
+                    .map(|c| c["line"].as_u64())
+                    .collect::<Vec<_>>();
+                lines.sort_unstable();
+                assert_eq!(lines, [Some(2), Some(3)], "{tool}");
+            }
+        }
     });
 }
 
@@ -4358,6 +5161,54 @@ fn nim_operator_search_targets_keep_their_own_overload() {
 }
 
 #[test]
+fn java_member_search_targets_do_not_select_the_receiver_or_caller() {
+    let java = "class Item {\n    int id;\n    boolean valid() { return true; }\n    boolean check(Item it) { return it.valid() && it.id > 0; }\n}\n";
+    let kotlin = "fun pick(x: String) = x\nfun pick(x: Int) = x\nfun takes(f: (Int) -> Any) {}\nfun run(item: Item?) { takes(::pick); item?.valid() }\n";
+    with_indexed_files(&[("Item.java", java), ("App.kt", kotlin)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (source, query, name, line) in [
+            (java, ".id", "id", 2),
+            (java, ".valid() &&", "valid", 3),
+            (java, "it.valid", "it", 4),
+            (kotlin, "::pick", "pick", 2),
+            (kotlin, "?.valid()", "valid", 3),
+        ] {
+            let search = crate::mcp::types::SearchTextParams {
+                query: query.to_owned(),
+                ..Default::default()
+            };
+            let hit = runtime
+                .block_on(server.search_text(Parameters(search)))
+                .expect("member search")
+                .0
+                .matches
+                .remove(0);
+            assert_eq!(hit.column, column_of(source, 4, query));
+            for params in [
+                GoToDefinitionParams {
+                    target: hit.target_ref,
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    path: Some(hit.path),
+                    line: Some(hit.line),
+                    column: Some(hit.column),
+                    ..Default::default()
+                },
+            ] {
+                let answer = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("follow member")
+                    .0;
+                assert_eq!(answer.matches.len(), 1, "{query}");
+                let found = &answer.matches[0];
+                assert_eq!((found.symbol.as_str(), found.line), (name, line), "{query}");
+            }
+        }
+    });
+}
+
+#[test]
 fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index() {
     let java = "class A {\n@Deprecated\nstatic void send() {}\nvoid run() { send(); }\n\
                 @Deprecated\nvoid save(int n) {} @Deprecated\nvoid save(String s) {}\n\
@@ -4556,6 +5407,135 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
 }
 
 #[test]
+fn kotlin_trailing_lambda_calls_exclude_imports_and_function_values() {
+    let files = [
+        (
+            "src/main/kotlin/Theme.kt",
+            "package ui\nfun theme(content: () -> Unit) { content() }\n",
+        ),
+        (
+            "src/main/kotlin/App.kt",
+            "package app\nimport ui.theme\nfun main() {\n    theme { }\n    val builder = ::theme\n}\n",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let calls = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(files[0].0.to_owned()),
+                line: Some(2),
+                column: Some(5),
+                ..Default::default()
+            })))
+            .expect("theme callers")
+            .0;
+        assert_eq!(calls.matches.len(), 1);
+        assert_eq!(calls.matches[0].call_line, Some(4));
+    });
+}
+
+#[test]
+fn kotlin_outgoing_targets_replay_the_selected_constructor_not_the_class() {
+    let path = "src/main/kotlin/Types.kt";
+    let types = concat!(
+        "annotation class Inject\n",
+        "class Ticket @Inject constructor(val id: Int)\n",
+        "class Choice {\n",
+        "    constructor(n: Int)\n",
+        "    constructor(s: String)\n",
+        "}\n",
+        "class Ready\n",
+    );
+    let client = "fun makeTickets(t: Ticket) { Ticket(1); Choice(1); Choice(\"x\"); Ready() }\n";
+    let files = [(path, types), ("src/test/kotlin/ClientTest.kt", client)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let search = SearchSymbolParams {
+            query: "makeTickets".to_owned(),
+            path_class: Some(crate::mcp::types::SearchSymbolPathClass::Support),
+            ..Default::default()
+        };
+        let found = runtime
+            .block_on(server.search_symbol(Parameters(search)))
+            .expect("caller")
+            .0;
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                target: found.matches[0].target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("calls in makeTickets")
+            .0;
+        let incoming = |target| {
+            runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    target,
+                    ..Default::default()
+                })))
+                .expect("callers")
+                .0
+                .matches
+        };
+        let expected = [
+            ("Ticket(1)", 2, "constructor"),
+            ("Choice(1)", 4, "constructor"),
+            ("Choice(\"x\")", 5, "constructor"),
+            ("Ready()", 7, "class"),
+        ];
+        assert_eq!(outgoing.matches.len(), expected.len());
+        for (call, (text, line, kind)) in outgoing.matches.iter().zip(expected) {
+            let column = column_of(client, 1, text);
+            assert_eq!(call.call_column, Some(column));
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: call.target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("follow the outgoing target")
+                .0;
+            assert_eq!(definition.matches.len(), 1);
+            let hit = &definition.matches[0];
+            assert_eq!(hit.path, path);
+            assert_eq!((hit.line, hit.kind.as_deref()), (line, Some(kind)));
+            assert_eq!((call.line, call.column), (hit.line, hit.column));
+            if kind == "constructor" {
+                assert_eq!(hit.column, column_of(types, line, "constructor"));
+                assert!(call.target_stable_symbol_id.is_some());
+                assert_eq!(call.target_stable_symbol_id, hit.stable_symbol_id);
+            }
+            let callers = incoming(call.target_ref.clone());
+            assert_eq!(callers.len(), 1);
+            assert_eq!(callers[0].call_column, Some(column));
+        }
+        // The type annotation is a second class reference, not a constructor use.
+        let references = |params| {
+            runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    include_definition: Some(false),
+                    ..params
+                })))
+                .expect("references")
+                .0
+                .matches
+        };
+        let constructor = references(FindReferencesParams {
+            target: outgoing.matches[0].target_ref.clone(),
+            ..Default::default()
+        });
+        assert_eq!(constructor.len(), 1);
+        assert_eq!(constructor[0].column, column_of(client, 1, "Ticket(1)"));
+        let class = references(FindReferencesParams {
+            path: Some(path.to_owned()),
+            line: Some(2),
+            column: Some(7),
+            ..Default::default()
+        });
+        assert_eq!(class.len(), 2);
+        assert!(incoming(class[0].target_ref.clone()).is_empty());
+    });
+}
+
+#[test]
 fn an_edit_restores_only_previously_active_indexes_after_losing_frigg() {
     let files = [
         ("main.py", "def run():\n    pass\n"),
@@ -4710,10 +5690,70 @@ fn only_a_line_with_several_names_is_ambiguous() {
     });
 }
 
+#[test]
+fn impact_bundle_replays_an_unresolved_record_key_without_selecting_its_function() {
+    use crate::mcp::types::{
+        ImpactSectionExecution, NavigationResolutionSource, NavigationTargetSelectionStatus,
+        NextActionTarget, SearchTextParams,
+    };
+
+    // A field named `decode` exists, but nothing ties the argument to that record type.
+    let source = "module [batch]\nRow : { decode : U64 }\nbatch = |row|\n    { decode: batch_decode } = row\n    batch_decode\n";
+    with_indexed_files(&[("src/Client.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let search = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "decode: batch_decode".to_owned(),
+                ..Default::default()
+            })))
+            .expect("find the record key")
+            .0;
+        let params = search
+            .recovery
+            .next_actions
+            .into_iter()
+            .find_map(|action| match action.target {
+                NextActionTarget::ImpactBundle(params) => Some(params),
+                _ => None,
+            })
+            .expect("the outline contains the match");
+        assert_eq!(params.target, search.matches[0].target_ref);
+        let impact = runtime
+            .block_on(server.impact_bundle(Parameters(params)))
+            .expect("an issued coordinate is valid even if the name is unresolved")
+            .0;
+        let selection = impact.target_selection.expect("target selection");
+        assert_eq!(
+            selection.resolution_source,
+            NavigationResolutionSource::ResultMatch
+        );
+        assert_eq!(
+            selection.status,
+            NavigationTargetSelectionStatus::Unresolved
+        );
+        assert_eq!(impact.symbol, "decode");
+        assert_eq!(
+            impact.recovery.error_code.as_deref(),
+            Some("UNRESOLVED_NAME")
+        );
+        assert!(impact.recovery.next_actions.iter().any(|action| matches!(
+            &action.target, NextActionTarget::SearchText(params) if params.query == "decode"
+        )));
+        assert!(impact.symbols.is_empty());
+        assert!(impact.proof_targets.is_empty());
+        assert!(!impact.completeness.complete);
+        assert_eq!(impact.sections.len(), 5);
+        assert!(impact.sections.iter().all(|section| {
+            section.execution == ImpactSectionExecution::NotRunTargetUnresolved
+        }));
+    });
+}
+
 /// An unresolved field or type must not select the enclosing function.
 #[test]
 fn an_open_name_is_not_answered_with_the_function_around_it() {
     let questions = [
+        ("src/lib.rs", 2, Some("empty")),
         ("src/lib.rs", 3, Some("size")),
         ("src/lib.rs", 3, Some("let")),
         ("src/lib.rs", 3, None),
@@ -4723,7 +5763,9 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("main.goose", 3, Some("fn")),
         ("run.lua", 2, Some("display")),
         ("ui.nim", 3, Some("refresh")),
+        ("resources/views/cart.blade.php", 1, Some("x-price.missing")),
         ("resources/views/cart.blade.php", 1, Some("price.missing")),
+        ("resources/views/cart.blade.php", 2, Some("refresh")),
     ];
     ask_beside_open_names(&questions, |question, tool, answer| {
         let selection = &answer["target_selection"];
@@ -4731,8 +5773,12 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
             (
                 _,
                 _,
-                Some(name @ ("size" | "Self" | "Pixel" | "price.missing" | "display" | "refresh")),
+                Some(
+                    name @ ("empty" | "size" | "Self" | "Pixel" | "price.missing"
+                    | "x-price.missing" | "display" | "refresh"),
+                ),
             ) => {
+                let name = name.strip_prefix("x-").unwrap_or(name);
                 assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {name}");
                 assert_eq!(answer["matches"], json!([]), "{tool} {name}");
                 assert_eq!(selection["status"], "unresolved", "{tool} {name}");
@@ -6032,6 +7078,21 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
 
         let callers = ask!(incoming_calls, IncomingCallsParams, 2, 9);
         assert_eq!(callers.mode, NavigationMode::PrecisePartial);
+        assert!(callers.recovery.error_code.is_none());
+        let refs = ask!(find_references, FindReferencesParams, 2, 9);
+        for recovery in [callers.recovery, refs.recovery] {
+            let actions = json!(recovery.next_actions);
+            let retry = actions
+                .as_array()
+                .expect("navigation follow-ups")
+                .iter()
+                .find(|action| action["tool"] == "search_text")
+                .expect("check for uses outside the partial graph");
+            assert_eq!(retry["arguments"]["query"], "fetch_mask");
+            assert_eq!(retry["arguments"]["word"], true);
+            assert_eq!(retry["arguments"]["repository_id"], workspace.repository_id);
+            assert!(retry["arguments"]["path_regex"].is_null());
+        }
         let callers = callers.matches.into_iter();
         let callers = callers.map(|call| (call.source_symbol, call.precision.unwrap_or_default()));
         assert_eq!(
@@ -6120,6 +7181,65 @@ fn php_uses_without_a_type_count_as_guesses_if_they_are_written_like_the_symbol(
     });
     let _ = fs::remove_dir_all(workspace_root);
     let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[test]
+fn an_open_union_arm_does_not_repeat_a_known_trait_call() {
+    let source = "<?php
+trait Shipping { function shipOrder() {} }
+class Order { use Shipping; }
+class Pending extends Missing {}
+function run(Order|Pending $order, $other) {
+    $order->shipOrder(); $order->shipOrder(); $other->shipOrder();
+}
+";
+    with_indexed_files(&[("ship.php", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let search = SearchSymbolParams {
+            query: "shipOrder".to_owned(),
+            ..Default::default()
+        };
+        let found = runtime.block_on(server.search_symbol(Parameters(search)));
+        let found = found.expect("find the trait method").0;
+        let target = found.matches[0].target_ref.clone();
+        let references = FindReferencesParams {
+            target: target.clone(),
+            include_definition: Some(false),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        };
+        let refs = runtime.block_on(server.find_references(Parameters(references)));
+        let refs = refs.expect("find uses of the trait method").0;
+        assert_eq!(refs.mode, NavigationMode::PrecisePartial);
+        let metadata = refs.metadata.expect("coverage");
+        assert_eq!(metadata["open_places_with_this_name"], 3);
+        let expected = [
+            (Some(13), Some("precise")),
+            (Some(34), Some("precise")),
+            (Some(55), Some("heuristic")),
+        ];
+        assert_eq!(refs.total_matches, expected.len());
+        let sites = refs.matches.iter();
+        let sites = sites.map(|row| (Some(row.column), row.precision.as_deref()));
+        assert_eq!(sites.collect::<Vec<_>>(), expected);
+
+        let mut params = IncomingCallsParams {
+            target,
+            limit: Some(2),
+            ..Default::default()
+        };
+        for page in expected.chunks(2) {
+            let calls = runtime.block_on(server.incoming_calls(Parameters(params.clone())));
+            let calls = calls.expect("page through trait calls").0;
+            assert_eq!(calls.mode, NavigationMode::PrecisePartial);
+            assert_eq!(calls.completeness.total, Some(expected.len()));
+            let sites = calls.matches.iter();
+            let sites = sites.map(|row| (row.call_column, row.precision.as_deref()));
+            assert_eq!(sites.collect::<Vec<_>>(), page);
+            params.continuation = calls.completeness.continuation;
+        }
+        assert!(params.continuation.is_none());
+    });
 }
 
 #[test]

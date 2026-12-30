@@ -84,7 +84,7 @@ impl<'a> Resolver<'a, '_> {
             Stmt::Decl(decl) => this.local_decl(decl),
             Stmt::Return(values) => this.all(values),
             Stmt::Label(ident) => {
-                let target = this.define_local(*ident, SymbolKind::Variable, None);
+                let target = this.define_local(*ident, SymbolKind::Label, None);
                 let entry = this.labels.entry(ident.name);
                 entry
                     .and_modify(|other| *other = Target::Open)
@@ -289,7 +289,7 @@ impl<'a> Resolver<'a, '_> {
             (true, _) => SymbolKind::TypeAlias,
             (_, First::Struct(_)) => SymbolKind::Struct,
             (_, First::Interface(_)) => SymbolKind::Interface,
-            _ => SymbolKind::Class,
+            _ => SymbolKind::Type,
         };
         let target = self.define_local(name.ident, kind, None);
         let count = each(params).count();

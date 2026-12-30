@@ -1,4 +1,4 @@
-//! Python outlines include simple module bindings, local classes and their members,
+//! Python outlines include simple module and class bindings, local classes and their members,
 //! but omit function-local helpers and type aliases.
 
 use std::path::Path;
@@ -40,7 +40,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
                 PythonScope::Function => None,
             }
         }
-        "assignment" => module_binding,
+        "assignment" => binding,
         "type_alias_statement" => |source, node| match enclosing_python_scope(node) {
             PythonScope::Function => None,
             // The alias identifier precedes any type parameters.
@@ -57,25 +57,30 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     Some(reader)
 }
 
-fn module_binding(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
+fn binding(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
     let target = node.child_by_field_name("left")?;
     // In `a = b = value` the inner assignment is the outer assignment's right side.
     if target.kind() != "identifier"
         || node.parent()?.kind() == "assignment"
-        || enclosing_python_scope(node) != PythonScope::Module
         || node
             .child_by_field_name("right")
             .is_some_and(|right| right.kind() == "assignment")
     {
         return None;
     }
-    let ty = node
-        .child_by_field_name("type")
-        .and_then(|annotation| annotation.utf8_text(source.as_bytes()).ok())
-        .unwrap_or_default();
-    let kind = match ty.split('[').next()?.trim() {
-        "Final" | "typing.Final" | "typing_extensions.Final" => SymbolKind::Const,
-        _ => SymbolKind::Static,
+    let kind = match enclosing_python_scope(node) {
+        PythonScope::Function => return None,
+        PythonScope::Class => SymbolKind::Property,
+        PythonScope::Module => {
+            let ty = node
+                .child_by_field_name("type")
+                .and_then(|annotation| annotation.utf8_text(source.as_bytes()).ok())
+                .unwrap_or_default();
+            match ty.split('[').next()?.trim() {
+                "Final" | "typing.Final" | "typing_extensions.Final" => SymbolKind::Const,
+                _ => SymbolKind::Static,
+            }
+        }
     };
     let name = target.utf8_text(source.as_bytes()).ok()?;
     (!name.is_empty()).then(|| (kind, name.to_owned()))

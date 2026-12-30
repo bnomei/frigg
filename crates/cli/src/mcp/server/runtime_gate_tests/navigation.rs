@@ -274,12 +274,17 @@ fn precise_definition_fast_path_resolves_location_without_symbol_corpus_rebuild(
     let precise_graph = server
         .precise_graph_for_corpus(&corpora[0], server.find_references_resource_budgets())
         .expect("SCIP fixture should load");
-    let response = FriggMcpServer::try_precise_definition_fast_path(
+    let targets = FriggMcpServer::precise_symbols_at(
+        &precise_graph.graph,
         &corpora[0],
-        precise_graph,
         "src/lib.rs",
         1,
         Some(13),
+    );
+    let response = FriggMcpServer::try_precise_definition_fast_path(
+        &corpora[0],
+        precise_graph,
+        targets,
         false,
         10,
         &serde_json::json!({
@@ -1757,6 +1762,7 @@ fn call_match(
         call_column: Some(column),
         call_end_line: Some(line),
         call_end_column: Some(column + 4),
+        enclosing_anonymous_callback: None,
         follow_up_structural: Vec::new(),
     }
 }

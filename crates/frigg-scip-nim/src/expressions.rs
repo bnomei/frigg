@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use frigg_scip::{Name, SymbolKind};
 use frigg_syntax::Node;
+use rustc_hash::FxHashMap;
 
 use crate::code::{UNKNOWN, as_routine};
 use crate::engine::{
     Binding, Candidates, DeclRef, Engine, FieldRef, Mention, basic_type, only_type,
 };
-use crate::facts::{Pointer, RoutineKind, name_of};
+use crate::facts::{Injection, Pointer, RoutineKind, name_of};
 use crate::lower::{list, literal, number};
-use crate::overloads::{Argument, Chosen, Selection, cost, places, wanted};
+use crate::overloads::{Argument, Chosen, Fit, Selection, cost, places, wanted};
 use crate::project::{Answer, Question, Reach};
 use crate::syntax::{Kind, NodeExt, normalized};
 use crate::types::{
@@ -334,6 +335,9 @@ impl<'p> Engine<'_, 'p> {
         }
         let name = self.name_in(node);
         if self.placeholder(node) {
+            if self.is_dirty {
+                self.capture_locals(node);
+            }
             return match self.candidates(name, false).all.first() {
                 Some((_, decl)) => self.value_type(decl),
                 None => Ty::Unknown,
@@ -784,7 +788,15 @@ impl<'p> Engine<'_, 'p> {
         can_be_open: bool,
     ) -> Ty {
         let around = std::mem::take(&mut self.found_items);
+        let lent = std::mem::take(&mut self.lent);
         self.open_scope();
+        // Bind temporary names here, not in the caller. Blind arguments can
+        // still override them with an open binding below.
+        if self.budget().spend(8 * lent.len()) {
+            for decl in &lent {
+                self.bind(decl.name, Binding::Decl(decl.clone()));
+            }
+        }
         for (name, ty, mention) in names {
             self.bind(name, Binding::Implicit(ty, mention));
         }
@@ -793,6 +805,7 @@ impl<'p> Engine<'_, 'p> {
         let ty = self.value(node, expected);
         let declared = self.close_scope();
         self.close_scope();
+        self.lent = lent;
         if can_be_open {
             self.hide(&declared);
         }
@@ -834,8 +847,7 @@ impl<'p> Engine<'_, 'p> {
     ) -> Ty {
         let around = std::mem::take(&mut self.lent);
         let ty = self.choose(callee, given, expected, is_loop);
-        let lent = std::mem::replace(&mut self.lent, around);
-        self.hide(&lent);
+        self.lent = around;
         ty
     }
 
@@ -1053,6 +1065,14 @@ impl<'p> Engine<'_, 'p> {
         }
         let selection = match self.select(candidates, &arguments, explicit, is_loop) {
             Selection::One(chosen, true) => {
+                // A sole overload may survive a mismatch. A union receiver must
+                // actually fit in every instantiation, not just one of them.
+                if has_receiver
+                    && matches!(arguments.first().map(|arg| &arg.ty), Some(Ty::Or(_)))
+                    && (chosen.fits[0] == Fit::Unknown || chosen.fits.contains(&Fit::No))
+                {
+                    return (Selection::One(chosen, false), arguments);
+                }
                 let has_rival =
                     self.has_rival(&chosen, candidates, &arguments, explicit, has_receiver);
                 Selection::One(chosen, !has_rival)
@@ -1116,9 +1136,10 @@ impl<'p> Engine<'_, 'p> {
         self.macros += u32::from(is_macro);
         let hidden = self.hidden(&given);
         for argument in given.iter().filter(|given| !given.is_read) {
-            if argument.is_block || argument.is_blind {
+            if argument.is_block || argument.is_blind || !self.lent.is_empty() {
                 let names = self.hidden_from(argument, &hidden);
-                let can_be_open = argument.is_block && !is_test;
+                let can_be_open =
+                    argument.is_block && !is_test && (self.lent.is_empty() || argument.is_blind);
                 self.block_code(argument.node, UNKNOWN, names, can_be_open);
             } else {
                 self.read_plain(argument, UNKNOWN);
@@ -1152,12 +1173,20 @@ impl<'p> Engine<'_, 'p> {
             .filter(|_| decl.is_library);
         let word = word.as_deref().unwrap_or("");
         let is_meta = matches!(routine.kind, RoutineKind::Template | RoutineKind::Macro);
+        let mut fixed = None;
         if is_certain {
-            if word == "fmt"
+            if is_meta
                 && let [pattern] = given
-                && pattern.node.k() == Kind::CodedString
-                && node
-                    .is_some_and(|callee| pattern.node.byte_range().contains(&callee.start_byte()))
+                && let Some(callee) = node
+                && match (word, pattern.node.k()) {
+                    ("fmt", Kind::CodedString) => {
+                        pattern.node.byte_range().contains(&callee.start_byte())
+                    }
+                    ("&", Kind::String | Kind::RawString | Kind::LongString) => callee
+                        .parent()
+                        .is_some_and(|parent| parent.k() == Kind::Prefix),
+                    _ => false,
+                }
                 && let Some(content) = pattern.node.part(Kind::StringContent)
             {
                 self.interpolate(content);
@@ -1166,6 +1195,9 @@ impl<'p> Engine<'_, 'p> {
                 // A supplied template may turn any other argument into a binding.
                 let names = given.iter_mut().filter(|given| given.is_name());
                 names.for_each(|given| self.hide_given(given));
+            } else if routine.kind == RoutineKind::Template && !decl.is_library && !decl.is_maybe {
+                // Nested templates may hide the type argument during `declare_names`.
+                fixed = self.fixed_for(routine, &chosen.places, given);
             }
             self.declare_names(chosen, routine, given);
         }
@@ -1200,7 +1232,10 @@ impl<'p> Engine<'_, 'p> {
                 self.scoped(|engine| engine.value(node, UNKNOWN))
             } else if is_meta && (is_block || is_untyped(&parameter.ty)) {
                 let names = self.hidden_from(&given[number], &hidden);
-                self.read_untyped(node, word, routine, &decl, given, names)
+                let fixed = fixed
+                    .as_ref()
+                    .filter(|_| number + 1 == given.len() && !given[number].is_blind);
+                self.read_untyped(node, word, fixed, &decl, given, names)
             } else {
                 match is_block {
                     true => self.block_code(node, ty.plain(), Vec::new(), false),
@@ -1215,6 +1250,58 @@ impl<'p> Engine<'_, 'p> {
             Ty::Unknown => self.known_result(word, given, expected),
             result => result,
         }
+    }
+
+    /// Resolve guards in the caller, before the call can introduce new bindings.
+    fn fixed_for(
+        &mut self,
+        routine: &RoutineDecl,
+        places: &[usize],
+        given: &[Given<'_>],
+    ) -> Option<FxHashMap<Name, Id>> {
+        let parameter = &routine.parameters[*places.last()?];
+        if !given.last()?.is_block
+            || !is_untyped(&parameter.ty)
+            || self.is_dirty
+            || self.macros != 0
+        {
+            return None;
+        }
+        let locals = self.fixed_locals.get(&parameter.id)?;
+        if !self
+            .budget()
+            .spend(8 * (locals.len() + routine.injects.len() + given.len()))
+        {
+            return None;
+        }
+        let mut args = FxHashMap::default();
+        let mut names = Vec::new();
+        for (arg, &place) in given.iter().zip(places) {
+            if arg.node.is_name() {
+                let name = self.name_in(arg.node);
+                names.push(name);
+                if arg.node.k() == Kind::Identifier && routine.declares(place as u32).is_none() {
+                    args.insert(routine.parameters[place].name, name);
+                }
+            }
+        }
+        let mut fixed = FxHashMap::default();
+        for &name in &routine.injects {
+            let Some(local) = self.fixed_locals.get(&parameter.id)?.get(&name).copied() else {
+                continue;
+            };
+            if local.except.is_none_or(|(kind, excluded)| {
+                args.get(&kind)
+                    .is_some_and(|actual| self.guarded_local(*actual, excluded, name))
+            }) {
+                fixed.insert(name, local.id);
+            }
+        }
+        // A supplied identifier can itself be a declaration in the expansion.
+        for name in names {
+            fixed.remove(&name);
+        }
+        Some(fixed)
     }
 
     /// Bind arguments declared by the selected template in the appropriate scope.
@@ -1237,7 +1324,9 @@ impl<'p> Engine<'_, 'p> {
                 continue;
             }
             match routine.declares(place) {
-                Some(is_inner) if !given.is_read => self.declare_given(given, is_inner),
+                Some(injection) if !given.is_read || injection.reads_input => {
+                    self.declare_given(given, injection);
+                }
                 None if !routine.hides.contains(&place) => {}
                 _ => self.hide_given(given),
             }
@@ -1285,11 +1374,25 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    fn declare_given(&mut self, given: &mut Given<'_>, is_inner: bool) {
+    fn declare_given(&mut self, given: &mut Given<'_>, injection: Injection) {
+        // A dot receiver was read before overload selection. For a bare argument
+        // resolve the input now, before the new declaration can shadow it.
+        if injection.reads_input && !given.is_read {
+            let candidates = self.candidates(self.name_in(given.node), false);
+            self.mention_any(given.node, &candidates);
+        }
         (given.is_read, given.is_declared) = (true, true);
-        self.declare_local(given.node, SymbolKind::Variable, Ty::Unknown, false);
-        if is_inner {
-            self.lent.push(self.name_in(given.node));
+        if !injection.is_inner {
+            self.declare_local(given.node, SymbolKind::Variable, Ty::Unknown, false);
+        } else if !self.placeholder(given.node) {
+            let id = self.new_local();
+            let name = self.name_in(given.node);
+            self.define(given.node, id, SymbolKind::Variable, UNKNOWN);
+            let meaning = Meaning::Value {
+                ty: Ty::Unknown,
+                is_var: false,
+            };
+            self.lent.push(self.local_decl(id, name, meaning));
         }
     }
 
@@ -1297,7 +1400,13 @@ impl<'p> Engine<'_, 'p> {
         let candidates = self.candidates(self.name_in(given.node), true);
         let is_known = !candidates.all.is_empty() || candidates.implicit.is_some();
         if !given.is_read && !is_known && !candidates.is_open {
-            self.declare_given(given, false);
+            self.declare_given(
+                given,
+                Injection {
+                    is_inner: false,
+                    reads_input: false,
+                },
+            );
             return;
         }
         given.is_read = true;
@@ -1333,9 +1442,8 @@ impl<'p> Engine<'_, 'p> {
         given: &mut [Given<'_>],
     ) {
         self.hide_all(candidates, &mut []);
-        // Per argument: declared by all, restricted to the body by any, possibly declared by any.
-        let found = given.iter().map(|given| (!given.is_read, false, false));
-        let mut found = found.collect::<Vec<_>>();
+        // Per argument: the injection agreed on by all, and whether any could declare it.
+        let mut found = vec![(None, false); given.len()];
         let mut routines = candidates.all.iter().filter_map(|(_, decl)| decl.routine());
         if !routines.clone().any(RoutineDecl::declares_arguments) {
             return;
@@ -1347,23 +1455,28 @@ impl<'p> Engine<'_, 'p> {
             let Some(places) = places(routine, arguments) else {
                 continue;
             };
-            can_be_any = false;
             for ((given, place), found) in given.iter_mut().zip(&places).zip(&mut found) {
                 let place = *place as u32;
                 given.is_blind |= routine.blind.binary_search(&place).is_ok();
                 if given.is_name() && self.budget().spend(1 + routine.hides.len() / 8) {
                     let declares = routine.declares(place);
-                    found.0 &= declares.is_some();
-                    found.1 |= declares == Some(true);
-                    found.2 |= declares.is_some() || routine.hides.contains(&place);
+                    if can_be_any {
+                        found.0 = declares;
+                    } else if found.0 != declares {
+                        found.0 = None;
+                    }
+                    found.1 |= declares.is_some() || routine.hides.contains(&place);
                 }
             }
+            can_be_any = false;
         }
-        for (given, (is_declared, is_inner, can_be)) in given.iter_mut().zip(found) {
-            match can_be || can_be_any && given.is_name() {
-                true if is_declared && can_be => self.declare_given(given, is_inner),
-                true => self.hide_given(given),
-                false => {}
+        for (given, (agreed, can_be)) in given.iter_mut().zip(found) {
+            match agreed {
+                Some(injection) if !given.is_read || injection.reads_input => {
+                    self.declare_given(given, injection);
+                }
+                _ if can_be || can_be_any && given.is_name() => self.hide_given(given),
+                _ => {}
             }
         }
     }
@@ -1373,11 +1486,14 @@ impl<'p> Engine<'_, 'p> {
         &mut self,
         node: Node<'_>,
         word: &str,
-        routine: &RoutineDecl,
+        fixed: Option<&FxHashMap<Name, Id>>,
         decl: &DeclRef<'p>,
         given: &[Given<'_>],
         mut names: Vec<(Name, Ty, Mention)>,
     ) -> Ty {
+        let Some(routine) = decl.routine() else {
+            return Ty::Unknown;
+        };
         if routine.kind == RoutineKind::Macro {
             if word == "quote" {
                 // Only backtick interpolations in `quote` resolve in this scope.
@@ -1402,8 +1518,14 @@ impl<'p> Engine<'_, 'p> {
         if !self.budget().spend(routine.injects.len()) {
             return Ty::Unknown;
         }
+        // Code that always sees a body-only binding cannot declare names in
+        // the caller's scope. A blind argument might also be used outside it.
+        let can_be_open = !decl.is_library && (self.lent.is_empty() || !names.is_empty());
         let first = given.first().map_or(Ty::Unknown, |given| given.ty.clone());
         let injected = routine.injects.iter().map(|name| {
+            if let Some(id) = fixed.and_then(|locals| locals.get(name)) {
+                return (*name, Ty::Unknown, Mention::Refer(*id));
+            }
             let is_element =
                 decl.is_library && ["it", "a", "b"].iter().any(|word| *name == Name::of(word));
             let ty = match is_element {
@@ -1425,7 +1547,7 @@ impl<'p> Engine<'_, 'p> {
         let is_plain = routine.kind == RoutineKind::Template
             || decl.is_library && PLAIN_MACROS.contains(&word);
         self.macros += u32::from(!is_plain);
-        let ty = self.block_code(node, UNKNOWN, names, !decl.is_library);
+        let ty = self.block_code(node, UNKNOWN, names, can_be_open);
         self.macros -= u32::from(!is_plain);
         ty
     }
@@ -1739,8 +1861,22 @@ impl<'p> Engine<'_, 'p> {
         if !matches!(ty, Ty::Typedesc(_)) && !is_conversion && self.is_unclear(&ty) {
             // External types cannot own repository-defined fields.
             let is_outside = self.expanded(ty.plain()) == Ty::Outside;
-            let is_member =
+            let mut is_member =
                 !is_outside && matches!(self.ask(Question::IsMember(name)), Some(Answer::Yes));
+            // A field on an unrelated type need not block a single visible
+            // routine. Each arm must rule out a field; overloads may vary by arm.
+            if is_member
+                && given.is_some()
+                && let Ty::Or(types) = &ty
+                && let [(_, decl)] = candidates.all.as_slice()
+                && decl.routine().is_some()
+                && !candidates.is_late
+                && candidates.maybe.is_empty()
+            {
+                is_member = types.iter().any(|ty| {
+                    self.is_class(ty) || self.is_unclear(ty) || self.field(ty, name).is_some()
+                });
+            }
             if is_member || (given.is_none() && candidates.is_open) {
                 match candidates.all.iter().any(|(_, decl)| !decl.is_library) || is_member {
                     true => self.mention(right, Mention::Open),
@@ -1981,6 +2117,19 @@ impl<'p> Engine<'_, 'p> {
             return Ty::Unknown;
         };
         match sign.text(self.text) {
+            // In macro input `key ?: Type` can declare an optional field.
+            // Without a visible operator, do not read the label as a value.
+            "?:" if self.macros > 0
+                && left.is_name()
+                && node
+                    .parent()
+                    .is_some_and(|parent| parent.k() == Kind::Statements)
+                && self.candidates(self.name_in(sign), true).all.is_empty() =>
+            {
+                self.placeholder(left);
+                self.value(right, UNKNOWN);
+                return Ty::Unknown;
+            }
             "=>" => return self.arrow(left, sign, right, expected),
             "->" => {
                 // A trailing block is a third macro argument, not part of a type.
@@ -2157,8 +2306,8 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Only a resolved standard `fmt` interprets `{name}` as Nim code. Do
-    /// not treat escaped braces, arbitrary expressions or format text as names.
+    /// Resolve bare names and leading receivers in `strformat` literals. In
+    /// `{items.len-1}`, `len` would need member or overload resolution.
     fn interpolate(&mut self, content: Node<'_>) {
         let mut rest = content.text(self.text);
         if self.is_silent || self.is_cut || !self.budget().spend(rest.len() / 16) {
@@ -2169,16 +2318,34 @@ impl<'p> Engine<'_, 'p> {
                 rest = after;
                 continue;
             }
-            let Some((inside, after)) = field.split_once('}') else {
-                break;
-            };
-            // Nested or quoted braces can change where this field ends.
-            if inside.contains(['{', '"', '\'', '\\']) || !self.budget().spend(8) {
+            if !self.budget().spend(8) {
                 break;
             }
-            rest = after;
-            let value = inside.split_once(':').map_or(inside, |(value, _)| value);
-            let written = value.trim();
+            // Braces and colons in quoted arguments such as `path.join(".")`
+            // are data. Stop on ambiguous boundaries rather than resyncing
+            // inside a nested expression or an unterminated quote.
+            let mut chars = field.char_indices();
+            let mut quote = None;
+            let mut specifier = None;
+            let value = loop {
+                let Some((at, ch)) = chars.next() else { return };
+                match (quote, ch) {
+                    (Some(_), '\\') => _ = chars.next(),
+                    (Some(end), _) if ch == end => quote = None,
+                    (Some(_), _) => {}
+                    (None, '"' | '\'') => quote = Some(ch),
+                    (None, '{' | '\\') => return,
+                    (None, ':') if specifier.is_none() => specifier = Some(at),
+                    (None, '}') => break &field[..specifier.unwrap_or(at)],
+                    _ => {}
+                }
+            };
+            rest = chars.as_str();
+            let written = match value.split_once('.') {
+                Some((receiver, member)) if member.starts_with(char::is_alphabetic) => receiver,
+                _ => value,
+            }
+            .trim();
             if !written.starts_with(char::is_alphabetic)
                 || !written.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
             {

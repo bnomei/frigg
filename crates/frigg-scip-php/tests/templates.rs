@@ -237,6 +237,7 @@ view('up::light'); view('two::light'); view('join::light'); view('no::light'); /
             r"use Illuminate\Support\Facades\{Route, View};       //=
 use Illuminate\Mail\Mailables\Content;                //=
 view('plain', ['x' => 1]); view()->first(['missing', 'plain']); //= `resources/views/plain.php`/ missing? `resources/views/plain.php`/
+view('/layouts/app'); view('shop::/cart'); //= `resources/views/layouts/app.blade.php`/ `resources/views/vendor/shop/cart.blade.php`/
 View::make('layouts.app'); \View::exists('plain'); Route::view('/plain', 'plain'); //= `resources/views/layouts/app.blade.php`/ `resources/views/plain.php`/ `resources/views/plain.php`/
 new Content(markdown: 'plain', with: ['plain']); View::composer('*', 'plain'); //= `resources/views/plain.php`/
 response()->view('plain'); $x->view('missing'); $x->make('plain'); view($x); //= view? `resources/views/plain.php`/ x? view? x? x?

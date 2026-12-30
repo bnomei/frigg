@@ -1016,6 +1016,9 @@ async fn search_symbol_runtime_queries_filter_inline_rust_test_symbols() {
             .iter()
             .any(|matched| matched.symbol == "Simulator" && matched.kind == "struct")
     );
+    assert!(runtime_response.matches.iter().any(|matched| {
+        matched.kind == "impl" && matched.excerpt.as_deref() == Some("impl Simulator")
+    }));
 
     let broad_response = server
         .search_symbol(Parameters(SearchSymbolParams {

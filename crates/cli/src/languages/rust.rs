@@ -483,6 +483,34 @@ pub(crate) fn navigation_query_hint_from_source(
     Some(hint)
 }
 
+/// One-based byte column and spelling of the field declared by this `pub` or `pub(...)`.
+pub(crate) fn field_after_visibility<'a>(
+    path: &Path,
+    source: &'a str,
+    line: usize,
+    column: usize,
+) -> Option<(usize, &'a str)> {
+    let offset = byte_offset_for_line_column(source, line, column)?;
+    let tree = parser_for_path(SymbolLanguage::Rust, path)
+        .ok()?
+        .parse(source)?;
+    // Look inside the keyword, not at the inclusive end of a preceding comment.
+    let keyword = rust_focus_node_for_offset(tree.root_node(), offset + 1);
+    let visibility = keyword.parent()?;
+    let field = visibility.parent()?;
+    if keyword.kind() != "pub"
+        || keyword.start_byte() != offset
+        || visibility.kind() != "visibility_modifier"
+        || field.kind() != "field_declaration"
+        || field.has_error()
+    {
+        return None;
+    }
+    let name = field.child_by_field_name("name")?;
+    let start = name.start_position();
+    (start.row + 1 == line).then_some((start.column + 1, name.utf8_text(source.as_bytes()).ok()?))
+}
+
 /// Returns `None` if no `Self` token can be located, `Unclear` if its target is uncertain.
 pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> Option<RustSelf> {
     const WORD: &str = "Self";

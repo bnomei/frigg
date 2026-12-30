@@ -334,6 +334,13 @@ pub struct OutgoingCallsParams {
     pub response_mode: Option<ResponseMode>,
 }
 
+/// Start of a callback expression in `call_path`, with a one-based line and byte column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnonymousCallbackLocation {
+    pub line: usize,
+    pub column: usize,
+}
+
 /// One incoming or outgoing call edge in the call hierarchy.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CallHierarchyMatch {
@@ -366,6 +373,10 @@ pub struct CallHierarchyMatch {
     pub call_column: Option<usize>,
     pub call_end_line: Option<usize>,
     pub call_end_column: Option<usize>,
+    /// Innermost anonymous TypeScript callback containing this call. When present,
+    /// `source_symbol` is the lexical owner, not the direct caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enclosing_anonymous_callback: Option<AnonymousCallbackLocation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow_up_structural: Vec<GeneratedStructuralFollowUp>,
 }
@@ -1724,6 +1735,7 @@ mod tests {
             call_column: None,
             call_end_line: None,
             call_end_column: None,
+            enclosing_anonymous_callback: None,
             follow_up_structural: Vec::new(),
         }];
         let implementations: Vec<ImplementationMatch> = Vec::new();

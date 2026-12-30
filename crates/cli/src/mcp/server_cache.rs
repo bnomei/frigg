@@ -596,6 +596,11 @@ impl FileContentSnapshot {
         String::from_utf8_lossy(&self.raw_bytes).to_string()
     }
 
+    pub(crate) fn line_text(&self, line: usize) -> Option<&str> {
+        let range = self.line_ranges.get(line.checked_sub(1)?)?;
+        Some(&self.normalized_content[range.clone()])
+    }
+
     /// Bounded inclusive 1-based line window with lossy UTF-8 and byte-budget tracking.
     pub(crate) fn read_line_slice_lossy(
         &self,
@@ -620,11 +625,7 @@ impl FileContentSnapshot {
         let mut first_selected_line = true;
 
         for line_index in start_index..end_index {
-            let line = self
-                .line_ranges
-                .get(line_index)
-                .map(|range| &self.normalized_content[range.start..range.end])
-                .unwrap_or("");
+            let line = self.line_text(line_index + 1).unwrap_or_default();
             lossy_utf8 |= self.line_lossy_utf8[line_index];
             if !first_selected_line {
                 sliced_bytes = sliced_bytes.saturating_add(1);

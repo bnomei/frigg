@@ -81,6 +81,7 @@ impl FriggMcpServer {
             let unsupported = match probe.kind {
                 SearchBatchProbeKind::Text => probe.path_class.map(|_| "path_class"),
                 _ if probe.glob.is_some() => Some("glob"),
+                _ if probe.include_hidden.is_some() => Some("include_hidden"),
                 _ if probe.pattern_type.is_some() => Some("pattern_type"),
                 SearchBatchProbeKind::Symbol => None,
                 SearchBatchProbeKind::Hybrid if probe.path_regex.is_some() => Some("path_regex"),
@@ -106,7 +107,7 @@ impl FriggMcpServer {
             .min(self.config.max_search_results.max(1))
             .max(1);
         let (resume_from, continuation_binding) =
-            self.search_batch_continuation_context(&params)?;
+            self.search_batch_continuation_context(&params).await?;
         let response_mode = params.response_mode;
         let compatibility_note = params.merge.map(|_| {
             "Deprecated merge=rank_by_probe_hit_strength was normalized to fixed reciprocal_rank_fusion. This compatibility input will be removed after two minor releases.".to_owned()
@@ -312,29 +313,46 @@ impl FriggMcpServer {
     }
 
     /// Binds every probe scope and the merged offset so pages can be recomputed without storing rows.
-    fn search_batch_continuation_context(
+    async fn search_batch_continuation_context(
         &self,
         params: &SearchBatchParams,
     ) -> Result<(usize, Option<ContinuationBinding>), ErrorData> {
-        let mut repository_hints = std::collections::BTreeSet::new();
+        let mut repository_hints = std::collections::BTreeMap::new();
         for probe in &params.probes {
-            repository_hints.insert(
-                probe
-                    .repository_id
-                    .clone()
-                    .or_else(|| params.repository_id.clone()),
-            );
+            let hint = probe
+                .repository_id
+                .as_ref()
+                .or(params.repository_id.as_ref());
+            *repository_hints.entry(hint).or_insert(false) |= probe.include_hidden == Some(true);
         }
         let mut repository_ids = Vec::new();
         let mut snapshot_fingerprints = Vec::new();
-        for repository_hint in repository_hints {
+        let mut hidden_workspaces = std::collections::BTreeMap::new();
+        for (hint, include_hidden) in repository_hints {
             let scoped = self.scoped_read_only_tool_execution_context(
                 "search_batch",
-                repository_hint,
+                hint.cloned(),
                 RepositoryResponseCacheFreshnessMode::ManifestOnly,
             )?;
             repository_ids.extend(scoped.scoped_repository_ids);
             snapshot_fingerprints.extend(scoped.cache_freshness.file_versions);
+            if include_hidden {
+                for workspace in scoped.scoped_workspaces {
+                    hidden_workspaces.insert(workspace.repository_id.clone(), workspace);
+                }
+            }
+        }
+        // A default and an explicit scope can resolve to the same checkout. Bind its hidden
+        // listing once, alongside the manifest versions used by ordinary probes.
+        if !hidden_workspaces.is_empty() {
+            snapshot_fingerprints = Self::run_blocking_task("search_batch", move || {
+                for workspace in hidden_workspaces.values() {
+                    let (_, version) = Self::live_listing_with_version(workspace, true)?;
+                    snapshot_fingerprints.push(version);
+                }
+                Ok::<_, ErrorData>(snapshot_fingerprints)
+            })
+            .await??;
         }
         repository_ids.sort();
         repository_ids.dedup();
@@ -498,6 +516,7 @@ impl FriggMcpServer {
                     path_regex: probe.path_regex.clone(),
                     limit: per_limit,
                     glob: probe.glob.clone(),
+                    include_hidden: probe.include_hidden,
                     response_mode,
                     ..Default::default()
                 };
@@ -832,7 +851,10 @@ fn probe_scope(
     probe: &SearchBatchProbe,
     batch_repository_id: Option<&str>,
 ) -> Option<ZeroHitScope> {
-    let mut scope = ZeroHitScope::default();
+    let mut scope = ZeroHitScope {
+        include_hidden: probe.include_hidden,
+        ..ZeroHitScope::default()
+    };
     if let Some(path_regex) = probe.path_regex.as_ref() {
         scope = scope.with_path_regex(path_regex.clone());
     }
@@ -1115,6 +1137,7 @@ mod tests {
             query: "foo".to_owned(),
             path_regex: None,
             glob: None,
+            include_hidden: None,
             path_class: None,
             repository_id: Some("repo-1".to_owned()),
             pattern_type: None,
@@ -1131,6 +1154,7 @@ mod tests {
             query: "foo".to_owned(),
             path_regex: Some("^src/".to_owned()),
             glob: Some("**/*.rs".to_owned()),
+            include_hidden: Some(true),
             path_class: None,
             repository_id: None,
             pattern_type: None,
@@ -1139,6 +1163,7 @@ mod tests {
         assert_eq!(text_scope.repository_id.as_deref(), Some("shared"));
         assert_eq!(text_scope.path_regex.as_deref(), Some("^src/"));
         assert_eq!(text_scope.glob.as_deref(), Some("**/*.rs"));
+        assert_eq!(text_scope.include_hidden, Some(true));
         assert!(text_scope.path_class.is_none());
 
         let symbol = SearchBatchProbe {
@@ -1147,6 +1172,7 @@ mod tests {
             query: "Foo".to_owned(),
             path_regex: Some("^src/".to_owned()),
             glob: None,
+            include_hidden: None,
             path_class: Some(SearchSymbolPathClass::Runtime),
             repository_id: None,
             pattern_type: None,

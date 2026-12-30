@@ -7,9 +7,36 @@ use frigg_blade_syntax::{Node, is_known, parse};
 
 use crate::facts::Space;
 use crate::lower::is_identifier;
+use crate::syntax::{Kind, NodeExt};
 
 pub(crate) fn is_template(path: &str) -> bool {
     path.ends_with(".blade.php")
+}
+
+/// Named PHP functions in Blade, anchored at the same name as the resolver and
+/// extending through the body. Only return spans copied from a single template fragment.
+pub fn blade_function_definitions(source: &str) -> Vec<(&str, Range<usize>)> {
+    const KEYWORD: &[u8] = b"function";
+    if !source
+        .as_bytes()
+        .windows(KEYWORD.len())
+        .any(|word| word.eq_ignore_ascii_case(KEYWORD))
+    {
+        return Vec::new();
+    }
+    let code = Template::read(source).code;
+    let Some(tree) = crate::syntax::parse(&code.text) else {
+        return Vec::new();
+    };
+    tree.root_node()
+        .descendants()
+        .filter(|node| node.k() == Kind::FunctionDefinition && !node.has_error())
+        .filter_map(|node| {
+            let declaration = code.map.place(&node.byte_range())?;
+            let name = code.map.place(&node.field("name")?.byte_range())?;
+            Some((source.get(name.clone())?, name.start..declaration.end))
+        })
+        .collect()
 }
 
 /// Prefix for synthetic calls recognized by the directive resolver.

@@ -612,6 +612,7 @@ fn terms_of_kind(kind: SymbolKind) -> &'static [&'static str] {
         | SymbolKind::Class
         | SymbolKind::Interface
         | SymbolKind::PhpEnum
+        | SymbolKind::Type
         | SymbolKind::TypeAlias => &["type"],
         SymbolKind::Trait | SymbolKind::PhpTrait => &["trait", "interface"],
         SymbolKind::Impl => &["impl", "implementation"],
@@ -675,6 +676,7 @@ fn ast_anchor_kind(
         | SymbolKind::Enum
         | SymbolKind::Class
         | SymbolKind::Interface
+        | SymbolKind::Type
         | SymbolKind::TypeAlias
         | SymbolKind::PhpEnum => "ast_type",
         _ => "ast_symbol",

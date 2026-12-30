@@ -437,6 +437,7 @@ impl SymbolLanguage {
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("rs") => Some(Self::Rust),
             Some("php") => Some(Self::Php),
+            None if frigg_scip_php::is_artisan_path(path) => Some(Self::Php),
             _ => None,
         }
     }
@@ -631,7 +632,9 @@ pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static s
         return Some(SymbolLanguage::Blade.as_str());
     }
 
-    let extension = path.extension().and_then(|extension| extension.to_str())?;
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return frigg_scip_php::is_artisan_path(path).then_some(SymbolLanguage::Php.as_str());
+    };
     if extension.eq_ignore_ascii_case("rs") {
         return Some(SymbolLanguage::Rust.as_str());
     }

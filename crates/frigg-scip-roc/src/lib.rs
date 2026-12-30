@@ -35,7 +35,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 6;
+    const VERSION: u64 = 12;
 
     type Facts = Facts;
     type Project = Project;
@@ -51,7 +51,7 @@ impl Language for Roc {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
-        !library::mentions(guess.name)
+        !guess.before.ends_with('@') && !library::mentions(guess.name)
     }
 
     fn declare(&self, _: &str, text: &str, budget: &Budget) -> Option<Facts> {

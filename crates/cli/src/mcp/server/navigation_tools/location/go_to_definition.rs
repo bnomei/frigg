@@ -345,13 +345,20 @@ impl FriggMcpServer {
             return Ok((None, None));
         };
         let precise_graph = self.precise_graph_for_corpus(corpus, resource_budgets).ok();
+        let mut choices = None;
         let found = precise_graph.clone().and_then(|precise_graph| {
+            let path = Self::canonicalize_navigation_path(&corpus.root, path);
+            let precise_graph = Self::precise_graph_for_file(precise_graph, &path);
+            let targets =
+                Self::precise_symbols_at(&precise_graph.graph, corpus, &path, line, column);
+            choices = Self::property_choices(corpus, &precise_graph.graph, &targets);
+            if choices.is_some() {
+                return None;
+            }
             Self::try_precise_definition_fast_path(
                 corpus,
                 precise_graph,
-                path,
-                line,
-                column,
+                targets,
                 include_follow_up_structural,
                 usize::MAX,
                 freshness_basis,
@@ -359,18 +366,24 @@ impl FriggMcpServer {
         });
         let resolution_source = "location_precise_cache";
         let Some((Json(mut response), repository_id, precise_symbol, precision)) = found else {
-            let outside = column.and_then(|column| {
-                Self::outside_target_at(corpora, precise_graph.as_ref(), (path, line, &[column]))
+            let unselected = choices.or_else(|| {
+                column.and_then(|column| {
+                    Self::outside_target_at(
+                        corpora,
+                        precise_graph.as_ref(),
+                        (path, line, &[column]),
+                    )
+                })
             });
-            let answer = outside.map(|outside| {
+            let answer = unselected.map(|target| {
                 let summary = Self::navigation_target_selection_summary_for_selection(
                     corpora,
-                    &outside.symbol_query,
-                    &outside.selection,
+                    &target.symbol_query,
+                    &target.selection,
                     resolution_source,
                 );
                 let (mode, metadata) = Self::answer_without_target(
-                    &outside.selection,
+                    &target.selection,
                     Some(&summary),
                     Some(resolution_source),
                     ResultUnit::Definition,
@@ -407,8 +420,8 @@ impl FriggMcpServer {
         Ok((precise_graph, Some(answer)))
     }
 
-    /// A text hit in a PHP helper literal has no symbol ID. Resolve it like a cursor
-    /// at that literal, before the enclosing template can claim the result.
+    /// Use the cursor's language-specific lookup for PHP helpers and Goose overloads
+    /// when a search result has coordinates but no symbol ID.
     fn definition_cursor<'a>(
         &self,
         corpora: &'a [Arc<RepositorySymbolCorpus>],
@@ -430,7 +443,12 @@ impl FriggMcpServer {
                 else {
                     return Ok(None);
                 };
-                if anchor.stable_symbol_id.is_some() || !anchor.path.ends_with(".php") {
+                if anchor.stable_symbol_id.is_some()
+                    || !matches!(
+                        SymbolLanguage::of_names_in(Path::new(&anchor.path)),
+                        Some(SymbolLanguage::Php | SymbolLanguage::Goose)
+                    )
+                {
                     return Ok(None);
                 }
                 let Some(corpus) = corpora
@@ -450,9 +468,9 @@ impl FriggMcpServer {
             _ => return Ok(None),
         };
         let hint = column.and_then(|column| {
-            if !path.ends_with(".php") {
+            if SymbolLanguage::of_names_in(Path::new(&path)) != Some(SymbolLanguage::Php) {
                 return Self::navigation_symbol_query_token_from_location(
-                    corpora,
+                    scope,
                     repository_id,
                     &path,
                     line,
@@ -477,7 +495,9 @@ impl FriggMcpServer {
         });
         if target.is_some()
             && !hint.as_ref().is_some_and(|hint| {
-                column.is_some_and(|column| Self::is_laravel_binding(scope, hint, line, column))
+                hint.resolution_source == "location_token_goose"
+                    || column
+                        .is_some_and(|column| Self::is_laravel_binding(scope, hint, line, column))
             })
         {
             return Ok(None);
@@ -516,6 +536,7 @@ impl FriggMcpServer {
             resolution_source,
             helper_kind,
             rust_hint: None,
+            scoped_selection: None,
         };
         // A quoted prefix can be part of a concatenation; a dynamic argument may have no
         // quotes at all. Only parse the file when the cursor line contains a helper call.
@@ -616,6 +637,52 @@ impl FriggMcpServer {
         };
         target.precise_graph = precise_graph;
         Ok(target)
+    }
+
+    fn recover_unsupported_source(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        path: Option<&str>,
+        selection: Option<&NavigationTargetSelectionSummary>,
+        recovery: &mut RecoveryFields,
+    ) {
+        let (Some(path), Some(selection)) = (path, selection) else {
+            return;
+        };
+        if selection.status != NavigationTargetSelectionStatus::Unresolved
+            || !Self::unsupported_navigation_source(path)
+        {
+            return;
+        }
+        // Only pin a search when the requested path identifies one repository file.
+        let mut files = corpora.iter().filter_map(|corpus| {
+            let file = Self::file_beside_symbol(std::slice::from_ref(corpus), Some(path), None)?;
+            Some((&corpus.repository_id, file))
+        });
+        let (Some((repository_id, file)), None) = (files.next(), files.next()) else {
+            return;
+        };
+        *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
+        recovery.message = Some(
+            "Frigg cannot outline this file type and found no precise link for the name here."
+                .to_owned(),
+        );
+        recovery.set_next_actions([canonical_next_action(
+            "search-name-in-source",
+            NextActionRole::VerifyExact,
+            0,
+            NextActionTarget::SearchText(SearchTextParams {
+                query: selection.symbol_query.clone(),
+                repository_id: Some(repository_id.clone()),
+                path_regex: Some(format!("^{}$", regex::escape(&file))),
+                word: selection
+                    .symbol_query
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_')
+                    .then_some(true),
+                ..Default::default()
+            }),
+            "look for a local declaration in the source file",
+        )]);
     }
 
     fn declarations_of(definitions: GoToDefinitionResponse) -> FindDeclarationsResponse {
@@ -1754,6 +1821,12 @@ impl FriggMcpServer {
                 );
 
                 let result = result.map(|Json(mut response)| {
+                    Self::recover_unsupported_source(
+                        &held_corpora,
+                        params_for_blocking.path.as_deref(),
+                        response.target_selection.as_ref(),
+                        &mut response.recovery,
+                    );
                     let place = params_for_blocking.path.as_deref().zip(params_for_blocking.line);
                     let is_whole_line = !has_symbol && params_for_blocking.column.is_none();
                     let names = place.filter(|_| is_whole_line).map_or(0, |(path, line)| {
@@ -1912,16 +1985,20 @@ impl FriggMcpServer {
                         ),
                         params_for_blocking.repository_id.as_deref(),
                     );
-                    let resolved_target = if symbol.is_none()
-                        && let Some(cursor) = server.definition_cursor(
+                    let mut cursor = if symbol.is_none() {
+                        server.definition_cursor(
                             &corpora,
                             params_for_blocking.target.as_ref(),
                             params_for_blocking.repository_id.as_deref(),
                             (params_for_blocking.path.as_deref(), line, column),
-                        )? {
+                        )?
+                    } else {
+                        None
+                    };
+                    let resolved_target = if let Some(cursor) = &mut cursor {
                         let (path, line, column) =
                             (cursor.path.as_str(), cursor.line, cursor.column);
-                        let location_hint = cursor.hint;
+                        let location_hint = cursor.hint.take();
                         let (precise_graph, answer) = server.answer_at_place(
                             cursor.corpora,
                             (path, line, column),
@@ -2009,10 +2086,15 @@ impl FriggMcpServer {
                             resolved_target.precise_graph,
                             &target_resolution,
                             &symbol_query,
-                            (
-                                params_for_blocking.path.as_deref(),
-                                params_for_blocking.line,
-                                params_for_blocking.column,
+                            cursor.as_ref().map_or(
+                                (
+                                    params_for_blocking.path.as_deref(),
+                                    params_for_blocking.line,
+                                    params_for_blocking.column,
+                                ),
+                                |cursor| {
+                                    (Some(cursor.path.as_str()), Some(cursor.line), cursor.column)
+                                },
                             ),
                             resolved_target.resolution_source,
                         )?;
@@ -2262,6 +2344,12 @@ impl FriggMcpServer {
                 );
 
                 let result = result.map(|Json(mut response)| {
+                    Self::recover_unsupported_source(
+                        &held_corpora,
+                        params_for_blocking.path.as_deref(),
+                        response.target_selection.as_ref(),
+                        &mut response.recovery,
+                    );
                     server.paginate_navigation_rows(
                         &mut response.matches,
                         &mut response.completeness,

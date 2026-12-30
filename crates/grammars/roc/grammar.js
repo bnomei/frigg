@@ -101,6 +101,8 @@ module.exports = grammar({
     [$.record_field_expr, $.annotation_pre_colon],
     [$.record_field_expr, $._atomic_pattern],
     [$.record_expr, $.record_pattern],
+    // `{ x <-1 }` is a comparison; a builder needs fields after `<-`.
+    [$.record_expr, $._primary_expr],
 
     // These forms are distinguished only after their shared string or comma
     // prefixes have already been consumed.
@@ -302,13 +304,18 @@ module.exports = grammar({
         seq(
           "if",
           field("guard", $._expr_inner),
-          $.then,
-          optional(choice(seq(repeat1($.else_if), optional($.else)), $.else)),
+          choice(
+            // Prefer the legacy keyword over the identifier `then` when an arm follows.
+            // Requiring `else` keeps a newline before it from ending a local binding.
+            prec(1, seq("then", $.then, $.else)),
+            seq($.then, optional(choice(seq(repeat1($.else_if), optional($.else)), $.else))),
+          ),
         ),
       ),
-    else: ($) => seq("else", $._expr_inner),
+    _if_arm: ($) => choice($._expr_inner, alias($._indented_block, $.body_expression)),
+    else: ($) => seq("else", $._if_arm),
     // biome-ignore lint/suspicious/noThenProperty: <explanation>
-    then: ($) => seq(field("then", $._expr_inner)),
+    then: ($) => field("then", $._if_arm),
     else_if: ($) =>
       prec.left(seq(alias($._else_if_start, "else if"), field("guard", $._expr_inner), $.then)),
 
@@ -440,11 +447,15 @@ module.exports = grammar({
       ),
 
     record_expr: ($) =>
-      seq(
-        "{",
-        optional($._record_expr_fields),
-        "}",
-        optional(field("builder", $.record_builder_suffix)),
+      choice(
+        // Legacy builders name a combining function before the fields.
+        seq("{", field("builder", $._variable_expr), "<", imm("-"), $._record_expr_fields, "}"),
+        seq(
+          "{",
+          optional($._record_expr_fields),
+          "}",
+          optional(field("builder", $.record_builder_suffix)),
+        ),
       ),
 
     // Sharing this list avoids duplicating its GLR states for nominal records.
@@ -1066,6 +1077,7 @@ module.exports = grammar({
     identifier: ($) =>
       choice(
         "when",
+        "then",
         token(prec(101, /\$?_*[\p{Ll}][\p{XID_Continue}]*!/)),
         token(prec(101, /\$?_+[\p{Ll}][\p{XID_Continue}]*/)),
         prec(100, seq(optional("$"), $._lower_identifier)),

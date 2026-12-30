@@ -18,6 +18,7 @@ use crate::lower::MAX_CODE;
 use crate::overloads::{has_parameter, wanted};
 use crate::project::{Answer, FileAnswer, ModuleAnswer, NamesAnswer, Question, World, address};
 use crate::syntax::{NodeExt, parse};
+use crate::templates::FixedLocal;
 use crate::types::{
     Basic, Decl, Id, MAX_INJECTS, Meaning, Member, Nominal, ParameterDecl, Part, RoutineDecl,
     Signature, Ty,
@@ -131,6 +132,8 @@ pub(crate) struct Defined {
 #[derive(Debug, Clone)]
 pub(crate) struct Frame {
     pub result: Ty,
+    /// Unique substitution of a dirty template's trailing parameter.
+    pub splice: Option<(usize, Id)>,
 }
 
 /// Converters by nominal input type. `None` is the fallback for non-specific inputs.
@@ -171,7 +174,9 @@ pub(crate) struct Engine<'a, 'p> {
     /// File items and current branch path while resolving declaration types.
     pub outline_context: Option<(&'a [Item], &'a [Branch])>,
     /// Template bindings visible only in supplied code.
-    pub lent: Vec<Name>,
+    pub lent: Vec<DeclRef<'p>>,
+    /// File-local targets visible at a particular template parameter's substitution site.
+    pub fixed_locals: FxHashMap<Id, FxHashMap<Name, FixedLocal>>,
     /// Module types already visited, whose enum values are in scope.
     pub read_types: FxHashSet<Id>,
     /// A nesting cutoff can hide declarations, invalidating subsequent definite links.
@@ -233,6 +238,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             local_types: FxHashMap::default(),
             locals: 0,
             lent: Vec::new(),
+            fixed_locals: FxHashMap::default(),
             read_types: FxHashSet::default(),
             inferred: FxHashMap::default(),
             branches: Rc::default(),
@@ -1292,7 +1298,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    fn is_class(&self, ty: &Ty) -> bool {
+    pub(crate) fn is_class(&self, ty: &Ty) -> bool {
         // Type references can cycle.
         let is_class = self
             .budget()

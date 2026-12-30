@@ -5,6 +5,8 @@ mod changes;
 mod graph;
 mod rounds;
 
+use std::collections::BTreeSet;
+
 use frigg_scip::{Budget, Key, Source, Suffix, Symbols};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -85,6 +87,8 @@ pub(crate) struct ClassInfo {
     /// The metaclass can alter attribute lookup.
     pub is_magic: bool,
     pub is_enum: bool,
+    /// Only direct `Protocol` bases declare a protocol, not concrete implementations.
+    pub is_protocol: bool,
 }
 
 impl ClassInfo {
@@ -114,6 +118,8 @@ impl Gap {
 pub(crate) struct Values {
     pub slots: Vec<Binding>,
     pub classes: Vec<ClassInfo>,
+    /// Inverse of project classes' method resolution orders, in scope order.
+    pub subclasses: Vec<BTreeSet<ScopeId>>,
     /// Files whose analysis exceeded the budget; their exports remain unknown.
     pub cut: FxHashSet<ModuleId>,
 }
@@ -879,7 +885,33 @@ impl Project {
             let mut next = Vec::new();
             for (number, (info, _)) in ready.iter().zip(infos) {
                 open_bases.remove(number);
-                if values.classes[*number] != info {
+                let old = &values.classes[*number];
+                let class = self.class_scopes[*number];
+                if old.order != info.order && !self.is_standard(class) {
+                    // A newly discovered or lost subclass also invalidates lookups
+                    // on its bases, including earlier misses on a leaf class.
+                    if !budget.spend(old.order.len() + info.order.len()) {
+                        return Vec::new();
+                    }
+                    let bases = |info: &ClassInfo| {
+                        info.order
+                            .iter()
+                            .skip(1)
+                            .filter_map(|(base, _)| self.class_number(*base))
+                            .collect::<FxHashSet<_>>()
+                    };
+                    let before = bases(old);
+                    let after = bases(&info);
+                    for &base in before.difference(&after) {
+                        values.subclasses[base].remove(&class);
+                        changed.push(base);
+                    }
+                    for &base in after.difference(&before) {
+                        values.subclasses[base].insert(class);
+                        changed.push(base);
+                    }
+                }
+                if old != &info {
                     values.classes[*number] = info;
                     changed.push(*number);
                 }
@@ -895,6 +927,7 @@ impl Project {
             ready = next;
         }
         changed.sort_unstable();
+        changed.dedup();
         changed
     }
 
@@ -1131,6 +1164,7 @@ impl Project {
             is_enum: order
                 .iter()
                 .any(|(base, _)| *base == self.known.enumeration),
+            is_protocol: bases.iter().any(|(base, _)| *base == self.known.protocol),
             is_magic: is_magic
                 || is_unclear
                 || gap.is_some()

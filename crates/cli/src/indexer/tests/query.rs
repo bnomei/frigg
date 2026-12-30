@@ -80,6 +80,33 @@ fn structural_search_rust_returns_deterministic_captures() -> FriggResult<()> {
 }
 
 #[test]
+fn structural_search_and_indexing_recognize_laravel_artisan() -> FriggResult<()> {
+    let php = crate::languages::resolver_for(SymbolLanguage::Php).expect("PHP resolver");
+    for name in ["artisan", "apps/demo/artisan"] {
+        let path = Path::new(name);
+        assert_eq!(SymbolLanguage::from_path(path), Some(SymbolLanguage::Php));
+        assert_eq!(semantic_chunk_language_for_path(path), Some("php"));
+        assert_eq!(php.role_of(name), Some(frigg_scip::Role::Source));
+    }
+    for name in ["Artisan", "myartisan", "artisan.bak", "artisan/console"] {
+        assert_eq!(SymbolLanguage::from_path(Path::new(name)), None);
+        assert_eq!(semantic_chunk_language_for_path(Path::new(name)), None);
+        assert_eq!(php.role_of(name), None);
+    }
+
+    let source = "#!/usr/bin/env php\n<?php\nfunction boot() {}\n";
+    let path = Path::new("artisan");
+    let language = SymbolLanguage::from_path(path).expect("artisan is PHP");
+    let symbols = extract_symbols_from_source(language, path, source)?;
+    assert!(find_symbol(&symbols, SymbolKind::Function, "boot", 3).is_some());
+    let query = StructuralQuery::new("(function_definition) @function");
+    let matches = search_structural_in_source(language, path, source, &query)?;
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].span.start_line, 3);
+    Ok(())
+}
+
+#[test]
 fn structural_search_typescript_tsx_uses_extension_aware_grammar() -> FriggResult<()> {
     let matches = search_structural_in_source(
         SymbolLanguage::TypeScript,

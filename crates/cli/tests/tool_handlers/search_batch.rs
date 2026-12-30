@@ -20,6 +20,7 @@ async fn search_batch_merges_multi_probe_hits_with_probe_ids() {
                 repository_id: None,
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: Some(SearchPatternType::Literal),
             },
@@ -30,6 +31,7 @@ async fn search_batch_merges_multi_probe_hits_with_probe_ids() {
                 repository_id: None,
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: Some(SearchSymbolPathClass::Runtime),
                 pattern_type: None,
             },
@@ -254,6 +256,7 @@ async fn search_batch_all_zero_emits_probe_diagnostics() {
                     repository_id: None,
                     path_regex: Some("^src/".to_owned()),
                     glob: None,
+                    include_hidden: None,
                     path_class: None,
                     pattern_type: Some(SearchPatternType::Literal),
                 },
@@ -264,6 +267,7 @@ async fn search_batch_all_zero_emits_probe_diagnostics() {
                     repository_id: None,
                     path_regex: Some("^src/".to_owned()),
                     glob: None,
+                    include_hidden: None,
                     path_class: Some(SearchSymbolPathClass::Runtime),
                     pattern_type: None,
                 },
@@ -349,7 +353,100 @@ async fn search_batch_scopes_text_before_counting_and_merging_evidence() {
 }
 
 #[tokio::test]
+async fn search_batch_hidden_paths_are_opt_in_per_text_probe_and_respect_policy() {
+    let root = fresh_fixture_root("search-batch-hidden");
+    for path in [
+        ".github/workflows/ci.yml",
+        ".github/workflows/ignored.tmp",
+        ".git/internal",
+        ".frigg/internal",
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create directory");
+        fs::write(path, "name: batch_visibility\n").expect("write hidden fixture");
+    }
+    let server = server_for_workspace_root(&root).await;
+    let request = serde_json::json!({
+        "probes": [
+            {"id": "default", "kind": "text", "query": "batch_visibility"},
+            {"id": "hidden", "kind": "text", "query": "batch_visibility", "include_hidden": true},
+            {"id": "visible", "kind": "text", "query": "batch_visibility", "include_hidden": false}
+        ]
+    });
+    jsonschema::validator_for(schemars::schema_for!(SearchBatchParams).as_value())
+        .expect("batch input schema")
+        .validate(&request)
+        .expect("text probes accept include_hidden");
+    let params = serde_json::from_value(request).expect("valid text probes");
+    let response = server
+        .search_batch(Parameters(params))
+        .await
+        .expect("hidden batch")
+        .0;
+    let scopes = response.probe_summary.iter().map(|summary| {
+        let hidden = summary
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.include_hidden);
+        (summary.hits, hidden)
+    });
+    assert_eq!(
+        scopes.collect::<Vec<_>>(),
+        [(0, None), (1, Some(true)), (0, Some(false))]
+    );
+    assert_eq!(response.matches.len(), 1);
+    assert_eq!(response.matches[0].path, ".github/workflows/ci.yml");
+    assert_eq!(response.matches[0].probe_ids, ["hidden"]);
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
+async fn search_batch_hidden_edit_invalidates_mixed_probe_continuation() {
+    let root = fresh_fixture_root("search-batch-hidden-pages");
+    let hidden = root.join(".config.php");
+    fs::write(&hidden, "// greeting\n// greeting\n").expect("seed hidden matches");
+    let server = server_for_workspace_root(&root).await;
+    let mut params: SearchBatchParams = serde_json::from_value(serde_json::json!({
+        "repository_id": public_repository_id(&server).await,
+        "limit": 1,
+        "probes": [
+            {"id": "hidden", "kind": "text", "query": "greeting", "include_hidden": true},
+            {"id": "ordinary", "kind": "text", "query": "greeting"}
+        ]
+    }))
+    .expect("mixed text probes");
+    let first = server
+        .search_batch(Parameters(params.clone()))
+        .await
+        .expect("first batch page")
+        .0;
+    assert_eq!(first.matches[0].probe_ids, ["hidden", "ordinary"]);
+    params.continuation = first.completeness.continuation;
+    let second = server
+        .search_batch(Parameters(params.clone()))
+        .await
+        .expect("unchanged hidden listing permits replay")
+        .0;
+    assert_eq!(second.matches[0].path, ".config.php");
+    params.continuation = second.completeness.continuation;
+    assert!(params.continuation.is_some());
+    fs::write(&hidden, "// greeting\n").expect("remove one hidden hit");
+    let error = match server.search_batch(Parameters(params)).await {
+        Ok(_) => panic!("a hidden edit must invalidate the batch continuation"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert_eq!(
+        error_data_field(&error, "continuation")["code"],
+        "STALE_CONTINUATION"
+    );
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn search_batch_rejects_filters_the_probe_cannot_apply() {
+    use serde_json::json;
+
     let workspace_root = fresh_fixture_root("search-batch-unsupported-filters");
     let server = server_for_workspace_root(&workspace_root).await;
     let schema = schemars::schema_for!(SearchBatchProbe);
@@ -357,21 +454,27 @@ async fn search_batch_rejects_filters_the_probe_cannot_apply() {
         .as_array()
         .expect("per-kind probe constraints");
     for (kind, field, value) in [
-        ("text", "path_class", "runtime"),
-        ("text", "path_class", "support"),
-        ("symbol", "glob", "*_tests.blood"),
-        ("symbol", "pattern_type", "regex"),
-        ("hybrid", "path_regex", r"^src/transaction_tests\.blood$"),
-        ("hybrid", "path_class", "support"),
-        ("hybrid", "glob", "*_tests.blood"),
-        ("hybrid", "pattern_type", "literal"),
+        ("text", "path_class", json!("runtime")),
+        ("text", "path_class", json!("support")),
+        ("symbol", "glob", json!("*_tests.blood")),
+        ("symbol", "pattern_type", json!("regex")),
+        ("symbol", "include_hidden", json!(true)),
+        (
+            "hybrid",
+            "path_regex",
+            json!(r"^src/transaction_tests\.blood$"),
+        ),
+        ("hybrid", "path_class", json!("support")),
+        ("hybrid", "glob", json!("*_tests.blood")),
+        ("hybrid", "pattern_type", json!("literal")),
+        ("hybrid", "include_hidden", json!(false)),
     ] {
         let variant = kinds
             .iter()
             .find(|v| v["properties"]["kind"]["const"] == kind)
             .expect("probe kind");
         assert_eq!(variant["properties"][field]["type"], "null");
-        let params = serde_json::from_value(serde_json::json!({
+        let params = serde_json::from_value(json!({
             "probes": [
                 {"id": "valid", "kind": "text", "query": "greeting"},
                 {"id": "bad", "kind": kind, "query": "commit_tx", (field): value}
@@ -404,6 +507,7 @@ async fn search_batch_rejects_one_probe_and_more_than_eight() {
                 repository_id: None,
                 path_regex: None,
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: None,
             }],
@@ -425,6 +529,7 @@ async fn search_batch_rejects_one_probe_and_more_than_eight() {
             repository_id: None,
             path_regex: None,
             glob: None,
+            include_hidden: None,
             path_class: None,
             pattern_type: None,
         })
@@ -493,6 +598,7 @@ async fn search_batch_exposes_child_caps_and_never_upgrades_aggregate_truth() {
                     repository_id: Some("repo-001".to_owned()),
                     path_regex: Some("^src/".to_owned()),
                     glob: None,
+                    include_hidden: None,
                     path_class: None,
                     pattern_type: Some(SearchPatternType::Literal),
                 },
@@ -503,6 +609,7 @@ async fn search_batch_exposes_child_caps_and_never_upgrades_aggregate_truth() {
                     repository_id: Some("repo-001".to_owned()),
                     path_regex: Some("^src/".to_owned()),
                     glob: None,
+                    include_hidden: None,
                     path_class: None,
                     pattern_type: Some(SearchPatternType::Literal),
                 },
@@ -561,6 +668,7 @@ async fn search_batch_v2_pages_are_deterministic_and_reject_mixed_cursors() {
                 repository_id: Some("repo-001".to_owned()),
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: Some(SearchPatternType::Literal),
             },
@@ -571,6 +679,7 @@ async fn search_batch_v2_pages_are_deterministic_and_reject_mixed_cursors() {
                 repository_id: Some("repo-001".to_owned()),
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: Some(SearchPatternType::Literal),
             },
@@ -668,6 +777,7 @@ async fn search_batch_rejects_mismatched_continuation_with_exact_producer_retry(
                 repository_id: Some("repo-001".to_owned()),
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: Some(SearchPatternType::Literal),
             },
@@ -678,6 +788,7 @@ async fn search_batch_rejects_mismatched_continuation_with_exact_producer_retry(
                 repository_id: Some("repo-001".to_owned()),
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: Some(SearchPatternType::Literal),
             },
@@ -741,6 +852,7 @@ async fn search_batch_preserves_all_probe_kinds_and_order_across_response_profil
                 repository_id: None,
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: Some(SearchPatternType::Literal),
             },
@@ -751,6 +863,7 @@ async fn search_batch_preserves_all_probe_kinds_and_order_across_response_profil
                 repository_id: None,
                 path_regex: Some("^src/".to_owned()),
                 glob: None,
+                include_hidden: None,
                 path_class: Some(SearchSymbolPathClass::Runtime),
                 pattern_type: None,
             },
@@ -761,6 +874,7 @@ async fn search_batch_preserves_all_probe_kinds_and_order_across_response_profil
                 repository_id: None,
                 path_regex: None,
                 glob: None,
+                include_hidden: None,
                 path_class: None,
                 pattern_type: None,
             },
@@ -869,6 +983,7 @@ async fn search_batch_preserves_all_probe_kinds_and_order_across_response_profil
                     path_regex: (summary.kind != SearchBatchProbeKind::Hybrid)
                         .then(|| "^src/".to_owned()),
                     glob: None,
+                    include_hidden: None,
                     path_class: (summary.kind == SearchBatchProbeKind::Symbol)
                         .then_some(SearchSymbolPathClass::Runtime),
                     pattern_type: (summary.kind == SearchBatchProbeKind::Text)

@@ -687,7 +687,7 @@ pub(crate) fn single_name(node: Node<'_>) -> Option<Node<'_>> {
 /// A missing delimiter can merge unrelated scopes into one statement. After a parse
 /// error, earlier declarations are unreliable until that statement ends. Each pair
 /// records a byte offset and the active cutoff there (zero for no cutoff).
-pub(crate) fn cuts(root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
+pub(crate) fn cuts(text: &str, root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     if !root.has_error() {
         return found;
@@ -712,6 +712,17 @@ pub(crate) fn cuts(root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
         if node.is_error()
             && let Some((_, before)) = around.last_mut()
         {
+            // The grammar recovers `@` (sometimes with leading indentation)
+            // separately in legacy `@Wrapper`. Keep the enclosing scope only
+            // for a lone marker adjacent to an unqualified constructor name.
+            let after = text.get(node.end_byte()..).unwrap_or_default();
+            if node.text(text).trim_start() == "@"
+                && after.starts_with(char::is_uppercase)
+                && let Some((_, name)) = words(after).next()
+                && after.as_bytes().get(name.len()) != Some(&b'.')
+            {
+                continue;
+            }
             *before = start as u32;
             found.push((start as u32, start as u32));
         }

@@ -119,9 +119,10 @@ impl FriggMcpServer {
         graph: &mut SymbolGraph,
         workspace_root: &Path,
         repository_id: &str,
-        discovery: &ScipArtifactDiscovery,
+        files: &ScipFileSet,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<(PreciseIngestStats, HashMap<String, String>), ErrorData> {
+        let discovery = &files.discovery;
         let precise_config = Self::load_workspace_precise_config(workspace_root);
         let ingest_matcher = Self::compile_workspace_precise_exclude_matcher(
             workspace_root,
@@ -190,6 +191,7 @@ impl FriggMcpServer {
                 .flatten()
         };
         let mut overlay = graph.scip_overlay(repository_id);
+        overlay.resolver = files.resolver;
         overlay.read_source = Some(&read_source);
         let mut document_hashes = HashMap::new();
 
@@ -655,6 +657,7 @@ impl FriggMcpServer {
         }
         let mut newer = SymbolGraph::default();
         let mut overlay = newer.scip_overlay(repository_id);
+        overlay.resolver = files.resolver;
         let (label, encoding) = (own.path().display().to_string(), ScipEncoding::Protobuf);
         let budgets = Self::scip_budgets(budgets);
         overlay
@@ -697,7 +700,7 @@ impl FriggMcpServer {
             &mut graph,
             root,
             repository_id,
-            &files.discovery,
+            &files,
             budgets,
         )?;
         let coverage_mode = Self::precise_coverage_mode(&ingest_stats);

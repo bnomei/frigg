@@ -308,7 +308,9 @@ impl Scanner {
         }
         let has_word =
             valid(TIGHT_BINARY_MINUS) || valid(ELSE_IF_START) || valid(RECORD_FUNCTION_PARAM_COMMA);
-        if has_word && !comments && !valid(END_NEWLINE) && !valid(BLOCK_LINE) {
+        // After `then`, a block can start even if the word could also be an identifier.
+        let layout = comments || valid(END_NEWLINE) || valid(BLOCK_LINE) || valid(BLOCK_START);
+        if has_word && !layout {
             return None;
         }
 

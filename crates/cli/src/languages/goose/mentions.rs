@@ -168,15 +168,14 @@ impl<'a> GooseReferences<'a> {
     }
 }
 
-/// Resolves a byte offset, preferring the file's import closure before other program
-/// files and same-file declarations within each search. Locals and fields return `None`.
-pub(crate) fn goose_symbol_at(
+/// Keep equally compatible overloads in the nearest scope. Locals and fields have no candidates.
+pub(crate) fn goose_symbols_at(
     symbols: GooseSymbols<'_>,
     path: &Path,
     source: &str,
     offset: usize,
     read_source: impl Fn(&Path) -> Option<String>,
-) -> Option<usize> {
+) -> Vec<usize> {
     with_file(source, |file| {
         let node = file
             .root
@@ -207,11 +206,15 @@ pub(crate) fn goose_symbol_at(
             if !fitting.is_empty() {
                 targets = fitting;
             }
-            let is_elsewhere = |target: &usize| *symbols.symbols[*target].path != *path;
-            targets.into_iter().min_by_key(is_elsewhere)
+            let here = |target: &usize| *symbols.symbols[*target].path == *path;
+            if targets.iter().any(here) {
+                targets.retain(here);
+            }
+            (!targets.is_empty()).then_some(targets)
         })
     })
     .flatten()
+    .unwrap_or_default()
 }
 
 /// Symbol lookup restricted to a set of program files.

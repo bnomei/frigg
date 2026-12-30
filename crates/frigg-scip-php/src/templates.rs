@@ -81,10 +81,11 @@ pub(crate) fn is_file(path: &str, name: &str) -> bool {
 
 const VIEWS: &str = "resources/views";
 
-/// `/` is the same as `.`, but not in a view namespace.
+/// A leading slash is relative to the view root. Preserve the namespace verbatim.
 pub(crate) fn view_name(name: &str) -> Name {
     let start = name.find("::").map_or(0, |at| at + 2);
-    Name::of(&(name[..start].to_owned() + &name[start..].replace('/', ".")))
+    let path = name[start..].trim_start_matches('/');
+    Name::of(&(name[..start].to_owned() + &path.replace('/', ".")))
 }
 
 /// Reject oversized symbol paths rather than truncating them into collisions.

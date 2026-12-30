@@ -447,9 +447,9 @@ impl PreciseRepository {
         })
     }
 
-    /// Accepts the first definition file and files that reference it through at most one
-    /// intermediate file. Any symbol defined in a file can establish a link to it.
-    pub(super) fn files_near(&self, symbol: &str) -> impl FnMut(u32) -> bool {
+    /// Accepts unresolved sites in the first definition file or files that reference it
+    /// through at most one intermediate file. Any definition in a file can establish a link.
+    pub(super) fn guess_candidates_for(&self, symbol: u32) -> impl FnMut(u32) -> bool {
         let in_file = |file| self.occurrences_by_path.range(file);
         let defined_in = move |file| {
             let occurrences = self.occurrences[in_file(file)].iter();
@@ -462,10 +462,10 @@ impl PreciseRepository {
         };
 
         let mut users = vec![false; self.paths.len()];
-        let own = self.positions_of(symbol).iter();
-        let mut own = own.filter(|place| is_definition(self.occurrence(**place).roles));
-        if let Some(own) = own.next() {
-            let own = self.occurrences_by_path.owner(*own);
+        if let Some(own) =
+            places_of(symbol).find(|&place| is_definition(self.occurrence(place).roles))
+        {
+            let own = self.occurrences_by_path.owner(own);
             users[own as usize] = true;
             // Repeated definitions share one occurrence list.
             let mut defined = defined_in(own).collect::<Vec<_>>();
@@ -484,11 +484,29 @@ impl PreciseRepository {
         let mut seen = BTreeMap::new();
         move |position| {
             let file = self.occurrences_by_path.owner(position);
-            *seen.entry(file).or_insert_with(|| {
-                let mut places = self.occurrences[in_file(file)].iter();
+            let places = &self.occurrences[in_file(file)];
+            let near = *seen.entry(file).or_insert_with(|| {
                 users[file as usize]
-                    || places.any(|place| is_defined_by_user[place.symbol as usize])
-            })
+                    || places
+                        .iter()
+                        .any(|place| is_defined_by_user[place.symbol as usize])
+            });
+            if !near {
+                return false;
+            }
+            // A union can resolve to this symbol and still be open for another arm. Keep
+            // the marker for coverage, but never guess the same symbol at that exact range.
+            let site = StoredOccurrence {
+                symbol,
+                roles: 0,
+                ..self.occurrence(position)
+            };
+            places
+                .binary_search_by_key(&site, |place| StoredOccurrence {
+                    roles: 0,
+                    ..place.unpack(&self.wide)
+                })
+                .is_err()
         }
     }
 
