@@ -306,6 +306,9 @@ impl FriggMcpServer {
                 if let Some(namespace) = namespace {
                     location.stable_symbol_id = Some(namespace.stable_id.to_string());
                 } else if (nim_field
+                    || (SymbolLanguage::Rust.matches_path(Path::new(&occurrence.path))
+                        && !crate::graph::is_local_symbol(&occurrence.symbol)
+                        && graph.is_file_of_own_index(&corpus.repository_id, &occurrence.path))
                     || Self::is_own_goose_function(
                         &graph,
                         &corpus.repository_id,
@@ -315,6 +318,11 @@ impl FriggMcpServer {
                     && let Some(symbol) =
                         Self::corpus_symbol_of(corpus, &graph, &precise_target, &occurrence)
                     && (!nim_field || symbol.kind == SymbolKind::Field)
+                    && (symbol.language != SymbolLanguage::Rust
+                        || Self::source_span_contains_precise_range(
+                            &symbol.span,
+                            &occurrence.range,
+                        ))
                 {
                     location.stable_symbol_id = Some(symbol.stable_id.to_string());
                     (location.container, location.signature) =
@@ -629,7 +637,7 @@ impl FriggMcpServer {
         (precise_graph, target)
     }
 
-    fn gradle_input(root: &Path, path: &str) -> Option<String> {
+    pub(super) fn generated_name_input(root: &Path, path: impl AsRef<Path>) -> Option<String> {
         use std::io::Read;
 
         const LIMIT: usize = crate::settings::DEFAULT_MAX_FILE_BYTES;
@@ -676,7 +684,7 @@ impl FriggMcpServer {
             }
             let script = src.with_file_name("build.gradle.kts");
             let script = Self::relative_display_path(root, &script);
-            let build = Self::gradle_input(root, &script)?;
+            let build = Self::generated_name_input(root, &script)?;
             return frigg_scip_jvm::has_build_config_field(source, offset, name, &build)
                 .then(|| (script, name.to_owned()));
         }
@@ -696,7 +704,7 @@ impl FriggMcpServer {
         };
 
         const CATALOG: &str = "gradle/libs.versions.toml";
-        let catalog = Self::gradle_input(root, CATALOG)?;
+        let catalog = Self::generated_name_input(root, CATALOG)?;
         // Only accept simple assignments. A line in a multiline string can look like a key.
         let mut in_section = false;
         for row in catalog.lines() {
@@ -748,7 +756,7 @@ impl FriggMcpServer {
             });
         }
         if let [column] = columns
-            && Self::gradle_accessor_source(
+            && (Self::gradle_accessor_source(
                 &corpus.root,
                 &path,
                 &source.text,
@@ -756,6 +764,9 @@ impl FriggMcpServer {
                 name,
             )
             .is_some()
+                || path.ends_with(".kt")
+                    && Self::kotlin_map_spelling(corpus, &source.text, (line, *column), name)
+                        .is_some())
         {
             return Some(ResolvedNavigationTarget {
                 symbol_query: name.to_owned(),
@@ -934,8 +945,12 @@ impl FriggMcpServer {
                 return None;
             }
             let source = read_text(&corpus.root, &file)?;
-            let offset = byte_offset_for_line_column(&source, line, column)?;
+            let mut offset = byte_offset_for_line_column(&source, line, column)?;
             if language == SymbolLanguage::Blood {
+                // A quoted search anchors on the delimiter, outside `string_content`.
+                if source.as_bytes().get(offset) == Some(&b'"') {
+                    offset += 1;
+                }
                 // The token helper can skip punctuation and pick up a later interpolation.
                 let byte = *source.as_bytes().get(offset)?;
                 if !(byte.is_ascii_alphanumeric() || byte == b'_')
@@ -2600,9 +2615,9 @@ impl CallSources {
             })
             && !looks_called
             && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path);
-        // In `{ Pg.Result.combine <- ... }` the arrow can follow a line break or comment.
-        // Only the AST distinguishes a builder from a comparison like `x <-1`.
-        let roc_builder = language == Some(SymbolLanguage::Roc)
+        // Only the AST distinguishes a builder from `x <-1` and a parenthesized
+        // callee `(record.field)(x)` from an argument in `f(record.field)(x)`.
+        let roc_indirect = language == Some(SymbolLanguage::Roc)
             && !looks_called
             && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
             && source
@@ -2610,7 +2625,9 @@ impl CallSources {
                 .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
                 .is_some_and(|suffix| {
                     let suffix = suffix.trim_start();
-                    suffix.starts_with("<-") || suffix.is_empty() || suffix.starts_with(['#', '\\'])
+                    suffix.starts_with("<-")
+                        || suffix.is_empty()
+                        || suffix.starts_with(['#', '\\', ')'])
                 });
         // `Variant(x)` can construct or destructure.
         let possible_constructor =
@@ -2628,7 +2645,7 @@ impl CallSources {
                 || kotlin_lambda
                 || go_instantiation
                 || nim_callee_candidate
-                || roc_builder
+                || roc_indirect
                 || possible_constructor)
         {
             if self.parsed_path != occurrence.path {
@@ -2640,18 +2657,13 @@ impl CallSources {
                     && let Some(tree) = parser.parse(&source.text)
                 {
                     let nodes = tree.root_node().descendants();
-                    if possible_constructor || roc_builder {
+                    if possible_constructor || roc_indirect {
                         // Both checks share parsed_path, regardless of which site comes first.
                         for node in nodes {
                             if let Some(end) = constructor_pattern_end(node) {
                                 self.pattern_ends.insert(end);
                             } else if language == SymbolLanguage::Roc
-                                && node.kind() == "record_expr"
-                                && let Some(builder) = node.child_by_field_name("builder")
-                                && builder.kind() == "variable_expr"
-                                && let Some(name) = builder
-                                    .named_children()
-                                    .find(|part| part.kind() == "identifier")
+                                && let Some(name) = roc_indirect_callee(node)
                             {
                                 self.callees.insert(call_name_range(name));
                             }
@@ -2730,6 +2742,29 @@ impl CallSources {
         }
         looks_called
     }
+}
+
+fn roc_indirect_callee(node: frigg_syntax::Node<'_>) -> Option<frigg_syntax::Node<'_>> {
+    let mut callee = match node.kind() {
+        "record_expr" => node.child_by_field_name("builder")?,
+        "function_call_pnc_expr" => {
+            let caller = node.child_by_field_name("caller")?;
+            if caller.kind() != "parenthesized_expr" || caller.has_error() {
+                return None;
+            }
+            caller
+        }
+        _ => return None,
+    };
+    while matches!(callee.kind(), "parenthesized_expr" | "expr_body") {
+        callee = callee.named_children().find(|part| !part.is_extra())?;
+    }
+    if !matches!(callee.kind(), "field_access_expr" | "variable_expr") {
+        return None;
+    }
+    callee
+        .named_children()
+        .find(|part| part.kind() == "identifier")
 }
 
 /// Match the last name of the destructured path, before any Rust turbofish.

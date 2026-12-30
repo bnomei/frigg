@@ -335,6 +335,70 @@ b[0] = unknown
 }
 
 #[test]
+fn quote_splices_keep_their_binding_but_not_the_type_of_the_syntax_tree() {
+    let ops = "\
+import std/macros
+type Box*[T] = object
+proc expand*[T](box: Box[T], key: string, prefix = false, exact = false) = discard
+proc pick*(x: NimNode) = discard
+proc pick*(x: string) = discard
+";
+    let app = r#"import std/macros, ops, pkg/unknown
+macro build(): untyped =
+  let slot = ident("box")
+  proc calls(): NimNode =
+    quote do:
+      expand(`slot`, "a", true)
+      `slot`.expand("b", true)
+      `slot`.expand("c", 1)
+      pick(`slot`)
+      `slot`.pick()
+      `slot`.expand(`slot`)
+      let expand = proc(key: string) = discard
+      expand("d")
+  result = newStmtList()
+  result.add(quote do:
+    var `slot`: Box[string])
+  result.add(calls())
+  pick(`slot`)
+  template quote(body: untyped) = body
+  quote do: pick(`slot`)
+"#;
+    let mut files = texts(&[("ops.nim", ops), ("app.nim", app)]);
+    let before = run(&Nim, &files, None);
+    assert_eq!(
+        names(&before, "app.nim", 6..),
+        "\
+6: ops.nim/expand(). 3:6
+7: 3:6 ops.nim/expand().
+8: 3:6 ?expand
+9: ?pick 3:6
+10: 3:6 ?pick
+11: 3:6 ?expand 3:6
+13: 12:10
+16: ops.nim/Box#
+17: 4:7
+18: ops.nim/pick(). 3:6
+19: 19:17
+20: ?quote ops.nim/pick(). 3:6"
+    );
+    // An unknown receiver could have a callable field or acquire an overload
+    // at the expansion site. Neither changes the direct call's binding.
+    for other in [
+        "type Other = object\n  expand: proc(key: string, prefix: bool)\n",
+        "proc expand(x: int, key: string, prefix: bool) = discard\n",
+    ] {
+        files.insert("model.nim".into(), other.into());
+        let after = run(&Nim, &files, Some(&before));
+        assert_eq!(after.documents, run(&Nim, &files, None).documents);
+        assert_eq!(
+            names(&after, "app.nim", 6..=7),
+            "6: ops.nim/expand(). 3:6\n7: 3:6 ?expand"
+        );
+    }
+}
+
+#[test]
 fn an_optional_macro_field_is_not_a_routine_value_from_the_includer() {
     let schema = "\
 import pkg/schema

@@ -61,8 +61,8 @@ stored! {
         Typed(TypeId),
         /// Expected type for a table argument. Position includes implicit `self`.
         Parameter { callee: ExprId, position: u32 },
-        /// Expected element type of a list argument or a nested array field.
-        ExpectedElement(TableId),
+        /// Expected element type of a list literal or an indexed field assignment.
+        ExpectedElement(ExprId),
         /// Type declared for this key on the enclosing constructor's expected type.
         ExpectedField { table: TableId, name: Name },
     }
@@ -398,7 +398,13 @@ impl Facts {
                 Expr::Either { one, other } => one < id && other < id,
                 Expr::Typed(id) => ty(id),
                 Expr::Parameter { callee, .. } => callee < id,
-                Expr::ExpectedElement(table) => is_in(table, self.tables.len()),
+                Expr::ExpectedElement(list) => {
+                    list < id
+                        && matches!(
+                            self.exprs[list as usize],
+                            Expr::Table(_) | Expr::Field { .. }
+                        )
+                }
                 Expr::ExpectedField { table, name } => {
                     is_in(table, self.tables.len()) && real_name(name)
                 }

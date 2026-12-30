@@ -84,6 +84,7 @@ mod view;
 use std::borrow::Cow;
 
 use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
+pub use lexer::ProtoMaps;
 
 /// Joint Java and Kotlin resolver.
 #[derive(Debug, Clone, Copy, Default)]

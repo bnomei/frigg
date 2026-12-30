@@ -1,8 +1,10 @@
 //! Kotlin tokenization and conservative name recovery for unparseable JVM sources.
 
 use frigg_scip::Name;
+use rustc_hash::FxHashMap;
 
 use crate::ast::{Facts, Gap, Language, MAX_PATH, ProtoType, Span, Word};
+use crate::types::PathId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Token {
@@ -486,7 +488,7 @@ pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
 }
 
 /// Protoc's lower camel case preserves internal capitals and starts a word after a digit.
-fn proto_field(statement: &[&str]) -> Option<Name> {
+fn proto_field<'s>(statement: &[&'s str]) -> Option<(Name, &'s str)> {
     let (name, tag) = match statement {
         ["option" | "reserved" | "extensions", ..] => return None,
         [_, name, "=", tag, ..]
@@ -509,11 +511,15 @@ fn proto_field(statement: &[&str]) -> Option<Name> {
         }
         upper = ch == '_' || ch.is_ascii_digit();
     }
-    Some(Name::of(&field))
+    Some((Name::of(&field), name))
 }
 
 /// Only top-level messages and enums with separate Java files contribute package names.
 pub(crate) fn proto_types(text: &str) -> Facts {
+    read_proto(text, |_, _| {})
+}
+
+fn read_proto<'s>(text: &'s str, mut on_map: impl FnMut(Name, &'s str)) -> Facts {
     let mut package = None;
     let mut multiple = false;
     let mut types = Vec::new();
@@ -551,7 +557,14 @@ pub(crate) fn proto_types(text: &str) -> Facts {
                 });
             }
             (1, ";", words) => match (&mut current, words) {
-                (Some(ProtoType::Message { fields, .. }), _) => fields.extend(proto_field(words)),
+                (Some(ProtoType::Message { fields, .. }), _) => {
+                    if let Some((field, spelling)) = proto_field(words) {
+                        fields.push(field);
+                        if matches!(words, ["map", "<", ..]) {
+                            on_map(field, spelling);
+                        }
+                    }
+                }
                 (
                     Some(ProtoType::Enum { values, .. }),
                     [name, "=", "-", number, ..] | [name, "=", number, ..],
@@ -589,10 +602,56 @@ pub(crate) fn proto_types(text: &str) -> Facts {
     }
 }
 
+/// Original spellings of same-package map properties. These suggest searches, not links.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProtoMaps(FxHashMap<PathId, Option<Box<str>>>);
+
+impl ProtoMaps {
+    pub fn add_schema(&mut self, text: &str) {
+        let mut maps = Vec::new();
+        let facts = read_proto(text, |field, spelling| maps.push((field, spelling)));
+        if facts.proto_types.is_empty() {
+            return;
+        }
+        let package: Vec<_> = facts.package.iter().map(|word| word.name).collect();
+        for (field, spelling) in maps {
+            // Different messages can generate the same property from different spellings.
+            let entry = self.0.entry(PathId::at(&package, field));
+            let saved = entry.or_insert_with(|| Some(spelling.into()));
+            if saved.as_deref() != Some(spelling) {
+                *saved = None;
+            }
+        }
+    }
+
+    /// Match the selected Kotlin property, not a method, bare name, comment or string.
+    pub fn spelling_at(&self, source: &str, offset: usize, name: &str) -> Option<&str> {
+        let field = name.strip_suffix("Map")?;
+        let tokens = lex(source);
+        let at = tokens.partition_point(|token| token.end as usize <= offset);
+        let token = tokens.get(at)?;
+        let word = |t: &Lexeme| &source[t.start as usize..t.end as usize];
+        if token.start as usize > offset
+            || token.token != Token::Word
+            || word(token) != name
+            || !matches!(word(tokens.get(at.checked_sub(1)?)?), "." | "?.")
+            || matches!(word(tokens.get(at + 1)?), "(" | "{" | "<")
+        {
+            return None;
+        }
+        let package: Vec<_> = package(source, &tokens)?
+            .iter()
+            .map(|word| word.name)
+            .collect();
+        self.0
+            .get(&PathId::at(&package, Name::of(field)))?
+            .as_deref()
+    }
+}
+
 /// Recover a package path, or `None` if uncertain. Kotlin comment nesting can hide
 /// a Java package declaration when a comment contains another opening delimiter.
-fn package(text: &str) -> Option<Vec<Word>> {
-    let tokens = lex(text);
+fn package(text: &str, tokens: &[Lexeme]) -> Option<Vec<Word>> {
     let word = |lexeme: &Lexeme| match lexeme.token {
         Token::Word | Token::Quoted => text.get(lexeme.start as usize..lexeme.end as usize),
         _ => None,
@@ -843,7 +902,7 @@ pub(crate) fn gap(path: &str, text: &str) -> Facts {
         true => &without_escapes(text),
         false => text,
     };
-    let package = package(text);
+    let package = package(text, &lex(text));
     let gap = Gap {
         has_package: package.is_some(),
         names: names(path, text),

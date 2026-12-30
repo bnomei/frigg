@@ -90,6 +90,32 @@ async fn search_structural_returns_deterministic_rust_matches() {
     );
     assert_eq!(note_json["source"], "tree_sitter_query");
     assert_eq!(note_json["heuristic"], false);
+    assert!(note_json.get("skipped_file").is_none());
+}
+
+#[tokio::test]
+async fn structural_search_identifies_a_skipped_file_without_losing_valid_matches() {
+    let root = temp_workspace_root("structural-skipped-file");
+    fs::create_dir_all(&root).expect("create workspace");
+    fs::write(root.join("example.rs"), "fn example() {}\n").expect("write Rust source");
+    fs::write(root.join("snapshot.rs"), b"// \xff\n").expect("write non-UTF-8 snapshot");
+    let server = server_for_workspace_root(&root).await;
+    let params = serde_json::from_value(serde_json::json!({
+        "query": "(function_item) @fn", "language": "rust"
+    }))
+    .expect("structural search parameters");
+    let answer = server
+        .search_structural(Parameters(params))
+        .await
+        .expect("search readable files")
+        .0;
+    assert!(!answer.completeness.complete);
+    assert_eq!(answer.matches[0].path, "example.rs");
+    assert_eq!(
+        answer.metadata.expect("coverage diagnostics")["skipped_file"]["path"],
+        "snapshot.rs"
+    );
+    cleanup_workspace_root(&root);
 }
 
 #[tokio::test]

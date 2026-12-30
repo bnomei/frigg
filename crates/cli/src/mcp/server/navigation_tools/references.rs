@@ -54,7 +54,8 @@ impl FriggMcpServer {
                 NextActionRole::VerifyExact,
                 0,
                 NextActionTarget::SearchText(SearchTextParams {
-                    query: format!(r"\.\s*{}\b", regex::escape(&name)),
+                    // `x.name(...)` calls a method. Callable fields use `(x.name)(...)`.
+                    query: format!(r"\.\s*{}\b\s*(?:[^\s(]|$)", regex::escape(&name)),
                     pattern_type: Some(SearchPatternType::Regex),
                     path_regex: Some(r"\.rs$".into()),
                     case_sensitive: Some(true),

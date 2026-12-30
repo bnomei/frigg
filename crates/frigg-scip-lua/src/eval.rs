@@ -390,7 +390,8 @@ impl<'p> Eval<'p> {
                 }
                 // Only project one explicit list type. Ordinary element lookup also
                 // considers inferred fields and could include the literal itself.
-                if let Expr::ExpectedElement(table) = expr
+                if let Expr::ExpectedElement(list) = expr
+                    && let Expr::Table(table) = self.facts.exprs[list as usize]
                     && let expected = self.facts.tables[table as usize].expected
                     && matches!(
                         self.facts.exprs.get(expected as usize),
@@ -2144,7 +2145,15 @@ impl<'p> Eval<'p> {
     /// A key and its nested literal must agree on the same field owner.
     fn constructor_slot(&mut self, expected: ExprId, name: Name) -> Option<(Val, &'p Field)> {
         let expr = self.facts.exprs.get(expected as usize)?;
-        let expected = self.eval(expected);
+        let expected = match *expr {
+            // A local owning an indexed field may have an open annotation. Do not
+            // fall back to the inferred initializer as an ordinary read would.
+            Expr::Local(local) => {
+                let ty = self.facts.locals[local as usize].ty;
+                (ty != NONE).then(|| self.type_value(self.id, ty, 0))?
+            }
+            _ => self.eval(expected),
+        };
         if let Some(owner) = expected.single() {
             Some((owner, self.world.field(owner, name)?))
         } else {
@@ -2180,13 +2189,18 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Both `key = { ... }` and `key = { { ... } }` project the same declaration.
+    /// `key = { ... }`, `key = { { ... } }` and `out.key[1] = { ... }` project
+    /// the same declaration, from the enclosing constructor or the target's base.
     fn field_expectation(&self, expr: Expr) -> Option<(ExprId, Name)> {
         let field = match expr {
-            Expr::ExpectedElement(table) => {
-                let expected = self.facts.tables[table as usize].expected;
-                *self.facts.exprs.get(expected as usize)?
-            }
+            Expr::ExpectedElement(list) => match self.facts.exprs[list as usize] {
+                Expr::Field { base, name } => return Some((base, name)),
+                Expr::Table(table) => {
+                    let expected = self.facts.tables[table as usize].expected;
+                    *self.facts.exprs.get(expected as usize)?
+                }
+                _ => return None,
+            },
             _ => expr,
         };
         let Expr::ExpectedField { table, name } = field else {

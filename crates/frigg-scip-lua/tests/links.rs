@@ -1641,11 +1641,77 @@ for _, hint in ipairs(hints) do print(hint.offset) end
 }
 
 #[test]
+fn indexed_field_initializers_link_the_keys_but_not_their_values() {
+    let types = "\
+---@class Keybind
+---@field key string
+---@field effect string
+---@class Node
+---@field key string
+---@field effect string
+---@class Output
+---@field keybinds Keybind[]
+";
+    let main = "\
+---@param output Output
+---@param node Node
+local function render(output, node)
+    output.keybinds[#output.keybinds + 1] = {
+        key = node.key,
+        effect = node.effect,
+    }
+    local item = output.keybinds[1]
+    print(item.key, item.effect)
+    ---@type Node
+    output.keybinds[2] = { key = 'override' }
+end
+";
+    let path = "render.lua";
+    let before = resolve(&[("types.lua", types), (path, main)]);
+    assert_eq!(
+        field_references(&before, "types.lua", 2),
+        [(path, 5, 9), (path, 9, 16)]
+    );
+    assert_eq!(
+        field_references(&before, "types.lua", 3),
+        [(path, 6, 9), (path, 9, 26)]
+    );
+    assert_eq!(
+        field_references(&before, "types.lua", 5),
+        [(path, 5, 20), (path, 11, 28)]
+    );
+    assert_eq!(field_references(&before, "types.lua", 6), [(path, 6, 23)]);
+
+    // Changing only the field annotation must detach both keys in the unchanged caller.
+    for ty in [
+        "Keybind[] | unknown",
+        "Keybind[] | Node[]",
+        "(Keybind | Node)[]",
+        "table<string, Keybind>",
+        "Keybind[]\n---@field keybinds Keybind[]",
+    ] {
+        let edited = texts(&[("types.lua", &types.replace("Keybind[]", ty)), (path, main)]);
+        let after = run(&Lua, &edited, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        let keys = after.documents[path]
+            .declarations
+            .iter()
+            .filter(|d| matches!(d.name.as_str(), "key" | "effect"));
+        assert_eq!(keys.count(), 2, "{ty}");
+        assert_eq!(after.documents, run(&Lua, &edited, None).documents);
+    }
+}
+
+#[test]
 fn indexed_initializers_need_an_unambiguous_element_annotation() {
     let types = "\
 ---@alias Hint { offset: integer }
 ---@alias Other { text: string }
 ---@alias Either Hint|Other
+---@class Output
+---@field hints Hint[]
+---@class Alternate
+---@field hints Hint[]
 ";
     let main = "\
 ---@type Hint[]
@@ -1668,12 +1734,24 @@ local function build()
   hints[#hints+1] = { offset = 8 }
   return hints
 end
+---@type Output
+local output = {}
+output.hints[key] = { offset = 9 }
+output.hints[1] = adapt({ offset = 10 })
+local inferred = output
+inferred.hints[1] = { offset = 11 }
+---@type unknown
+local open = output
+open.hints[1] = { offset = 12 }
+---@type Output|Alternate
+local both
+both.hints[1] = { offset = 13 }
 ";
     let run = resolve(&[("types.lua", types), ("main.lua", main)]);
     let document = &run.documents["main.lua"];
     // Each literal must still declare its own key, not borrow another's identity.
     let offsets = document.declarations.iter().filter(|d| d.name == "offset");
-    assert_eq!(offsets.count(), 8, "{document}");
+    assert_eq!(offsets.count(), 13, "{document}");
 }
 
 #[test]

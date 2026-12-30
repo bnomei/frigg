@@ -51,6 +51,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub source_files: Vec<CorpusSourceFile>,
     /// Schemas can explain generated JVM names but have no symbol outline.
     pub has_proto_schema: bool,
+    /// Parsed only on demand for Kotlin map accessor recovery.
+    pub proto_maps: OnceLock<frigg_scip_jvm::ProtoMaps>,
     /// Files marked `left_to_index` require a partial-results notice and a refresh before reuse.
     pub is_incomplete: bool,
     pub symbols: Vec<SymbolDefinition>,

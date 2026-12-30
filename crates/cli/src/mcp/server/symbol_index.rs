@@ -284,6 +284,7 @@ impl RepositorySymbolCorpus {
         answer_by: Instant,
     ) {
         self.relations = OnceLock::new();
+        self.proto_maps = OnceLock::new();
         let root = self.root.clone();
         let old_paths = std::mem::take(&mut self.source_paths);
         let old_files = std::mem::take(&mut self.source_files);
@@ -972,6 +973,16 @@ impl FriggMcpServer {
         let corpus = self.cached_symbol_corpus(repository_id, manifest)?;
         let files = {
             let reported = lock(&builds.reported);
+            // Schemas have no source hash below. Drop cached map spellings on a reported edit
+            // even if it left the manifest's size and timestamp unchanged.
+            if corpus.proto_maps.get().is_some()
+                && manifest.file_digests.iter().any(|file| {
+                    file.path.extension().is_some_and(|ext| ext == "proto")
+                        && reported.contains(&Self::relative_display_path(&corpus.root, &file.path))
+                })
+            {
+                return None;
+            }
             corpus
                 .source_paths
                 .iter()

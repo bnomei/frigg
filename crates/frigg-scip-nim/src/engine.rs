@@ -211,6 +211,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub guards: FxHashMap<u32, Guard>,
     /// Nesting depth of macros that can reinterpret their arguments.
     pub macros: u32,
+    /// The compiler's `NimNode` type while reading a standard `quote do` body.
+    pub quote_node: Option<Id>,
     converters: OnceCell<Converters<'p>>,
 }
 
@@ -275,6 +277,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             constants: FxHashSet::default(),
             guards: FxHashMap::default(),
             macros: 0,
+            quote_node: None,
             converters: OnceCell::new(),
         }
     }

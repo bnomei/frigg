@@ -792,6 +792,37 @@ impl FriggMcpServer {
         })
     }
 
+    /// A message exposes its maps as `fieldMap` even outside a Kotlin DSL or `copy` block.
+    /// Check the same schema evidence before accepting an outside verdict and during recovery.
+    pub(in crate::mcp::server) fn kotlin_map_spelling<'a>(
+        corpus: &'a RepositorySymbolCorpus,
+        source: &str,
+        (line, column): (usize, usize),
+        name: &str,
+    ) -> Option<&'a str> {
+        if !corpus.has_proto_schema
+            || !name.ends_with("Map")
+            || !name.starts_with(|c: char| c.is_ascii_lowercase())
+        {
+            return None;
+        }
+        let offset = byte_offset_for_line_column(source, line, column)?;
+        let maps = corpus.proto_maps.get_or_init(|| {
+            let mut maps = frigg_scip_jvm::ProtoMaps::default();
+            if let Ok(files) = crate::manifest_validation::live_files(&corpus.root) {
+                for file in files.entries.iter() {
+                    if file.path.extension().is_some_and(|ext| ext == "proto")
+                        && let Some(text) = Self::generated_name_input(&corpus.root, &file.path)
+                    {
+                        maps.add_schema(&text);
+                    }
+                }
+            }
+            maps
+        });
+        maps.spelling_at(source, offset, name)
+    }
+
     // Generated Kotlin DSL names differ from the message and field names written in a schema.
     fn kotlin_schema_spelling(
         &self,
@@ -810,7 +841,17 @@ impl FriggMcpServer {
             .file_content_snapshot(&corpus.root, &corpus.root.join(file))
             .ok()?;
         if field {
-            // Only suggest a field search within a possible DSL receiver or copy block.
+            if name.ends_with("Map")
+                && let Some(spelling) = Self::kotlin_map_spelling(
+                    corpus,
+                    &source.read_file_content(),
+                    (line, column),
+                    name,
+                )
+            {
+                return Some(spelling.to_owned());
+            }
+            // Other field names still need a possible DSL receiver or copy block.
             for row in (1..=line).rev() {
                 let text = source.line_text(row)?;
                 if text.contains("Kt.Dsl") || text.contains(".copy {") {

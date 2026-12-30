@@ -898,22 +898,25 @@ impl<'a> Lower<'a> {
             let ty = self.variable_type(notes.as_ref(), index, value);
             if let Some((table, name, span)) = tables[index] {
                 let numeric = name == NONE && is_number(target.child_by_field_name("field"));
-                // For `items[#items+1] = { ... }`, use only the binding's explicit
-                // element type. Inferred elements can include this very literal.
-                if numeric
-                    && ty == NONE
-                    && !target.has_error()
-                    && let Expr::Local(local) = self.facts.exprs[table as usize]
-                {
-                    let array = self.facts.locals[local as usize].ty;
-                    if let Some(&(Type::Array(element) | Type::Values(element))) =
-                        self.facts.types.get(array as usize)
+                // Only use explicit element types: inferred elements can include this literal.
+                if numeric && ty == NONE && !target.has_error() {
+                    let list = self.facts.exprs[table as usize];
+                    if let Expr::Local(local) = list
+                        && let array = self.facts.locals[local as usize].ty
+                        && let Some(&(Type::Array(element) | Type::Values(element))) =
+                            self.facts.types.get(array as usize)
                         && matches!(
                             self.facts.types[element as usize],
                             Type::Named { .. } | Type::Shape
                         )
                     {
                         self.expect_table(value, Expr::Typed(element));
+                    } else if let Expr::Field { base, .. } = list
+                        && let Expr::Local(local) = self.facts.exprs[base as usize]
+                        && self.facts.locals[local as usize].ty != NONE
+                    {
+                        // Resolve `out.items[1] = { ... }` against the field declaration at evaluation.
+                        self.expect_table(value, Expr::ExpectedElement(table));
                     }
                 }
                 let kind = match name == NONE && !numeric {
@@ -1364,7 +1367,7 @@ impl<'a> Lower<'a> {
                 && !self.facts.tables[child as usize].is_empty
             {
                 let expected =
-                    element.get_or_insert_with(|| self.add_expr(Expr::ExpectedElement(id)));
+                    element.get_or_insert_with(|| self.add_expr(Expr::ExpectedElement(table)));
                 self.facts.tables[child as usize].expected = *expected;
             }
             let is_call = matches!(self.facts.exprs[value as usize], Expr::Call(_));

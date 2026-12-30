@@ -75,7 +75,9 @@ pub(crate) use rust::{
     source_suffix_looks_like_call as rust_source_suffix_looks_like_call,
     whole_item_macro as rust_whole_item_macro,
 };
-pub(crate) use typescript::is_anonymous_callback as typescript_is_anonymous_callback;
+pub(crate) use typescript::{
+    is_anonymous_callback as typescript_is_anonymous_callback, is_tsx_path,
+};
 
 #[cfg(test)]
 mod tests {

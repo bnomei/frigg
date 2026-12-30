@@ -4697,6 +4697,7 @@ fn atiende() -> str {
         Error { codigo } => "{\"codigo\":$codigo,\"atiende\":true,\"ms\":\"${codigo}ms\"}"
     }
 }
+fn etiqueta() -> str { return "atiende" }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -4751,6 +4752,22 @@ fn atiende() -> str {
         // Even a key matching a declared name is data. Punctuation can still select the body.
         let key = definition(cursor(column_of(source, 5, "atiende")));
         assert!(key.matches.is_empty());
+        let quoted = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "\"atiende\"".into(),
+                ..Default::default()
+            })))
+            .expect("quoted literal")
+            .0
+            .matches
+            .remove(0);
+        let literal = definition(GoToDefinitionParams {
+            target: quoted.target_ref,
+            ..Default::default()
+        });
+        assert!(literal.matches.is_empty());
+        let selection = literal.target_selection.expect("quoted target");
+        assert_eq!(selection.symbol_query, "atiende");
         let colon = definition(cursor(column_of(source, 5, ":$codigo")));
         assert_eq!(colon.matches[0].symbol, "atiende");
         for query in ["$codigo", "${codigo}ms"] {
@@ -4948,6 +4965,7 @@ struct Swatch { #[serde(serialize_with = "serialize_color")] value: Color }
 fn serialize_color() {}
 fn unknown() { let _ = external::get().primary; }
 fn comment() { /* p.primary */ }
+fn method() { external::get().primary(); external::get().primary (1); }
 "#;
     let files = [
         ("Cargo.toml", "[package]\nname = \"demo\"\n"),
@@ -5088,6 +5106,50 @@ fn comment() { /* p.primary */ }
                 .expect("JSON");
             assert_eq!(proof["line"], hit.line);
             assert_eq!(proof["column"], hit.column);
+        }
+    });
+}
+
+#[test]
+fn rust_impl_definition_keeps_the_same_identity_when_followed() {
+    let source = "struct A;\nimpl Trait for A { type Event = (); fn emit(&self) {} }\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for name in ["Event", "emit"] {
+            let direct = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    path: Some("src/lib.rs".to_owned()),
+                    line: Some(2),
+                    column: Some(column_of(source, 2, name)),
+                    ..Default::default()
+                })))
+                .expect("definition")
+                .0;
+            let copied = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: direct.matches[0].target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("follow definition")
+                .0;
+            let id = copied
+                .target_selection
+                .expect("copied target")
+                .selected_stable_symbol_id
+                .expect("stable impl item identity");
+            assert_eq!(
+                direct
+                    .target_selection
+                    .expect("direct target")
+                    .selected_stable_symbol_id
+                    .as_ref(),
+                Some(&id)
+            );
+            assert_eq!(direct.matches[0].stable_symbol_id.as_ref(), Some(&id));
         }
     });
 }
@@ -6016,6 +6078,35 @@ fn shared_reference_choices_preserve_kotlin_imports_and_goose_dispatch() {
 }
 
 #[test]
+fn tsx_search_tag_targets_resolve_to_the_component() {
+    let source = "function Row() { return null }\nfunction Menu() { return <Row /> }\n";
+    with_indexed_files(&[("menu.tsx", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hit = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "<Row".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("opening tag")
+            .0
+            .matches
+            .remove(0);
+        assert_eq!(hit.column, column_of(source, 2, "<Row"));
+        let answer = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                target: hit.target_ref,
+                ..Default::default()
+            })))
+            .expect("follow component")
+            .0;
+        assert_eq!(answer.matches[0].symbol, "Row");
+        assert_eq!(answer.matches[0].line, 1);
+    });
+}
+
+#[test]
 fn typescript_literals_and_switch_labels_do_not_select_a_namesake_or_the_enclosing_method() {
     let source = concat!(
         "const user = 1;\n",
@@ -6511,6 +6602,27 @@ fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
                 );
             }
         }
+    });
+}
+
+#[test]
+fn roc_parenthesized_field_is_called_only_in_callee_position() {
+    let source = "module [run, pass]\nApi : { apply : U64 -> U64 }\n\
+                  run : Api -> U64\nrun = |api| (api.apply)(1)\n\
+                  pass : Api -> U64\npass = |api| identity(api.apply)(2)\n";
+    with_indexed_files(&[("Api.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("Api.roc".to_owned()),
+                line: Some(2),
+                column: Some(column_of(source, 2, "apply")),
+                ..Default::default()
+            })))
+            .expect("callers of the record field")
+            .0;
+        assert_eq!(incoming.matches.len(), 1);
+        assert_eq!(incoming.matches[0].call_line, Some(4));
     });
 }
 
@@ -7645,6 +7757,8 @@ fun value() = BuildConfig.VALUE_ONLY";
 
 #[test]
 fn kotlin_generated_proto_types_offer_a_literal_search_instead_of_an_outside_verdict() {
+    use crate::mcp::types::{SearchPatternType, SearchTextParams};
+
     let path = "app/src/main/kotlin/Preferences.kt";
     let source = "package app.store
 import androidx.datastore.core.DataStore
@@ -7666,6 +7780,18 @@ fun PreferencesKt.Dsl.clear() {
 fun reset(data: Preferences) = data.copy {
     followedIds.clear()
 }
+fun readMaps(data: List<Preferences>) = data.map {
+    it.followedTopicIdsMap.keys
+    it.viewedNewsResourceIdsMap.keys
+}
+fun migrated(after: Preferences) = after.followedTopicIdsMap
+fun scalar(p: Preferences) = p.topicCountMap
+fun removed(p: Preferences) = p.removedIdsMap
+fun foreign(p: Preferences) = p.foreignIdsMap
+fun missing(p: Preferences) = p.unrelatedMap
+fun method(p: Preferences) = p.followedTopicIdsMap()
+class Local(val followedIdsMap: Int)
+fun local(value: Local) = value.followedIdsMap
 ";
     let schema = "wire/src/main/proto/data/theme.proto";
     let files = [
@@ -7683,13 +7809,18 @@ enum AnotherProto { THEME_LIGHT = 0; }
 message Preferences {
   message Nested {}
   map<string, bool> followed_ids = 1;
+  map<string, bool> followed_topic_ids = 2;
+  map<string, bool> viewed_news_resource_ids = 3;
+  int32 topic_count = 4;
+  // map<string, bool> removed_ids = 5;
 }
 "#,
         ),
         (
             "other.proto",
             r#"package app.store; option java_package = "app.other";
-option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
+option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }
+message Foreign { map<string, bool> foreign_ids = 1; }"#,
         ),
     ];
     with_indexed_files(&files, |server| {
@@ -7719,13 +7850,10 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
             assert_eq!(answer["completeness"]["complete"], false);
             let action = &answer["next_actions"][0];
             assert_eq!(action["tool"], "search_text");
-            let params: crate::mcp::types::SearchTextParams =
+            let params: SearchTextParams =
                 serde_json::from_value(action["arguments"].clone()).expect("replayable search");
             assert_eq!(params.query, name);
-            assert_ne!(
-                params.pattern_type,
-                Some(crate::mcp::types::SearchPatternType::Regex)
-            );
+            assert_ne!(params.pattern_type, Some(SearchPatternType::Regex));
             let hits = runtime
                 .block_on(server.search_text(Parameters(params)))
                 .expect("literal search")
@@ -7736,22 +7864,39 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
                     .any(|hit| hit.path == schema && hit.line == row)
             );
         }
-        for (line, name, row) in [
-            (15, "PreferencesKt", 8),
-            (15, "Dsl", 8),
-            (16, "followedIds", 10),
-            (19, "followedIds", 10),
+        for (line, name, spelling, row) in [
+            (15, "PreferencesKt", "Preferences", 8),
+            (15, "Dsl", "Preferences", 8),
+            (16, "followedIds", "followed_ids", 10),
+            (19, "followedIds", "followed_ids", 10),
+            (22, "followedTopicIdsMap", "followed_topic_ids", 11),
+            (
+                23,
+                "viewedNewsResourceIdsMap",
+                "viewed_news_resource_ids",
+                12,
+            ),
+            (25, "followedTopicIdsMap", "followed_topic_ids", 11),
         ] {
             let answer = definition(line, name);
+            assert_eq!(answer["matches"], json!([]));
+            assert_eq!(answer["target_selection"]["status"], "unresolved");
             assert_eq!(
                 answer["error_code"], "UNRESOLVED_NAME",
                 "{name} at {line}: {answer}"
             );
             assert_eq!(answer["completeness"]["complete"], false);
             assert_eq!(answer["next_actions"][0]["arguments"]["query"], name);
-            let params: crate::mcp::types::SearchTextParams =
+            let params: SearchTextParams =
                 serde_json::from_value(answer["next_actions"][1]["arguments"].clone())
                     .expect("schema search");
+            assert_eq!(params.query, spelling);
+            assert_eq!(params.glob.as_deref(), Some("*.proto"));
+            assert_ne!(params.pattern_type, Some(SearchPatternType::Regex));
+            assert_eq!(
+                (params.word, params.case_sensitive),
+                (Some(true), Some(true))
+            );
             let hits = runtime
                 .block_on(server.search_text(Parameters(params)))
                 .expect("replay schema search")
@@ -7764,6 +7909,9 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
         assert_eq!(domain["mode"], "precise");
         assert_eq!(domain["matches"][0]["path"], "Theme.kt");
         assert_eq!(domain["matches"][0]["symbol"], "DARK");
+        let local = definition(32, "followedIdsMap");
+        assert_eq!(local["mode"], "precise");
+        assert_eq!(local["matches"][0]["line"], 31);
         for (line, name) in [
             (2, "DataStore"),
             (10, "ForeignProto"),
@@ -7771,6 +7919,11 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
             (11, "THEME_LIGHT"),
             (12, "THEME_OLD"),
             (14, "Nested"),
+            (26, "topicCountMap"),
+            (27, "removedIdsMap"),
+            (28, "foreignIdsMap"),
+            (29, "unrelatedMap"),
+            (30, "followedTopicIdsMap"),
         ] {
             let outside = definition(line, name);
             assert_eq!(outside["error_code"], "OUTSIDE_REPOSITORY", "{name}");

@@ -356,7 +356,17 @@ impl<'p> Engine<'_, 'p> {
             };
         }
         let candidates = self.candidates(name, false);
-        self.meaning(node, name, &candidates, expected)
+        let ty = self.meaning(node, name, &candidates, expected);
+        // The reference is to the compile-time node, but generated code sees
+        // the expression it represents. Its type is not necessarily NimNode.
+        if let Some(node_type) = self.quote_node
+            && node.k() == Kind::Quoted
+            && matches!(ty.plain(), Ty::Named { id, .. } if *id == node_type)
+            && node.parts().count() == 1
+        {
+            return Ty::Unknown;
+        }
+        ty
     }
 
     fn meaning(
@@ -970,6 +980,34 @@ impl<'p> Engine<'_, 'p> {
         {
             return self.construct(node, decl, explicit, given);
         }
+        // `quote` is declared as a proc, but a single `do` block supplies its
+        // first parameter, not the trailing optional interpolation operator.
+        if let [block] = given.as_slice()
+            && block.is_block
+            && explicit.is_empty()
+            && let [(_, decl)] = candidates.all.as_slice()
+            && decl.is_library
+            && decl.name == Name::of("quote")
+            && candidates.maybe.is_empty()
+            && !candidates.is_behind
+            && let Some(parent) = block.node.parent()
+            && parent.k() == Kind::Do
+            && !parent.has_error()
+            && let Some(routine) = decl.routine()
+            && let Ty::Named { id, .. } = &routine.result
+        {
+            self.mention_callee(node, Mention::Outside);
+            // Generated declarations stay inside the quote. As in a template,
+            // dotted calls can acquire a rival at the instantiation site.
+            let was = (self.again, self.quote_node);
+            (self.again, self.quote_node) = (Again::Dotted, Some(*id));
+            self.macros += 1;
+            self.block_code(block.node, UNKNOWN, Vec::new(), false);
+            self.macros -= 1;
+            (self.again, self.quote_node) = was;
+            self.was_iterator = false;
+            return routine.result.clone();
+        }
         let word = node.map_or("", |node| node.text(self.text));
         let is_test =
             TEST_WORDS.contains(&word) && candidates.all.iter().all(|(_, decl)| decl.is_library);
@@ -1112,6 +1150,17 @@ impl<'p> Engine<'_, 'p> {
                 if has_receiver
                     && matches!(arguments.first().map(|arg| &arg.ty), Some(Ty::Or(_)))
                     && (chosen.fits[0] == Fit::Unknown || chosen.fits.contains(&Fit::No))
+                {
+                    return (Selection::One(chosen, false), arguments);
+                }
+                // A spliced receiver alone does not establish a dot call.
+                // Require type evidence from another argument as well.
+                if has_receiver
+                    && self.quote_node.is_some()
+                    && let Some(receiver) = given.first()
+                    && receiver.node.k() == Kind::Quoted
+                    && receiver.ty.is_unknown()
+                    && !chosen.fits.contains(&Fit::Exact)
                 {
                     return (Selection::One(chosen, false), arguments);
                 }
@@ -1536,22 +1585,11 @@ impl<'p> Engine<'_, 'p> {
         let Some(routine) = decl.routine() else {
             return Ty::Unknown;
         };
-        if routine.kind == RoutineKind::Macro {
-            if word == "quote" {
-                // Only backtick interpolations in `quote` resolve in this scope.
-                for name in node.descendants().filter(|part| part.k() == Kind::Quoted) {
-                    if name.parts().count() == 1 {
-                        self.value(name, UNKNOWN);
-                    }
-                }
-                return Ty::Unknown;
-            }
-            if matches!(word, "with" | "dup") {
-                // `with` and `dup` calls can nest.
-                let ty = self.budget().deeper(|| self.with_receiver(node, given));
-                self.is_cut |= ty.is_none();
-                return ty.unwrap_or(Ty::Unknown);
-            }
+        if routine.kind == RoutineKind::Macro && matches!(word, "with" | "dup") {
+            // `with` and `dup` calls can nest.
+            let ty = self.budget().deeper(|| self.with_receiver(node, given));
+            self.is_cut |= ty.is_none();
+            return ty.unwrap_or(Ty::Unknown);
         }
         let mention = match decl.is_library {
             true => Mention::Outside,

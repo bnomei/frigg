@@ -742,10 +742,12 @@ impl FriggMcpServer {
                     .collect::<Vec<_>>();
 
                 let mut total_rows = 0usize;
-                for totals in totals_by_file {
+                let mut skipped_file = None;
+                for (index, totals) in totals_by_file.into_iter().enumerate() {
                     files_scanned = files_scanned.saturating_add(1);
                     let Some(totals) = totals? else {
                         diagnostics_count = diagnostics_count.saturating_add(1);
+                        skipped_file.get_or_insert(index);
                         continue;
                     };
                     snapshot_fingerprints.push(totals.fingerprint);
@@ -817,7 +819,7 @@ impl FriggMcpServer {
                     grouped_rows_with_multiple_captures,
                 );
 
-                let metadata = if target_language == Some(SymbolLanguage::Blade) {
+                let mut metadata = if target_language == Some(SymbolLanguage::Blade) {
                     json!({
                         "source": "tree_sitter_query",
                         "language": language_filter.clone().unwrap_or_else(|| "mixed".to_owned()),
@@ -851,6 +853,13 @@ impl FriggMcpServer {
                         "noisy_result_hints": noisy_result_hints,
                     })
                 };
+                if let Some(index) = skipped_file {
+                    let (corpus, _, path, _) = &files[index];
+                    metadata["skipped_file"] = json!({
+                        "repository_id": corpus.repository_id,
+                        "path": path,
+                    });
+                }
                 let (metadata, note) = Self::metadata_note_pair(metadata);
                 let returned = matches.len();
                 Ok(Json(SearchStructuralResponse {
