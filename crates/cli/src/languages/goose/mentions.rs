@@ -168,8 +168,8 @@ impl<'a> GooseReferences<'a> {
     }
 }
 
-/// Keep equally compatible overloads in the nearest scope. A generator keyword
-/// forbids fallback to either an ordinary function or the enclosing declaration.
+/// Keep equally compatible overloads in the nearest scope. Non-code text and
+/// generator keywords must not fall back to the enclosing declaration.
 pub(crate) fn goose_symbols_at(
     symbols: GooseSymbols<'_>,
     path: &Path,
@@ -179,8 +179,19 @@ pub(crate) fn goose_symbols_at(
 ) -> Result<Vec<usize>, &'static str> {
     with_file(source, |file| {
         let node = file.root.descendants().find(|node| {
-            matches!(node.kind(), "identifier" | "fields" | "types" | "variants")
-                && node.byte_range().contains(&offset)
+            node.byte_range().contains(&offset)
+                && matches!(
+                    node.kind(),
+                    "identifier"
+                        | "fields"
+                        | "types"
+                        | "variants"
+                        | "string_literal"
+                        | "raw_string_literal"
+                        | "char_literal"
+                        | "line_comment"
+                        | "block_comment"
+                )
         })?;
         if node.kind() != "identifier" {
             return Some(Err(node.kind()));

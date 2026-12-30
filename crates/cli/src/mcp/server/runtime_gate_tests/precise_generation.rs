@@ -3573,12 +3573,13 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
 }
 
 #[test]
-fn goose_const_queries_do_not_navigate_to_the_enclosing_function() {
+fn goose_generators_and_literal_text_do_not_navigate_to_the_enclosing_function() {
     let source = "struct Item { value: bool }
 fn fields() {}
 fn main() {
     const for <N, A> in fields<Item> { print(N); }
     fields();
+    print(\"fields\"); // fields
 }
 ";
     with_indexed_files(&[("main.goose", source)], |server| {
@@ -3590,17 +3591,17 @@ fn main() {
                     ..Default::default()
                 })),
             )
-            .expect("generator and ordinary function")
+            .expect("generator, ordinary function and non-code hits")
             .0
             .matches;
-        assert_eq!(hits.len(), 3);
+        assert_eq!(hits.len(), 5);
         for hit in hits.into_iter().filter(|hit| hit.line >= 4) {
             for query in [
                 json!({"target": hit.target_ref}),
                 json!({"path": hit.path, "line": hit.line, "column": hit.column}),
             ] {
                 let answer = &navigation_answers(server, &query)[0].1;
-                if hit.line == 4 {
+                if hit.line != 5 {
                     assert_eq!(answer["matches"], json!([]));
                     assert_eq!(answer["completeness"]["complete"], false);
                 } else {
@@ -3678,7 +3679,11 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
         ("app/Views.php", "<?php Blade::directive('icon', $render);"),
         (
             "resources/views/cart.blade.php",
-            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n<x-modal>\n</x-modal>\n",
+            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n<x-modal>\n</x-modal>\n<x-tip />\n",
+        ),
+        (
+            "resources/views/components/tip.blade.php",
+            "<b class=\"tip\" />",
         ),
         (
             "resources/views/cart/summary.blade.php",
@@ -3732,6 +3737,8 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
             ("Cart", "app/Cart.php", 7),
             ("$total", "app/Cart.php", 5),
             ("cart.summary", "resources/views/cart.blade.php", 1),
+            ("tip", "resources/views/cart.blade.php", 6),
+            ("components.tip", "resources/views/cart.blade.php", 6),
         ] {
             let search = SearchSymbolParams {
                 query: name.to_owned(),
@@ -3744,7 +3751,9 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
             let target = found
                 .matches
                 .iter()
-                .find(|row| row.symbol == name)
+                .find(|row| {
+                    row.symbol == name && (name != "tip" || row.path.ends_with("/tip.blade.php"))
+                })
                 .expect("the outline contains the symbol");
             let params = FindReferencesParams {
                 target: target.target_ref.clone(),
@@ -4845,6 +4854,24 @@ fn reference_pages_keep_production_uses_ahead_of_colocated_tests() {
             params.continuation = page.completeness.continuation;
         }
         assert!(params.continuation.is_none());
+        let mut callers = IncomingCallsParams {
+            path: params.path,
+            line: params.line,
+            column: params.column,
+            limit: Some(1),
+            ..Default::default()
+        };
+        for path in ["src/window.ts", "src/widget.test.ts"] {
+            let page = runtime
+                .block_on(server.incoming_calls(Parameters(callers.clone())))
+                .expect("caller page")
+                .0;
+            assert_eq!(page.completeness.total, Some(2));
+            assert_eq!(page.matches.len(), 1);
+            assert_eq!(page.matches[0].call_path.as_deref(), Some(path));
+            callers.continuation = page.completeness.continuation;
+        }
+        assert!(callers.continuation.is_none());
     });
 }
 
@@ -5303,6 +5330,50 @@ read('1');
 }
 
 #[test]
+fn roc_equality_does_not_navigate_to_an_operand_without_a_hook() {
+    let source = "right = 1\nexpect 2 == right\nexpect 2 != right\n";
+    with_indexed_files(&[("main.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for operator in ["==", "!="] {
+            let hit = runtime
+                .block_on(
+                    server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                        query: operator.to_owned(),
+                        ..Default::default()
+                    })),
+                )
+                .expect("comparison")
+                .0
+                .matches
+                .remove(0);
+            for params in [
+                GoToDefinitionParams {
+                    target: hit.target_ref,
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    path: Some(hit.path),
+                    line: Some(hit.line),
+                    column: Some(hit.column + 1),
+                    ..Default::default()
+                },
+            ] {
+                let answer = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("operator")
+                    .0;
+                assert!(answer.matches.is_empty());
+                assert!(!answer.completeness.complete);
+                assert_eq!(
+                    answer.target_selection.expect("selection").symbol_query,
+                    operator
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_record_builders_call_the_combiner_but_exports_and_values_do_not() {
     let result = "src/Pg/Result.roc";
     let app = "examples/query.roc";
@@ -5422,13 +5493,15 @@ proc visit*(node: Node): seq[int] =
     let app = "import tree as lib
 type Box = object
   visit: seq[int]
-proc run(node: lib.Node, box: Box) =
+proc run(node: lib.Node, box: Box): lib.Node =
   let bare = visit
   let qualified = lib.visit
   for item in box.visit:
     discard
   discard lib.visit(node)
   discard node.visit
+  result = node
+  discard result.visit
 ";
     with_indexed_files(&[("app.nim", app), ("tree.nim", tree)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5459,11 +5532,12 @@ proc run(node: lib.Node, box: Box) =
             [
                 ("run", Some(9), Some(15)),
                 ("run", Some(10), Some(16)),
+                ("run", Some(12), Some(18)),
                 ("visit", Some(4), Some(26)),
                 ("visit", Some(6), Some(20)),
             ]
         );
-        for (path, line, expected) in [("tree.nim", 3, [4, 6]), ("app.nim", 4, [9, 10])] {
+        for (path, line, expected) in [("tree.nim", 3, &[4, 6][..]), ("app.nim", 4, &[9, 10, 12])] {
             let outgoing = runtime
                 .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
                     path: Some(path.to_owned()),
@@ -5480,8 +5554,64 @@ proc run(node: lib.Node, box: Box) =
                 .map(|call| (call.path.as_str(), call.line, call.call_line));
             assert_eq!(
                 calls.collect::<Vec<_>>(),
-                expected.map(|at| ("tree.nim", 3, Some(at)))
+                expected
+                    .iter()
+                    .map(|&at| ("tree.nim", 3, Some(at)))
+                    .collect::<Vec<_>>()
             );
+        }
+    });
+}
+
+#[test]
+fn nim_command_calls_keep_their_enclosing_routine() {
+    let source = "type Row = object
+  count: int
+proc emit(n: int) = discard
+proc alignTable(row: Row) =
+  template doCol(c: int): untyped =
+    emit c
+  let callback = emit
+  for c in 0 ..< row.count: doCol c
+  if row.count > 0:
+    doCol row.count - 1
+";
+    with_indexed_files(&[("table.nim", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (caller, from, callee, to, sites) in [
+            ("alignTable", 4, "doCol", 5, &[8, 10][..]),
+            ("doCol", 5, "emit", 3, &[6]),
+        ] {
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some("table.nim".into()),
+                    line: Some(to),
+                    column: Some(column_of(source, to, callee)),
+                    ..Default::default()
+                })))
+                .expect("command callers")
+                .0;
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    path: Some("table.nim".into()),
+                    line: Some(from),
+                    column: Some(column_of(source, from, caller)),
+                    ..Default::default()
+                })))
+                .expect("command callees")
+                .0;
+            assert_eq!(incoming.mode, NavigationMode::Precise);
+            assert_eq!(outgoing.mode, NavigationMode::Precise);
+            for (matches, definition) in [(incoming.matches, from), (outgoing.matches, to)] {
+                assert_eq!(matches.len(), sites.len(), "{caller} -> {callee}");
+                for (call, &line) in matches.iter().zip(sites) {
+                    assert_eq!(call.source_symbol, caller);
+                    assert_eq!(call.target_symbol, callee);
+                    assert_eq!(call.line, definition);
+                    assert_eq!(call.call_line, Some(line));
+                    assert_eq!(call.call_column, Some(column_of(source, line, callee)));
+                }
+            }
         }
     });
 }
@@ -5878,6 +6008,104 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
         let sites = uses.matches.iter().map(|hit| (hit.line, hit.column));
         assert_eq!(sites.collect::<Vec<_>>(), [(3, 13), (4, 13)]);
         assert!(incoming(uses.matches[0].target_ref.clone()).is_empty());
+    });
+}
+
+#[test]
+fn kotlin_generated_enum_names_offer_a_literal_search_instead_of_an_outside_verdict() {
+    let path = "app/src/main/kotlin/Preferences.kt";
+    let source = "package app.store
+import androidx.datastore.core.DataStore
+import app.model.Theme
+fun read(value: ThemeProto) = when (value) {
+    ThemeProto.THEME_DARK -> Theme.DARK
+}
+fun write(value: Theme) = when (value) {
+    Theme.DARK -> ThemeProto.THEME_DARK
+}
+fun other() = ForeignProto.THEME_DARK
+fun decoy() = ThemeProto.THEME_LIGHT
+fun comment() = ThemeProto.THEME_OLD
+";
+    let schema = "wire/src/main/proto/data/theme.proto";
+    let files = [
+        (path, source),
+        ("Theme.kt", "package app.model\nenum class Theme { DARK }"),
+        (
+            schema,
+            r#"syntax = "proto3";
+option java_package = "app.store";
+option java_multiple_files = true;
+enum ThemeProto {
+  THEME_DARK = 0; /* THEME_OLD = 1; */
+}
+enum AnotherProto { THEME_LIGHT = 0; }
+"#,
+        ),
+        (
+            "other.proto",
+            r#"package app.store; option java_package = "app.other";
+option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definition = |line, name| {
+            let params = GoToDefinitionParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column_of(source, line, name)),
+                ..Default::default()
+            };
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("definition");
+            json!(answer.0)
+        };
+        for (line, name, row) in [
+            (5, "ThemeProto", 4),
+            (5, "THEME_DARK", 5),
+            (8, "THEME_DARK", 5),
+        ] {
+            let answer = definition(line, name);
+            assert_eq!(answer["matches"], json!([]));
+            assert_eq!(answer["target_selection"]["status"], "unresolved");
+            assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+            assert_eq!(answer["completeness"]["complete"], false);
+            let action = &answer["next_actions"][0];
+            assert_eq!(action["tool"], "search_text");
+            let params: crate::mcp::types::SearchTextParams =
+                serde_json::from_value(action["arguments"].clone()).expect("replayable search");
+            assert_eq!(params.query, name);
+            assert_ne!(
+                params.pattern_type,
+                Some(crate::mcp::types::SearchPatternType::Regex)
+            );
+            let hits = runtime
+                .block_on(server.search_text(Parameters(params)))
+                .expect("literal search")
+                .0;
+            assert!(
+                hits.matches
+                    .iter()
+                    .any(|hit| hit.path == schema && hit.line == row)
+            );
+        }
+        let domain = definition(8, "DARK");
+        assert_eq!(domain["mode"], "precise");
+        assert_eq!(domain["matches"][0]["path"], "Theme.kt");
+        assert_eq!(domain["matches"][0]["symbol"], "DARK");
+        for (line, name) in [
+            (2, "DataStore"),
+            (10, "ForeignProto"),
+            (10, "THEME_DARK"),
+            (11, "THEME_LIGHT"),
+            (12, "THEME_OLD"),
+        ] {
+            let outside = definition(line, name);
+            assert_eq!(outside["error_code"], "OUTSIDE_REPOSITORY", "{name}");
+            assert_eq!(outside["completeness"]["complete"], true, "{name}");
+        }
     });
 }
 

@@ -36,7 +36,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 16;
+    const VERSION: u64 = 17;
 
     type Facts = Facts;
     type Project = Project;
@@ -57,6 +57,7 @@ impl Language for Roc {
             "." => "map2",
             "${" => "from_interpolation",
             "(" => "to_inspect",
+            "==" | "!=" => "is_eq",
             _ => written,
         })
     }

@@ -856,6 +856,8 @@ stored! {
         /// Candidate names when a class has unreadable members.
         pub words: Vec<Name>,
         pub made: Vec<Made>,
+        /// Top-level generated enum names and their values, not JVM declarations.
+        pub proto_enums: Vec<(Name, Vec<Name>)>,
     }
 
     /// Possible name of an annotation-generated member.

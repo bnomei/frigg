@@ -5,15 +5,6 @@ use crate::languages::GooseReferences;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::ResultUnit;
 
-/// Keep path order inside each group, before appending guesses or applying a page offset.
-fn production_references_first(rows: &mut [ReferenceMatch]) {
-    if let [first, .., last] = rows
-        && first.path != last.path
-    {
-        rows.sort_by_cached_key(|row| TEST_MENTION_PATH.is_match(&row.path));
-    }
-}
-
 fn error_code_tag(error: &ErrorData) -> Option<&str> {
     error
         .data
@@ -766,7 +757,7 @@ impl FriggMcpServer {
                             follow_up_structural: Vec::new(),
                         })
                         .collect::<Vec<_>>();
-                    production_references_first(&mut matches);
+                    production_first(&mut matches, |row| &row.path);
                     let guesses = Self::guessed_references(
                         &direct_precise_target.graph,
                         &direct_precise_target.repository_id,
@@ -1049,7 +1040,7 @@ impl FriggMcpServer {
                             )
                         })
                         .collect::<Vec<_>>();
-                    production_references_first(&mut matches);
+                    production_first(&mut matches, |row| &row.path);
                     // A broad PHP scan would reintroduce names resolved to other symbols.
                     let should_supplement_php_method_references = open_places.is_none()
                         && target.symbol.language == SymbolLanguage::Php

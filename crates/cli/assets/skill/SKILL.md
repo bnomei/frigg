@@ -321,7 +321,8 @@ search_symbol: catalog_entries    path_class=runtime
      empty semantic channel — hybrid is still valid (lexical+graph); pivot sooner to exact tools
 3. Do NOT answer from rank #1 alone
 4. If `next_actions[]` is present, execute each named existing tool with exact `arguments`, following role/order/dependencies; otherwise extract nouns → search_symbol → scoped search_text
-5. read_match / read_file for proof
+5. If the hits are implementations and you need the contract, follow the base type or search_symbol for a shared method scoped to the core package.
+6. read_match / read_file for proof
 ```
 
 ```text
@@ -686,6 +687,7 @@ PREFERRED:
 3. impact_bundle(target=<copied target_ref>, path_class=runtime)
 4. read sections[] for execution, trust, and completeness before summary counts
 5. use section-qualified proof_targets with canonical next_actions; add include_test_mentions=true only when test evidence is needed
+6. Before citing a test as coverage, read above its declaration for skips or expected failures such as @pytest.mark.xfail. A mention alone does not show the test passes.
 OR:
 1. search_symbol(api, path_class=runtime)
 2. find_references(symbol, include_definition=false)

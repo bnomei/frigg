@@ -85,6 +85,8 @@ pub(crate) enum Use {
     Interpolation { at: At, values: Vec<Ty> },
     /// Only the immediate argument of `Str.inspect` can select a hook here.
     Inspect(At),
+    /// `==` and `!=` dispatch on the common outer type of both operands.
+    Equality { at: At, other: Ty },
     /// Default literal type when unconstrained.
     Literal(&'static str),
 }
@@ -93,9 +95,10 @@ impl Use {
     /// Types that depend on resolving this constraint.
     fn types(&self) -> Vec<Ty> {
         match self {
-            Self::Method { ty, .. } | Self::Field { ty, .. } | Self::Part { ty, .. } => {
-                vec![ty.clone()]
-            }
+            Self::Method { ty, .. }
+            | Self::Field { ty, .. }
+            | Self::Part { ty, .. }
+            | Self::Equality { other: ty, .. } => vec![ty.clone()],
             Self::Tag { values, .. } | Self::Interpolation { values, .. } => values.clone(),
             Self::Record { fields, .. } => fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
             Self::Inspect(_) | Self::Literal(_) => Vec::new(),
@@ -541,17 +544,16 @@ impl Reader<'_, '_, '_> {
             Use::Method { name, ty, site } => self.method(&known, name, &ty, site),
             Use::Literal(_) => {}
             Use::Inspect(at) => {
-                // Inspection can always fall back to structural rendering. Do not
-                // impose a method requirement or search for a unique method by name.
-                let Ty::Named { id, .. } = known else { return };
-                let (mention, scheme) = self.named_method(id, Name::of("to_inspect"));
-                if let (Some(Mention::Refer(target)), Some(scheme)) = (mention, scheme)
-                    && let Ty::Function(signature) = &scheme.ty
-                    && let [Ty::Named { id: owner, .. }] = signature.parameters.as_slice()
-                    && *owner == id
-                    && signature.result == self.builtin("Str", Vec::new())
+                if let Ty::Named { id, .. } = known {
+                    self.hook(at, id, "to_inspect", 1, "Str");
+                }
+            }
+            Use::Equality { at, other } => {
+                if let Ty::Named { id, .. } = known
+                    && let Ty::Named { id: right, .. } = self.known(&other)
+                    && id == right
                 {
-                    self.say(at, Mention::Refer(target));
+                    self.hook(at, id, "is_eq", 2, "Bool");
                 }
             }
             Use::Interpolation { at, values } => {
@@ -677,6 +679,23 @@ impl Reader<'_, '_, '_> {
                 (id.map(local_mention), scheme)
             }
             Id::Outside | Id::Site(_) => (None, None),
+        }
+    }
+
+    /// Only link a project hook with the expected signature. Structural fallbacks
+    /// must not impose a method requirement or guess a target by name.
+    fn hook(&mut self, at: At, id: Id, name: &str, arity: usize, result: &str) {
+        let (mention, scheme) = self.named_method(id, Name::of(name));
+        if let (Some(Mention::Refer(target)), Some(scheme)) = (mention, scheme)
+            && let Ty::Function(signature) = &scheme.ty
+            && signature.parameters.len() == arity
+            && signature
+                .parameters
+                .iter()
+                .all(|ty| matches!(ty, Ty::Named { id: owner, .. } if *owner == id))
+            && signature.result == self.builtin(result, Vec::new())
+        {
+            self.say(at, Mention::Refer(target));
         }
     }
 

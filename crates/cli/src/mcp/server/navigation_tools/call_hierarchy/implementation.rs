@@ -422,6 +422,7 @@ impl FriggMcpServer {
                             graph
                                 .precise_references_for_symbol(&uses.repository_id, &target.symbol),
                         );
+                        production_first(&mut matches, |row| &row.path);
                         if include_follow_up_structural {
                             Self::populate_call_hierarchy_match_follow_up_structural(
                                 &uses.root,
@@ -554,6 +555,7 @@ impl FriggMcpServer {
                         break;
                     }
                 }
+                production_first(&mut precise_matches, |row| &row.path);
                 if let Some(precise_target) = precise_targets.first() {
                     selected_precise_symbol.get_or_insert_with(|| precise_target.symbol.clone());
                     precise_matches.extend(Self::precise_incoming_matches_from_occurrences(

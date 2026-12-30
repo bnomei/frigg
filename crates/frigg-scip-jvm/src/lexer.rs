@@ -485,6 +485,65 @@ pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
     }) && open == 0
 }
 
+/// Only separate, top-level Java enums can be used as `Enum.VALUE` in this package.
+/// Reuse comment and literal handling, but reject Kotlin interpolation in schema strings.
+pub(crate) fn proto_enums(text: &str) -> Facts {
+    let mut package = None;
+    let mut multiple = false;
+    let mut enums = Vec::new();
+    let mut current = None;
+    let mut statement = Vec::new();
+    let mut depth = 0usize;
+    for token in lex(text) {
+        if matches!(token.token, Token::Broken | Token::TextStart) {
+            return Facts::default();
+        }
+        let word = &text[token.start as usize..token.end as usize];
+        if !matches!(word, ";" | "{" | "}") {
+            // Four tokens suffice for the options and signed enum values; retain one for overflow.
+            if statement.len() < 5 {
+                statement.push(word);
+            }
+            continue;
+        }
+        match (depth, word, &*statement) {
+            (0, ";", ["option", "java_package", "=", value]) => {
+                package = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+            }
+            (0, ";", ["option", "java_multiple_files", "=", value]) => multiple = *value == "true",
+            (0, "{", ["enum", name]) => current = Some((Name::of(name), Vec::new())),
+            (1, ";", [name, "=", "-", number, ..] | [name, "=", number, ..]) => {
+                if let Some((_, values)) = &mut current
+                    && number.parse::<u32>().is_ok()
+                {
+                    values.push(Name::of(name));
+                }
+            }
+            (1, "}", _) => enums.extend(current.take().filter(|(_, values)| !values.is_empty())),
+            (0, "}", _) => return Facts::default(),
+            _ => {}
+        }
+        statement.clear();
+        match word {
+            "{" => depth += 1,
+            "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(package) = package.filter(|_| multiple && depth == 0) else {
+        return Facts::default();
+    };
+    Facts {
+        package: package
+            .split('.')
+            .take(MAX_PATH + 1)
+            .map(|part| Word::new(part, Span::NONE))
+            .collect(),
+        proto_enums: enums,
+        ..Facts::default()
+    }
+}
+
 /// Recover a package path, or `None` if uncertain. Kotlin comment nesting can hide
 /// a Java package declaration when a comment contains another opening delimiter.
 fn package(text: &str) -> Option<Vec<Word>> {

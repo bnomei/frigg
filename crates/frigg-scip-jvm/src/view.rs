@@ -1465,7 +1465,15 @@ impl<'a, 'p> View<'a, 'p> {
             return Some(Meaning::Builtin(*builtin));
         }
         let mut implicit = self.implicit().iter();
-        implicit.find_map(|package| self.class_in(package, name))
+        implicit
+            .find_map(|package| self.class_in(package, name))
+            .or_else(|| self.proto_enum(name, None).then_some(Meaning::Open))
+    }
+
+    /// Only an unimported, otherwise unresolved name can stand for a same-package enum.
+    pub(crate) fn proto_enum(&self, owner: Name, value: Option<Name>) -> bool {
+        let at = PathId::at(&self.keys.package, owner);
+        self.imports_of(owner).is_empty() && self.ask(Question::ProtoEnum { at, value }).is_some()
     }
 
     // Types.

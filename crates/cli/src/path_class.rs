@@ -46,17 +46,23 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .iter()
         .any(|component| is_non_first_party_boundary_component(component));
     let go_source = normalized.ends_with(".go");
+    let python_source = normalized.ends_with(".py") || normalized.ends_with(".pyi");
     // Python monorepos often put the import package beside pyproject.toml without a src/ root.
-    let python_package = matches!(components.as_slice(), ["libs" | "packages", _, _, .., file]
-        if file.ends_with(".py") || file.ends_with(".pyi"));
+    let python_package =
+        python_source && matches!(components.as_slice(), ["libs" | "packages", _, _, .., _]);
+    // An outer src/ can contain several packages, each with its own test tree.
+    let python_test = python_source
+        && (components
+            .iter()
+            .any(|part| matches!(*part, "test" | "tests"))
+            || components.last().is_some_and(|file| {
+                file.starts_with("test_") || file.ends_with("_test.py") || *file == "conftest.py"
+            }));
     if support_component_index
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
-        || (python_package
-            && components.last().is_some_and(|file| {
-                file.starts_with("test_") || file.ends_with("_test.py") || *file == "conftest.py"
-            }))
+        || python_test
         || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
@@ -151,6 +157,11 @@ mod tests {
             ("packages/api/client/__init__.pyi", PathClass::Runtime),
             ("libs/core/tests/history.py", PathClass::Support),
             ("libs/core/messages/test_history.py", PathClass::Support),
+            ("src/api/tests/data/component.py", PathClass::Support),
+            ("src/api/test/client.pyi", PathClass::Support),
+            ("src/api/src/api/component.py", PathClass::Runtime),
+            ("src/api/testing/component.py", PathClass::Runtime),
+            ("src/api/test_component.py", PathClass::Support),
             ("libs/core/setup.py", PathClass::Project),
             ("libs/core/pyproject.toml", PathClass::Project),
         ] {

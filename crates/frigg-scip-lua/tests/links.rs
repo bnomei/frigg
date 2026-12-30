@@ -501,6 +501,137 @@ end
 }
 
 #[test]
+fn argument_keys_can_refer_to_typed_defaults_on_the_class_table() {
+    let settings = "\
+---@class Settings
+---@field enabled boolean
+local defaults = {
+    ---@type 'prepend' | 'append'
+    PATH = 'prepend',
+    ---@type boolean
+    enabled = true,
+}
+return { current = defaults }
+";
+    let app = "\
+local settings = require 'settings'
+local M = {}
+---@param opts { PATH: string }
+function M:set_env(opts) end
+---@param config Settings?
+function M.setup(config)
+    M:set_env { PATH = settings.current.PATH }
+end
+return M
+";
+    let main = "\
+local app = require 'app'
+app.setup { PATH = 'prepend', enabled = false }
+app.setup { PATH = 'append' }
+local env = { PATH = 'other' }
+";
+    let run = resolve(&[
+        ("settings.lua", settings),
+        ("app.lua", app),
+        ("main.lua", main),
+    ]);
+    assert_eq!(
+        names(&run, "settings.lua"),
+        "\
+1: =@class/Settings#
+2: =@class/Settings#enabled.
+5: =@class/Settings#PATH.
+7: @class/Settings#enabled.
+9: =settings.lua/return#current."
+    );
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: app.lua/
+2: app.lua/M#setup(). @class/Settings#PATH. @class/Settings#enabled.
+3: app.lua/M#setup(). @class/Settings#PATH.
+4: =main.lua/env#PATH."
+    );
+    assert!(names(&run, "app.lua").ends_with(
+        "7: app.lua/M#set_env(). app.lua/@type#PATH. settings.lua/return#current. @class/Settings#PATH."
+    ));
+}
+
+#[test]
+fn a_copy_and_merge_must_preserve_the_same_class_to_resolve_a_read() {
+    let settings = "\
+---@class Settings
+local defaults = {
+    ---@type string
+    PATH = 'prepend',
+}
+local M = {}
+M.defaults = defaults
+M.current = M.defaults
+---@param opts Settings
+function M.set(opts)
+    M.current = vim.tbl_deep_extend('force', vim.deepcopy(M.current), opts)
+end
+return M
+";
+    let path = |settings: &str| {
+        let main = "local settings = require 'settings'\nprint(settings.current.PATH)\n";
+        last(&[("settings.lua", settings), ("main.lua", main)], "PATH")
+    };
+    assert_eq!(path(settings), "@class/Settings#PATH.");
+    for changed in [
+        settings.replace("opts Settings", "opts unknown"),
+        settings.replace("opts Settings", "opts { PATH: string }"),
+        settings.replace("vim.deepcopy(M.current)", "opaque(M.current)"),
+        settings.replace("vim.tbl_deep_extend", "other.tbl_deep_extend"),
+        format!("vim.deepcopy = other.copy\n{settings}"),
+    ] {
+        assert_eq!(path(&changed), "frigg open lua . PATH.", "{changed}");
+    }
+}
+
+#[test]
+fn only_unambiguous_typed_class_keys_supply_defaults() {
+    let main = "\
+---@param opts Settings
+local function setup(opts) end
+setup { PATH = 'append' }
+";
+    let typed = "---@class Settings\nlocal defaults = {\n---@type string\nPATH = 'prepend' }";
+    for (settings, other) in [
+        (
+            "---@class Settings\nlocal defaults = { PATH = 'prepend' }",
+            "",
+        ),
+        (
+            "---@class Settings\nlocal defaults = {\n---@type unknown\nPATH = nil }",
+            "",
+        ),
+        (
+            "---@class Settings\nlocal defaults = {}\n---@type string\ndefaults.PATH = 'prepend'",
+            "",
+        ),
+        (
+            "---@class Settings\nlocal defaults = {\n---@type string\nPATH = 'a', PATH = 'b' }",
+            "",
+        ),
+        (typed, "---@class Settings\nlocal other = {}"),
+        (typed, "---@alias Settings string"),
+    ] {
+        let run = resolve(&[
+            ("settings.lua", settings),
+            ("other.lua", other),
+            ("main.lua", main),
+        ]);
+        let document = &run.documents["main.lua"];
+        assert!(
+            document.declarations.iter().any(|d| d.name == "PATH"),
+            "{settings}\n{other}\n{document}"
+        );
+    }
+}
+
+#[test]
 fn argument_keys_need_a_unique_annotated_parameter_at_the_call_position() {
     let text = "\
 ---@class Options

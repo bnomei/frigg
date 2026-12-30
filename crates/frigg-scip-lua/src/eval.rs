@@ -1107,6 +1107,37 @@ impl<'p> Eval<'p> {
             let results = self.call_value(*function, id, call, arguments);
             out.join(&results);
         }
+        // A Neovim copy or merge preserves a class only when every input table
+        // has that class. Do not apply this to a project implementation.
+        if callee.single() == Some(Val::EXTERNAL)
+            && rest == Vals::NOTHING
+            && let Some(Kind::Global(_, global)) = receiver.single().map(Val::kind)
+            && self.project.text(global) == "vim"
+            && let Expr::Field { name, .. } = self.facts.exprs[call.callee as usize]
+            && self.world.global_field(global, name) == Setters::default()
+        {
+            let tables = match (self.project.text(name), values.as_slice()) {
+                ("deepcopy", [_]) => values.as_slice(),
+                ("tbl_extend" | "tbl_deep_extend", [mode, _, _, ..])
+                    if mode.single() == Some(Val::TEXT) =>
+                {
+                    &values[1..]
+                }
+                _ => &[],
+            };
+            // Delay a missing input in `x = merge(copy(x), opts)` until the
+            // initializer reaches x. Never discard an unknown or competing input.
+            if !self.world.is_settled() && tables.contains(&Vals::NOTHING) {
+                return Results::default();
+            }
+            if let [one, others @ ..] = tables
+                && let Some(Kind::Class(class)) = one.single().map(Val::kind)
+                && self.unique_class_file(class).is_some()
+                && others.iter().all(|other| other == one)
+            {
+                return Results::one(*one);
+            }
+        }
         let is_known = !callee.is_empty() && !callee.is_open;
         let first = out.get(0);
         if !self.world.is_settled() {
@@ -1878,10 +1909,7 @@ impl<'p> Eval<'p> {
                 Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
                 alias => alias,
             },
-            Some(expected) => expected
-                .single()
-                .filter(|owner| self.is_annotated(*owner, set.name))
-                .map(|owner| Target::Field(owner, set.name)),
+            Some(expected) => self.constructor_field(expected, set.name),
         };
         let mut targets = Vec::<(Val, bool)>::new();
         for table in self.escape(tables).list() {
@@ -1990,6 +2018,38 @@ impl<'p> Eval<'p> {
             let facts = &self.project.files[field.file as usize].facts;
             facts.sets[field.set as usize].kind == SetKind::Annotated
         })
+    }
+
+    fn unique_class_file(&self, class: Name) -> Option<u32> {
+        if !self.world.is_complete() || self.project.aliases.contains_key(&class) {
+            return None;
+        }
+        self.project.classes.get(&class)?.get()
+    }
+
+    /// Prefer `@field` and inline shapes. A class can also declare a typed default
+    /// on its own table, but writes through instances share the same field identity.
+    fn constructor_field(&self, expected: Vals, name: Name) -> Option<Target> {
+        let owner = expected.single()?;
+        let field = self.world.field(owner, name)?;
+        let facts = &self.project.files[field.file as usize].facts;
+        let set = facts.sets[field.set as usize];
+        if set.kind == SetKind::Annotated {
+            return Some(Target::Field(owner, name));
+        }
+        let (Kind::Class(class), Expr::Table(table)) =
+            (owner.kind(), facts.exprs[set.table as usize])
+        else {
+            return None;
+        };
+        (set.kind == SetKind::Key
+            && set.ty != NONE
+            && facts.tables[table as usize].class == class
+            && self.unique_class_file(class) == Some(field.file)
+            && field.home_sets == 1
+            && field.alias.is_none()
+            && field.typed.is_some_and(|ty| !ty.is_open))
+        .then_some(Target::Field(owner, name))
     }
 
     /// Recognizes same-name re-exports such as `{ name = name }` or `table.name = other.name`.

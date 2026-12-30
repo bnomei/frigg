@@ -23,6 +23,8 @@ stored! {
         /// Built-in JVM classes.
         Known,
         Package(PathId),
+        /// A schema could generate this Java enum or a specific constant of it.
+        ProtoEnum { at: PathId, value: Option<Name> },
         /// Source-set lookup for a top-level class or alias. `is_in_gap` indicates a possible
         /// declaration in an unparseable file with an unknown package.
         Class { from: Name, at: PathId, is_in_gap: bool },
@@ -903,6 +905,8 @@ pub struct Project {
     /// Member extensions indexed by name.
     extensions_named: Lists<Name, Key>,
     gaps: Gaps,
+    /// Unlike parse gaps, schema names must not make unrelated packages or receivers ambiguous.
+    proto_enums: FxHashSet<(PathId, Option<Name>)>,
     /// `actual` to `expect` mapping and its reverse index.
     pub expected: FxHashMap<Key, Key>,
     pub actuals: FxHashMap<Key, Vec<Key>>,
@@ -1051,9 +1055,36 @@ impl Project {
             if !has_time(budget, source.path.len() / 8) {
                 break;
             }
-            modules.add(&source.path);
+            if !source.path.ends_with(".proto") {
+                modules.add(&source.path);
+            }
         }
         for (number, source) in sources.iter().enumerate() {
+            if source.path.ends_with(".proto") {
+                let Some(facts) = &source.facts else { continue };
+                if facts.proto_enums.is_empty()
+                    || data_around(&source.path).is_some()
+                    || SourceSet::new(&source.path, &[], &modules).purpose == Purpose::Test
+                {
+                    continue;
+                }
+                let package = facts
+                    .package
+                    .iter()
+                    .map(|part| part.name)
+                    .collect::<Vec<_>>();
+                for (name, values) in &facts.proto_enums {
+                    if !has_time(budget, package.len() + (values.len() + 1) * 32) {
+                        break;
+                    }
+                    let at = PathId::at(&package, *name);
+                    project.proto_enums.insert((at, None));
+                    project
+                        .proto_enums
+                        .extend(values.iter().map(|value| (at, Some(*value))));
+                }
+                continue;
+            }
             let is_std = number < library;
             let Some(facts) = &source.facts else {
                 blanks.push(&*source.path);
@@ -1526,6 +1557,12 @@ impl Project {
             Question::Package(path) => Answer::Package {
                 is_own: *self.packages.get(path)?,
             },
+            Question::ProtoEnum { at, value } => {
+                return self
+                    .proto_enums
+                    .contains(&(*at, *value))
+                    .then_some(Answer::Yes);
+            }
             Question::Class {
                 from,
                 at,

@@ -1368,6 +1368,108 @@ expect Str.inspect(Duration.zero) == ""
 }
 
 #[test]
+fn equality_operators_link_the_compared_type_not_its_contents() {
+    let run = resolve(&[
+        (
+            "OsStr.roc",
+            r#"OsStr := { raw : Str }.{
+    utf8 : Str -> OsStr
+    utf8 = |raw| OsStr.{ raw }
+    unix : Str -> OsStr
+    unix = utf8
+    is_eq : OsStr, OsStr -> Bool
+    is_eq = |a, b| a.raw == b.raw
+}
+"#,
+        ),
+        (
+            "main.roc",
+            r#"import OsStr
+expect OsStr.utf8("abc") == OsStr.unix("abc")
+expect OsStr.unix("abc") != OsStr.utf8("def")
+expect {
+    value : OsStr
+    value = "abc"
+    value == OsStr.utf8("abc") and value == OsStr.unix("abc")
+}
+compare : OsStr, OsStr -> Bool
+compare = |a, b| a == b and Str.inspect(a) != Str.inspect(b)
+expect Dict.single(OsStr.unix("a"), 1).get(OsStr.utf8("a")) == Ok(1)
+expect [OsStr.utf8("a")] != [OsStr.unix("b")]
+unknown = |a, b| a == b
+later = |a, b| {
+    same = a == b
+    same and a != OsStr.utf8("abc")
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 2..=2),
+        "2: OsStr/OsStr# OsStr/OsStr#utf8(). OsStr/OsStr#is_eq(). OsStr/OsStr# OsStr/OsStr#unix()."
+    );
+    assert!(!names(&run, "OsStr.roc", 7..).contains("is_eq"));
+    let document = &run.documents["main.roc"];
+    let spans: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|occurrence| {
+            document.symbols[occurrence.symbol as usize].ends_with("OsStr#is_eq().")
+        })
+        .map(|occurrence| {
+            let place = occurrence.place;
+            (place.start_line + 1, place.start_column, place.end_column)
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (2, 25, 27),
+            (3, 25, 27),
+            (7, 10, 12),
+            (7, 41, 43),
+            (10, 19, 21),
+            (15, 13, 15),
+            (16, 15, 17),
+        ]
+    );
+}
+
+#[test]
+fn equality_requires_one_method_with_both_parameters_on_the_same_owner() {
+    let run = resolve(&[(
+        "Owners.roc",
+        r#"One := U64.{ is_eq : _ }
+Two := U64.{ is_eq : _ }
+Wrong := U64.{ is_eq : One, Wrong -> Bool }
+Mixed := U64.{ is_eq : Mixed, Two -> Bool }
+Short := U64.{ is_eq : Short -> Bool }
+Result := U64.{ is_eq : Result, Result -> Str }
+Duplicate := U64.{
+    is_eq : Duplicate, Duplicate -> Bool
+    is_eq : Duplicate, Duplicate -> Bool
+}
+expect One.(1) == One.(2) or Two.(1) != Two.(2)
+expect One.(1) == Two.(1)
+expect Two.(1) != One.(1)
+expect Wrong.(1) == Wrong.(2)
+expect Mixed.(1) != Mixed.(2)
+expect Short.(1) == Short.(2)
+expect Result.(1) != Result.(2)
+expect Duplicate.(1) == Duplicate.(2)
+expect One.(1) < One.(2) and Two.(2) >= Two.(1)
+expect One.(1) == One.(2) == One.(3)
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "Owners.roc", 11..=11),
+        "11: Owners/One# Owners/One#is_eq(). Owners/One# Owners/Two# Owners/Two#is_eq(). Owners/Two#"
+    );
+    let controls = names(&run, "Owners.roc", 12..);
+    assert!(!controls.contains("is_eq"), "{controls}");
+}
+
+#[test]
 fn a_record_builder_links_its_dot_to_the_owners_map2() {
     let run = resolve(&[
         (

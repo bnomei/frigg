@@ -1276,7 +1276,10 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     },
                     _ => false,
                 };
-                if resource {
+                let proto_value = matches!(on, On::Open)
+                    && matches!(&code.exprs[parent.at()], Expr::Name(owner)
+                        if self.view.proto_enum(owner.name, Some(name.name)));
+                if resource || proto_value {
                     self.say(name.span, Link::Open);
                     return On::Open;
                 }

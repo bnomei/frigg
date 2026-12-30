@@ -1626,10 +1626,12 @@ impl FriggMcpServer {
                 return at_name;
             }
         }
-        // Blade outlines use dotted view names. The PHP index binds the template to the
-        // file itself, whose empty definition range intentionally never wins a cursor lookup.
+        // The dotted view name and zero-width component alias denote the same template.
+        // Component tags inside the view have nonempty spans and name other targets.
         if target_symbol.language == SymbolLanguage::Blade
-            && target_symbol.kind == SymbolKind::Module
+            && (target_symbol.kind == SymbolKind::Module
+                || (target_symbol.kind == SymbolKind::Component
+                    && target_symbol.span.start_byte == target_symbol.span.end_byte))
             && let Some(template) = graph
                 .precise_definitions_in_line(repository_id, &file, 1)
                 .filter_map(|entry| graph.precise_symbol(repository_id, &entry.symbol))
@@ -2251,7 +2253,9 @@ impl CallSources {
         }
         // Implicit calls use punctuation so the adjacent type or callable value keeps its link.
         let implicit_call = match language {
-            Some(SymbolLanguage::Roc) => matches!(source.text_at(range), Some("." | "${" | "(")),
+            Some(SymbolLanguage::Roc) => {
+                matches!(source.text_at(range), Some("." | "${" | "(" | "==" | "!="))
+            }
             Some(SymbolLanguage::Kotlin) => {
                 matches!(source.text_at(range), Some("(" | "{"))
                     && target.is_some_and(|method| method.display_name == "invoke")
@@ -2284,9 +2288,9 @@ impl CallSources {
                 .line(range.end_line.saturating_sub(1))
                 .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
                 .is_some_and(|suffix| suffix.trim_start().starts_with(['[', '/']));
-        // Only a resolved Nim routine can turn a bare dot expression into a call.
+        // Only resolved Nim routines qualify for command and implicit receiver calls.
         // Fields (including proc-valued ones) and type conversions are not such routines.
-        let nim_dot = language == Some(SymbolLanguage::Nim)
+        let nim_routine = language == Some(SymbolLanguage::Nim)
             && target.is_some_and(|target| {
                 target.symbol == occurrence.symbol
                     && matches!(target.kind.as_str(), "function" | "method" | "macro")
@@ -2320,7 +2324,7 @@ impl CallSources {
             && (language == SymbolLanguage::TypeScript
                 || kotlin_lambda
                 || go_instantiation
-                || nim_dot
+                || nim_routine
                 || roc_builder
                 || possible_constructor)
         {
@@ -2367,9 +2371,15 @@ impl CallSources {
                     } else if go_instantiation {
                         self.callees
                             .extend(nodes.filter_map(go_instantiated_callee));
-                    } else if nim_dot {
+                    } else if nim_routine {
                         self.callees.extend(nodes.filter_map(|node| {
-                            nim_dot_callee(node, graph, &occurrence.repository_id, &occurrence.path)
+                            nim_callee(
+                                node,
+                                &source.text,
+                                graph,
+                                &occurrence.repository_id,
+                                &occurrence.path,
+                            )
                         }));
                     } else {
                         collect_typescript_calls(
@@ -2476,15 +2486,30 @@ fn go_instantiated_callee(call: frigg_syntax::Node<'_>) -> Option<PreciseRange> 
     Some(call_name_range(name))
 }
 
-/// The Nim resolver supplies the left expression as the first argument, except for
-/// module qualifiers. Only a simple name can denote a module; require a known binding
-/// in that case so that `alias.f` as a function value never becomes `f(alias)`.
-fn nim_dot_callee(
+/// Match the command's function (`f x`, `alias.f x`) or an implicit receiver call (`x.f`).
+fn nim_callee(
     node: frigg_syntax::Node<'_>,
+    source: &str,
     graph: &SymbolGraph,
     repository_id: &str,
     path: &str,
 ) -> Option<PreciseRange> {
+    if node.kind() == "call" && !node.has_error() {
+        let function = node.child_by_field_name("function")?;
+        let arguments = node
+            .named_children()
+            .find(|part| part.kind() == "argument_list")?;
+        // The grammar also parses subtraction (`n-1`) as a call, without a gap.
+        if arguments.start_byte() == function.end_byte() {
+            return None;
+        }
+        let name = match function.kind() {
+            "dot_expression" => function.child_by_field_name("right")?,
+            _ => function,
+        };
+        return matches!(name.kind(), "identifier" | "accent_quoted")
+            .then(|| call_name_range(name));
+    }
     if node.kind() != "dot_expression" || node.has_error() {
         return None;
     }
@@ -2493,11 +2518,24 @@ fn nim_dot_callee(
     if !matches!(right.kind(), "identifier" | "accent_quoted") {
         return None;
     }
+    // Only a simple name can denote a module. Require a known binding so that
+    // `alias.f` as a function value never becomes `f(alias)`.
     if matches!(left.kind(), "identifier" | "accent_quoted") {
-        let mut kinds =
-            graph.precise_reference_kinds_at(repository_id, path, call_name_range(left));
-        if matches!(kinds.next()?, "module" | "unknown") || kinds.next().is_some() {
-            return None;
+        let range = call_name_range(left);
+        let mut kinds = graph.precise_reference_kinds_at(repository_id, path, range);
+        match kinds.next() {
+            Some("module" | "unknown") => return None,
+            Some(_) if kinds.next().is_none() => {}
+            // The implicit return variable has no declaration. The Nim index marks
+            // that binding as outside even when its type resolves a local routine.
+            None if frigg_scip::Language::open_name(
+                &frigg_scip_nim::Nim,
+                source.get(left.byte_range())?,
+            ) == "result"
+                && graph
+                    .outside_name_at(repository_id, path, range.start_line, &[range.start_column])
+                    .is_some() => {}
+            _ => return None,
         }
     }
     Some(call_name_range(right))

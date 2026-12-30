@@ -670,6 +670,25 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 let bool = self.bool();
                 self.unify(ty, &bool);
                 let compared = self.fresh();
+                if let [left, right] = operands.as_slice()
+                    && let Some(operator) = parts.get(left.len())
+                    && matches!(operator.text(self.text), "==" | "!=")
+                    && operator.parent().is_some_and(|expr| !expr.has_error())
+                {
+                    // Unification ignores conflicting concrete types. Keep both
+                    // roots so the first operand cannot claim a mismatched pair.
+                    let other = self.fresh();
+                    self.operators(left, &compared);
+                    self.operators(right, &other);
+                    self.unify(&compared, &other);
+                    return self.apply(
+                        &compared,
+                        Use::Equality {
+                            at: at(*operator),
+                            other,
+                        },
+                    );
+                }
                 for operand in operands {
                     self.operators(operand, &compared);
                 }

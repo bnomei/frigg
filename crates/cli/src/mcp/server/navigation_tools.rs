@@ -11,8 +11,8 @@ mod impact_bundle;
 mod location;
 mod references;
 
-// Colocated tests can have a runtime path class. Use the same boundary for references
-// and the separate literal test search in an impact report.
+// Colocated tests can have a runtime path class. Use the same boundary for references,
+// callers and the separate literal test search in an impact report.
 static TEST_MENTION_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
     let roots = [
         r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
@@ -23,3 +23,12 @@ static TEST_MENTION_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
     ];
     regex::Regex::new(&roots.join("|")).expect("valid test path regex")
 });
+
+/// Keep path order inside each group, before appending guesses or applying a page offset.
+fn production_first<T>(rows: &mut [T], path: impl Fn(&T) -> &str) {
+    if let [first, .., last] = rows
+        && path(first) != path(last)
+    {
+        rows.sort_by_cached_key(|row| TEST_MENTION_PATH.is_match(path(row)));
+    }
+}

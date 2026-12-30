@@ -474,7 +474,10 @@ impl FriggMcpServer {
                     });
                 }
                 if anchor.stable_symbol_id.is_none()
-                    && crate::languages::is_goose_path(Path::new(&anchor.path))
+                    && matches!(
+                        SymbolLanguage::from_path(Path::new(&anchor.path)),
+                        Some(SymbolLanguage::Goose | SymbolLanguage::Roc)
+                    )
                     && let Some(column) = anchor.column
                     && let Some(hint) = Self::navigation_symbol_query_token_from_location(
                         std::slice::from_ref(corpus),
@@ -2006,6 +2009,22 @@ impl FriggMcpServer {
             let Some(offset) = byte_offset_for_line_column(&line_source, 1, column) else {
                 continue;
             };
+            // Resolved Roc operators already have an exact SCIP span. Without one,
+            // scanning forward for an identifier would navigate to the right operand.
+            if language == Some(SymbolLanguage::Roc)
+                && let Some(operator) = (offset.saturating_sub(1)..=offset)
+                    .filter_map(|start| line_source.get(start..start + 2))
+                    .find(|op| matches!(*op, "==" | "!="))
+            {
+                return Some(NavigationLocationTokenHint {
+                    symbol_query: operator.to_owned(),
+                    relative_path: requested_path,
+                    resolution_source: "location_token",
+                    helper_kind: None,
+                    rust_hint: None,
+                    scoped_selection: Some(NavigationTargetSelection::Unresolved(None)),
+                });
+            }
             if matches!(language, Some(SymbolLanguage::Php | SymbolLanguage::Blade))
                 && let Some((token, helper_kind)) =
                     Self::php_helper_string_token_around_offset(&line_source, offset)
@@ -2060,8 +2079,9 @@ impl FriggMcpServer {
                     Self::symbol_candidate(corpus, corpus.symbols[index].clone(), 0)
                 };
                 let (symbol_query, scoped_selection) = match named.as_deref() {
-                    Err(keyword) => (
-                        (*keyword).to_owned(),
+                    Err(kind) => (
+                        Self::identifier_token_around_offset(&source, offset)
+                            .unwrap_or_else(|| (*kind).to_owned()),
                         Some(NavigationTargetSelection::Unresolved(None)),
                     ),
                     Ok([]) => (corpus.symbols[around()?].stable_id.to_string(), None),
