@@ -178,6 +178,7 @@ mod repository_use;
 mod runtime_cache;
 mod runtime_status;
 mod search_tools;
+mod session_result_cache;
 mod sessionless;
 mod symbol_index;
 mod workspace;

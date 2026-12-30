@@ -1,6 +1,7 @@
 //! Workspace-contained file reads, revision-checked `read_match` proofs, and `explore` windows.
 
-use super::presentation::{SessionResultHandleLookup, shorten_lines};
+use super::presentation::shorten_lines;
+use super::session_result_cache::SessionResultHandleLookup;
 use super::*;
 use crate::mcp::server_cache::{
     ContinuationBinding, ResultHandleMatchAnchor, ResultHandleSourceRevision,

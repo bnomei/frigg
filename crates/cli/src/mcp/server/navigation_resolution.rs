@@ -8,7 +8,7 @@ use crate::languages::{
     is_member_of_rust_type, rust_self_at,
 };
 use crate::mcp::server::precise_graph::read_text;
-use crate::mcp::server::presentation::SessionResultHandleLookup;
+use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
 use crate::mcp::server_cache::ResultHandleMatchAnchor;
 use crate::mcp::types::{INDEX_HINT, TargetRef};
 use crate::storage::StorageSession;

@@ -1215,7 +1215,7 @@ async fn read_match_result_handle_is_invalidated_after_workspace_detach() {
     assert!(
         matches!(
             lookup,
-            crate::mcp::server::presentation::SessionResultHandleLookup::StaleHandle
+            crate::mcp::server::session_result_cache::SessionResultHandleLookup::StaleHandle
         ),
         "detach must invalidate session handles so lookup reports StaleHandle, got {lookup:?}"
     );
