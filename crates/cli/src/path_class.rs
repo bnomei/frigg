@@ -45,9 +45,11 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     let has_non_first_party_boundary = components
         .iter()
         .any(|component| is_non_first_party_boundary_component(component));
+    let go_source = normalized.ends_with(".go");
     if support_component_index
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
+        || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
     {
@@ -68,7 +70,8 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         PathClass::Support
     } else if src_index.is_some()
         || is_repo_root_supported_source_file(normalized)
-        // Blood and Goose packages do not require a `src/` directory.
+        // These languages keep package sources outside a `src/` directory too.
+        || go_source
         || is_blood_path(Path::new(normalized))
         || is_goose_path(Path::new(normalized))
     {
@@ -176,6 +179,18 @@ mod tests {
 
     #[test]
     fn classify_repository_path_returns_typed_classes() {
+        assert_eq!(
+            classify_repository_path("modules/http/proxy.go"),
+            PathClass::Runtime
+        );
+        assert_eq!(
+            classify_repository_path("modules/http/proxy_test.go"),
+            PathClass::Support
+        );
+        assert_eq!(
+            classify_repository_path("modules/testdata/proxy.go"),
+            PathClass::Support
+        );
         assert_eq!(
             classify_repository_path("crates/cli/src/mcp/server.rs"),
             PathClass::Runtime

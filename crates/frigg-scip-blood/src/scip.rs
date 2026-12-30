@@ -61,7 +61,7 @@ impl Resolver for Blood {
 
     /// Bump for resolver, grammar or state changes that affect results for identical sources.
     fn version(&self) -> u64 {
-        11
+        12
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -515,7 +515,17 @@ fn document(
 ) -> Option<Vec<u8>> {
     let most_bytes = SYMBOL_BYTES + SYMBOL_BYTES_PER_BYTE * source_bytes;
     let symbols = SymbolStrings::new(project, view, most_bytes);
-    let definitions = symbols.definitions();
+    let mut definitions = symbols.definitions();
+    for (number, local) in (0..).zip(&names.locals) {
+        definitions.push(Definition {
+            symbol: symbols.target(Target::Local(number)),
+            display_name: local.name.to_string(),
+            kind: local.kind,
+            position: local.position,
+            implements: Vec::new(),
+            type_of: None,
+        });
+    }
     let mut references = HashMap::new();
     for site in &names.sites {
         if symbols.are_too_long() {
@@ -727,6 +737,7 @@ impl<'a> SymbolStrings<'a> {
             _ => unreachable!("only enums have variants"),
         };
         match target {
+            Target::Local(number) => self.count(format!("local {number}")),
             Target::Item(id) => self.item(id),
             Target::Variant(id, number) => {
                 format!("{}{}.", self.item(id), variant(id, number).name)

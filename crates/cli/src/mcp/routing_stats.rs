@@ -72,7 +72,8 @@ pub fn routing_stats_enabled() -> bool {
     }
 }
 
-/// Records one completed MCP tool call by name when stats are enabled.
+/// Records one completed `tools/call` for a registered tool, successful or not.
+/// Internal probes and direct handler calls do not cross this boundary.
 pub fn record_tool_call(tool_name: &str) {
     if !routing_stats_enabled() {
         return;

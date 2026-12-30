@@ -828,6 +828,59 @@ async fn core_search_text_literal_scoped_to_repository() {
 }
 
 #[tokio::test]
+async fn search_text_recovery_keeps_hidden_workflows_visible_when_widening_paths() {
+    use frigg::mcp::types::NextActionTarget;
+
+    let root = fresh_fixture_root("search-text-hidden-recovery");
+    let workflows = root.join(".github/workflows");
+    fs::create_dir_all(&workflows).expect("create workflows");
+    fs::write(workflows.join("ci.yml"), "name: Unit and golden tests\n").expect("write CI");
+    fs::write(workflows.join("differential.yml"), "name: Differential\n").expect("write diff");
+    let server = server_for_workspace_root(&root).await;
+    let miss = server
+        .search_text(Parameters(SearchTextParams {
+            query: "Unit and golden tests".to_owned(),
+            include_hidden: Some(true),
+            path_regex: Some(r"^\.github/workflows/differential\.yml$".to_owned()),
+            ..Default::default()
+        }))
+        .await
+        .expect("scoped text search")
+        .0;
+    assert_eq!(miss.total_matches, 0);
+    assert_eq!(
+        miss.recovery.scope.expect("scope").include_hidden,
+        Some(true)
+    );
+    let mut wider = None;
+    let mut has_listing = false;
+    for action in miss.recovery.next_actions {
+        match action.target {
+            NextActionTarget::SearchText(params) => {
+                assert_eq!(params.include_hidden, Some(true));
+                if params.path_regex.as_deref() == Some(r"^\.github/") {
+                    wider = Some(params);
+                }
+            }
+            NextActionTarget::ListFiles(params) => {
+                assert_eq!(params.include_hidden, Some(true));
+                has_listing = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(has_listing);
+    let retry = server
+        .search_text(Parameters(wider.expect("broader workflow search")))
+        .await
+        .expect("replay the suggested action")
+        .0;
+    assert_eq!(retry.total_matches, 1);
+    assert_eq!(retry.matches[0].path, ".github/workflows/ci.yml");
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn core_search_text_regex_mode_executes_regex_search() {
     let server = server_for_fixture().await;
     let repository_id = public_repository_id(&server).await;
@@ -2610,53 +2663,66 @@ async fn extended_explore_probe_zoom_and_refine_are_deterministic() {
 }
 
 #[tokio::test]
-async fn extended_explore_zoom_defaults_to_text_first_output() {
+async fn extended_explore_zoom_keeps_structured_content_for_text_and_citations() {
     let workspace_root = temp_workspace_root("explore-zoom-text-default");
-    let src_root = workspace_root.join("src");
-    fs::create_dir_all(&src_root).expect("failed to create explorer fixture");
-    fs::write(
-        src_root.join("lib.rs"),
-        "pub fn demo() {\n    let alpha = 1;\n    let beta = alpha;\n}\n",
-    )
-    .expect("failed to seed explorer fixture");
+    fs::create_dir_all(&workspace_root).expect("failed to create explorer fixture");
+    let source = "before\na\nb\nc\nd\ne\noutput = await get_output_data()\nf\ng\nh\ni\nj\nafter\n";
+    fs::write(workspace_root.join("execution.py"), source)
+        .expect("failed to seed explorer fixture");
 
     let server = extended_runtime_server_for_workspace_root(&workspace_root).await;
-    let response = server
-        .explore(Parameters(ExploreParams {
-            path: "src/lib.rs".to_owned(),
-            repository_id: Some("repo-001".to_owned()),
-            operation: ExploreOperation::Zoom,
-            query: None,
-            pattern_type: None,
-            anchor: Some(ExploreAnchor {
-                start_line: 2,
-                start_column: 9,
-                end_line: 2,
-                end_column: 14,
-            }),
-            context_lines: Some(1),
-            max_matches: None,
-            resume_from: None,
-            continuation: None,
-            presentation_mode: None,
-            include_context_efficiency: None,
-        }))
-        .await
-        .expect("default explore zoom should succeed");
+    let mut params = ExploreParams {
+        path: "execution.py".to_owned(),
+        repository_id: Some("repo-001".to_owned()),
+        operation: ExploreOperation::Probe,
+        query: Some("get_output_data".to_owned()),
+        pattern_type: None,
+        anchor: None,
+        context_lines: Some(5),
+        max_matches: None,
+        resume_from: None,
+        continuation: None,
+        presentation_mode: None,
+        include_context_efficiency: None,
+    };
+    let probe: ExploreResponse = structured_tool_result(
+        server
+            .explore(Parameters(params.clone()))
+            .await
+            .expect("explore probe should succeed"),
+    );
+    let hit = &probe.matches[0];
+    params.operation = ExploreOperation::Zoom;
+    params.query = None;
+    params.anchor = Some(hit.anchor.clone());
 
-    assert!(
-        response.structured_content.is_none(),
-        "text-mode explore zoom must not include structured_content because some clients hide content[] when structuredContent is present"
-    );
-    let text = tool_result_text(&response);
-    assert_eq!(
-        text,
-        "pub fn demo() {\n    let alpha = 1;\n    let beta = alpha;"
-    );
-    assert!(
-        !text.contains("path:") && !text.contains("line_window:"),
-        "text-mode explore zoom should return only file content"
-    );
+    let schema = rmcp::handler::server::tool::schema_for_type::<ExploreResponse>();
+    let validator = jsonschema::validator_for(&serde_json::Value::Object(schema.as_ref().clone()))
+        .expect("explore outputSchema should compile");
+    let plain = "a\nb\nc\nd\ne\noutput = await get_output_data()\nf\ng\nh\ni\nj";
+    let cited =
+        "2|a\n3|b\n4|c\n5|d\n6|e\n7|output = await get_output_data()\n8|f\n9|g\n10|h\n11|i\n12|j";
+    for (mode, expected) in [
+        (None, plain),
+        (Some(ReadPresentationMode::Text), plain),
+        (Some(ReadPresentationMode::Citation), cited),
+    ] {
+        params.presentation_mode = mode;
+        let response = server
+            .explore(Parameters(params.clone()))
+            .await
+            .expect("explore zoom should succeed");
+        assert_eq!(response.content.len(), 1);
+        assert_eq!(tool_result_text(&response), expected);
+        let structured = response
+            .structured_content
+            .expect("explore publishes an outputSchema");
+        validator
+            .validate(&structured)
+            .expect("valid explore result");
+        let zoom: ExploreResponse = serde_json::from_value(structured).expect("zoom response");
+        assert_eq!(zoom.window.as_ref(), Some(&hit.window));
+    }
 
     cleanup_workspace_root(&workspace_root);
 }

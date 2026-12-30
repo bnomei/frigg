@@ -11,12 +11,13 @@ use crate::call::{Argument, Callee, add_own};
 use crate::facts::{Declares, Space};
 use crate::flow::{ANY_PROPERTY, Flow};
 use crate::infer::{Others, Passed, Solution, Targets, Wanted, has_object};
+use crate::inherit::Way;
 use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
 use crate::project::Origin;
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
-use crate::view::Choice;
+use crate::view::{Choice, Instance};
 
 /// Bound both the byte length and depth of tracked access paths.
 const MAX_PATH: usize = 400;
@@ -1515,12 +1516,11 @@ impl<'v> Body<'v, '_, '_> {
             }
         };
         self.view_content(&ty, arguments);
-        let place = is_name(node.k()).then(|| last_part(node).place());
-        self.construct(place, &ty, arguments)
+        self.construct(is_name(node.k()).then_some(node), &ty, arguments)
     }
 
     /// Infer class type arguments from the constructor call.
-    fn construct(&mut self, place: Option<Span>, ty: &Ty, arguments: Option<Node<'_>>) -> Ty {
+    fn construct(&mut self, class: Option<Node<'_>>, ty: &Ty, arguments: Option<Node<'_>>) -> Ty {
         let mut open = ty.clone();
         if let Ty::Class((name, parts)) = ty
             && parts.is_empty()
@@ -1532,15 +1532,26 @@ impl<'v> Body<'v, '_, '_> {
             open = Ty::Class((*name, parts.collect()));
         }
         let targets = self.members(&open, Space::Method, "__construct");
-        // `new self` fixes the class even when the constructor is inherited.
-        if let Some(place) = place
-            && let [(found, _)] = &targets.found[..]
-            && found.origin == Origin::Project
-        {
-            self.link_member(place, found);
-        }
         let callee = match &targets.found[..] {
-            [(found, receiver)] => Some(self.infer.method_callee(found, receiver, true)),
+            [(found, receiver)] => {
+                let mut callee = self.infer.method_callee(found, receiver, true);
+                if let Some(class) = class
+                    && found.origin == Origin::Project
+                {
+                    self.link_member(last_part(class).place(), found);
+                    // `new self` fixes the constructor even if inherited; `new static` does not.
+                    if targets.is_complete()
+                        && !class.text(self.source).eq_ignore_ascii_case("static")
+                        && found.way == Way::Itself
+                        && receiver == &open
+                        && !found.is_unsure
+                        && !found.member.facts.is_abstract
+                    {
+                        callee.constructor = Some(found.class);
+                    }
+                }
+                Some(callee)
+            }
             _ => None,
         };
         let arguments = self.arguments(arguments, callee.as_slice());
@@ -1636,6 +1647,7 @@ impl<'v> Body<'v, '_, '_> {
         let declared = declared.or_else(|| signature.inferred.clone());
         let callee = Callee {
             parameters: &signature.parameters,
+            constructor: None,
             types: self.infer.parameters(&signature.parameters),
             result: declared
                 .filter(|_| !function.is_repeated)
@@ -1751,10 +1763,28 @@ impl<'v> Body<'v, '_, '_> {
             if node.k() != Kind::Argument {
                 continue;
             }
-            let name = node.field("name");
-            let value = node.parts().into_iter().find(|part| Some(*part) != name);
+            let label = node.field("name");
+            let value = node.parts().into_iter().find(|part| Some(*part) != label);
             let Some(value) = value else { continue };
-            let name = name.map(|name| Name::of(name.text(self.source)));
+            let name = label.map(|name| Name::of(name.text(self.source)));
+            let parameters = callees.iter().filter_map(|callee| {
+                let at = callee.parameter(position, name, self.view.budget)?;
+                Some((callee, &callee.parameters[at], callee.types.get(at)))
+            });
+            let parameters = parameters.collect::<SmallVec<[_; 1]>>();
+            // The label names the parameter, even if the property it declares is private.
+            if let (Some(label), [(callee, parameter, _)]) = (label, &parameters[..])
+                && parameter.is_promoted
+                && !self.is_dry()
+                && let Some(class) = callee.constructor.and_then(|key| self.view.class_at(key))
+                && class.others.is_empty()
+                && let Some(property) =
+                    self.view
+                        .own_member(&Instance::itself(class), Space::Property, parameter.name)
+                && !property.is_unsure
+            {
+                self.link_member(label.place(), &property);
+            }
             let ty = match value.k() {
                 Kind::AnonymousFunction | Kind::ArrowFunction => {
                     closures.push((all.len(), value, position));
@@ -1766,11 +1796,6 @@ impl<'v> Body<'v, '_, '_> {
                     self.settled(&self.infer.iterated(&all).1)
                 }
                 _ => {
-                    let parameters = callees.iter().filter_map(|callee| {
-                        let at = callee.parameter(position, name, self.view.budget)?;
-                        Some((callee, &callee.parameters[at], callee.types.get(at)))
-                    });
-                    let parameters = parameters.collect::<SmallVec<[_; 1]>>();
                     let ty = match parameters
                         .iter()
                         .any(|(_, parameter, _)| parameter.is_reference)

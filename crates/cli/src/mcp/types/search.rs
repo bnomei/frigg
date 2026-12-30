@@ -793,8 +793,19 @@ impl SearchBatchMatchStrength {
     }
 }
 
-/// One typed probe inside a `search_batch` request.
+/// One `search_batch` probe. Unsupported filters reject the entire batch before any probe runs.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    {"properties": {"kind": {"const": "text"}, "path_class": {"type": "null"}}},
+    {"properties": {
+        "kind": {"const": "symbol"}, "glob": {"type": "null"}, "pattern_type": {"type": "null"}
+    }},
+    {"properties": {
+        "kind": {"const": "hybrid"}, "glob": {"type": "null"}, "pattern_type": {"type": "null"},
+        "path_regex": {"type": "null"}, "path_class": {"type": "null"}
+    }}
+]))]
 pub struct SearchBatchProbe {
     /// Stable probe id echoed on matches and probe_summary rows.
     pub id: String,
@@ -811,7 +822,7 @@ pub struct SearchBatchProbe {
     /// Optional include glob (text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glob: Option<String>,
-    /// Optional path class (symbol; also echoed for text when set).
+    /// Optional path class filter (symbol only). Use `path_regex` or `glob` for text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_class: Option<SearchSymbolPathClass>,
     /// Optional pattern type for text probes (default literal).
@@ -821,6 +832,7 @@ pub struct SearchBatchProbe {
 
 /// Parameters for `search_batch` multi-probe search.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchBatchParams {
     /// 2..=8 typed probes. Each entry runs as its own text/symbol/hybrid search;
     /// results are merged after all complete (not one shared multi-query walk).
@@ -1069,6 +1081,31 @@ mod tests {
             value["stage_attribution"]["candidate_output_count"],
             json!(3)
         );
+    }
+
+    #[test]
+    fn search_batch_rejects_unknown_scope_at_both_request_levels() {
+        for schema in [
+            schemars::schema_for!(SearchBatchParams),
+            schemars::schema_for!(SearchBatchProbe),
+        ] {
+            assert_eq!(schema.as_value()["additionalProperties"], false);
+        }
+        let probes = json!([
+            {"id": "a", "kind": "text", "query": "commit_tx"},
+            {"id": "b", "kind": "symbol", "query": "commit_tx"}
+        ]);
+        let error = serde_json::from_value::<SearchBatchParams>(json!({
+            "probes": probes, "path_class": "runtime"
+        }))
+        .expect_err("path_class belongs to a probe, not the batch");
+        assert!(error.to_string().contains("path_class"));
+
+        let mut batch = json!({"probes": probes});
+        batch["probes"][0]["exclude_glob"] = json!("*_tests.blood");
+        let error = serde_json::from_value::<SearchBatchParams>(batch)
+            .expect_err("a search_text-only filter cannot be silently dropped");
+        assert!(error.to_string().contains("exclude_glob"));
     }
 
     #[test]

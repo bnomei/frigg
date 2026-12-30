@@ -135,12 +135,30 @@ impl<'a> Modules<'a> {
         }
     }
 
-    /// A module in the directory of a file.
+    /// A package can expose `Net.Wire` from `Net/Wire.roc`.
     fn beside(&self, file: u32, name: &str) -> Place {
+        let name = name.replace('.', "/");
         self.at(
             directory(self.files[file as usize].0),
             &format!("{name}.roc"),
         )
+    }
+
+    /// Only an explicit package owner and a module header justify interpreting
+    /// dots as directories. A neighboring module with nested types wins first.
+    pub(crate) fn dotted(&self, file: u32, import: &Import) -> Option<u32> {
+        let path = import.dotted.as_deref()?;
+        let [owner] = self.owners(file) else {
+            return None;
+        };
+        if self.facts(*owner)?.header.as_ref()?.kind != HeaderKind::Package {
+            return None;
+        }
+        let Place::File(target) = self.beside(*owner, path) else {
+            return None;
+        };
+        let header = self.facts(target)?.header.as_ref()?;
+        (header.kind == HeaderKind::Module).then_some(target)
     }
 
     /// Resolves within one candidate package, excluding cross-package imports.

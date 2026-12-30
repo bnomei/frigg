@@ -562,7 +562,8 @@ impl TextSearcher {
     ) -> FriggResult<ExactSearchExecutionOutput> {
         let normalized_filters = normalize_search_filters(filters)?;
         let candidate_universe = self.candidate_universe_with_text_execution_options(
-            self.build_candidate_universe(&query, &normalized_filters),
+            &query,
+            &normalized_filters,
             &options,
         );
         let output =

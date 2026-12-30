@@ -716,6 +716,11 @@ pub(crate) struct RankedSymbolMatch<'a> {
 pub(crate) struct RankedFiles(HashMap<*const Path, (Arc<str>, &'static str)>);
 
 impl RankedFiles {
+    /// Each matching name registers its file before path or test-context filtering.
+    pub(crate) fn has_candidates(&self) -> bool {
+        !self.0.is_empty()
+    }
+
     /// The corpus must keep each path allocation alive while its pointer is a cache key.
     pub(crate) fn get_or_read(
         &mut self,

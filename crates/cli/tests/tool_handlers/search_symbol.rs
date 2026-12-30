@@ -1,6 +1,7 @@
 //! Symbol ranking, path scope, and search fallback when syntax trees are unavailable.
 
 use super::*;
+use frigg::mcp::types::{NextActionTarget, ZeroHitReason};
 
 #[tokio::test]
 async fn core_search_symbol_returns_tree_sitter_matches() {
@@ -320,6 +321,7 @@ async fn search_symbol_zero_limit_never_issues_a_non_progressing_continuation() 
     assert!(response.matches.is_empty());
     assert!(response.completeness.truncated);
     assert!(response.completeness.continuation.is_none());
+    assert_eq!(response.recovery.zero_hit_reason, None);
     cleanup_workspace_root(&workspace_root);
 }
 
@@ -821,7 +823,7 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     let workspace_root = temp_workspace_root("search-symbol-everywhere");
     for (path, source) in [
         ("src/lib.rs", "pub fn run() {}\n"),
-        ("pkg/store.go", "package pkg\n\nfunc OpenStore() {}\n"),
+        ("pkg/store_test.go", "package pkg\n\nfunc OpenStore() {}\n"),
         ("tests/store.rs", "fn open_store() {}\nfn openstore() {}\n"),
     ] {
         let path = workspace_root.join(path);
@@ -850,7 +852,7 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     };
 
     let found = search(open_store()).await;
-    assert_eq!(paths(&found), ["pkg/store.go", "tests/store.rs"]);
+    assert_eq!(paths(&found), ["pkg/store_test.go", "tests/store.rs"]);
     let metadata = serde_json::to_value(found.metadata).expect("metadata is JSON");
     assert_eq!(metadata["path_class"], "any");
 
@@ -860,7 +862,7 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
         ..open_store()
     });
     let first = first.await;
-    assert_eq!(paths(&first), ["pkg/store.go"]);
+    assert_eq!(paths(&first), ["pkg/store_test.go"]);
     let second = search(SearchSymbolParams {
         limit: Some(1),
         continuation: first.completeness.continuation,
@@ -881,6 +883,14 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     });
     let runtime = runtime.await;
     assert!(runtime.matches.is_empty());
+    assert_eq!(
+        runtime.recovery.zero_hit_reason,
+        Some(ZeroHitReason::ScopeExcludedAllCandidates)
+    );
+    assert!(runtime.recovery.next_actions.iter().any(|action| {
+        matches!(&action.target, NextActionTarget::SearchSymbol(params)
+            if params.path_class == Some(SearchSymbolPathClass::Any))
+    }));
     let scope = runtime.recovery.scope.expect("the answer names its scope");
     assert_eq!(scope.path_class.as_deref(), Some("runtime"));
 
@@ -899,6 +909,63 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     assert_eq!(tools, [Some("workspace"), Some("search_text")]);
 
     cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn search_symbol_only_blames_scope_when_it_excluded_a_matching_name() {
+    let server = server_for_fixture().await;
+    for (path_class, path_regex) in [
+        (Some(SearchSymbolPathClass::Runtime), None),
+        (Some(SearchSymbolPathClass::Project), None),
+        (Some(SearchSymbolPathClass::Any), None),
+        (None, Some("^tests/")),
+        (Some(SearchSymbolPathClass::Runtime), Some("^tests/")),
+    ] {
+        let missing = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: "AbsentSymbolInFixture".to_owned(),
+                path_class,
+                path_regex: path_regex.map(str::to_owned),
+                ..Default::default()
+            }))
+            .await
+            .expect("scoped symbol lookup")
+            .0;
+        assert_eq!(missing.completeness.total, Some(0));
+        assert_eq!(
+            missing.recovery.zero_hit_reason,
+            Some(ZeroHitReason::IndexedSearchComplete)
+        );
+        let scope = missing.recovery.scope.expect("scope echo");
+        assert_eq!(
+            scope.path_class.as_deref(),
+            path_class.map(SearchSymbolPathClass::as_str)
+        );
+        assert_eq!(scope.path_regex.as_deref(), path_regex);
+        assert!(
+            missing
+                .recovery
+                .next_actions
+                .iter()
+                .all(|action| { !matches!(&action.target, NextActionTarget::SearchSymbol(_)) })
+        );
+    }
+
+    // The infix matches `greeting` in src/lib.rs even after the runtime fallback widens.
+    let excluded = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "reetin".to_owned(),
+            path_regex: Some("^tests/".to_owned()),
+            ..Default::default()
+        }))
+        .await
+        .expect("filtered symbol lookup")
+        .0;
+    assert_eq!(excluded.completeness.total, Some(0));
+    assert_eq!(
+        excluded.recovery.zero_hit_reason,
+        Some(ZeroHitReason::ScopeExcludedAllCandidates)
+    );
 }
 
 #[tokio::test]

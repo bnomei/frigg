@@ -24,6 +24,8 @@ stored! {
         /// Names recovered from incomplete class and function declarations.
         pub broken: Vec<(Global, Name)>,
         pub setups: Vec<Setup>,
+        /// Literal names registered with `Blade::directive`.
+        pub directives: Vec<Box<str>>,
         /// Runtime method registrations such as `Str::macro('initials', ...)`.
         pub macros: Vec<Name>,
     }
@@ -150,6 +152,8 @@ stored! {
         /// Distinguishes a literal `null` default from other scalar defaults.
         pub is_null: bool,
         pub closure_this: Option<Ty>,
+        /// The constructor parameter itself declares a property.
+        pub is_promoted: bool,
         pub is_variadic: bool,
         pub is_reference: bool,
     }

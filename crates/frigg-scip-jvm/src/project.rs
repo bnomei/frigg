@@ -997,9 +997,9 @@ impl MemberInfo {
 const LIBRARY: &str = "library";
 
 fn library_of(path: &str) -> &'static str {
-    match path.contains("kotlinx/") {
-        true => "libraries/a",
-        false => "library/a",
+    match path.split('/').next() {
+        Some("java" | "javax" | "kotlin") => "library/a",
+        _ => "libraries/a",
     }
 }
 

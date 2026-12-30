@@ -662,7 +662,11 @@ impl FriggMcpServer {
             },
             |found, match_id, target| {
                 found.match_id = match_id;
-                found.target_ref = target;
+                // A route string found by scanning PHP source is readable, but has no symbol.
+                found.target_ref = target.filter(|_| {
+                    found.kind.as_deref() != Some("route")
+                        || found.precision.as_deref() != Some("heuristic")
+                });
             },
         )
     }
@@ -705,11 +709,13 @@ impl FriggMcpServer {
                     "outgoing_calls" => found.target_stable_symbol_id.clone(),
                     _ => None,
                 };
+                // Read the invocation, not the start of a potentially distant declaration.
+                // The stored caller ID keeps incoming navigation on the caller.
                 (
                     found.repository_id.clone(),
-                    found.path.clone(),
-                    found.line,
-                    Some(found.column),
+                    found.call_path.as_ref().unwrap_or(&found.path).clone(),
+                    found.call_line.unwrap_or(found.line),
+                    Some(found.call_column.unwrap_or(found.column)),
                     stable_symbol_id,
                 )
             },
@@ -874,21 +880,11 @@ impl FriggMcpServer {
             if response.recovery.is_empty() {
                 let pattern_type_is_literal =
                     !matches!(params.pattern_type, Some(SearchPatternType::Regex));
-                let mut scope = ZeroHitScope::default();
-                if let Some(path_regex) = params.path_regex.as_ref() {
-                    scope = scope.with_path_regex(path_regex.clone());
-                }
-                if let Some(glob) = params.glob.as_ref() {
-                    scope = scope.with_glob(glob.clone());
-                }
-                if let Some(repository_id) = params.repository_id.as_ref() {
-                    scope = scope.with_repository_id(repository_id.clone());
-                }
                 response.recovery = RecoveryFields::for_zero_hit(ZeroHitInput {
                     tool: "search_text",
                     query: Some(params.query.as_str()),
                     pattern_type_is_literal: Some(pattern_type_is_literal),
-                    scope: Some(scope).filter(|scope| !scope.is_empty()),
+                    scope: ZeroHitScope::for_search_text(params),
                     index,
                     reason_override: None,
                 });
@@ -902,19 +898,7 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         } else if response.recovery.scope.is_none() {
-            let mut scope = ZeroHitScope::default();
-            if let Some(path_regex) = params.path_regex.as_ref() {
-                scope = scope.with_path_regex(path_regex.clone());
-            }
-            if let Some(glob) = params.glob.as_ref() {
-                scope = scope.with_glob(glob.clone());
-            }
-            if let Some(repository_id) = params.repository_id.as_ref() {
-                scope = scope.with_repository_id(repository_id.clone());
-            }
-            if !scope.is_empty() {
-                response.recovery.scope = Some(scope);
-            }
+            response.recovery.scope = ZeroHitScope::for_search_text(params);
         }
         if !Self::should_return_full_response(params.response_mode) {
             response.metadata = None;
@@ -1163,62 +1147,43 @@ impl FriggMcpServer {
                 crate::mcp::types::LatencyClass::Warm
             });
         }
-        if response.matches.is_empty() {
+        let zero_hits = response.matches.is_empty() && !response.completeness.truncated;
+        if zero_hits {
             let repository_ids = params
                 .and_then(|params| params.repository_id.clone())
                 .into_iter()
                 .collect::<Vec<_>>();
             let index = self.zero_hit_index_for_repositories(&repository_ids);
-            if response.recovery.is_empty() {
-                let query = params.map(|params| params.query.as_str());
-                let mut scope = ZeroHitScope::default();
-                let path_class = params.and_then(|params| params.path_class);
-                if let Some(params) = params {
-                    if let Some(path_regex) = params.path_regex.as_ref() {
-                        scope = scope.with_path_regex(path_regex.clone());
-                    }
-                    // A miss without an explicit filter already includes the all-classes fallback.
-                    if let Some(path_class) = path_class {
-                        scope = scope.with_path_class(path_class.as_str());
-                    }
-                    if let Some(repository_id) = params.repository_id.as_ref() {
-                        scope = scope.with_repository_id(repository_id.clone());
-                    }
+            let mut scope = ZeroHitScope::default();
+            if let Some(params) = params {
+                if let Some(path_regex) = params.path_regex.as_ref() {
+                    scope = scope.with_path_regex(path_regex.clone());
                 }
-                let scope = Some(scope).filter(|scope| !scope.is_empty());
-                response.recovery = if path_class == Some(SearchSymbolPathClass::Runtime) {
-                    if let Some(name) = query {
-                        RecoveryFields::runtime_zero_name_known(name)
-                            .with_diagnostics(ZeroHitDiagnostics { scope, index })
-                    } else {
-                        RecoveryFields::for_zero_hit(ZeroHitInput {
-                            tool: "search_symbol",
-                            query,
-                            pattern_type_is_literal: None,
-                            scope,
-                            index,
-                            reason_override: None,
-                        })
-                    }
-                } else {
-                    RecoveryFields::for_zero_hit(ZeroHitInput {
-                        tool: "search_symbol",
-                        query,
-                        pattern_type_is_literal: None,
-                        scope,
-                        index,
-                        reason_override: None,
-                    })
-                };
-                crate::mcp::routing_stats::record_zero_hit();
-            } else {
-                Self::attach_recovery_index_if_missing(&mut response.recovery, index);
+                if let Some(path_class) = params.path_class {
+                    scope = scope.with_path_class(path_class.as_str());
+                }
+                if let Some(repository_id) = params.repository_id.as_ref() {
+                    scope = scope.with_repository_id(repository_id.clone());
+                }
             }
+            let scope = Some(scope).filter(|scope| !scope.is_empty());
+            response.recovery = if response.recovery.is_empty() {
+                RecoveryFields::for_zero_hit(ZeroHitInput {
+                    tool: "search_symbol",
+                    query: params.map(|params| params.query.as_str()),
+                    scope,
+                    index,
+                    ..Default::default()
+                })
+            } else {
+                response
+                    .recovery
+                    .with_diagnostics(ZeroHitDiagnostics { scope, index })
+            };
+            crate::mcp::routing_stats::record_zero_hit();
         }
         if held_corpora.iter().any(|corpus| corpus.is_incomplete) {
-            response
-                .recovery
-                .announce_index(response.matches.is_empty());
+            response.recovery.announce_index(zero_hits);
         }
         if !Self::should_return_full_response(response_mode) {
             response.note = None;

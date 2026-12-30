@@ -20,10 +20,24 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "alias_type_def" | "nominal_type_def" | "opaque_type_def" | "where_alias_def" => {
             |source, node| roc_type_name(node, source).map(|name| (SymbolKind::TypeAlias, name))
         }
-        "value_declaration" => |source, node| {
-            let name = value_declaration_name(node, source)?;
+        "value_declaration" | "decl_left" => |source, node| {
+            let is_left = node.kind() == "decl_left";
+            let declaration = if is_left { node.parent()? } else { node };
+            if declaration.kind() != "value_declaration" {
+                return None;
+            }
+            // Calls in a local initializer belong to the enclosing function.
+            // Keep the binding in the outline, but span just its pattern.
+            let kind = roc_value_kind(declaration, source);
+            let local_binding = kind == SymbolKind::Const
+                && declaration
+                    .parent()
+                    .is_some_and(|p| p.kind() == "body_expression");
+            if is_left != local_binding {
+                return None;
+            }
+            let name = value_declaration_name(declaration, source)?;
             // `$n = 1` reassigns `var $n` rather than declaring a new symbol.
-            let kind = roc_value_kind(node, source);
             (!name.starts_with('$')).then_some((kind, name))
         },
         "annotation_type_def" | "inferred_associated_annotation" => |source, node| {
@@ -111,4 +125,85 @@ fn value_declaration_name(node: Node<'_>, source: &str) -> Option<String> {
         }
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SymbolKind, symbol_reader};
+    use frigg_syntax::Parser;
+
+    #[test]
+    fn indented_bindings_leave_calls_in_their_enclosing_function() {
+        let source = concat!(
+            "inspect = |cmd|\n",
+            "    { kind, bindings } = Cmd.params(cmd)\n",
+            "    kind_str = inspect_kind(kind)\n",
+            "    more = List.map(bindings, |val| \"${inspect_binding(val)}\")\n",
+            "    kind_str\n",
+            "next = 1\n",
+        );
+        let tree = Parser::new(frigg_grammar_roc::LANGUAGE.into())
+            .parse(source)
+            .expect("Roc parse");
+        let root = tree.root_node();
+        assert!(!root.has_error());
+        let symbols: Vec<_> = root
+            .descendants()
+            .filter_map(|node| {
+                let (_, name) = symbol_reader(node.kind())?(source, node)?;
+                Some((name, node.byte_range()))
+            })
+            .collect();
+        for call in ["inspect_kind(", "inspect_binding("] {
+            let at = source.find(call).expect("fixture calls both helpers");
+            let owners = symbols.iter().filter(|(_, span)| span.contains(&at));
+            assert_eq!(
+                owners.map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+                ["inspect"]
+            );
+        }
+        assert!(
+            symbols
+                .iter()
+                .any(|(name, span)| name == "kind_str" && &source[span.clone()] == "kind_str")
+        );
+        assert!(symbols.iter().any(|(name, _)| name == "next"));
+    }
+
+    #[test]
+    fn roc_spaced_type_arguments_end_before_value_definitions() {
+        let source = concat!(
+            "module [Decode, expect1, command!, missing]\n",
+            "Decode a err :=\n",
+            "    List Str -> Result\n",
+            "        (List (List U8) -> Result a [Missing Str]err)\n",
+            "        [Missing Str]\n",
+            "expect1 : Cmd Rows [], Pg.Decode a [Empty]err -> Cmd a [Empty, Missing Str]err\n",
+            "expect1 = |cmd, decoder| cmd\n",
+            "helper = decoder(Str.to_u8)\n",
+            "command! : Cmd a err, Client => Result\n",
+            "    a\n",
+            "    [Failed err, Closed, Other _,]\n",
+            "command! = |cmd, client| cmd\n",
+        );
+        let tree = Parser::new(frigg_grammar_roc::LANGUAGE.into())
+            .parse(source)
+            .expect("Roc parse");
+        let root = tree.root_node();
+        assert!(!root.has_error());
+        // Only real declarations count: not exposure names or duplicate signatures.
+        let symbols = root.descendants().filter_map(|node| {
+            let (kind, name) = symbol_reader(node.kind())?(source, node)?;
+            Some((kind, name, node.start_position().row + 1))
+        });
+        assert_eq!(
+            symbols.collect::<Vec<_>>(),
+            [
+                (SymbolKind::TypeAlias, "Decode".to_owned(), 2),
+                (SymbolKind::Function, "expect1".to_owned(), 7),
+                (SymbolKind::Const, "helper".to_owned(), 8),
+                (SymbolKind::Function, "command!".to_owned(), 12),
+            ]
+        );
+    }
 }

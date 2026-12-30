@@ -633,6 +633,48 @@ abstract class Four { use Asks; function g() { $this->run(); } } //= Asks# Asks#
     )]);
 }
 
+#[test]
+fn named_constructor_arguments_reference_only_promoted_properties() {
+    expect(&[
+        (
+            "filters.php",
+            r"namespace App;
+class Filters {
+    public $ordinary;
+    function __construct($ordinary = null, private bool $bookmarked = false, public $callback = null) {}
+    function read() { return $this->bookmarked; } //= App/Filters#$bookmarked.
+    function set($bookmarked) {}
+}
+class Inherited extends Filters { public $bookmarked; }
+class Changed extends Filters { function __construct($bookmarked) {} }
+class Ambiguous {
+    function __construct(public $bookmarked) {}
+    function __construct($bookmarked) {}
+}
+",
+        ),
+        (
+            "use.php",
+            r"use App\Filters as Options;
+function choose($bookmarked) { return $bookmarked; }
+$filters = new Options(                         //= App/Filters#|App/Filters#__construct().
+    bookmarked: choose(bookmarked: true),       //= App/Filters#$bookmarked. choose().
+    ordinary: false,                            //=
+    callback: fn() => true,                     //= App/Filters#$callback.
+);
+$filters->set(bookmarked: true);                //= App/Filters#set().
+new Options(null, true);                        //= App/Filters#|App/Filters#__construct().
+new Options(Bookmarked: true);                  //= App/Filters#|App/Filters#__construct().
+new App\Inherited(bookmarked: true);            //= App/Filters#__construct().|App/Inherited# App/Filters#$bookmarked.
+new App\Changed(bookmarked: true);              //= App/Changed#|App/Changed#__construct().
+new App\Ambiguous(bookmarked: true);            //= App/Ambiguous#
+$class = Options::class;
+new $class(bookmarked: true);                   //=
+",
+        ),
+    ]);
+}
+
 /// PHP 8.4–8.6 syntax and contextual keywords used as identifiers.
 #[test]
 fn new_syntax_is_known() {

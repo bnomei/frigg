@@ -999,6 +999,29 @@ async fn result_target_routes_through_every_navigation_consumer() {
         .clone()
         .expect("symbol row should carry the matrix target");
 
+    let text = server
+        .search_text(Parameters(SearchTextParams {
+            query: "target()".to_owned(),
+            repository_id: Some(repository_id.clone()),
+            ..Default::default()
+        }))
+        .await
+        .expect("text search should find the call")
+        .0;
+    let call = text
+        .matches
+        .iter()
+        .find(|hit| hit.line == 3)
+        .expect("the third line calls target");
+    assert_result_target_replays_to_definition(
+        &server,
+        "call inside another function",
+        call.target_ref.as_ref().expect("the call has a target"),
+        &repository_id,
+        Some(&stable_symbol_id),
+    )
+    .await;
+
     let collision = server
         .search_symbol(Parameters(SearchSymbolParams {
             query: "target".to_owned(),
@@ -1624,6 +1647,34 @@ async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file(
         definitions(None, Some(("src/guest.rs", 1, 36))).await,
         ["src/guest.rs:1:25 variable user"]
     );
+    for location in [true, false] {
+        let definition = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("src/clock.rs".to_owned()),
+                line: Some(1),
+                column: location.then_some(29),
+                symbol: Some("time".to_owned()),
+                ..Default::default()
+            }))
+            .await
+            .expect("the parameter should resolve")
+            .0;
+        let references = server
+            .find_references(Parameters(FindReferencesParams {
+                target: definition.matches[0].target_ref.clone(),
+                include_definition: Some(false),
+                ..Default::default()
+            }))
+            .await
+            .expect("the parameter target should find its use")
+            .0;
+        assert_eq!(references.matches.len(), 1);
+        let usage = &references.matches[0];
+        assert_eq!(
+            (usage.path.as_str(), usage.line, usage.column),
+            ("src/clock.rs", 1, 28)
+        );
+    }
     assert_eq!(
         definitions(Some("user"), None).await,
         [
@@ -2427,6 +2478,8 @@ async fn navigation_go_to_definition_prefers_route_source_fallback_for_blade_att
     assert_eq!(response.matches[0].column, route_definition_column + 1);
     assert_eq!(response.matches[0].kind.as_deref(), Some("route"));
     assert_eq!(response.matches[0].precision.as_deref(), Some("heuristic"));
+    assert!(response.matches[0].match_id.is_some());
+    assert!(response.matches[0].target_ref.is_none());
 
     let note = response
         .note
@@ -2571,6 +2624,112 @@ async fn navigation_go_to_definition_resolves_same_line_target_by_path_line_and_
         serde_json::from_str(note).expect("go_to_definition note should be valid JSON");
     assert_eq!(note_json["resolution_source"], "location_enclosing_symbol");
 
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn navigation_blade_directives_and_routes_do_not_fall_back_to_unrelated_names() {
+    let workspace_root = temp_workspace_root("navigation-blade-directive-and-routes");
+    let path = "resources/views/action.blade.php";
+    let blade = [
+        "@section('main')",
+        "        <span>@icon($active ? 'star' : 'outline')</span>",
+        "<a href=\"{{ route('articles.index') }}\">",
+        "<form action=\"{{ route('users.gifts.store', ['user' => $user]) }}\">",
+        "{{ route('pages.show') }}",
+        "{{ route('missing.index') }}",
+        "@endsection",
+    ];
+    let routes = r#"<?php
+use Illuminate\Support\Facades\Route;
+Route::prefix('articles')->name('articles.')->group(function (): void {
+    Route::get('/', $list)->name('index');
+});
+Route::name('users.')->scopeBindings()->group(function () {
+    Route::prefix('gifts')->name('gifts.')->group(function () {
+        Route::post('/', $save)->name("store")->middleware('auth');
+    });
+});
+Route::prefix('pages')->group(function () {
+    Route::get('/{page}', $show)->name('pages.show');
+});
+// Route::get('/', $fake)->name('missing.index');
+Route::name($prefix)->group(function () { Route::get('/', $fake)->name('missing.index'); });
+"#;
+    let template = blade.join("\n");
+    for (file, text) in [
+        (path, template.as_str()),
+        ("routes/web.php", routes),
+        ("lib/types.d.ts", "interface Config { icon?: string; }"),
+    ] {
+        let file = workspace_root.join(file);
+        fs::create_dir_all(file.parent().expect("fixture directory")).expect("create directory");
+        fs::write(file, text).expect("write fixture");
+    }
+    let server = server_for_workspace_root(&workspace_root).await;
+    for (line, name, target) in [
+        (2, "icon", None),
+        (3, "articles.index", Some((4, "index"))),
+        (4, "users.gifts.store", Some((8, "store"))),
+        (5, "pages.show", Some((12, "pages.show"))),
+        (6, "missing.index", None),
+    ] {
+        let response = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                target: None,
+                symbol: Some(name.to_owned()),
+                repository_id: Some("repo-001".to_owned()),
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(blade[line - 1].find(name).expect("source token") + 2),
+                include_follow_up_structural: None,
+                limit: None,
+                continuation: None,
+                response_mode: Some(ResponseMode::Full),
+            }))
+            .await
+            .expect("resolve Blade cursor")
+            .0;
+        let issued = server
+            .search_text(Parameters(SearchTextParams {
+                query: name.to_owned(),
+                path_regex: Some("^resources/views/".to_owned()),
+                ..Default::default()
+            }))
+            .await
+            .expect("search template")
+            .0
+            .matches
+            .into_iter()
+            .find_map(|row| row.target_ref)
+            .expect("template hit should have a target");
+        let replay = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                target: Some(issued),
+                ..Default::default()
+            }))
+            .await
+            .expect("follow template hit")
+            .0;
+        assert_eq!(replay.matches.len(), response.matches.len(), "{name}");
+        if let Some((line, leaf)) = target {
+            let route = routes.lines().nth(line - 1).expect("route line");
+            assert_eq!(response.matches.len(), 1, "{name}");
+            assert_eq!(replay.matches[0].path, "routes/web.php");
+            assert_eq!(replay.matches[0].line, line);
+            let hit = &response.matches[0];
+            assert_eq!(hit.symbol, name);
+            assert_eq!(hit.path, "routes/web.php");
+            assert_eq!(hit.line, line);
+            assert_eq!(hit.column, route.find(leaf).expect("name literal") + 1);
+        } else {
+            assert!(response.matches.is_empty(), "{name}");
+            assert_eq!(
+                response.target_selection.expect("selection").status,
+                NavigationTargetSelectionStatus::Unresolved
+            );
+        }
+    }
     cleanup_workspace_root(&workspace_root);
 }
 
@@ -3610,7 +3769,7 @@ async fn navigation_find_implementations_degrades_when_scip_artifact_exceeds_bud
 }
 
 #[tokio::test]
-async fn navigation_implementations_and_call_hierarchy_prefer_precise_relationships() {
+async fn navigation_uses_implementation_relationships_but_requires_invocations_for_calls() {
     let workspace_root = temp_workspace_root("navigation-precise-relationships");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
@@ -3636,7 +3795,7 @@ async fn navigation_implementations_and_call_hierarchy_prefer_precise_relationsh
                 { "symbol": "scip-rust pkg repo#Impl", "range": [1, 11, 15], "symbol_roles": 1 },
                 { "symbol": "scip-rust pkg repo#serve", "range": [3, 7, 12], "symbol_roles": 1 },
                 { "symbol": "scip-rust pkg repo#consumer", "range": [4, 7, 15], "symbol_roles": 1 },
-                { "symbol": "scip-rust pkg repo#serve", "range": [4, 28, 33] }
+                { "symbol": "scip-rust pkg repo#serve", "range": [4, 20, 25] }
               ],
               "symbols": [
                 {
@@ -3717,13 +3876,10 @@ async fn navigation_implementations_and_call_hierarchy_prefer_precise_relationsh
             response_mode: Some(ResponseMode::Full),
         }))
         .await
-        .expect("incoming_calls should resolve precise relationships")
+        .expect("a reference relationship alone is not an invocation")
         .0;
-    assert_eq!(incoming.matches.len(), 1);
-    assert_eq!(incoming.matches[0].source_symbol, "consumer");
-    assert_eq!(incoming.matches[0].target_symbol, "Service");
-    assert_eq!(incoming.matches[0].relation, "refers_to");
-    assert_eq!(incoming.matches[0].precision.as_deref(), Some("precise"));
+    assert!(incoming.matches.is_empty());
+    assert_eq!(incoming.mode, NavigationMode::Precise);
     assert_response_metadata_has_freshness(&incoming.metadata, "incoming_calls");
 
     let outgoing = server
@@ -3982,7 +4138,7 @@ async fn navigation_phase_two_precise_tools_opt_in_return_follow_up_structural()
     let incoming = server
         .incoming_calls(Parameters(IncomingCallsParams {
             target: None,
-            symbol: Some("Service".to_owned()),
+            symbol: Some("serve".to_owned()),
             repository_id: Some("repo-001".to_owned()),
             path: None,
             line: None,
@@ -3996,6 +4152,9 @@ async fn navigation_phase_two_precise_tools_opt_in_return_follow_up_structural()
         .expect("incoming_calls should return follow-up structural suggestions when opted in")
         .0;
     assert_eq!(incoming.matches.len(), 1);
+    assert_eq!(incoming.matches[0].source_symbol, "consumer");
+    assert_eq!(incoming.matches[0].relation, "calls");
+    assert_eq!(incoming.matches[0].call_line, Some(3));
     assert!(!incoming.matches[0].follow_up_structural.is_empty());
 
     let outgoing = server
@@ -4108,7 +4267,7 @@ async fn navigation_find_implementations_uses_precise_occurrences_when_relations
 }
 
 #[tokio::test]
-async fn navigation_incoming_calls_uses_precise_occurrences_when_relationships_are_absent() {
+async fn navigation_incoming_calls_excludes_precise_type_references() {
     let workspace_root = temp_workspace_root("navigation-incoming-precise-occurrences");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
@@ -4173,25 +4332,13 @@ async fn navigation_incoming_calls_uses_precise_occurrences_when_relationships_a
             response_mode: Some(ResponseMode::Full),
         }))
         .await
-        .expect("incoming_calls should derive precise callers from precise references")
+        .expect("type annotations do not invoke the trait")
         .0;
 
-    assert_eq!(response.matches.len(), 2);
+    assert!(response.matches.is_empty());
     assert_eq!(response.mode, NavigationMode::Precise);
-    assert_eq!(response.matches[0].source_symbol, "first");
-    assert_eq!(response.matches[1].source_symbol, "second");
-    assert!(
-        response
-            .matches
-            .iter()
-            .all(|matched| matched.precision.as_deref() == Some("precise"))
-    );
-    assert!(
-        response
-            .matches
-            .iter()
-            .all(|matched| matched.relation == "refers_to")
-    );
+    assert!(response.completeness.complete);
+    assert_eq!(response.completeness.total, Some(0));
 
     let note = response
         .note
@@ -4200,7 +4347,7 @@ async fn navigation_incoming_calls_uses_precise_occurrences_when_relationships_a
     let note_json: serde_json::Value =
         serde_json::from_str(note).expect("incoming_calls note should be valid JSON");
     assert_eq!(note_json["precision"], "precise");
-    assert_eq!(note_json["precise"]["incoming_count"], 2);
+    assert_eq!(note_json["precise"]["incoming_count"], 0);
 
     cleanup_workspace_root(&workspace_root);
 }
@@ -4350,6 +4497,70 @@ async fn navigation_incoming_calls_names_a_recursive_method_as_its_own_caller() 
 }
 
 #[tokio::test]
+async fn navigation_incoming_calls_requires_the_typescript_callee_at_each_site() {
+    let root = temp_workspace_root("navigation-incoming-typescript-callees");
+    fs::create_dir_all(&root).expect("create fixture");
+    let source = "interface Hooks { extractData<T>(): void; }\n\
+                  type Extract = typeof hooks.extractData;\n\
+                  function check() { vi.mocked(hooks.extractData); }\n\
+                  function run() { vi.mocked(hooks.extractData); hooks.extractData<number>(); hooks.extractData?.(); }\n\
+                  const hooks: Hooks = { extractData() { this.extractData(); } };\n";
+    fs::write(root.join("hooks.ts"), source).expect("write TypeScript");
+    let target = "scip-typescript npm app 1.0.0 hooks.ts:Hooks#extractData().";
+    let check = "scip-typescript npm app 1.0.0 hooks.ts:check().";
+    // A contextual object method can reference its interface member at the declaration.
+    let mut occurrences = Vec::new();
+    for (line, text) in source.lines().enumerate() {
+        for (start, name) in text.match_indices("extractData") {
+            occurrences.push(serde_json::json!({
+                "symbol": target, "range": [line, start, start + name.len()],
+                "symbol_roles": if line == 0 { 1 } else { 8 },
+            }));
+        }
+    }
+    occurrences.push(serde_json::json!({"symbol": check, "range": [2, 9, 14], "symbol_roles": 1}));
+    let index = serde_json::json!({"documents": [{
+        "relative_path": "hooks.ts", "occurrences": occurrences,
+        "symbols": [
+            {"symbol": target, "display_name": "extractData", "kind": "method"},
+            {"symbol": check, "display_name": "check", "kind": "function",
+             "relationships": [{"symbol": target, "is_reference": true}]}
+        ]
+    }]});
+    write_scip_fixture(&root, "hooks.json", &index.to_string());
+    let server = server_for_workspace_root(&root).await;
+    let response = server
+        .incoming_calls(Parameters(IncomingCallsParams {
+            path: Some("hooks.ts".to_owned()),
+            line: Some(1),
+            column: Some(19),
+            ..Default::default()
+        }))
+        .await
+        .expect("resolve interface method")
+        .0;
+    assert_eq!(response.mode, NavigationMode::Precise);
+    assert_eq!(response.completeness.total, Some(3));
+    let sites = response.matches.iter().map(|call| {
+        assert_eq!(call.relation, "calls");
+        (
+            call.source_symbol.as_str(),
+            call.call_line,
+            call.call_column,
+        )
+    });
+    assert_eq!(
+        sites.collect::<Vec<_>>(),
+        [
+            ("run", Some(4), Some(54)),
+            ("run", Some(4), Some(83)),
+            ("extractData", Some(5), Some(45)),
+        ]
+    );
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn navigation_incoming_calls_matches_precise_typescript_symbols_without_display_names() {
     let workspace_root = temp_workspace_root("navigation-incoming-typescript-symbol-tail");
     let src_root = workspace_root.join("src");
@@ -4357,8 +4568,7 @@ async fn navigation_incoming_calls_matches_precise_typescript_symbols_without_di
     fs::write(
         src_root.join("auth.ts"),
         "const requireServerUser = () => {};\n\
-         export function handler() {\n\
-             requireServerUser();\n\
+         export function handler() {\n    requireServerUser();\n\
          }\n",
     )
     .expect("failed to seed temporary typescript fixture");
@@ -4460,8 +4670,7 @@ async fn navigation_incoming_calls_marks_unspecified_typescript_occurrences_as_c
     fs::write(
         src_root.join("auth.ts"),
         "export function requireServerUser() {}\n\
-         export function handler() {\n\
-             requireServerUser();\n\
+         export function handler() {\n    requireServerUser();\n\
          }\n",
     )
     .expect("failed to seed temporary typescript fixture");
@@ -4681,8 +4890,7 @@ async fn navigation_outgoing_calls_matches_typescript_callees_with_unspecified_k
     fs::write(
         src_root.join("auth.ts"),
         "export function requireServerUser() {}\n\
-         export function handler() {\n\
-             requireServerUser();\n\
+         export function handler() {\n    requireServerUser();\n\
          }\n",
     )
     .expect("failed to seed temporary typescript fixture");
@@ -5372,6 +5580,80 @@ async fn impact_bundle_composes_symbol_refs_and_callers() {
     );
     assert_eq!(opted_in.completeness, full.completeness);
     cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
+    let root = fresh_fixture_root("impact-bundle-test-paths");
+    let test_files = [
+        (
+            "pkg/value_test.go",
+            "package pkg\nfunc TestValue() { greeting() }\n",
+        ),
+        ("src/__tests__/value.ts", "greeting();\n"),
+        ("src/cart_tests.blood", "fn check() { greeting(); }\n"),
+        ("src/folder_path_test.py", "greeting()\n"),
+        ("src/guides/guide_tests.rs", "fn check() { greeting(); }\n"),
+        ("src/test_value.py", "greeting()\n"),
+        ("src/value.spec.ts", "greeting();\n"),
+        ("tests-unit/comfy_test/folder_path_test.py", "greeting()\n"),
+        ("tests-unit/other.py", "greeting()\n"),
+    ];
+    for (path, source) in test_files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("test directory");
+        fs::write(path, source).expect("test source");
+    }
+    let server = server_for_workspace_root(&root).await;
+    let impact = server
+        .impact_bundle(Parameters(ImpactBundleParams {
+            symbol: "greeting".into(),
+            include_test_mentions: Some(true),
+            ..Default::default()
+        }))
+        .await
+        .expect("impact with colocated tests")
+        .0;
+    let tests = impact
+        .sections
+        .iter()
+        .find(|s| s.section == ImpactSection::TestMention)
+        .expect("test section");
+    let ImpactSectionRows::TestMention(rows) = &tests.rows else {
+        panic!("expected text rows");
+    };
+    let mut paths = rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>();
+    paths.sort_unstable();
+    assert_eq!(paths, test_files.map(|(path, _)| path));
+    assert!(
+        tests
+            .completeness
+            .as_ref()
+            .is_some_and(|c| c.complete && c.total == Some(rows.len()))
+    );
+    for row in rows {
+        assert_bound_target_pair(
+            "test mention",
+            tests.result_handle.as_deref(),
+            row.match_id.as_deref(),
+            row.target_ref.as_ref(),
+        );
+    }
+
+    assert_eq!(impact.recovery.next_actions.len(), 8);
+    assert!(tests.proof_targets_truncated && !tests.proof_targets.is_empty());
+    for proof in impact.sections.iter().flat_map(|s| &s.proof_targets) {
+        assert!(impact.proof_targets.contains(proof));
+        assert!(impact.recovery.next_actions.iter().any(|action| {
+            action.id == proof.action_id && matches!(&action.target, NextActionTarget::ReadMatch(params)
+                if params.result_handle == proof.target.result_handle && params.match_id == proof.target.match_id)
+        }), "orphaned proof: {proof:?}");
+    }
+    let mut wire = serde_json::to_value(tests).expect("serialize test section");
+    serde_json::from_value::<ImpactSectionResult>(wire.clone()).expect("bounded proofs round-trip");
+    wire["proof_targets_truncated"] = false.into();
+    assert!(serde_json::from_value::<ImpactSectionResult>(wire).is_err());
+    cleanup_workspace_root(&root);
 }
 
 #[tokio::test]

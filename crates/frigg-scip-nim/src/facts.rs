@@ -217,8 +217,9 @@ stored! {
         pub(crate) items: Vec<Item>,
         /// Module search paths relative to the configuration directory.
         pub(crate) paths: Vec<Box<str>>,
-        /// Locally scoped names and whether each could be a routine.
-        pub(crate) locals: Vec<(Name, bool)>,
+        /// A local value (`None`) or a routine's maximum argument count.
+        /// `u32::MAX` leaves variadic and unknown signatures unrestricted.
+        pub(crate) locals: Vec<(Name, Option<u32>)>,
     }
 }
 

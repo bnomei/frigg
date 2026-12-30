@@ -26,11 +26,14 @@ mod lower;
 mod names;
 mod out;
 mod project;
+mod routes;
 mod shared;
 mod syntax;
 mod templates;
 mod types;
 mod view;
+
+pub use routes::route_definition_offsets;
 
 use std::borrow::Cow;
 
@@ -64,7 +67,7 @@ const LIBRARY: &[(&str, &str)] = &[
 
 impl Language for Php {
     const NAME: &'static str = "php";
-    const VERSION: u64 = 6;
+    const VERSION: u64 = 8;
 
     type Facts = Facts;
     type Project = Project;

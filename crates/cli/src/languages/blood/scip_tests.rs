@@ -186,7 +186,7 @@ fn names_lead_to_the_declarations_that_the_compiler_finds() {
         ("+ helper() }", "helper", "main.blood:13"),
         ("ticks() + basket.count", "count", "cart.blood:5"),
         // The local `helper` shadows the function.
-        ("tags.len() + helper", "helper", "nowhere"),
+        ("tags.len() + helper", "helper", "main.blood:18"),
     ] {
         assert_eq!(index.target(code, name), expected, "`{name}` in `{code}`");
     }

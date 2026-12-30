@@ -11,6 +11,14 @@ use crate::mcp::types::{
     canonical_next_action,
 };
 
+// Scope the literal search before pagination: colocated tests can have a runtime path class.
+const TEST_MENTION_PATH_REGEX: &str = concat!(
+    r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
+    r"|(?:^|[/_])tests?\.(?:go|blood|goose|rs|py)$",
+    r"|(?:^|/)test_[^/]+\.py$",
+    r"|\.(?:test|spec)\.[cm]?[jt]sx?$",
+);
+
 fn unavailable_section(unit: ResultUnit) -> ResultCompleteness {
     ResultCompleteness::try_new(
         unit,
@@ -587,7 +595,7 @@ impl FriggMcpServer {
                 self.search_text_impl(SearchTextParams {
                     query: symbol.clone(),
                     repository_id: selected_repository_id.clone(),
-                    path_regex: Some("(?:^|/)(?:test|tests)/".to_owned()),
+                    path_regex: Some(TEST_MENTION_PATH_REGEX.to_owned()),
                     pattern_type: Some(SearchPatternType::Literal),
                     response_mode: params.response_mode,
                     ..SearchTextParams::default()
@@ -633,6 +641,7 @@ impl FriggMcpServer {
                               rows: Vec<(Option<String>, Option<crate::mcp::types::TargetRef>)>,
                               label: &str| {
             let mut proofs: Vec<ImpactProofTarget> = Vec::new();
+            let mut order = 1u16;
             for (index, (match_id, target_ref)) in rows.into_iter().enumerate() {
                 let (
                     Some(result_handle),
@@ -657,10 +666,11 @@ impl FriggMcpServer {
                     proofs.push(proof.clone());
                     continue;
                 }
+                // Give each section a first proof before spending the action budget on seconds.
                 let action = canonical_next_action(
                     format!("impact-{label}-proof-{index}"),
                     NextActionRole::ProofRead,
-                    (actions.len() + 1) as u16,
+                    order,
                     NextActionTarget::ReadMatch(ReadMatchParams {
                         result_handle: result_handle.clone(),
                         match_id: match_id.clone(),
@@ -682,6 +692,7 @@ impl FriggMcpServer {
                 )
                 .expect("canonical proof actions have ids");
                 actions.push(action);
+                order = order.saturating_add(1);
                 proofs.push(proof);
             }
             proofs
@@ -881,6 +892,18 @@ impl FriggMcpServer {
                 .expect("omitted test section is internally consistent")
             },
         );
+        // Only advertise shortcuts that survived action normalization and router validation.
+        // Keep every child row and its original handle even when the shortcut was cut.
+        for section in &mut impact_sections {
+            let count = section.proof_targets.len();
+            section.proof_targets.retain(|proof| {
+                recovery
+                    .next_actions
+                    .iter()
+                    .any(|action| action.id == proof.action_id)
+            });
+            section.proof_targets_truncated = section.proof_targets.len() < count;
+        }
         let included_completeness = impact_sections
             .iter()
             .filter(|section| section.execution == ImpactSectionExecution::Included)

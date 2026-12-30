@@ -27,6 +27,8 @@ pub(super) struct Calling {
     pub has_trailing: bool,
     /// No explicit receiver or expected result type constrains generic inference.
     pub is_alone: bool,
+    /// A Java invocation used as a qualifier cannot infer type arguments from a target type.
+    pub is_qualifier: bool,
     /// Receiver nullability.
     pub on: Null,
     /// Receiver type is external to the project.
@@ -1459,7 +1461,24 @@ impl<'p> Coder<'_, '_, 'p> {
             (false, None) => Null::Unknown,
         };
         self.implied = self.promises(found, calling);
-        let ty = bindings.put_into(&known(self.type_of(found.key)));
+        let result = known(self.type_of(found.key));
+        // In `fetch(i).method()` with `<T> T fetch(int i)`, only T's upper bound
+        // constrains inference. An unknown argument to `<T> T fetch(T i)` is different.
+        if calling.is_qualifier
+            && !self.view.is_kotlin()
+            && calling.types.is_empty()
+            && let [parameter] = &*found.info.parameters
+            && result == Ty::Parameter(parameter.key)
+            && let Some(types) = found.types
+            && types.receiver.is_none()
+            && types
+                .values
+                .iter()
+                .all(|ty| ty.is_complete() && !ty.mentions(&|key| key == parameter.key))
+        {
+            return self.view.bound(&result).with(found.parameters, &found.args);
+        }
+        let ty = bindings.put_into(&result);
         match (&ty, receiver.map(|receiver| self.view.bound(receiver))) {
             // `a.getClass()` is a `Class<? extends A>`.
             (Ty::Class(class, _), Some(Ty::Class(own, _)))

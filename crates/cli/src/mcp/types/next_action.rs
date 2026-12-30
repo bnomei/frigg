@@ -239,6 +239,7 @@ impl NextAction {
                 suggestion.repository_id = params.repository_id.clone();
                 suggestion.path_regex = params.path_regex.clone();
                 suggestion.glob = params.glob.clone();
+                suggestion.include_hidden = params.include_hidden;
                 suggestion.path_class = params.path_class.map(|value| value.as_str().to_owned());
             }
             NextActionTarget::ReadFile(params) => {
@@ -250,6 +251,7 @@ impl NextAction {
                 suggestion.repository_id = params.repository_id.clone();
                 suggestion.path_regex = params.path_regex.clone();
                 suggestion.glob = params.glob.clone();
+                suggestion.include_hidden = params.include_hidden;
                 suggestion.pattern_type =
                     params.pattern_type.as_ref().map(|pattern| match pattern {
                         super::SearchPatternType::Literal => "literal".to_owned(),

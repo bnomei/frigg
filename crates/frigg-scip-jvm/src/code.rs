@@ -1055,7 +1055,9 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     ..Value::default()
                 });
             }
-            Expr::Call(call) => return self.call_by_name(call, *expected == Ty::Void),
+            Expr::Call(call) => {
+                return self.call_by_name(call, *expected == Ty::Void, is_type_allowed);
+            }
             Expr::New(new) => self.new_object(new),
             Expr::Construct(construct) => {
                 self.construct(construct);
@@ -1236,7 +1238,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 is_safe: false,
                 ..
             } => self.field(on, *name, is_type_allowed),
-            Expr::Call(call) if !call.is_safe => self.call_on(on, call),
+            Expr::Call(call) if !call.is_safe => self.call_on(on, call, is_type_allowed),
             Expr::Field { .. } | Expr::Call(_) => {
                 // A safe call can short-circuit, so its flow facts are conditional.
                 let mark = self.enter();
@@ -1255,7 +1257,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     on => on,
                 };
                 let found = match &code.exprs[id.at()] {
-                    Expr::Call(call) => self.call_on(on, call),
+                    Expr::Call(call) => self.call_on(on, call, is_type_allowed),
                     Expr::Field { name, .. } => self.field(on, *name, is_type_allowed),
                     _ => On::Open,
                 };

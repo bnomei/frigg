@@ -59,7 +59,7 @@ pub struct Nim;
 
 impl Language for Nim {
     const NAME: &'static str = "nim";
-    const VERSION: u64 = 1;
+    const VERSION: u64 = 2;
 
     type Facts = Facts;
     type Project = Project;
@@ -145,6 +145,9 @@ fn write(
             of_type: defined.of_type,
         };
         out.define(range(defined.at), target(defined.id), definition);
+    }
+    for &(start, end, id) in &engine.interpolations {
+        out.refer(range((start, end)), target(id));
     }
     for (start, _, mention) in &engine.mentions {
         // Conflicting resolutions at the same offset leave the reference open.

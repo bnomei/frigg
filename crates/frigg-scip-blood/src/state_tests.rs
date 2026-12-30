@@ -56,6 +56,65 @@ fn run_with(
 }
 
 #[test]
+fn local_assignments_and_shorthand_keep_their_scoped_targets() {
+    use frigg_scip_codec::reader::{ScipDocumentReader, ScipIndexReader};
+
+    let source = r#"struct Globals { durable: bool, lock_timeout_ms: u64 }
+fn parse(args: [str]) -> Globals {
+    let durable = true
+    let lock_timeout_ms: u64 = 0
+    while args.len() > 0 {
+        if args[0] == "on" {
+            durable = args[1] == "durable"
+            lock_timeout_ms += 1
+        }
+        let durable = durable
+        let _ = "$durable"
+    }
+    Globals { durable, lock_timeout_ms }
+}
+fn show(g: Globals, durable: bool) -> bool {
+    if g.durable { g.durable } else { durable }
+}
+"#;
+    let (index, summary) = run(&[("main.blood", Some(source))], None);
+    assert_eq!(summary.unfinished, 0);
+    let bytes = &index.documents["main.blood"];
+    let (_, parts) = ScipIndexReader::new(io::Cursor::new(bytes), bytes.len())
+        .find_documents(1)
+        .expect("a valid SCIP index");
+    let document = ScipDocumentReader::new(&bytes[parts[0].clone()], parts[0].start);
+    let sites = document
+        .occurrences()
+        .map(|site| {
+            let site = site.expect("a valid occurrence");
+            let at = site.range.values().expect("a valid range");
+            ((at[0] + 1, at[1] + 1), site.symbol, site.symbol_roles)
+        })
+        .collect::<Vec<_>>();
+    let uses = |definition| {
+        let (_, symbol, _) = sites
+            .iter()
+            .find(|(at, _, roles)| {
+                *at == definition && *roles == i64::from(SCIP_SYMBOL_ROLE_DEFINITION)
+            })
+            .expect("the declaration should have a definition occurrence");
+        assert_eq!(symbol.starts_with("local "), definition.0 != 1);
+        sites
+            .iter()
+            .filter_map(|(at, name, roles)| (name == symbol && *roles == 0).then_some(*at))
+            .collect::<Vec<_>>()
+    };
+    // The initializer reads the outer binding; the interpolation reads the inner one.
+    assert_eq!(uses((3, 9)), [(7, 13), (10, 23), (13, 15)]);
+    assert_eq!(uses((4, 9)), [(8, 13), (13, 24)]);
+    assert_eq!(uses((10, 13)), [(11, 19)]);
+    assert_eq!(uses((15, 21)), [(16, 39)]);
+    assert_eq!(uses((1, 18)), [(13, 15), (16, 10), (16, 22)]);
+    assert!(!sites.iter().any(|(at, _, _)| *at == (7, 35)));
+}
+
+#[test]
 fn new_declarations_invalidate_external_names_in_unchanged_files() {
     let main = "namespace shop
 

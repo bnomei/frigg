@@ -1570,6 +1570,8 @@ impl FriggMcpServer {
             ReadPresentationMode::Json => Self::structured_tool_result(&response),
             ReadPresentationMode::Text | ReadPresentationMode::Citation => {
                 Self::reject_text_context_efficiency(params.include_context_efficiency)?;
+                // The advertised explore outputSchema applies to zoom in every presentation mode.
+                let structured = Self::structured_tool_content(&response)?;
                 let Some(window) = response.window else {
                     return Err(Self::internal(
                         "explore zoom response missing window",
@@ -1584,7 +1586,9 @@ impl FriggMcpServer {
                 } else {
                     window.content
                 };
-                Ok(Self::text_read_surface_result(content))
+                let mut result = Self::text_read_surface_result(content);
+                result.structured_content = Some(structured);
+                Ok(result)
             }
         }
     }
@@ -1683,14 +1687,16 @@ impl FriggMcpServer {
     }
 
     fn structured_tool_result<T: Serialize>(value: &T) -> Result<CallToolResult, ErrorData> {
-        serde_json::to_value(value)
-            .map(CallToolResult::structured)
-            .map_err(|err| {
-                Self::internal(
-                    format!("failed to serialize structured tool result: {err}"),
-                    None,
-                )
-            })
+        Self::structured_tool_content(value).map(CallToolResult::structured)
+    }
+
+    fn structured_tool_content<T: Serialize>(value: &T) -> Result<Value, ErrorData> {
+        serde_json::to_value(value).map_err(|err| {
+            Self::internal(
+                format!("failed to serialize structured tool result: {err}"),
+                None,
+            )
+        })
     }
 
     fn reject_text_context_efficiency(

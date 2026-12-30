@@ -630,6 +630,69 @@ fun use(after: After, before: Before, late: Late) { after.known§?(); before.kno
 }
 
 #[test]
+fn a_library_base_does_not_hide_a_single_direct_method() {
+    let java = "package a;
+class Adapter extends outside.Base {
+  void update§update(java.util.List<outside.Item> data) {}
+  void setValue§set(int value) {}
+  void pick(int value) {} void pick(String value) {}
+  void restore() { setValue§set(read()); pick§?(read()); }
+}";
+    let kotlin = "package a
+class Other { fun update() {} }
+class Screen {
+  private val adapter = Adapter()
+  fun show() { outside.observe { adapter.update§update(it.data); it.update§?(it.data) } }
+}";
+    check(&[("a/Adapter.java", java), ("a/Screen.kt", kotlin)]);
+}
+
+#[test]
+fn library_delegates_and_android_resources_preserve_the_receiver() {
+    let extensions = "package lib
+fun CharSequence.render§text(flags: Int = 0) = this
+fun CharSequence.render(handler: Any) = this";
+    let kotlin = "package app
+import androidx.preference.*
+import rikka.core.ktx.unsafeLazy
+import lib.render
+class Adapter(model: Any) : outside.Base() { fun refresh§refresh() {} }
+class Other { fun refresh() {}; var isChecked = true }
+class Screen : PreferenceFragmentCompat() {
+  private val adapter by unsafeLazy§- { Adapter(load()) }
+  private lateinit var toggle: TwoStatePreference
+  fun show() {
+    outside.observe { adapter.refresh§refresh() }
+    toggle.isChecked§- = true
+    val context = requireContext()
+    context.getString§-(R.string.title).render§text().toString()
+    \"title\".render§text()
+    unknown().render§?()
+  }
+}";
+    check(&[("lib/Text.kt", extensions), ("app/Screen.kt", kotlin)]);
+}
+
+#[test]
+fn java_uses_the_bound_of_a_return_only_parameter_before_a_dot() {
+    check(&[(
+        "Adapter.java",
+        "import rikka.recyclerview.BaseRecyclerViewAdapter;
+class Item { public int hashCode§item() { return 1; } }
+class Adapter extends BaseRecyclerViewAdapter<rikka.recyclerview.ClassCreatorPool> {
+  <T extends Item> T first() { return null; }
+  <T> T identity(T value) { return value; }
+  void use(int index) {
+    getItemAt§-(index).hashCode§-();
+    this.<Item>getItemAt(index).hashCode§item();
+    this.first().hashCode§item();
+    identity(missing()).hashCode§?();
+  }
+}",
+    )]);
+}
+
+#[test]
 fn what_may_not_run_says_nothing_about_types() {
     check(&[(
         "A.kt",

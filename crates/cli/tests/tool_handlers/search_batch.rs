@@ -310,6 +310,87 @@ async fn search_batch_all_zero_emits_probe_diagnostics() {
 }
 
 #[tokio::test]
+async fn search_batch_scopes_text_before_counting_and_merging_evidence() {
+    let workspace_root = temp_workspace_root("search-batch-blood-scopes");
+    fs::create_dir_all(workspace_root.join("src")).expect("create source directory");
+    for (file, count) in [("transaction.blood", 20), ("transaction_tests.blood", 3)] {
+        fs::write(
+            workspace_root.join("src").join(file),
+            "// commit_tx\n".repeat(count),
+        )
+        .expect("write Blood fixture");
+    }
+    let server = server_for_workspace_root(&workspace_root).await;
+    let params = serde_json::from_value(serde_json::json!({
+        "probes": [
+            {"id": "runtime", "kind": "text", "query": "commit_tx", "path_regex": r"^src/transaction\.blood$"},
+            {"id": "support", "kind": "text", "query": "commit_tx", "glob": "*_tests.blood"}
+        ]
+    }))
+    .expect("valid text filters");
+    let response = server
+        .search_batch(Parameters(params))
+        .await
+        .expect("scoped batch")
+        .0;
+    assert_eq!(response.probe_summary[0].hits, 20);
+    assert_eq!(response.probe_summary[1].hits, 3);
+    assert_eq!(response.matches.len(), 23);
+    for row in response.matches {
+        let expected = if row.path == "src/transaction.blood" {
+            "runtime"
+        } else {
+            "support"
+        };
+        assert_eq!(row.probe_ids, [expected]);
+        assert_eq!(row.path_class.as_deref(), Some(expected));
+    }
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn search_batch_rejects_filters_the_probe_cannot_apply() {
+    let workspace_root = fresh_fixture_root("search-batch-unsupported-filters");
+    let server = server_for_workspace_root(&workspace_root).await;
+    let schema = schemars::schema_for!(SearchBatchProbe);
+    let kinds = schema.as_value()["oneOf"]
+        .as_array()
+        .expect("per-kind probe constraints");
+    for (kind, field, value) in [
+        ("text", "path_class", "runtime"),
+        ("text", "path_class", "support"),
+        ("symbol", "glob", "*_tests.blood"),
+        ("symbol", "pattern_type", "regex"),
+        ("hybrid", "path_regex", r"^src/transaction_tests\.blood$"),
+        ("hybrid", "path_class", "support"),
+        ("hybrid", "glob", "*_tests.blood"),
+        ("hybrid", "pattern_type", "literal"),
+    ] {
+        let variant = kinds
+            .iter()
+            .find(|v| v["properties"]["kind"]["const"] == kind)
+            .expect("probe kind");
+        assert_eq!(variant["properties"][field]["type"], "null");
+        let params = serde_json::from_value(serde_json::json!({
+            "probes": [
+                {"id": "valid", "kind": "text", "query": "greeting"},
+                {"id": "bad", "kind": kind, "query": "commit_tx", (field): value}
+            ]
+        }))
+        .expect("known probe fields deserialize before kind validation");
+        let error = match server.search_batch(Parameters(params)).await {
+            Ok(_) => panic!("{kind} silently ignored {field}"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        assert_eq!(error_data_field(&error, "probe_id"), "bad");
+        assert_eq!(error_data_field(&error, "kind"), kind);
+        assert_eq!(error_data_field(&error, "field"), field);
+    }
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn search_batch_rejects_one_probe_and_more_than_eight() {
     let workspace_root = fresh_fixture_root("tool-handlers-search-batch-bounds");
     let server = server_for_workspace_root(&workspace_root).await;

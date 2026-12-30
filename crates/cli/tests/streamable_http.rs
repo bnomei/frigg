@@ -23,6 +23,10 @@ struct Server {
 
 impl Server {
     async fn start(addr: Option<SocketAddr>) -> Self {
+        Self::start_with_stats(addr, false).await
+    }
+
+    async fn start_with_stats(addr: Option<SocketAddr>, enabled: bool) -> Self {
         let addr = addr.unwrap_or_else(|| {
             TcpListener::bind("127.0.0.1:0")
                 .expect("bind an available loopback port")
@@ -33,6 +37,7 @@ impl Server {
         std::fs::create_dir(&root).expect("create HTTP lifecycle test workspace");
         let child = Command::new(env!("CARGO_BIN_EXE_frigg"))
             .current_dir(&root)
+            .env("FRIGG_ROUTING_STATS", enabled.to_string())
             .args([
                 "serve",
                 "--mcp-http-port",
@@ -163,15 +168,18 @@ fn tools_list() -> Value {
 }
 
 async fn rpc_result(response: Response) -> Value {
+    let message = rpc_message(response).await;
+    assert!(message.get("error").is_none(), "{message}");
+    message["result"].clone()
+}
+
+async fn rpc_message(response: Response) -> Value {
     let body = response.text().await.expect("read MCP response body");
-    let message = body
-        .lines()
+    body.lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .filter_map(|data| serde_json::from_str::<Value>(data).ok())
         .find(|message| message.get("id").is_some())
-        .expect("SSE response must contain a JSON-RPC response");
-    assert!(message.get("error").is_none(), "{message}");
-    message["result"].clone()
+        .expect("SSE response must contain a JSON-RPC response")
 }
 
 async fn assert_lost_session(response: Response) -> String {
@@ -186,6 +194,63 @@ async fn assert_lost_session(response: Response) -> String {
         "Not Found: Session not found"
     );
     instance
+}
+
+#[tokio::test]
+async fn routing_stats_count_only_public_tool_calls_including_failures() {
+    let server = Server::start_with_stats(None, true).await;
+    std::fs::write(
+        server.root.join("lib.rs"),
+        "fn alpha() {}\nfn beta() { alpha(); }\n",
+    )
+    .expect("write fixture");
+    let (session, _) = server.initialize().await;
+    let call = async |name: &str, arguments: Value| {
+        let request = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        server.post(Some(&session), request).await
+    };
+    let batch = json!({"probes": [
+        {"id": "a", "kind": "text", "query": "alpha"},
+        {"id": "b", "kind": "symbol", "query": "beta"}
+    ]});
+    for (name, arguments) in [
+        (
+            "workspace",
+            json!({"path": server.root, "resolve_mode": "direct"}),
+        ),
+        ("search_batch", batch),
+        ("search_text", json!({"pattern": "alpha"})),
+        ("incoming_calls", json!({"symbol": "alpha"})),
+        ("outgoing_calls", json!({"symbol": "beta"})),
+        ("find_implementations", json!({"symbol": "alpha"})),
+    ] {
+        let result = rpc_result(call(name, arguments).await).await;
+        assert_ne!(result["isError"], true, "{name}: {result}");
+    }
+    for (name, arguments) in [
+        ("incoming_calls", json!({"symbol": "alpha", "limit": 0})),
+        ("workspace_current", json!({})),
+    ] {
+        let message = rpc_message(call(name, arguments).await).await;
+        assert!(message.get("error").is_some(), "{name}: {message}");
+    }
+
+    let request = json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read",
+        "params": {"uri": "frigg://stats/routing"}});
+    let resource = rpc_result(server.post(Some(&session), request).await).await;
+    let text = resource["contents"][0]["text"]
+        .as_str()
+        .expect("stats body");
+    let stats: Value = serde_json::from_str(text).expect("routing stats JSON");
+    assert_eq!(stats["workspace_gate_uses"], 1);
+    assert_eq!(
+        stats["tool_calls"],
+        json!({
+            "workspace": 1, "search_batch": 1, "search_text": 1,
+            "incoming_calls": 2, "outgoing_calls": 1, "find_implementations": 1
+        })
+    );
 }
 
 #[tokio::test]

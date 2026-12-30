@@ -44,6 +44,17 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "enum_declaration" => {
             |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Enum, name))
         }
+        "enum_assignment" => |source, node| {
+            normalized_name_text(node, source).map(|name| (SymbolKind::EnumCase, name))
+        },
+        // Without an initializer the name itself is a direct child of the enum body.
+        "property_identifier" | "string" => |source, node| {
+            if node.parent()?.kind() != "enum_body" {
+                return None;
+            }
+            normalize_name(node.utf8_text(source.as_bytes()).ok()?)
+                .map(|name| (SymbolKind::EnumCase, name))
+        },
         "type_alias_declaration" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::TypeAlias, name))
         },
@@ -156,4 +167,40 @@ fn normalize_name(raw: &str) -> Option<String> {
     }
 
     Some(trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::indexer::{SymbolKind, SymbolLanguage, extract_symbols_from_source};
+
+    #[test]
+    fn typescript_enum_cases_include_bare_and_assigned_names_only() {
+        let source = r#"export enum WebhookEvent {
+  Pending, 'in-progress',
+  Retry = WebhookEvent.Pending + 1,
+  MONITOR_CHECK_COMPLETED = "monitor.check.completed",
+}
+type Payload = { [WebhookEvent.MONITOR_CHECK_COMPLETED]: string };"#;
+        for path in ["events.ts", "events.tsx"] {
+            let symbols =
+                extract_symbols_from_source(SymbolLanguage::TypeScript, Path::new(path), source)
+                    .expect("TypeScript outline");
+            let cases = symbols
+                .iter()
+                .filter(|symbol| symbol.kind == SymbolKind::EnumCase)
+                .map(|symbol| (symbol.name.as_str(), symbol.line, symbol.span.start_column))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                cases,
+                [
+                    ("Pending", 2, 3),
+                    ("in-progress", 2, 12),
+                    ("Retry", 3, 3),
+                    ("MONITOR_CHECK_COMPLETED", 4, 3),
+                ]
+            );
+        }
+    }
 }

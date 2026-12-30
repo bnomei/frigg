@@ -188,12 +188,11 @@ pub enum ResponseMode {
     Full,
 }
 
-/// Presentation contract for bounded file reads: plain MCP text bytes versus structured JSON.
+/// Presentation of bounded file reads. `explore` also returns its structured response in every mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadPresentationMode {
-    /// Return only the selected source bytes as MCP text `content[]`. Do not prepend headers or
-    /// attach `structuredContent`; request JSON mode for path, line, byte, or efficiency metadata.
+    /// Return the selected source bytes as MCP text without headers or line numbers.
     Text,
     /// Return a structured JSON object with explicit `content`, path, byte, and metadata fields.
     Json,

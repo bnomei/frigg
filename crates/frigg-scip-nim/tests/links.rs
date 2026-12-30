@@ -108,6 +108,114 @@ fn imports_lead_to_their_modules() {
     );
 }
 
+#[test]
+fn an_unrelated_library_import_does_not_hide_a_reexported_operator() {
+    let run = resolve(&[
+        (
+            "queries.nim",
+            "macro `?`*(table: string | int, key: untyped): untyped = discard\n",
+        ),
+        (
+            "routes.nim",
+            "when enabled:\n  import queries\n  export queries\n",
+        ),
+        // `std/uri` defines a competing `?`, but it isn't visible from app.nim.
+        ("other.nim", "import std/uri\n"),
+        (
+            "app.nim",
+            r#"import routes, pkg/unknown
+serve:
+  return {"arr": queryArr?a,
+          "val": query?b}
+pathParams:
+  param? int = 1
+macro `->`(route, at, body: untyped): untyped = discard
+"/get" -> get:
+  echo query?hello
+"#,
+        ),
+        (
+            "both.nim",
+            "import routes, std/uri, pkg/unknown\ndiscard table?key\n",
+        ),
+    ]);
+    let queries = &run.documents["queries.nim"];
+    let operator = queries
+        .occurrences
+        .iter()
+        .find(|occ| occ.is_definition && occ.place.start_column == 7 && occ.place.end_column == 8);
+    let symbol = &queries.symbols[operator.expect("the unquoted ?").symbol as usize];
+    let app = &run.documents["app.nim"];
+    let uses = app
+        .occurrences
+        .iter()
+        .filter(|occ| !occ.is_definition && &app.symbols[occ.symbol as usize] == symbol);
+    let spans = uses.map(|occ| {
+        (
+            occ.place.start_line,
+            occ.place.start_column,
+            occ.place.end_column,
+        )
+    });
+    assert_eq!(
+        spans.collect::<Vec<_>>(),
+        [(2, 25, 26), (3, 22, 23), (8, 12, 13)]
+    );
+    assert_eq!(names(&run, "both.nim", 2..), "2: ?table ?`?` ?key");
+}
+
+#[test]
+fn only_standard_fmt_interpolates_names_in_the_callers_scope() {
+    let helpers = "import std/strformat\nexport strformat\nconst SPA_MAIN_FILE* = \"main\"\n";
+    let app = r#"import ./helpers
+echo fmt"{SPA_MAIN_FILE}.js"
+echo fmt"{{SPA_MAIN_FILE}}"
+echo """renderVdom({SPA_MAIN_FILE})"""
+proc build(spa: string) =
+  let SPA_MAIN_FILE = spa
+  echo fmt"""📦 { SPA_MAIN_FILE } {spa:>10}"""
+"#;
+    let custom = "template fmt(s: string): string = s\nlet file = 1\necho fmt\"{file}\"\n";
+    let run = resolve(&[
+        ("helpers.nim", helpers),
+        ("app.nim", app),
+        ("custom.nim", custom),
+    ]);
+    assert_eq!(
+        names(&run, "app.nim", 2..=4),
+        "2: helpers.nim/SPA_MAIN_FILE."
+    );
+    assert_eq!(names(&run, "app.nim", 7..), "7: 6:6 app.nim/build().(spa)");
+    let line = app.lines().nth(6).expect("the formatted string");
+    let fields = run.documents["app.nim"]
+        .occurrences
+        .iter()
+        .filter(|occ| occ.place.start_line == 6 && occ.place.start_column > 12);
+    let fields =
+        fields.map(|occ| &line[occ.place.start_column as usize..occ.place.end_column as usize]);
+    assert_eq!(fields.collect::<Vec<_>>(), ["SPA_MAIN_FILE", "spa"]);
+    assert_eq!(names(&run, "custom.nim", 3..), "3: custom.nim/fmt!");
+}
+
+#[test]
+fn a_local_routine_must_take_enough_arguments_to_compete_in_a_template() {
+    let code = "\
+template answer(req: int, msg: string, code = 0) = discard
+template answer(req: int, msg: string, code = 0, headers: string) = discard
+template wrapper(req: int, data: string) = answer(req, data, 0, \"\")
+";
+    for (params, expected) in [
+        ("id: int, data: string", "a.nim/answer[1]!"),
+        ("id: int, data: string, code: int, h: string", "?answer"),
+        ("args: varargs[untyped]", "?answer"),
+    ] {
+        let other = format!("register:\n  template answer({params}) = discard\n");
+        let run = resolve(&[("a.nim", code), ("other.nim", &other)]);
+        let line = names(&run, "a.nim", 3..);
+        assert_eq!(line.split_whitespace().nth(1), Some(expected), "{params}");
+    }
+}
+
 const SHAPES: &str = "\
 type
   Color* = enum red, green

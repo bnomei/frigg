@@ -6,6 +6,91 @@ use frigg::mcp::types::{
 };
 
 #[tokio::test]
+async fn workspace_hidden_listing_and_text_search_respect_ignores_and_internal_paths() {
+    let root = fresh_fixture_root("hidden-list-and-search");
+    fs::write(
+        root.join(".gitignore"),
+        "# visibility_probe\n*.tmp\n*.log\n.env\n",
+    )
+    .expect("write ignore rules");
+    for path in [
+        ".github/workflows/ci.yml",
+        ".github/workflows/ignored.tmp",
+        ".env",
+        ".git/internal",
+        ".frigg/internal",
+        "nested/.git/internal",
+        "nested/.frigg/internal",
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture parent"))
+            .expect("create fixture directory");
+        fs::write(path, "name: visibility_probe\n").expect("write fixture");
+    }
+    let server = server_for_workspace_root(&root).await;
+    for include_hidden in [None, Some(true), Some(false)] {
+        let expected: &[&str] = if include_hidden == Some(true) {
+            &[".github/workflows/ci.yml", ".gitignore"]
+        } else {
+            &[]
+        };
+        let listed = server
+            .list_files(Parameters(ListFilesParams {
+                path_regex: Some(r"(^|/)\.".to_owned()),
+                include_hidden,
+                ..Default::default()
+            }))
+            .await
+            .expect("list files")
+            .0;
+        assert!(listed.completeness.complete);
+        assert_eq!(listed.total_files, expected.len());
+        let paths = listed.files.iter().map(|file| file.path.as_str());
+        assert_eq!(paths.collect::<Vec<_>>(), expected);
+
+        let found = server
+            .search_text(Parameters(SearchTextParams {
+                query: "visibility_probe".to_owned(),
+                include_hidden,
+                ..Default::default()
+            }))
+            .await
+            .expect("search text")
+            .0;
+        assert!(found.completeness.complete);
+        assert_eq!(found.total_matches, expected.len());
+        let paths = found.matches.iter().map(|hit| hit.path.as_str());
+        assert_eq!(paths.collect::<Vec<_>>(), expected);
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
+async fn workspace_search_text_preserves_regex_trailing_space() {
+    let root = fresh_fixture_root("regex-trailing-space");
+    fs::write(
+        root.join("classes.php"),
+        "class Entity {}\nclass EntityContainerData {}\n",
+    )
+    .expect("write fixture");
+    let server = server_for_workspace_root(&root).await;
+    for query in ["^class Entity ", "^class Entity[ ]"] {
+        let found = server
+            .search_text(Parameters(SearchTextParams {
+                query: query.to_owned(),
+                pattern_type: Some(SearchPatternType::Regex),
+                ..Default::default()
+            }))
+            .await
+            .expect("search regex")
+            .0;
+        assert_eq!(found.total_matches, 1, "{query:?}");
+        assert_eq!(found.matches[0].line, 1);
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn core_list_repositories_is_deterministic() {
     let server = server_for_fixture().await;
 

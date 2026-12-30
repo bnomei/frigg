@@ -586,7 +586,7 @@ pub struct ImpactBundleParams {
     /// Force include implementations even when kind is not trait/interface.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_implementations: Option<bool>,
-    /// Include exact literal mentions under `test` and `tests` directories. Omit or pass `false`
+    /// Include exact literal mentions in test directories and colocated test files. Omit or pass `false`
     /// to keep test evidence out of the impact bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_test_mentions: Option<bool>,
@@ -791,6 +791,9 @@ pub struct ImpactSectionResult {
     pub rows: ImpactSectionRows,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_targets: Vec<ImpactProofTarget>,
+    /// The action budget omitted some proof shortcuts, not rows or their `target_ref` bindings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proof_targets_truncated: bool,
 }
 
 impl ImpactSectionResult {
@@ -813,6 +816,7 @@ impl ImpactSectionResult {
             result_handle,
             rows,
             proof_targets,
+            proof_targets_truncated: false,
         };
         result.is_valid().then_some(result)
     }
@@ -826,20 +830,23 @@ impl ImpactSectionResult {
                 if self.trust.is_none() || self.completeness.is_none() {
                     return false;
                 }
-                // Count one proof per bound row: sessionless rows at the same location can
-                // share a match ID. Rows that could not be reread have no binding.
+                // Sessionless rows can share a match ID. Its action covers every such row,
+                // or none if the action was cut. Never allow partial or duplicate coverage.
                 let bound_targets = self.rows.bound_row_targets();
-                bound_targets.len() == self.proof_targets.len()
+                self.proof_targets_truncated == (bound_targets.len() > self.proof_targets.len())
                     && bound_targets.iter().all(|target| {
                         let rows = bound_targets.iter().filter(|row| *row == target);
-                        let proofs = self.proof_targets.iter();
-                        proofs.filter(|proof| proof.target == *target).count() == rows.count()
+                        let proofs = self
+                            .proof_targets
+                            .iter()
+                            .filter(|proof| proof.target == *target)
+                            .count();
+                        self.result_handle.as_ref() == Some(&target.result_handle)
+                            && ((self.proof_targets_truncated && proofs == 0)
+                                || proofs == rows.count())
                     })
                     && self.proof_targets.iter().all(|proof| {
-                        proof.section == self.section
-                            && self.result_handle.as_deref()
-                                == Some(proof.target.result_handle.as_str())
-                            && self.rows.has_bound_row(&proof.target)
+                        proof.section == self.section && self.rows.has_bound_row(&proof.target)
                     })
             }
             ImpactSectionExecution::OmittedByPolicy
@@ -848,6 +855,7 @@ impl ImpactSectionResult {
                     && self.completeness.is_none()
                     && self.result_handle.is_none()
                     && self.proof_targets.is_empty()
+                    && !self.proof_targets_truncated
                     && match &self.rows {
                         ImpactSectionRows::Symbol(rows) => rows.is_empty(),
                         ImpactSectionRows::Reference(rows) => rows.is_empty(),
@@ -873,19 +881,25 @@ impl<'de> Deserialize<'de> for ImpactSectionResult {
             rows: ImpactSectionRows,
             #[serde(default)]
             proof_targets: Vec<ImpactProofTarget>,
+            #[serde(default)]
+            proof_targets_truncated: bool,
         }
 
         let raw = Raw::deserialize(deserializer)?;
-        Self::new(
-            raw.section,
-            raw.execution,
-            raw.trust,
-            raw.completeness,
-            raw.result_handle,
-            raw.rows,
-            raw.proof_targets,
-        )
-        .ok_or_else(|| serde::de::Error::custom("invalid impact section result state"))
+        let result = Self {
+            section: raw.section,
+            execution: raw.execution,
+            trust: raw.trust,
+            completeness: raw.completeness,
+            result_handle: raw.result_handle,
+            rows: raw.rows,
+            proof_targets: raw.proof_targets,
+            proof_targets_truncated: raw.proof_targets_truncated,
+        };
+        result
+            .is_valid()
+            .then_some(result)
+            .ok_or_else(|| serde::de::Error::custom("invalid impact section result state"))
     }
 }
 
@@ -1053,7 +1067,7 @@ pub struct ImpactBundleResponse {
     /// below are compatibility projections of these section results.
     #[serde(default)]
     pub sections: Vec<ImpactSectionResult>,
-    /// Deterministic index of every proofable returned row, qualified by its section.
+    /// Section-qualified index of proof reads retained in `next_actions`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_targets: Vec<ImpactProofTarget>,
     pub symbols: Vec<crate::domain::model::SymbolMatch>,

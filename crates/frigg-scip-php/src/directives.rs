@@ -174,6 +174,18 @@ pub(crate) fn link_components(
     template: &Template,
     out: &mut Writer<'_, Php>,
 ) {
+    for place in &template.directives {
+        let name = Name::of(&source[place.clone()]);
+        match view.ask(Question::Directive {
+            name,
+            from: view.path,
+        }) {
+            Some(Answer::Directive(key)) => out.refer(place.clone(), key),
+            Some(Answer::Unclear) => out.open(place.clone()),
+            // Unregistered names can be CSS at-rules, not PHP references.
+            _ => {}
+        }
+    }
     for place in &template.components {
         let tag = source.get(place.clone()).unwrap_or("");
         let is_left = view.budget.spend(COMPONENT + tag.len());

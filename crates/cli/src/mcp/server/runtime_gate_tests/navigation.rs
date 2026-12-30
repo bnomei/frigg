@@ -484,7 +484,7 @@ async fn inspect_syntax_tree_normalizes_punctuation_focus_to_useful_named_node()
                 path: "src/lib.rs".to_owned(),
                 repository_id: Some(repository_id),
                 line: Some(2),
-                column: Some(13),
+                column: Some(12),
                 max_ancestors: Some(4),
                 max_children: Some(6),
                 include_follow_up_structural: None,

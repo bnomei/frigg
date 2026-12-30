@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::indexer::ManifestDiagnosticKind;
+use crate::manifest_validation::{LiveFiles, live_files_for_listing};
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{
     ContinuationValidationError, ListFilesEntry, ResultCompleteness, ResultIncompleteReason,
@@ -16,6 +17,21 @@ const DEFAULT_LIST_FILES_LIMIT: usize = 1000;
 const MAX_LIST_FILES_LIMIT: usize = 5000;
 
 impl FriggMcpServer {
+    /// Bind paging to the same live walk that supplies the tool's eligible files.
+    pub(super) fn live_listing_with_version(
+        workspace: &AttachedWorkspace,
+        include_hidden: bool,
+    ) -> Result<(Arc<LiveFiles>, String), ErrorData> {
+        let listing = live_files_for_listing(&workspace.root, include_hidden)
+            .map_err(Self::map_frigg_error)?;
+        let version = format!(
+            "{}:live:{}",
+            workspace.repository_id,
+            Self::root_signature(&listing.entries)
+        );
+        Ok((listing, version))
+    }
+
     pub(crate) async fn list_files_impl(
         &self,
         params: ListFilesParams,
@@ -108,13 +124,9 @@ impl FriggMcpServer {
                     let mut manifest_outputs = Vec::with_capacity(scoped_workspaces.len());
                     let mut incomplete_reasons = Vec::new();
                     for workspace in &scoped_workspaces {
-                        let output = crate::manifest_validation::live_files(&workspace.root)
-                            .map_err(Self::map_frigg_error)?;
-                        snapshot_fingerprints.push(format!(
-                            "{}:live:{}",
-                            workspace.repository_id,
-                            Self::root_signature(&output.entries)
-                        ));
+                        let (output, version) =
+                            Self::live_listing_with_version(workspace, include_hidden)?;
+                        snapshot_fingerprints.push(version);
                         diagnostics_count =
                             diagnostics_count.saturating_add(output.diagnostics.len());
                         for diagnostic in &output.diagnostics {

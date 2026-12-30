@@ -37,21 +37,36 @@ use super::{
     SearchExecutionDiagnostics, SearchTextExecutionOptions, SearchTextQuery, TextSearcher,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidateSource {
+    Lexical,
+    Ranked,
+    LiveIncludingHidden,
+}
+
 impl TextSearcher {
     pub(super) fn build_candidate_universe(
         &self,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
     ) -> SearchCandidateUniverse {
-        self.list_candidate_universe(query, filters, false).universe
+        self.list_candidate_universe(query, filters, CandidateSource::Lexical)
+            .universe
     }
 
     /// Apply path filters before backend selection so native, ripgrep, and fallback scans agree.
     pub(super) fn candidate_universe_with_text_execution_options(
         &self,
-        mut universe: SearchCandidateUniverse,
+        query: &SearchTextQuery,
+        filters: &NormalizedSearchFilters,
         options: &SearchTextExecutionOptions,
     ) -> SearchCandidateUniverse {
+        let mut universe = if filters.include_hidden {
+            self.list_candidate_universe(query, filters, CandidateSource::LiveIncludingHidden)
+                .universe
+        } else {
+            self.build_candidate_universe(query, filters)
+        };
         if options.include_glob.is_none() && options.exclude_glob.is_none() {
             return universe;
         }
@@ -69,14 +84,14 @@ impl TextSearcher {
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
     ) -> SearchCandidateUniverseBuild {
-        self.list_candidate_universe(query, filters, true)
+        self.list_candidate_universe(query, filters, CandidateSource::Ranked)
     }
 
     fn list_candidate_universe(
         &self,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
-        ranked: bool,
+        source: CandidateSource,
     ) -> SearchCandidateUniverseBuild {
         let mut diagnostics = SearchExecutionDiagnostics::default();
         let mut repositories = self
@@ -118,7 +133,7 @@ impl TextSearcher {
                         &root,
                         query,
                         filters,
-                        ranked,
+                        source,
                     )
                     .unwrap_or_else(|err| {
                         diagnostics.entries.push(SearchDiagnostic {
@@ -152,6 +167,7 @@ impl TextSearcher {
                             &root,
                             query,
                             filters,
+                            source == CandidateSource::LiveIncludingHidden,
                             &mut diagnostics,
                         );
                         candidate_intake_elapsed_us =
@@ -181,7 +197,9 @@ impl TextSearcher {
                     query.path_regex.as_ref().is_some_and(|path_regex| {
                         !path_regex.is_match("Cargo.toml") && !path_regex.is_match("package.json")
                     });
-                if !path_scope_excludes_root {
+                // The full walk already includes eligible root configs. Supplementing it
+                // from disk would reintroduce ignored files such as .env.
+                if source != CandidateSource::LiveIncludingHidden && !path_scope_excludes_root {
                     let root_config_started_at = Instant::now();
                     let mut root_config =
                         search_root_scoped_runtime_config_candidates_for_repository(
@@ -300,8 +318,11 @@ impl TextSearcher {
         root: &Path,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
-        ranked: bool,
+        source: CandidateSource,
     ) -> crate::domain::FriggResult<Option<ManifestCandidateFilesBuild>> {
+        if source == CandidateSource::LiveIncludingHidden {
+            return Ok(None);
+        }
         let db_path = match resolve_provenance_db_path(root) {
             Ok(db_path) => db_path,
             Err(_) => return Ok(None),
@@ -313,7 +334,7 @@ impl TextSearcher {
         let storage = Storage::new(db_path);
         let freshness_started_at = Instant::now();
         // An interrupted index run can leave the newest manifest without projections.
-        let mut indexed_id = if ranked {
+        let mut indexed_id = if source == CandidateSource::Ranked {
             storage.load_newest_searchable_snapshot_id(
                 storage_repository_id,
                 &required_retrieval_projection_versions(),
@@ -444,9 +465,10 @@ impl TextSearcher {
         root: &Path,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
+        walk_hidden: bool,
         diagnostics: &mut SearchExecutionDiagnostics,
     ) -> (SearchCandidateFiles, Option<Arc<ListedFiles>>) {
-        let Some(live) = walk_repository(repository_id, root, diagnostics) else {
+        let Some(live) = walk_repository(repository_id, root, walk_hidden, diagnostics) else {
             return Default::default();
         };
         let (mut files, unconfirmed) =

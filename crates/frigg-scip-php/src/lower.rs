@@ -16,7 +16,7 @@ use crate::laravel::is_vague;
 use crate::names::{ClassAround, Context, Imports, is_relative_class};
 use crate::project::Global;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
-use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupReader, USERS, VIEW_PATHS, is_file};
+use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupReader, USERS, VIEW_PATHS, is_file, values};
 use crate::types::{MAX_SIZE, Scope, Ty, class_name};
 
 const MAX_TEXT: usize = 200;
@@ -65,6 +65,7 @@ pub(crate) struct Lowered {
     pub class_places: Vec<ClassPlaces>,
     pub function_places: Vec<Span>,
     pub constant_places: Vec<Span>,
+    pub directive_places: Vec<Span>,
     declared: FxHashSet<Span>,
     unnamed: usize,
 }
@@ -182,6 +183,7 @@ pub(crate) fn lower(path: &str, tree: &Tree, source: &str, budget: &Budget) -> L
         .function_places
         .iter()
         .chain(&lowered.constant_places)
+        .chain(&lowered.directive_places)
         .copied();
     lowered.declared = classes.chain(members).chain(others).collect();
     lowered
@@ -270,6 +272,10 @@ impl<'c> Lowering<'c> {
                 Kind::MemberCall | Kind::ScopedCall => {
                     self.out.code.setups.extend(reader.read(node));
                     self.out.code.macros.extend(self.macro_name(node));
+                    if let Some((name, place)) = self.blade_directive(node, &context) {
+                        self.out.code.directives.push(name.into());
+                        self.out.directive_places.push(place);
+                    }
                 }
                 Kind::ArrayElement if is_config => {
                     let parts = node.parts();
@@ -517,6 +523,25 @@ impl<'c> Lowering<'c> {
         let first = node.field("arguments")?.parts().into_iter().next()?;
         let text = literal(first.parts().into_iter().last()?, self.source)?;
         Some(class_name(&text))
+    }
+
+    fn blade_directive(&self, node: Node<'_>, context: &Context<'_>) -> Option<(String, Span)> {
+        let scope = node.field("scope")?;
+        let method = node.field("name")?.text(self.source);
+        if !method.eq_ignore_ascii_case("directive") {
+            return None;
+        }
+        let class = context.imports.class(scope.text(self.source))?;
+        if class != class_name("Blade")
+            && class != class_name("Illuminate\\Support\\Facades\\Blade")
+        {
+            return None;
+        }
+        let mut args = values(node.field("arguments"));
+        let first = args.next()?;
+        args.next()?;
+        let name = literal(first, self.source)?;
+        is_identifier(&name).then(|| (name, literal_place(first)))
     }
 
     /// A dynamic `class_alias` target makes any literal class name in the file a candidate.
@@ -839,6 +864,7 @@ impl<'c> Lowering<'c> {
                         is_null: default.is_some_and(|value| value.k() == Kind::Null),
                         closure_this: closures.remove(name),
                         name: Name::of(name),
+                        is_promoted: kind == Kind::PropertyPromotion,
                         is_variadic: kind == Kind::VariadicParameter,
                         is_reference: is_by_reference(node),
                     });
@@ -1197,7 +1223,7 @@ impl<'c> Lowering<'c> {
                 name.is_some()
             });
             for (node, parameter) in parameters.zip(&signature.parameters) {
-                let name = parameter_name(node).filter(|_| node.k() == Kind::PropertyPromotion);
+                let name = parameter_name(node).filter(|_| parameter.is_promoted);
                 let own = Signature {
                     native: parameter.native.clone(),
                     doc: parameter.doc.clone(),

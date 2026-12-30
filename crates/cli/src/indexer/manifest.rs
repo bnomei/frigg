@@ -63,7 +63,7 @@ impl ManifestBuilder {
             )));
         }
 
-        let (paths, _diagnostics) = walk_manifest_files(root, self.follow_symlinks, Ok);
+        let (paths, _diagnostics) = walk_manifest_files(root, self.follow_symlinks, false, Ok);
         let mut out = paths
             .into_par_iter()
             .map(|path| hash_manifest_path(root, path))
@@ -85,7 +85,7 @@ impl ManifestBuilder {
         }
 
         let started_at_ns = system_time_to_unix_nanos(SystemTime::now());
-        let (paths, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, Ok);
+        let (paths, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, false, Ok);
         let mut entries = Vec::new();
         for result in paths
             .into_par_iter()
@@ -111,7 +111,7 @@ impl ManifestBuilder {
     /// Checks manifest eligibility without descending into unrelated directories.
     pub(crate) fn lists_file(&self, root: &Path, path: &Path) -> bool {
         let file = path.to_path_buf();
-        frigg_walk_builder(root, self.follow_symlinks)
+        frigg_walk_builder(root, self.follow_symlinks, false)
             .filter_entry(move |entry| file.starts_with(entry.path()))
             .build()
             .flatten()
@@ -127,7 +127,7 @@ impl ManifestBuilder {
         &self,
         root: &Path,
     ) -> FriggResult<ManifestMetadataBuildOutput> {
-        self.build_metadata_with_states(root)
+        self.build_metadata_with_states(root, false)
             .map(|(output, _)| output)
     }
 
@@ -135,6 +135,7 @@ impl ManifestBuilder {
     pub(crate) fn build_metadata_with_states(
         &self,
         root: &Path,
+        include_hidden: bool,
     ) -> FriggResult<(ManifestMetadataBuildOutput, Vec<Option<FileState>>)> {
         if !root.exists() {
             return Err(FriggError::InvalidInput(format!(
@@ -158,7 +159,8 @@ impl ManifestBuilder {
                 message: err.to_string(),
             }),
         };
-        let (mut entries, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, read);
+        let (mut entries, mut diagnostics) =
+            walk_manifest_files(root, self.follow_symlinks, include_hidden, read);
         entries.par_sort_by(|(left, _), (right, _)| file_metadata_digest_order(left, right));
         entries.dedup_by(|(left, _), (right, _)| left.path == right.path);
         diagnostics.sort_by(manifest_build_diagnostic_order);
@@ -200,7 +202,7 @@ impl ManifestBuilder {
         dirty_path_hints: &[PathBuf],
     ) -> FriggResult<ManifestBuildOutput> {
         let started_at_ns = system_time_to_unix_nanos(SystemTime::now());
-        let (metadata_output, states) = self.build_metadata_with_states(root)?;
+        let (metadata_output, states) = self.build_metadata_with_states(root, false)?;
         let is_unchanged = |state: Option<FileState>| {
             previous_checked_at_ns
                 .is_some_and(|time| state.is_none_or(|state| state.is_unchanged_since(time)))
@@ -348,11 +350,12 @@ fn hash_manifest_path_with_diagnostic(
 fn walk_manifest_files<T: Send>(
     root: &Path,
     follow_symlinks: bool,
+    include_hidden: bool,
     read: impl Fn(PathBuf) -> Result<T, ManifestBuildDiagnostic> + Sync,
 ) -> (Vec<T>, Vec<ManifestBuildDiagnostic>) {
     let files = Mutex::new(Vec::new());
     let diagnostics = Mutex::new(Vec::new());
-    frigg_walk_builder(root, follow_symlinks)
+    frigg_walk_builder(root, follow_symlinks, include_hidden)
         .build_parallel()
         .run(|| {
             Box::new(|entry| {
@@ -499,12 +502,18 @@ fn repository_relative_path_string_from_relative(relative: &Path) -> Option<Stri
     Some(normalized.to_string_lossy().replace('\\', "/"))
 }
 
-fn frigg_walk_builder(root: &Path, follow_symlinks: bool) -> WalkBuilder {
+fn frigg_walk_builder(root: &Path, follow_symlinks: bool, include_hidden: bool) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(true)
         .require_git(false)
         .follow_links(follow_symlinks);
+    if include_hidden {
+        // Keep ignore rules active and prune internal trees even in nested repositories.
+        builder.hidden(false).filter_entry(|entry| {
+            entry.depth() == 0 || !matches!(entry.file_name().to_str(), Some(".git" | ".frigg"))
+        });
+    }
     builder
 }
 

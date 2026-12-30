@@ -3463,7 +3463,7 @@ fn navigation_is_precise_without_a_tool() {
         [
             ("run", 5, "calls"),
             ("run", 6, "calls"),
-            ("run", 9, "refers_to"),
+            // Returning util.load on line 9 is not a call.
             // Top-level calls belong to the file.
             ("old.lua", 4, "calls"),
             ("play.lua", 2, "calls")
@@ -3477,9 +3477,8 @@ fn navigation_is_precise_without_a_tool() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
-/// Unresolved names with plausible false matches: an unknown Rust receiver, an unqualified
-/// Goose type in an unused generic function, and a missing Blade component unrelated to `price()`.
-const FILES_WITH_OPEN_NAMES: [(&str, &str); 6] = [
+/// Unresolved names with plausible namesakes or enclosing definitions.
+const FILES_WITH_OPEN_NAMES: [(&str, &str); 9] = [
     ("Cargo.toml", "[package]\nname = \"demo\"\n"),
     (
         "src/lib.rs",
@@ -3498,6 +3497,18 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 6] = [
         "import image;\nfn main() {}\nfn unused<T>(p: Pixel&, t: T) {}\n",
     ),
     ("image.goose", "namespace image;\nstruct Pixel { x: i64 }\n"),
+    (
+        "part.lua",
+        "local part = {}\nfunction part:display() end\nreturn part\n",
+    ),
+    (
+        "run.lua",
+        "local function draw(widget)\n    widget:display()\nend\nreturn draw\n",
+    ),
+    (
+        "ui.nim",
+        "proc refresh() = discard\nproc script(): string =\n  \"\"\"refresh();\"\"\"\n",
+    ),
     (
         "app/Cart.php",
         "<?php\nclass Cart { function price() {} }\n",
@@ -3555,6 +3566,58 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
         generate_for_command_line(&server, &workspace.repository_id, &[]);
         test(&server);
         let _ = fs::remove_dir_all(&workspace_root);
+    });
+}
+
+#[test]
+fn symbol_targets_identify_php_properties_and_blade_templates() {
+    let files = [
+        (
+            "app/Cart.php",
+            "<?php\nclass Cart {\n    public $total;\n    function total() { return $this->total; }\n}\n",
+        ),
+        (
+            "resources/views/cart.blade.php",
+            "@include('cart.summary')\n",
+        ),
+        (
+            "resources/views/cart/summary.blade.php",
+            "<div>Summary</div>\n",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        for (name, path, line) in [
+            ("$total", "app/Cart.php", 4),
+            ("cart.summary", "resources/views/cart.blade.php", 1),
+        ] {
+            let search = SearchSymbolParams {
+                query: name.to_owned(),
+                ..Default::default()
+            };
+            let found = runtime
+                .block_on(server.search_symbol(Parameters(search)))
+                .expect("search should succeed")
+                .0;
+            let target = found
+                .matches
+                .iter()
+                .find(|row| row.symbol == name)
+                .expect("the outline contains the symbol");
+            let params = FindReferencesParams {
+                target: target.target_ref.clone(),
+                include_definition: Some(false),
+                ..Default::default()
+            };
+            let references = runtime
+                .block_on(server.find_references(Parameters(params)))
+                .expect("the result should identify the indexed declaration")
+                .0;
+            assert_eq!(references.matches.len(), 1, "{name}");
+            let usage = &references.matches[0];
+            assert_eq!((usage.path.as_str(), usage.line), (path, line));
+            assert_eq!(usage.precision.as_deref(), Some("precise"));
+        }
     });
 }
 
@@ -3809,12 +3872,18 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("src/lib.rs", 21, Some("Self")),
         ("main.goose", 3, Some("Pixel")),
         ("main.goose", 3, Some("fn")),
+        ("run.lua", 2, Some("display")),
+        ("ui.nim", 3, Some("refresh")),
         ("resources/views/cart.blade.php", 1, Some("price.missing")),
     ];
     ask_beside_open_names(&questions, |question, tool, answer| {
         let selection = &answer["target_selection"];
         match question {
-            (_, _, Some(name @ ("size" | "Self" | "Pixel" | "price.missing"))) => {
+            (
+                _,
+                _,
+                Some(name @ ("size" | "Self" | "Pixel" | "price.missing" | "display" | "refresh")),
+            ) => {
                 assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {name}");
                 assert_eq!(answer["matches"], json!([]), "{tool} {name}");
                 assert_eq!(selection["status"], "unresolved", "{tool} {name}");
@@ -4575,7 +4644,12 @@ fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
         let mut answers = navigation_answers(&server, &place);
         let (_, outgoing) = answers.pop().expect("there are six answers");
         let (_, incoming) = answers.pop().expect("there are six answers");
-        assert_eq!(incoming["matches"][0]["source_symbol"], "Send");
+        // Send assigns to size but only invokes fill.
+        assert_eq!(incoming["matches"], json!([]));
+        let fill =
+            json!({"path": "wire.go", "line": 3, "column": column_of(GO_OF_PLACES, 3, "fill")});
+        let calls = navigation_answers(&server, &fill);
+        assert_eq!(calls[4].1["matches"][0]["source_symbol"], "Send");
         // A field or variable has no indexed body for outgoing call analysis.
         assert_eq!(outgoing["completeness"]["complete"], false);
 
@@ -4915,7 +4989,6 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
         ] {
             for (tool, answer) in navigation_answers(&server, &question) {
                 let matches = answer["matches"].as_array().expect("matches are a list");
-                let calls = matches.iter().filter(|call| call["relation"] == "calls");
                 let lines = matches.iter().map(|one| one["line"].as_u64());
                 let lines = lines.collect::<Option<Vec<_>>>();
                 match (tool, &uses) {
@@ -4923,7 +4996,8 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                         assert_eq!(lines.as_ref(), Some(expected), "{question}");
                     }
                     ("incoming_calls", Some((_, expected))) => {
-                        assert_eq!(calls.count(), *expected, "{question}");
+                        assert_eq!(matches.len(), *expected, "{question}");
+                        assert!(matches.iter().all(|call| call["relation"] == "calls"));
                     }
                     _ => assert!(matches.is_empty(), "{tool} {question}: {matches:?}"),
                 }

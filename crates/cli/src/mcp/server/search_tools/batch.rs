@@ -77,6 +77,27 @@ impl FriggMcpServer {
                     Some(serde_json::json!({ "probe_id": id })),
                 ));
             }
+            // Reject the whole batch before any child can run with a broader scope.
+            let unsupported = match probe.kind {
+                SearchBatchProbeKind::Text => probe.path_class.map(|_| "path_class"),
+                _ if probe.glob.is_some() => Some("glob"),
+                _ if probe.pattern_type.is_some() => Some("pattern_type"),
+                SearchBatchProbeKind::Symbol => None,
+                SearchBatchProbeKind::Hybrid if probe.path_regex.is_some() => Some("path_regex"),
+                SearchBatchProbeKind::Hybrid => probe.path_class.map(|_| "path_class"),
+            };
+            if let Some(field) = unsupported {
+                let kind = probe.kind.as_str();
+                let hint = match probe.kind {
+                    SearchBatchProbeKind::Text => "use path_regex or glob to scope text",
+                    SearchBatchProbeKind::Symbol => "use path_regex or path_class to scope symbols",
+                    SearchBatchProbeKind::Hybrid => "use text or symbol for scoped probes",
+                };
+                return Err(Self::invalid_params(
+                    format!("probe {id:?} of kind {kind} does not support {field}; {hint}"),
+                    Some(serde_json::json!({ "probe_id": id, "kind": kind, "field": field })),
+                ));
+            }
         }
 
         let limit = params
@@ -465,6 +486,7 @@ impl FriggMcpServer {
             .repository_id
             .clone()
             .or_else(|| batch_repository_id.map(ToOwned::to_owned));
+        let fallback_scope = || probe_scope(probe, batch_repository_id);
         let per_limit = Some(PER_PROBE_MATCH_CAP);
 
         match probe.kind {
@@ -515,7 +537,7 @@ impl FriggMcpServer {
                     body.completeness,
                     body.recovery.zero_hit_reason,
                     body.recovery.correction_hint,
-                    body.recovery.scope.or_else(|| probe_scope(probe)),
+                    body.recovery.scope.or_else(fallback_scope),
                 );
                 summary.set_next_actions(body.recovery.next_actions);
                 Ok((summary, rows))
@@ -568,7 +590,7 @@ impl FriggMcpServer {
                     body.completeness,
                     body.recovery.zero_hit_reason,
                     body.recovery.correction_hint,
-                    body.recovery.scope.or_else(|| probe_scope(probe)),
+                    body.recovery.scope.or_else(fallback_scope),
                 );
                 summary.set_next_actions(body.recovery.next_actions);
                 Ok((summary, rows))
@@ -630,7 +652,7 @@ impl FriggMcpServer {
                                 .to_owned()
                         })
                     }),
-                    body.recovery.scope.or_else(|| probe_scope(probe)),
+                    body.recovery.scope.or_else(fallback_scope),
                 );
                 summary.set_next_actions(body.recovery.next_actions);
                 if hits == 0 && summary.next_actions.is_empty() {
@@ -642,11 +664,8 @@ impl FriggMcpServer {
                             NextActionTarget::SearchSymbol(SearchSymbolParams {
                                 query: probe.query.clone(),
                                 repository_id: repository_id.clone(),
-                                path_class: None,
-                                path_regex: probe.path_regex.clone(),
-                                limit: None,
-                                continuation: None,
                                 response_mode,
+                                ..SearchSymbolParams::default()
                             }),
                             "exact symbol pivot after hybrid probe zero",
                         ),
@@ -656,10 +675,7 @@ impl FriggMcpServer {
                             1,
                             NextActionTarget::SearchText(SearchTextParams {
                                 query: probe.query.clone(),
-                                repository_id: repository_id.clone(),
-                                path_regex: probe.path_regex.clone(),
-                                glob: probe.glob.clone(),
-                                pattern_type: probe.pattern_type.clone(),
+                                repository_id,
                                 ..SearchTextParams::default()
                             }),
                             "exact text pivot after hybrid probe zero",
@@ -787,7 +803,6 @@ fn merge_batch_rows(
     merged
 }
 
-/// Echo only filters actually applied by the probe kind (not raw request fields).
 fn strongest_batch_zero_reason(summaries: &[SearchBatchProbeSummary]) -> Option<ZeroHitReason> {
     const PRIORITY: &[ZeroHitReason] = &[
         ZeroHitReason::IndexStalePossible,
@@ -812,29 +827,23 @@ fn strongest_batch_zero_reason(summaries: &[SearchBatchProbeSummary]) -> Option<
     summaries.iter().find_map(|summary| summary.zero_hit_reason)
 }
 
-fn probe_scope(probe: &SearchBatchProbe) -> Option<ZeroHitScope> {
+/// All filters on a validated probe are applied, including the inherited repository scope.
+fn probe_scope(
+    probe: &SearchBatchProbe,
+    batch_repository_id: Option<&str>,
+) -> Option<ZeroHitScope> {
     let mut scope = ZeroHitScope::default();
-    match probe.kind {
-        SearchBatchProbeKind::Text => {
-            if let Some(path_regex) = probe.path_regex.as_ref() {
-                scope = scope.with_path_regex(path_regex.clone());
-            }
-            if let Some(glob) = probe.glob.as_ref() {
-                scope = scope.with_glob(glob.clone());
-            }
-        }
-        SearchBatchProbeKind::Symbol => {
-            if let Some(path_regex) = probe.path_regex.as_ref() {
-                scope = scope.with_path_regex(path_regex.clone());
-            }
-            if let Some(path_class) = probe.path_class {
-                scope = scope.with_path_class(path_class.as_str());
-            }
-        }
-        SearchBatchProbeKind::Hybrid => {}
+    if let Some(path_regex) = probe.path_regex.as_ref() {
+        scope = scope.with_path_regex(path_regex.clone());
     }
-    if let Some(repository_id) = probe.repository_id.as_ref() {
-        scope = scope.with_repository_id(repository_id.clone());
+    if let Some(glob) = probe.glob.as_ref() {
+        scope = scope.with_glob(glob.clone());
+    }
+    if let Some(path_class) = probe.path_class {
+        scope = scope.with_path_class(path_class.as_str());
+    }
+    if let Some(repository_id) = probe.repository_id.as_deref().or(batch_repository_id) {
+        scope = scope.with_repository_id(repository_id);
     }
     if scope.is_empty() { None } else { Some(scope) }
 }
@@ -1099,18 +1108,18 @@ mod tests {
     }
 
     #[test]
-    fn probe_scope_echoes_only_applied_filters_per_kind() {
+    fn probe_scope_echoes_valid_filters_and_effective_repository() {
         let hybrid = SearchBatchProbe {
             id: "h".to_owned(),
             kind: SearchBatchProbeKind::Hybrid,
             query: "foo".to_owned(),
-            path_regex: Some("^src/".to_owned()),
-            glob: Some("**/*.rs".to_owned()),
-            path_class: Some(SearchSymbolPathClass::Runtime),
+            path_regex: None,
+            glob: None,
+            path_class: None,
             repository_id: Some("repo-1".to_owned()),
             pattern_type: None,
         };
-        let hybrid_scope = probe_scope(&hybrid).expect("repo scope");
+        let hybrid_scope = probe_scope(&hybrid, Some("shared")).expect("repo scope");
         assert_eq!(hybrid_scope.repository_id.as_deref(), Some("repo-1"));
         assert!(hybrid_scope.path_regex.is_none());
         assert!(hybrid_scope.glob.is_none());
@@ -1122,31 +1131,29 @@ mod tests {
             query: "foo".to_owned(),
             path_regex: Some("^src/".to_owned()),
             glob: Some("**/*.rs".to_owned()),
-            path_class: Some(SearchSymbolPathClass::Support),
+            path_class: None,
             repository_id: None,
             pattern_type: None,
         };
-        let text_scope = probe_scope(&text).expect("text filters");
+        let text_scope = probe_scope(&text, Some("shared")).expect("text filters");
+        assert_eq!(text_scope.repository_id.as_deref(), Some("shared"));
         assert_eq!(text_scope.path_regex.as_deref(), Some("^src/"));
         assert_eq!(text_scope.glob.as_deref(), Some("**/*.rs"));
-        assert!(
-            text_scope.path_class.is_none(),
-            "text probes do not apply path_class"
-        );
+        assert!(text_scope.path_class.is_none());
 
         let symbol = SearchBatchProbe {
             id: "s".to_owned(),
             kind: SearchBatchProbeKind::Symbol,
             query: "Foo".to_owned(),
             path_regex: Some("^src/".to_owned()),
-            glob: Some("**/*.rs".to_owned()),
-            path_class: None,
+            glob: None,
+            path_class: Some(SearchSymbolPathClass::Runtime),
             repository_id: None,
             pattern_type: None,
         };
-        let symbol_scope = probe_scope(&symbol).expect("symbol filters");
+        let symbol_scope = probe_scope(&symbol, None).expect("symbol filters");
         assert_eq!(symbol_scope.path_regex.as_deref(), Some("^src/"));
         assert!(symbol_scope.glob.is_none());
-        assert!(symbol_scope.path_class.is_none());
+        assert_eq!(symbol_scope.path_class.as_deref(), Some("runtime"));
     }
 }

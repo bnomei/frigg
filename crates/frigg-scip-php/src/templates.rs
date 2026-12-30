@@ -88,7 +88,7 @@ const MAX_PATH: usize = 200;
 const NAME: usize = 64;
 
 /// Scope test registrations to their enclosing test directory.
-fn of_tests(path: &str) -> Option<&str> {
+pub(crate) fn of_tests(path: &str) -> Option<&str> {
     let mut ends = path.match_indices('/').map(|(end, _)| end);
     ends.find(|end| is_of_tests(&path[..=*end]))
         .map(|end| &path[..=end])

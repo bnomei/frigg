@@ -76,6 +76,62 @@ if (1 <a) { f("{{ $user->name }}") } @json($user->all) {{--= App/Models/User#$na
 }
 
 #[test]
+fn custom_directives_bind_to_their_registration_not_php_names() {
+    let provider = "app/Providers/Views.php";
+    let view = "resources/views/action.blade.php";
+    let registration = r"<?php namespace App\Providers;
+use Illuminate\Support\Facades\Blade as Compiler;
+class Views { function boot() { Compiler::directive('icon', fn ($value) => $value); } }";
+    let usage = "        <span>@icon($active ? 'star' : 'outline')</span>";
+    let mut files = [
+        (provider, registration),
+        (
+            "app/helpers.php",
+            "<?php function icon() {} OtherBlade::directive('icon', $fn);",
+        ),
+        ("tests/setup.php", "<?php Blade::directive('icon', $test);"),
+        (view, usage),
+    ]
+    .map(|(path, text)| (path.to_owned(), text.to_owned()))
+    .into();
+    let run = check::run(&Php, &files, None);
+    for (path, text, is_definition) in [(provider, registration, true), (view, usage, false)] {
+        let doc = &run.documents[path];
+        let occurrence = doc
+            .occurrences
+            .iter()
+            .find(|occ| {
+                doc.symbols[occ.symbol as usize] == "frigg php . . `app/Providers/Views.php`/icon!"
+            })
+            .expect("directive should have a shared symbol");
+        assert_eq!(occurrence.is_definition, is_definition);
+        let place = occurrence.place;
+        let line = text
+            .lines()
+            .nth(place.start_line as usize)
+            .expect("source line");
+        assert_eq!(
+            &line[place.start_column as usize..place.end_column as usize],
+            "icon"
+        );
+    }
+
+    // A second registration invalidates the unchanged template's formerly unique binding.
+    files.insert(
+        "app/Other.php".into(),
+        "<?php Blade::directive('icon', $other);".into(),
+    );
+    let changed = check::run(&Php, &files, Some(&run));
+    let symbols = &changed.documents[view].symbols;
+    assert!(
+        symbols
+            .iter()
+            .any(|symbol| symbol == "frigg open php . icon.")
+    );
+    assert!(!symbols.iter().any(|symbol| symbol.ends_with("/icon!")));
+}
+
+#[test]
 fn broken_php_stays_where_it_is() {
     expect(&[
         ("app/Models/User.php", USER),

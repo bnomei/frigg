@@ -277,6 +277,48 @@ fn structural_search_nim_returns_deterministic_captures() -> FriggResult<()> {
 }
 
 #[test]
+fn inspect_syntax_tree_respects_adjacent_nim_token_boundaries() -> FriggResult<()> {
+    let source = "proc render() =\n  self.messageHistory->add(msg)\n";
+    let path = Path::new("chat.nim");
+    let operators = search_structural_in_source(
+        SymbolLanguage::Nim,
+        path,
+        source,
+        &StructuralQuery::new("(operator) @match"),
+    )?;
+    let arrow = operators
+        .iter()
+        .find(|row| row.excerpt == "->")
+        .expect("arrow");
+    let start = arrow.span.start_column;
+    let end = arrow.span.end_column;
+    for (column, kind) in [
+        (start - 1, "dot_expression"),
+        (start, "operator"),
+        (end - 1, "operator"),
+        (end, "call"),
+    ] {
+        let (inspection, follow_ups) = inspect_syntax_tree_with_follow_up_in_source(
+            SymbolLanguage::Nim,
+            path,
+            "chat.nim",
+            source,
+            Some(arrow.span.start_line),
+            Some(column),
+            8,
+            4,
+            "repo-001",
+        )?;
+        assert_eq!(inspection.focus.kind, kind, "column {column}");
+        assert_eq!(follow_ups[0].basis.focus_kind, kind);
+        if kind == "operator" {
+            assert_eq!(inspection.focus.span, arrow.span);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn structural_search_roc_returns_deterministic_captures() -> FriggResult<()> {
     let first = search_structural_in_source(
         SymbolLanguage::Roc,

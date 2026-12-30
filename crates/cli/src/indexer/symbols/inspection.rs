@@ -641,8 +641,7 @@ fn focus_node_for_offset(root: SyntaxNode<'_>, offset: usize) -> SyntaxNode<'_> 
         let mut next_named = None;
         let mut next_any = None;
         for child in current.children() {
-            let range = child.byte_range();
-            if range.start > offset || range.end < offset {
+            if !child.byte_range().contains(&offset) {
                 continue;
             }
             if next_any.is_none() {

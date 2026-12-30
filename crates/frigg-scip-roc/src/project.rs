@@ -4,8 +4,8 @@ use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, written};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
-    Annotation, Facts, Ident, Import, Item, Requirement, Root, TypeCode, TypeItem, TypeKind, Value,
-    WhereCode, name_all,
+    Annotation, Facts, HeaderKind, Ident, Import, Item, Requirement, Root, TypeCode, TypeItem,
+    TypeKind, Value, WhereCode, name_all,
 };
 use crate::library;
 use crate::modules::{Modules, Place};
@@ -29,6 +29,8 @@ frigg_scip::stored! {
         /// Search the enclosing types and file scope.
         Type { file: Name, around: Option<Key>, name: Name },
         InnerType { of: Key, name: Name },
+        /// A type exposed by an explicitly imported dotted module.
+        DottedType { file: Name, path: Vec<Name> },
         Definition(Key),
         Value { file: Name, around: Option<Key>, name: Name },
         Member { of: Key, name: Name },
@@ -136,6 +138,9 @@ struct File {
     keys: Vec<(Name, Key)>,
     imports: Vec<Import>,
     places: Vec<Place>,
+    /// Package-relative module paths from older Roc, not nested types.
+    dotted: FxHashMap<Vec<Name>, u32>,
+    exports: FxHashSet<Name>,
     /// Module type and nested types for each import path.
     imported: Vec<Vec<Found>>,
     exposes: Vec<(Name, Place)>,
@@ -230,21 +235,38 @@ impl Project {
         }
         for (number, source) in sources.iter().enumerate() {
             let imports = source.facts.iter().flat_map(|facts| &facts.imports);
-            let places = imports.map(|import| modules.import(number as u32, import));
-            project.files[number].places = places.collect();
+            let file = &mut project.files[number];
+            for import in imports {
+                let place = modules.import(number as u32, import);
+                if place == Place::Unknown
+                    && let Some(target) = modules.dotted(number as u32, import)
+                    && budget.spend(import.nested.len())
+                {
+                    let first = Name::of(&import.module);
+                    let path = std::iter::once(first).chain(import.nested.iter().copied());
+                    file.dotted.insert(path.collect(), target);
+                }
+                file.places.push(place);
+            }
             project.files[number].owner = match modules.owners(number as u32) {
                 [owner] => Some(*owner),
                 _ => None,
             };
             project.files[number].platform = modules.platform(number as u32);
-            let exposes = source
+            if let Some(header) = source
                 .facts
-                .iter()
-                .filter_map(|facts| facts.header.as_ref());
-            let exposes = exposes.flat_map(|header| &header.exposes);
-            let exposes =
-                exposes.map(|name| (Name::of(name), modules.exposed(number as u32, name)));
-            project.files[number].exposes = exposes.collect();
+                .as_ref()
+                .and_then(|facts| facts.header.as_ref())
+            {
+                for name in &header.exposes {
+                    if header.kind == HeaderKind::Module {
+                        project.files[number].exports.insert(Name::of(name));
+                    } else {
+                        let place = modules.exposed(number as u32, name);
+                        project.files[number].exposes.push((Name::of(name), place));
+                    }
+                }
+            }
         }
         for (number, source) in sources.into_iter().enumerate() {
             let Some(facts) = source.facts else {
@@ -304,6 +326,8 @@ impl Project {
             keys,
             imports: Vec::new(),
             places: Vec::new(),
+            dotted: FxHashMap::default(),
+            exports: FxHashSet::default(),
             imported: Vec::new(),
             exposes: Vec::new(),
             owner: None,
@@ -625,6 +649,18 @@ impl Project {
         Found::Unknown
     }
 
+    fn dotted_type(&self, file: u32, path: &[Name], budget: &Budget) -> Option<u32> {
+        let (name, module) = path.split_last()?;
+        if !budget.spend(path.len()) {
+            return None;
+        }
+        let target = *self.files[file as usize].dotted.get(module)?;
+        if !self.files[target as usize].exports.contains(name) {
+            return None;
+        }
+        self.entry(Around::File(target), Space::Type, *name)
+    }
+
     fn type_at(&self, from: From, path: &[Name], budget: &Budget) -> Found {
         let Some((first, others)) = path.split_first() else {
             return Found::Unknown;
@@ -637,6 +673,11 @@ impl Project {
                 module => module,
             },
         };
+        if found == Found::Unknown && path.len() >= 3 {
+            return self
+                .dotted_type(from.file, path, budget)
+                .map_or(Found::Unknown, Found::Type);
+        }
         for name in others {
             let next = budget.deeper(|| self.origin(found, budget));
             found = match next.unwrap_or(Found::Unknown) {
@@ -968,6 +1009,13 @@ impl Project {
             Question::Type { file, around, name } => {
                 let from = self.place(*file, *around)?;
                 Answer::Type(self.type_answer(self.type_from(from, *name, budget)))
+            }
+            Question::DottedType {
+                file: path,
+                path: names,
+            } => {
+                let number = self.dotted_type(file(path)?, names, budget)?;
+                Answer::Type(self.type_answer(Found::Type(number)))
             }
             Question::InnerType { of, name } => {
                 let around = Found::Type(*self.by_key.get(of)?);

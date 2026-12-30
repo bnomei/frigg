@@ -1,7 +1,7 @@
 //! Implementation and call hierarchy queries using SCIP, Rust facts, and language heuristics.
 
 use super::*;
-use crate::mcp::server::navigation_precise::OccurrenceSources;
+use crate::mcp::server::navigation_precise::CallSources;
 use crate::mcp::types::ResultUnit;
 
 impl FriggMcpServer {
@@ -529,14 +529,19 @@ impl FriggMcpServer {
                 let open_places = precise_targets.first().and_then(|precise_target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, precise_target)
                 });
+                // SCIP reference relationships have no call site. A call elsewhere in the
+                // same file cannot prove that the related symbol invoked this target.
                 for precise_target in &precise_targets {
-                    let matches = Self::precise_incoming_matches_from_relationships(
-                        graph.as_ref(),
-                        &target_corpus.repository_id,
+                    let matches = Self::precise_incoming_matches_from_occurrences(
+                        target_corpus.as_ref(),
                         &target.root,
                         &target.symbol.name,
-                        precise_coverage,
+                        Self::precise_match_precision(precise_coverage),
                         precise_target,
+                        graph.precise_references_for_symbol(
+                            &target_corpus.repository_id,
+                            &precise_target.symbol,
+                        ),
                     );
                     if !matches.is_empty() {
                         selected_precise_symbol = Some(precise_target.symbol.clone());
@@ -544,27 +549,8 @@ impl FriggMcpServer {
                         break;
                     }
                 }
-                if precise_matches.is_empty() {
-                    for precise_target in &precise_targets {
-                        let matches = Self::precise_incoming_matches_from_occurrences(
-                            target_corpus.as_ref(),
-                            &target.root,
-                            &target.symbol.name,
-                            Self::precise_match_precision(precise_coverage),
-                            precise_target,
-                            graph.precise_references_for_symbol(
-                                &target_corpus.repository_id,
-                                &precise_target.symbol,
-                            ),
-                        );
-                        if !matches.is_empty() {
-                            selected_precise_symbol = Some(precise_target.symbol.clone());
-                            precise_matches = matches;
-                            break;
-                        }
-                    }
-                }
                 if let Some(precise_target) = precise_targets.first() {
+                    selected_precise_symbol.get_or_insert_with(|| precise_target.symbol.clone());
                     precise_matches.extend(Self::precise_incoming_matches_from_occurrences(
                         target_corpus.as_ref(),
                         &target.root,
@@ -580,7 +566,9 @@ impl FriggMcpServer {
                     ));
                 }
 
-                if !precise_matches.is_empty() {
+                // An indexed target can have only non-call references. Keep coverage and
+                // unresolved-name diagnostics even when filtering leaves no callers.
+                if !precise_targets.is_empty() && precise_coverage != PreciseCoverageMode::None {
                     let total_incoming_calls = precise_matches.len();
                     if precise_matches.len() > limit {
                         precise_matches.truncate(limit);
@@ -638,67 +626,6 @@ impl FriggMcpServer {
                             None,
                         ),
                         matches: precise_matches,
-                        result_handle: None,
-                        mode: Self::navigation_mode_from_precision_label(
-                            resolution_precision.as_deref(),
-                        ),
-                        availability: Some(availability),
-                        target_selection: target_selection.clone(),
-                        metadata,
-                        note,
-
-                        recovery: RecoveryFields::default(),
-                    }));
-                }
-
-                // Rule out callers only for an indexed target with no unresolved matches.
-                if precise_coverage == PreciseCoverageMode::Full
-                    && !precise_targets.is_empty()
-                    && open_places.unwrap_or_default() == 0
-                {
-                    let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
-                    resolution_precision = Some(precision.clone());
-                    let availability = Self::call_hierarchy_availability(
-                        precise_coverage,
-                        &cached_precise_graph.ingest_stats,
-                        0,
-                        0,
-                    );
-                    let metadata = json!({
-                        "precision": precision,
-                        "heuristic": false,
-                        "availability": availability.clone(),
-                        "target_symbol_id": target.id,
-                        "target_precise_symbol": selected_precise_symbol.clone(),
-                        "resolution_source": resolution_source.clone(),
-                        "target_selection": Self::navigation_target_selection_note(
-                            &symbol_query,
-                            &target,
-                            target_selection_candidate_count,
-                            target_selection_same_rank_count,
-                        ),
-                        "precise_artifacts_ingested": precise_artifacts_ingested,
-                        "precise_artifacts_failed": precise_artifacts_failed,
-                        "precise": Self::precise_note_with_count(
-                            precise_coverage,
-                            &cached_precise_graph.ingest_stats,
-                            "incoming_count",
-                            0,
-                        ),
-                    });
-                    let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
-                    return Ok(Json(IncomingCallsResponse {
-                        completeness: FriggMcpServer::navigation_completeness(
-                            ResultUnit::IncomingCall,
-                            0,
-                            Some(0),
-                            Self::navigation_mode_from_precision_label(
-                                resolution_precision.as_deref(),
-                            ),
-                            false,
-                            None,
-                        ),
-                        matches: Vec::new(),
                         result_handle: None,
                         mode: Self::navigation_mode_from_precision_label(
                             resolution_precision.as_deref(),
@@ -939,7 +866,7 @@ impl FriggMcpServer {
                     String,
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
-                let mut precise_sources = OccurrenceSources::default();
+                let mut precise_sources = CallSources::default();
                 for precise_target in &precise_targets {
                     let matches = Self::precise_outgoing_matches_from_occurrences(
                         graph.as_ref(),

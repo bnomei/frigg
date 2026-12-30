@@ -1,8 +1,10 @@
 //! Definition and declaration responses share a cursor lookup before falling back to name search.
 
 use super::*;
+use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
 use crate::mcp::types::{
-    DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultUnit, canonical_next_action,
+    DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultUnit, TargetRef,
+    canonical_next_action,
 };
 
 fn error_code_tag(error: &ErrorData) -> Option<&str> {
@@ -13,22 +15,6 @@ fn error_code_tag(error: &ErrorData) -> Option<&str> {
         .and_then(|value| value.as_str())
 }
 
-fn route_definition_name_regex(route_name: &str) -> Option<regex::Regex> {
-    if route_name.is_empty()
-        || route_name.contains('\n')
-        || route_name.contains('\r')
-        || route_name.contains('*')
-    {
-        return None;
-    }
-
-    let escaped = regex::escape(route_name);
-    regex::Regex::new(&format!(
-        r#"->\s*name\s*\(\s*(?:"(?P<double>{escaped})"|'(?P<single>{escaped})')\s*\)"#
-    ))
-    .ok()
-}
-
 struct SelectedNavigationLocationArgs {
     display_symbol: String,
     path: String,
@@ -36,6 +22,13 @@ struct SelectedNavigationLocationArgs {
     column: usize,
     kind: Option<String>,
     precision: Option<String>,
+}
+
+struct DefinitionCursor {
+    path: String,
+    line: usize,
+    column: Option<usize>,
+    hint: Option<NavigationLocationTokenHint>,
 }
 
 /// Location response and resolution provenance.
@@ -85,9 +78,9 @@ impl FriggMcpServer {
         include_follow_up_structural: bool,
         limit: usize,
     ) -> Vec<NavigationLocation> {
-        let Some(route_name_regex) = route_definition_name_regex(route_name) else {
+        if route_name.is_empty() || route_name.contains(['\n', '\r', '*']) {
             return Vec::new();
-        };
+        }
 
         let mut matches = Vec::new();
         for corpus in corpora {
@@ -112,14 +105,8 @@ impl FriggMcpServer {
                     continue;
                 };
 
-                for capture in route_name_regex.captures_iter(&source) {
-                    let Some(route_literal) =
-                        capture.name("single").or_else(|| capture.name("double"))
-                    else {
-                        continue;
-                    };
-                    let (line, column) =
-                        crate::indexer::line_column_for_offset(&source, route_literal.start());
+                for offset in frigg_scip_php::route_definition_offsets(&source, route_name) {
+                    let (line, column) = crate::indexer::line_column_for_offset(&source, offset);
                     corpus_matches.push(NavigationLocation {
                         match_id: None,
                         target_ref: None,
@@ -360,6 +347,92 @@ impl FriggMcpServer {
         Ok((precise_graph, Some(answer)))
     }
 
+    /// A text hit in a PHP helper literal has no symbol ID. Resolve it like a cursor
+    /// at that literal, before the enclosing template can claim the result.
+    fn definition_cursor(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        target: Option<&TargetRef>,
+        repository_id: Option<&str>,
+        place: (Option<&str>, Option<usize>, Option<usize>),
+    ) -> Result<Option<DefinitionCursor>, ErrorData> {
+        let (path, line, column) = match target {
+            Some(
+                target @ TargetRef::ResultMatch {
+                    result_handle,
+                    match_id,
+                    ..
+                },
+            ) => {
+                let SessionResultHandleLookup::Found(anchor) =
+                    self.session_result_target_lookup(target)
+                else {
+                    return Ok(None);
+                };
+                if anchor.stable_symbol_id.is_some() || !anchor.path.ends_with(".php") {
+                    return Ok(None);
+                }
+                self.verify_result_target_anchor_freshness(result_handle, match_id, &anchor)?;
+                (anchor.path.clone(), anchor.line, anchor.column)
+            }
+            None => match place {
+                (Some(path), Some(line), column) => (path.to_owned(), line, column),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let hint = column.and_then(|column| {
+            Self::navigation_symbol_query_token_from_location(
+                corpora,
+                repository_id,
+                &path,
+                line,
+                column,
+            )
+        });
+        if target.is_some()
+            && !hint.as_ref().is_some_and(|hint| {
+                hint.helper_kind == Some(NavigationPhpHelperKind::Route)
+                    || column
+                        .is_some_and(|column| Self::is_blade_directive(corpora, hint, line, column))
+            })
+        {
+            return Ok(None);
+        }
+        Ok(Some(DefinitionCursor {
+            path,
+            line,
+            column,
+            hint,
+        }))
+    }
+
+    fn is_blade_directive(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        hint: &NavigationLocationTokenHint,
+        line: usize,
+        column: usize,
+    ) -> bool {
+        if hint.helper_kind.is_some() || !hint.relative_path.ends_with(".blade.php") {
+            return false;
+        }
+        corpora.iter().any(|corpus| {
+            let file = corpus.root.join(&hint.relative_path);
+            let Ok(source) = workspace_file::read_to_string(&corpus.root, &file) else {
+                return false;
+            };
+            let Some(offset) = byte_offset_for_line_column(&source, line, column) else {
+                return false;
+            };
+            frigg_blade_syntax::parse(&source).nodes.iter().any(|node| {
+                matches!(node.kind, "directive" | "directive_start" | "directive_end")
+                    && node.range.contains(&offset)
+                    && source[node.range.clone()].trim_start().strip_prefix('@')
+                        == Some(hint.symbol_query.as_str())
+            })
+        })
+    }
+
     /// Keep the cursor lookup's graph so a concurrent rebuild cannot change the fallback target.
     fn resolve_place_fallback(
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -368,6 +441,19 @@ impl FriggMcpServer {
         location_hint: Option<NavigationLocationTokenHint>,
         precise_graph: Option<CachedPreciseGraph>,
     ) -> Result<ResolvedNavigationTarget, ErrorData> {
+        // A named route or Blade directive has its own namespace. Missing bindings
+        // must not select a same-named member or the enclosing Blade section.
+        if let (Some(hint), Some(column)) = (&location_hint, column)
+            && (hint.helper_kind == Some(NavigationPhpHelperKind::Route)
+                || Self::is_blade_directive(corpora, hint, line, column))
+        {
+            return Ok(ResolvedNavigationTarget {
+                symbol_query: hint.symbol_query.clone(),
+                selection: NavigationTargetSelection::Unresolved(None),
+                resolution_source: hint.resolution_source,
+                precise_graph,
+            });
+        }
         let resolved = Self::resolve_navigation_target_from_location_hint(
             corpora,
             path,
@@ -540,18 +626,14 @@ impl FriggMcpServer {
                     );
 
                     let response = if symbol.is_none() {
-                        if let (Some(path), Some(line)) =
-                            (params_for_blocking.path.as_deref(), line)
-                        {
-                            let location_hint = column.and_then(|column| {
-                                Self::navigation_symbol_query_token_from_location(
-                                    &corpora,
-                                    params_for_blocking.repository_id.as_deref(),
-                                    path,
-                                    line,
-                                    column,
-                                )
-                            });
+                        if let Some(cursor) = server.definition_cursor(
+                            &corpora,
+                            params_for_blocking.target.as_ref(),
+                            params_for_blocking.repository_id.as_deref(),
+                            (params_for_blocking.path.as_deref(), line, column),
+                        )? {
+                            let (path, line, column) = (cursor.path.as_str(), cursor.line, cursor.column);
+                            let location_hint = cursor.hint;
 
                             let (precise_graph, answer) = server.answer_at_place(
                                 &corpora,
@@ -1687,20 +1769,16 @@ impl FriggMcpServer {
                         ),
                         params_for_blocking.repository_id.as_deref(),
                     );
-                    let resolved_target = if params_for_blocking.target.is_none()
-                        && symbol.is_none()
-                        && let (Some(path), Some(line)) =
-                            (params_for_blocking.path.as_deref(), line)
-                    {
-                        let location_hint = column.and_then(|column| {
-                            Self::navigation_symbol_query_token_from_location(
-                                &corpora,
-                                params_for_blocking.repository_id.as_deref(),
-                                path,
-                                line,
-                                column,
-                            )
-                        });
+                    let resolved_target = if symbol.is_none()
+                        && let Some(cursor) = server.definition_cursor(
+                            &corpora,
+                            params_for_blocking.target.as_ref(),
+                            params_for_blocking.repository_id.as_deref(),
+                            (params_for_blocking.path.as_deref(), line, column),
+                        )? {
+                        let (path, line, column) =
+                            (cursor.path.as_str(), cursor.line, cursor.column);
+                        let location_hint = cursor.hint;
                         let (precise_graph, answer) = server.answer_at_place(
                             &corpora,
                             (path, line, column),

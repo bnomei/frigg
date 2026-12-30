@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
+use frigg_scip_codec::ScipSymbolKind;
 use frigg_syntax::{KindTable, Node};
 use smallvec::SmallVec;
 
@@ -105,9 +106,10 @@ impl Type {
     }
 }
 
-/// Project item ID followed by variant and field indices where applicable.
+/// A file-local binding or a project item and its variant and field indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Target {
+    Local(u32),
     Item(ItemId),
     Variant(ItemId, u32),
     Field(ItemId, u32),
@@ -121,9 +123,17 @@ pub(super) struct Site {
     pub target: Target,
 }
 
-/// File references for SCIP emission, excluding local bindings and labels.
+#[derive(Debug)]
+pub(super) struct LocalDefinition {
+    pub name: Box<str>,
+    pub position: Position,
+    pub kind: ScipSymbolKind,
+}
+
+/// File references and local definitions for SCIP emission.
 #[derive(Debug, Default)]
 pub(super) struct ResolvedNames {
+    pub locals: Vec<LocalDefinition>,
     pub sites: Vec<Site>,
     /// Possible project references without a reliable target.
     pub unsettled: Vec<(Position, Box<str>)>,
@@ -220,6 +230,13 @@ struct StandardTypes {
     iter: Option<ItemId>,
 }
 
+struct Local<'a> {
+    name: &'a str,
+    ty: Type,
+    /// Index in `ResolvedNames::locals`, not the reusable lexical stack slot.
+    number: Option<u32>,
+}
+
 struct Resolver<'a> {
     project: &'a ProjectView<'a>,
     source: &'a str,
@@ -231,7 +248,7 @@ struct Resolver<'a> {
     self_type: Type,
     /// Enclosing trait supplying methods for `Self`.
     self_trait: Option<ItemId>,
-    locals: Vec<(&'a str, Type)>,
+    locals: Vec<Local<'a>>,
     /// Syntax errors in this declaration may hide a `let` or parameter.
     is_broken: bool,
     /// Potential hidden bindings, collected only for files with syntax errors.
@@ -442,7 +459,11 @@ impl<'a> Resolver<'a> {
             }
             "type_item" => {
                 let refined = id.map(|id| self.expand(&self.declared_type(id)));
-                self.locals.push(("self", refined.unwrap_or(Type::Unknown)));
+                self.locals.push(Local {
+                    name: "self",
+                    ty: refined.unwrap_or(Type::Unknown),
+                    number: None,
+                });
                 self.members(node);
             }
             _ => self.members(node),
@@ -505,7 +526,7 @@ impl<'a> Resolver<'a> {
                         .child_by_field_name("value")
                         .map_or(Type::Unknown, |value| self.value(value, &written));
                     if let Some(name) = child.child_by_field_name("name") {
-                        self.declare(name, written.or(&found));
+                        self.declare(name, written.or(&found), ScipSymbolKind::Variable);
                     }
                 }
                 "type_parameters" | "where_clause" => self.type_parameter_list(child),
@@ -559,7 +580,7 @@ impl<'a> Resolver<'a> {
                 self.value(default, &written);
             }
             if let Some(name) = parameter.child_by_field_name("name") {
-                self.declare(name, written);
+                self.declare(name, written, ScipSymbolKind::Parameter);
             }
         }
     }
@@ -759,17 +780,18 @@ impl<'a> Resolver<'a> {
             return;
         }
         self.settled[start / 64] |= 1 << (start % 64);
-        let owner = match target {
+        let outside = match target {
+            Target::Local(_) => false,
             Target::Item(id)
             | Target::Variant(id, _)
             | Target::Field(id, _)
-            | Target::VariantField(id, ..) => id,
+            | Target::VariantField(id, ..) => self.project.item(id).file == OUTSIDE,
         };
-        if self.project.item(owner).file != OUTSIDE {
-            self.names.sites.push(Site { position, target });
-        } else {
+        if outside {
             let source = self.source;
             self.add_outside(position, &source[start..start + position.length as usize]);
+        } else {
+            self.names.sites.push(Site { position, target });
         }
     }
 
@@ -874,16 +896,47 @@ impl<'a> Resolver<'a> {
         starts.any(|start| self.project.has_path(self.scope(), start))
     }
 
-    fn declare(&mut self, name: Node<'_>, declared: Type) {
-        self.settle(name);
-        let name = name_text(name, self.source);
-        self.locals.push((name, declared.value()));
+    fn declare(&mut self, node: Node<'_>, declared: Type, kind: ScipSymbolKind) {
+        let name = name_text(node, self.source);
+        // Shorthand patterns such as `.Paid { by }` already use this span for the field.
+        let number = if self.is_settled(node.start_byte()) || matches!(name, "" | "_") {
+            None
+        } else {
+            let number = self.names.locals.len() as u32;
+            self.names.locals.push(LocalDefinition {
+                name: name.into(),
+                position: Position::of(node),
+                kind,
+            });
+            Some(number)
+        };
+        self.settle(node);
+        self.locals.push(Local {
+            name,
+            ty: declared.value(),
+            number,
+        });
     }
 
     fn local(&self, name: &str) -> Option<usize> {
-        let latest_first = self.locals.iter().rev().map(|(local, _)| *local);
+        let latest_first = self.locals.iter().rev().map(|local| local.name);
         let index = self.index_of(name, latest_first)?;
         Some(self.locals.len() - 1 - index)
+    }
+
+    fn refer_local(&mut self, local: usize, start: usize, position: Position) {
+        if let Some(number) = self.locals[local].number {
+            self.record_at(start, position, Target::Local(number));
+        } else {
+            // Synthetic bindings shadow project items but have no source definition.
+            self.settled[start / 64] |= 1 << (start % 64);
+        }
+    }
+
+    fn local_value(&mut self, name: Node<'_>) -> Option<Type> {
+        let local = self.local(name_text(name, self.source))?;
+        self.refer_local(local, name.start_byte(), Position::of(name));
+        Some(self.locals[local].ty.clone())
     }
 
     fn can_be_hidden_local(&self, name: &str) -> bool {
@@ -1314,9 +1367,8 @@ impl<'a> Resolver<'a> {
     /// Locals and type parameters shadow project items at the start of a path.
     fn path(&mut self, names: &[Node<'a>], is_called: bool) -> Subject {
         let first = name_text(names[0], self.source);
-        let (start, used) = if let Some(local) = self.local(first) {
-            self.settle(names[0]);
-            (Subject::Value(self.locals[local].1.clone()), 1)
+        let (start, used) = if let Some(value) = self.local_value(names[0]) {
+            (Subject::Value(value), 1)
         } else if self.type_parameter(first).is_some() {
             self.settle(names[0]);
             (Subject::Type(Type::Parameter(first.into())), 1)
@@ -1484,10 +1536,7 @@ impl<'a> Resolver<'a> {
                     (subject, _) => self.value_of(subject),
                 }
             }
-            "self" => {
-                let local = self.local("self");
-                local.map_or(Type::Unknown, |local| self.locals[local].1.clone())
-            }
+            "self" => self.local_value(node).unwrap_or(Type::Unknown),
             "applied_expr" => {
                 let value = node.child_by_field_name("value");
                 let found = value.map_or(Type::Unknown, |value| self.value(value, expected));
@@ -1674,8 +1723,8 @@ impl<'a> Resolver<'a> {
     fn interpolated_name(&mut self, place: Range<usize>) {
         let (source, start) = (self.source, place.start);
         let name = &source[place.clone()];
-        if self.local(name).is_some() {
-            self.settled[start / 64] |= 1 << (start % 64);
+        if let Some(local) = self.local(name) {
+            self.refer_local(local, start, self.position_of(&place));
         } else if !self.can_be_hidden_local(name)
             && let Some(id) = self.project.resolve(self.scope(), name).item()
         {
@@ -2023,12 +2072,12 @@ impl<'a> Resolver<'a> {
             self.bind(written, &found, &mut bindings);
         }
         if let (Some(local), Some(written)) = (receiver_local, own_parameter)
-            && !self.locals[local].1.is_complete()
+            && !self.locals[local].ty.is_complete()
         {
             // `lines.push(line)` supplies the missing element type in `let lines = Vec.new()`.
             let learned = self.lower(written, &bindings);
             if learned.is_complete() {
-                self.locals[local].1 = learned;
+                self.locals[local].ty = learned;
             }
         }
         self.result_of(signature, &bindings)
@@ -2142,11 +2191,8 @@ impl<'a> Resolver<'a> {
             }
             let found = match initializer.child_by_field_name("value") {
                 Some(value) => self.value(value, &wanted),
-                // `Row { next }` takes the local `next`.
-                None => match self.local(written) {
-                    Some(local) => self.locals[local].1.clone(),
-                    None => Type::Unknown,
-                },
+                // `Row { next }` both names the field and reads the local.
+                None => self.local_value(name).unwrap_or(Type::Unknown),
             };
             if let Some(index) = index {
                 self.bind(&fields[index].written_type, &found, &mut bindings);
@@ -2173,11 +2219,12 @@ impl<'a> Resolver<'a> {
     fn unknown_fields(&mut self, children: &[Node<'a>]) -> Type {
         for initializer in children {
             if initializer.kind() == "field_initializer" {
-                match initializer.child_by_field_name("value") {
-                    Some(value) => {
-                        self.value(value, &Type::Unknown);
-                    }
-                    None => self.spread(*initializer, &Type::Unknown),
+                if let Some(value) = initializer.child_by_field_name("value") {
+                    self.value(value, &Type::Unknown);
+                } else if let Some(name) = initializer.child_by_field_name("name") {
+                    self.local_value(name);
+                } else {
+                    self.spread(*initializer, &Type::Unknown);
                 }
             }
         }
@@ -2310,7 +2357,7 @@ impl<'a> Resolver<'a> {
             && let [name] = names[..]
             && let Some(local) = self.local(name_text(name, self.source))
         {
-            self.locals[local].1 = found;
+            self.locals[local].ty = found;
         }
         Type::Tuple(Rc::new([]))
     }
@@ -2422,7 +2469,7 @@ impl<'a> Resolver<'a> {
             let state_type = written.or(&found);
             states.push(state_type.clone());
             if let Some(name) = state.child_by_field_name("name") {
-                self.declare(name, state_type);
+                self.declare(name, state_type, ScipSymbolKind::Variable);
             }
         }
         self.loops.push(Loop {
@@ -2471,7 +2518,7 @@ impl<'a> Resolver<'a> {
                     let position = parameters.len();
                     let declared = written.or(wanted.get(position).unwrap_or(&Type::Unknown));
                     if let Some(name) = list.child_by_field_name("name") {
-                        self.declare(name, declared.clone());
+                        self.declare(name, declared.clone(), ScipSymbolKind::Parameter);
                     }
                     parameters.push(declared);
                 }
@@ -2493,7 +2540,7 @@ impl<'a> Resolver<'a> {
                         });
                         let position = parameters.len();
                         let declared = written.or(wanted.get(position).unwrap_or(&Type::Unknown));
-                        self.declare(name, declared.clone());
+                        self.declare(name, declared.clone(), ScipSymbolKind::Parameter);
                         parameters.push(declared);
                     }
                 }
@@ -2549,7 +2596,11 @@ impl<'a> Resolver<'a> {
             // Recovery may extend `let line = load(id` into a line using the new binding.
             let before_value = text(node, self.source).split('=').next();
             let names = possible_locals(before_value.unwrap_or_default()).into_iter();
-            self.locals.extend(names.map(|name| (name, Type::Unknown)));
+            self.locals.extend(names.map(|name| Local {
+                name,
+                ty: Type::Unknown,
+                number: None,
+            }));
         }
         let written = self.annotation(node, "type");
         let value = node.child_by_field_name("value");
@@ -2656,7 +2707,7 @@ impl<'a> Resolver<'a> {
     fn lone_name(&mut self, name: Node<'a>, matched: &Type, binds: Binds) {
         let written = name_text(name, self.source);
         if binds == Binds::All || !starts_uppercase(written) {
-            self.declare(name, matched.clone());
+            self.declare(name, matched.clone(), ScipSymbolKind::Variable);
         } else if let Some((id, variant)) = self.expected_variant(matched, written) {
             self.record(name, Target::Variant(id, variant));
         } else {
@@ -2731,7 +2782,7 @@ impl<'a> Resolver<'a> {
                     self.settle(name);
                     self.pattern(value, &field_type, binds);
                 }
-                None => self.declare(name, field_type),
+                None => self.declare(name, field_type, ScipSymbolKind::Variable),
             }
         }
     }

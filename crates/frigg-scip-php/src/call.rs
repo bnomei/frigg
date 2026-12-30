@@ -1,6 +1,6 @@
 //! PHP argument binding and call-site inference for generic and conditional returns.
 
-use frigg_scip::{Budget, Name};
+use frigg_scip::{Budget, Key, Name};
 
 use crate::facts::{Parameter, Space};
 use crate::infer::{Bounds, Infer, Passed, Solution, Wanted};
@@ -11,6 +11,8 @@ use crate::types::{Scope, Ty};
 /// Signature specialized for the receiver, before call-site generic substitution.
 pub(crate) struct Callee<'v> {
     pub parameters: &'v [Parameter],
+    /// Declaring class of a uniquely resolved constructor called by `new`.
+    pub constructor: Option<Key>,
     pub types: Vec<Ty>,
     pub result: Ty,
     /// Late-bound receiver for `static` in the result type.
@@ -74,6 +76,7 @@ impl<'v> Infer<'v, '_> {
         let types = self.method_parameters(found);
         Callee {
             parameters: &signature.parameters[first..],
+            constructor: None,
             types: types.into_iter().skip(first).collect(),
             result: self
                 .type_through(found, receiver, is_exact)

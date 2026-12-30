@@ -14,7 +14,7 @@ use crate::facts::{
 use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
 use crate::laravel::other_name;
-use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupKind, Templates, USERS, is_file};
+use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupKind, Templates, USERS, is_file, of_tests};
 use crate::types::{Scope, Ty, class_name};
 
 stored! {
@@ -48,6 +48,7 @@ stored! {
         /// Model or factory paired by naming convention.
         Counterpart(Key),
         Template { name: Name, from: Name },
+        Directive { name: Name, from: Name },
         /// Registration visible from `from`. An empty class prefix requests the app namespace.
         Setup { kind: SetupKind, name: Name, from: Name },
     }
@@ -72,6 +73,7 @@ written! {
         Bindings(Rc<Bindings>),
         Alias(Name),
         Template(Key),
+        Directive(Key),
         Text(&'p str),
         /// Multiple files declare the name; selection needs the requesting file.
         Several,
@@ -95,6 +97,7 @@ written! {
         pub classes: Vec<(Key, Vec<Key>)>,
         pub functions: Vec<Key>,
         pub constants: Vec<Key>,
+        pub directives: Vec<Key>,
     }
 
     #[derive(Debug)]
@@ -181,6 +184,8 @@ pub struct Project {
     declared: FxHashSet<(Space, Name)>,
     /// Method names registered dynamically via `macro`.
     macros: FxHashSet<Name>,
+    /// Blade directive registrations by exact name, with the registering file and symbol.
+    directives: FxHashMap<Name, SmallVec<[(u32, Key); 1]>>,
     /// Reverse edges for parent, interface and trait names.
     below: FxHashMap<Name, Vec<u32>>,
     autoload: Autoload,
@@ -505,6 +510,19 @@ impl Project {
                 facts: constant,
             });
         }
+        for name in code.directives {
+            if !budget.spend(4 + (path.len() + name.len()) / 4) {
+                break;
+            }
+            let package = symbols.package("");
+            let provider = symbols.share(package, Suffix::Namespace, path);
+            let key = symbols.add(provider, Suffix::Macro, &name);
+            keys.directives.push(key);
+            self.directives
+                .entry(Name::of(&name))
+                .or_default()
+                .push((file, key));
+        }
         self.broken.extend(code.broken);
         self.macros.extend(code.macros);
         for (alias, class) in code.aliases {
@@ -776,6 +794,28 @@ impl Project {
                 let (number, _) = self.files.get(&from)?;
                 let path = self.paths.get(*number as usize)?;
                 self.templates.template(name, (*number, path), budget)
+            }
+            Question::Directive { name, from } => {
+                let candidates = self.directives.get(&name)?;
+                let (file, _) = self.files.get(&from)?;
+                let path = self.paths.get(*file as usize)?;
+                let app = self.autoload.directory(path, budget);
+                let mut found = None;
+                for &(file, key) in candidates {
+                    let provider = self.paths.get(file as usize)?;
+                    if !budget.spend(4 + provider.len() / 16) || self.has_unknown_provider {
+                        return Some(Answer::Unclear);
+                    }
+                    if self.autoload.directory(provider, budget) != app
+                        || of_tests(provider).is_some_and(|base| !path.starts_with(base))
+                    {
+                        continue;
+                    }
+                    if found.replace(key).is_some() {
+                        return Some(Answer::Unclear);
+                    }
+                }
+                found.map(Answer::Directive)
             }
             Question::Setup { kind, name, from } => {
                 let (number, _) = self.files.get(&from)?;

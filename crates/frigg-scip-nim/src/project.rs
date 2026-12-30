@@ -39,8 +39,8 @@ stored! {
         Converters(Name),
         /// Repository overloads, excluding the standard library.
         Routines(Name),
-        /// Potential competing bindings. Routine queries check local routines only.
-        HasOther { of: Key, name: Name, is_routine: bool },
+        /// With an argument count, check only potential local overloads.
+        HasOther { of: Key, name: Name, arguments: Option<u32> },
     }
 
     /// Visibility for `module.name`.
@@ -89,8 +89,6 @@ written! {
         pub is_open: bool,
         /// The project declares this name or contains unreadable files.
         pub exists: bool,
-        /// Whether the standard library declares the name.
-        pub is_common: bool,
         /// Declarations visible only under a `when` condition.
         pub maybe: Arc<[Id]>,
     }
@@ -256,10 +254,8 @@ pub struct Project {
     /// Repository names plus standard library member names.
     names: FxHashSet<Name>,
     member_names: FxHashSet<Name>,
-    /// Local names paired with a flag for possible routines.
-    local_names: FxHashSet<(Name, bool)>,
-    /// Names declared in reachable library modules.
-    common_names: FxHashSet<Name>,
+    /// Largest argument count for each local name, or `None` for values only.
+    local_names: FxHashMap<Name, Option<u32>>,
     converters: Vec<(u32, (u32, u32))>,
     is_incomplete: bool,
 }
@@ -705,10 +701,13 @@ impl Project {
             file.keys = keys(&file.facts, file.key, symbols, budget);
             file.decls = file.outlines(home, budget);
             let (root, is_library) = (file.root, file.is_library);
-            self.local_names.extend(&file.facts.locals);
+            for &(name, limit) in &file.facts.locals {
+                let max = self.local_names.entry(name).or_default();
+                *max = (*max).max(limit);
+            }
             for item in &file.facts.items {
                 if let What::Routine(routine) = &item.what {
-                    let injects = routine.injects.iter().map(|name| (*name, true));
+                    let injects = routine.injects.iter().map(|name| (*name, Some(u32::MAX)));
                     self.local_names.extend(injects);
                 }
                 item.names(&mut |declared, name| {
@@ -725,9 +724,6 @@ impl Project {
                 });
             }
             for (position, decl) in (0..).zip(&file.decls) {
-                if is_library {
-                    self.common_names.insert(decl.name);
-                }
                 let places = self.by_module.entry((root, decl.name)).or_default();
                 places.push((number, position));
                 if let Id::Key(key) = decl.id {
@@ -1259,7 +1255,6 @@ impl Project {
             decls: decls.into(),
             is_open: is_open || access(OUTSIDE).is_some_and(|access| access.allows(name)),
             exists: self.is_incomplete || self.names.contains(&name),
-            is_common: self.common_names.contains(&name),
             maybe: maybe.into(),
         }
     }
@@ -1389,7 +1384,7 @@ impl Project {
             Question::HasOther {
                 of,
                 name,
-                is_routine,
+                arguments,
             } => {
                 let is_other = |module: &u32| {
                     let places = self.by_module.get(&(*module, *name)).into_iter().flatten();
@@ -1400,10 +1395,12 @@ impl Project {
                         .any(|decl| !budget.spend(8) || !decl.is_library && decl.id != Id::Key(*of))
                 };
                 let has_other = self.is_incomplete
-                    || self.local_names.contains(&(*name, true))
-                    || !is_routine
-                        && (self.local_names.contains(&(*name, false))
-                            || self.by_name.get(name).into_iter().flatten().any(is_other));
+                    || self
+                        .local_names
+                        .get(name)
+                        .is_some_and(|limit| limit >= arguments)
+                    || arguments.is_none()
+                        && self.by_name.get(name).into_iter().flatten().any(is_other);
                 has_other.then_some(Answer::Yes)?
             }
             Question::Converters(file) => {
@@ -1427,7 +1424,6 @@ impl Project {
                     decls: found.into(),
                     is_open: visible.access(OUTSIDE).is_some(),
                     exists: false,
-                    is_common: false,
                     maybe: Arc::default(),
                 })
             }
@@ -1446,7 +1442,6 @@ impl Project {
                 Answer::Names(NamesAnswer {
                     is_open: self.is_incomplete,
                     exists: !decls.is_empty(),
-                    is_common: false,
                     maybe: Arc::default(),
                     decls: decls.into(),
                 })

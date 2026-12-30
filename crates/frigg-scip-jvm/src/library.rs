@@ -14,6 +14,9 @@ macro_rules! files {
 }
 
 pub(crate) const FILES: &[(&str, &str)] = files![
+    "android/content.java",
+    "androidx/fragment/app.java",
+    "androidx/preference.java",
     "java/io.java",
     "java/lang.java",
     "java/lang/annotation.java",
@@ -76,6 +79,8 @@ pub(crate) const FILES: &[(&str, &str)] = files![
     "kotlinx/flow.kt",
     "kotlinx/sync.kt",
     "kotlinx/test.kt",
+    "rikka/core/ktx.kt",
+    "rikka/recyclerview.java",
 ];
 
 /// Tests word presence, not whether the library declares the name.

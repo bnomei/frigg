@@ -50,6 +50,8 @@ pub(crate) struct Code {
 #[derive(Debug, Default)]
 pub(crate) struct Template {
     pub code: Code,
+    /// Custom directive names excluding `@`, independent of their PHP arguments.
+    pub directives: Vec<Range<usize>>,
     /// Component name spans exclude the `x-` or `x:` prefix.
     pub components: Vec<Range<usize>>,
     pub livewire: Vec<Range<usize>>,
@@ -196,9 +198,14 @@ impl<'s> Reader<'s> {
     fn node(&mut self, nodes: &[Node], at: usize, depth: usize) -> usize {
         let node = &nodes[at];
         let name = || {
-            let text = self.text(&node.range).trim_start();
+            let text = self.source[node.range.clone()].trim_start();
             text.strip_prefix('@').unwrap_or(text)
         };
+        if matches!(node.kind, "directive" | "directive_start") && !is_known(name()) {
+            self.out
+                .directives
+                .push(node.range.end - name().len()..node.range.end);
+        }
         match node.kind {
             "comment" => {
                 self.comment(&node.range, depth);

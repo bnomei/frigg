@@ -13,6 +13,11 @@ const EXCEPT: u16 = 8;
 const ELSE_IF_START: u16 = 9;
 const RECORD_FUNCTION_PARAM_COMMA: u16 = 10;
 const TIGHT_BINARY_MINUS: u16 = 11;
+const TYPE_ARG_SPACE: u16 = 12;
+const MORE_TYPE_ARG_SPACE: u16 = 13;
+const TYPE_PARAM_SPACE: u16 = 14;
+const BLOCK_LINE: u16 = 15;
+const BLOCK_START: u16 = 16;
 
 struct Scanner {
     /// Indent stack, outermost zero first.
@@ -121,6 +126,79 @@ fn else_if(lexer: &mut Lexer<'_>) -> bool {
     true
 }
 
+fn spaces(lexer: &mut Lexer<'_>) -> usize {
+    let start = lexer.position();
+    while sees(lexer, b' ') || sees(lexer, b'\t') {
+        lexer.advance(false);
+    }
+    lexer.position() - start
+}
+
+fn type_name<'a>(lexer: &mut Lexer<'a>) -> &'a [u8] {
+    let start = lexer.position();
+    while char::from_u32(lexer.lookahead() as u32).is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        lexer.advance(false);
+    }
+    lexer.read_from(start)
+}
+
+/// In older Roc, `Result a err` and `Foo a err : ...` both take spaces.
+/// A line break starts the first argument only if it increases indentation;
+/// later arguments may align with the first, but never start at column zero.
+fn type_space(lexer: &mut Lexer<'_>, token: u16) -> bool {
+    let start = lexer.position();
+    let width = spaces(lexer);
+    if sees(lexer, b'\r') {
+        lexer.advance(false);
+    }
+    if token != TYPE_PARAM_SPACE && sees(lexer, b'\n') {
+        let line = lexer.read_from(0)[..start]
+            .rsplit(|&b| b == b'\n')
+            .next()
+            .unwrap_or_default();
+        let previous = line
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        lexer.advance(false);
+        let indent = spaces(lexer);
+        if indent == 0 || indent < previous || (indent == previous && token == TYPE_ARG_SPACE) {
+            return false;
+        }
+    } else if width == 0 {
+        return false;
+    }
+    lexer.mark_end();
+    if token == TYPE_PARAM_SPACE {
+        // Do not commit to a type declaration on an ordinary tag expression.
+        while char::from_u32(lexer.lookahead() as u32).is_some_and(|c| c.is_lowercase() || c == '_')
+        {
+            type_name(lexer);
+            spaces(lexer);
+            if sees(lexer, b':') {
+                return true;
+            }
+        }
+        return false;
+    }
+    if matches!(
+        u8::try_from(lexer.lookahead()),
+        Ok(b'(' | b'[' | b'{' | b'*')
+    ) {
+        return true;
+    }
+    if matches!(type_name(lexer), b"" | b"where" | b"implements") || sees(lexer, b'!') {
+        return false;
+    }
+    spaces(lexer);
+    if sees(lexer, b'=') {
+        lexer.advance(false);
+        return sees(lexer, b'>');
+    }
+    !sees(lexer, b':')
+}
+
 /// Classify all remaining commas in one scan to avoid repeatedly lexing long parameter lists.
 fn read_ahead(comma: usize, lexer: &mut Lexer<'_>) -> Vec<Ahead> {
     let mut ahead = Vec::new();
@@ -221,9 +299,16 @@ impl Scanner {
             }
             return is_digit.then_some(TIGHT_BINARY_MINUS);
         }
+        if !valid(INDENT) {
+            for token in [TYPE_ARG_SPACE, MORE_TYPE_ARG_SPACE, TYPE_PARAM_SPACE] {
+                if valid(token) {
+                    return type_space(lexer, token).then_some(token);
+                }
+            }
+        }
         let has_word =
             valid(TIGHT_BINARY_MINUS) || valid(ELSE_IF_START) || valid(RECORD_FUNCTION_PARAM_COMMA);
-        if has_word && !comments && !valid(END_NEWLINE) {
+        if has_word && !comments && !valid(END_NEWLINE) && !valid(BLOCK_LINE) {
             return None;
         }
 
@@ -264,6 +349,30 @@ impl Scanner {
         }
         if !line_ended {
             return None;
+        }
+        if !valid(INDENT) && indent > 0 {
+            if valid(BLOCK_START) {
+                // A newline alone does not start a block. The first line
+                // must bind a name or destructure a record, not return one.
+                if sees(lexer, b'{') {
+                    lexer.advance_until(false, |b| matches!(b, b'}' | b'\n' | b'#'));
+                    if !sees(lexer, b'}') {
+                        return None;
+                    }
+                    lexer.advance(false);
+                } else if type_name(lexer).is_empty() {
+                    return None;
+                }
+                spaces(lexer);
+                if !sees(lexer, b'=') {
+                    return None;
+                }
+                lexer.advance(false);
+                return (!sees(lexer, b'=') && !sees(lexer, b'>')).then_some(BLOCK_START);
+            }
+            if valid(BLOCK_LINE) && !sees(lexer, b'|') {
+                return Some(BLOCK_LINE);
+            }
         }
 
         if let Some(&current) = self.indents.last() {

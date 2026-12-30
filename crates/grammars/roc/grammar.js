@@ -28,6 +28,7 @@ const HEX_INTEGER = /0[xX][0-9a-fA-F][0-9a-fA-F_]*/;
 const OCTAL_INTEGER = /0[oO][0-7][0-7_]*/;
 const BINARY_INTEGER = /0[bB][01][01_]*/;
 const NUMERIC_TYPE_NAME = /[\p{Lu}][\p{XID_Continue}]*/;
+const TYPE_VARIABLE = /_*[\p{Ll}][\p{XID_Continue}]*/;
 const IDENTIFIER = /\$?_*[\p{Ll}][\p{XID_Continue}]*!?/;
 // The names of functions end in `!` too, so these have to win over `identifier`.
 const FOR_EFFECT = token(prec(102, "for!"));
@@ -61,6 +62,11 @@ module.exports = grammar({
     $._else_if_start,
     $._record_function_param_comma,
     $._tight_binary_minus,
+    $._type_arg_space,
+    $._more_type_arg_space,
+    $._type_param_space,
+    $._block_line,
+    $._block_start,
   ],
 
   extras: ($) => [$.line_comment, $.doc_comment, /[ \s\f\uFEFF\u2060\u200B]|\\\r?n/],
@@ -394,9 +400,13 @@ module.exports = grammar({
       prec.left(
         seq(
           choice(seq("|", field("args", optional($.argument_patterns)), "|"), "||"),
-          field("body", $.expr_body),
+          field("body", choice($.expr_body, alias($._indented_block, $.body_expression))),
         ),
       ),
+
+    // Legacy lambdas may bind locals on indented lines before a final expression.
+    _indented_block: ($) =>
+      seq($._block_start, repeat1(seq($.value_declaration, $._block_line)), $._expr_inner),
 
     //RECORDS
 
@@ -652,11 +662,12 @@ module.exports = grammar({
     provides_list: ($) =>
       seq(
         "[",
-        optional(choice($.identifier, $.module)),
-        repeat(seq(",", choice($.identifier, $.module))),
+        optional(choice($.identifier, alias($._provided_module, $.module))),
+        repeat(seq(",", choice($.identifier, alias($._provided_module, $.module)))),
         optional(","),
         "]",
       ),
+    _provided_module: ($) => seq($._upper_identifier, repeat(seq(imm("."), $._upper_identifier))),
     requires: ($) =>
       choice(
         seq("requires", "{", optional($.requires_entries), "}"),
@@ -723,13 +734,11 @@ module.exports = grammar({
     _type_annotation: ($) => prec.left(choice($.where_implements, $._non_atomic_type)),
     _non_atomic_type: ($) => choice($.function_type, $._atomic_type),
 
-    _atomic_type: ($) =>
+    _atomic_type: ($) => choice(alias($._applied_type, $.apply_type), $._simple_type),
+    _simple_type: ($) =>
       choice(
         $.parenthesized_type,
         $.record_type,
-        $.apply_type,
-        // $.where_implements,
-        // $.implements_implementation,
         $.tags_type,
         $.bound_variable,
         $.inferred,
@@ -788,7 +797,15 @@ module.exports = grammar({
 
     static_dispatch_target: ($) => seq($.bound_variable, ".", $.identifier),
     spread_type: ($) => seq("..", optional($.type_variable)),
-    tags_type: ($) => seq("[", optional($._tag_type_entries), "]"),
+
+    // In `[Missing Str]err` the row variable touches the closing bracket.
+    tags_type: ($) =>
+      seq(
+        "[",
+        optional($._tag_type_entries),
+        "]",
+        optional(alias(imm(TYPE_VARIABLE), $.bound_variable)),
+      ),
 
     // Isolate recursive tag arguments from each surrounding type context.
     _tag_type_entries: ($) => sep1_tail(choice($.tag_type, $.spread_type), ","),
@@ -796,11 +813,29 @@ module.exports = grammar({
     tag_type: ($) => seq(field("name", $._upper_identifier), optional($._apply_type_args)),
     type_variable: ($) => choice($.bound_variable),
 
-    bound_variable: ($) => alias(token(/_*[\p{Ll}][\p{XID_Continue}]*/), $.bound_variable),
+    bound_variable: ($) => alias(token(TYPE_VARIABLE), $.bound_variable),
 
     inferred: ($) => alias(token("_"), $.inferred),
 
-    apply_type: ($) => prec.right(seq($.concrete_type, optional($._apply_type_args))),
+    // A type declaration can also start like a tag expression. Only accept
+    // space-separated parameters when a colon follows them on the same line.
+    apply_type: ($) =>
+      prec.right(
+        seq(
+          $.concrete_type,
+          optional(
+            choice(
+              $._parenthesized_type_args,
+              seq(
+                $._type_param_space,
+                field("type_args", repeat1(alias($._type_param, $.apply_type_arg))),
+              ),
+            ),
+          ),
+        ),
+      ),
+    _type_param: ($) => $.bound_variable,
+    _applied_type: ($) => prec.right(seq($.concrete_type, optional($._apply_type_args))),
 
     //GOOD
     concrete_type: ($) =>
@@ -808,8 +843,21 @@ module.exports = grammar({
         seq($._upper_identifier, repeat(prec(PREC.TYPEALIAS, seq(".", $._upper_identifier)))),
       ),
 
-    //we need a n optional \n to stop this eating the value that follows it
     _apply_type_args: ($) =>
+      choice(
+        $._parenthesized_type_args,
+        seq(
+          $._type_arg_space,
+          field("type_args", sep1(alias($._spaced_type_arg, $.apply_type_arg), $._more_type_arg_space)),
+        ),
+      ),
+
+    // In `Result Str err`, `Str` and `err` are siblings. Nested applications
+    // need parentheses, as in `Result (List Str) err`.
+    _spaced_type_arg: ($) => choice(alias($._bare_type, $.apply_type), $._simple_type),
+    _bare_type: ($) => $.concrete_type,
+
+    _parenthesized_type_args: ($) =>
       field(
         "type_args",
         prec.right(seq(imm("("), prec.right(PREC.ARGS, $._apply_type_arg_list), ")")),

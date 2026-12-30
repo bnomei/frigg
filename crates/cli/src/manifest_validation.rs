@@ -51,6 +51,8 @@ pub(crate) struct LiveFiles {
 #[derive(Default)]
 struct FileChecks {
     files: Option<Arc<LiveFiles>>,
+    /// Explicit hidden listings must never be used to validate the index's narrower manifest.
+    including_hidden: Option<Arc<LiveFiles>>,
     latest: BTreeMap<String, Arc<RepositoryManifestSnapshot>>,
     /// Metadata matches against `latest`, not content comparisons.
     matches_latest: BTreeMap<String, bool>,
@@ -163,17 +165,35 @@ pub(crate) fn forget_file_checks(root: &Path) {
 
 /// Reuses the first successful walk of `root` within the request.
 pub(crate) fn live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
-    in_request(root, |checks| match &checks.files {
-        Some(files) => Ok(Arc::clone(files)),
-        None => Ok(Arc::clone(checks.files.insert(walk_live_files(root)?))),
-    })
-    .unwrap_or_else(|| walk_live_files(root))
+    live_files_for_listing(root, false)
 }
 
-fn walk_live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
+/// Share the tool's walk between continuation validation and candidate discovery.
+pub(crate) fn live_files_for_listing(
+    root: &Path,
+    include_hidden: bool,
+) -> FriggResult<Arc<LiveFiles>> {
+    in_request(root, |checks| {
+        let listing = if include_hidden {
+            &mut checks.including_hidden
+        } else {
+            &mut checks.files
+        };
+        match listing {
+            Some(files) => Ok(Arc::clone(files)),
+            None => Ok(Arc::clone(
+                listing.insert(walk_live_files(root, include_hidden)?),
+            )),
+        }
+    })
+    .unwrap_or_else(|| walk_live_files(root, include_hidden))
+}
+
+fn walk_live_files(root: &Path, include_hidden: bool) -> FriggResult<Arc<LiveFiles>> {
     let number = next_list_number();
     let (listed_at, listed_at_seconds) = (Moment::now(), seconds_now());
-    let (output, states) = ManifestBuilder::default().build_metadata_with_states(root)?;
+    let (output, states) =
+        ManifestBuilder::default().build_metadata_with_states(root, include_hidden)?;
     Ok(Arc::new(LiveFiles {
         entries: Arc::new(output.entries),
         diagnostics: output.diagnostics,
@@ -195,6 +215,11 @@ pub(crate) fn live_files_in_request(
     files: &Arc<Vec<FileMetadataDigest>>,
 ) -> Option<Arc<LiveFiles>> {
     in_request(root, |checks| {
+        if let Some(listing) = &checks.including_hidden
+            && Arc::ptr_eq(&listing.entries, files)
+        {
+            return Some(Arc::clone(listing));
+        }
         let live = checks.files.as_ref()?;
         let mut checked = checks.checked.values().flatten();
         let is_checked = checked.any(|checked| Arc::ptr_eq(&checked.files, files));

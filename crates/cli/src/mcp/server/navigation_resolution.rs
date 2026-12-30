@@ -51,15 +51,8 @@ impl FriggMcpServer {
             self.symbol_or_place(corpora, symbol, (path, line, column), repository_id_hint);
         let mut precise_graph = None;
         if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
-            let (loaded, found) = self.precise_target_at(corpora, path, line, column);
-            let resolved = found.and_then(|(direct, resolved)| {
-                resolved.or_else(|| {
-                    Self::resolved_target_outside_corpus(&corpora[0], &direct, loaded.clone())
-                })
-            });
-            let place = (path, line, &[column][..]);
-            let outside = || Self::outside_target_at(corpora, loaded.as_ref(), place);
-            if let Some(resolved) = resolved.or_else(outside) {
+            let (loaded, resolved) = self.resolve_precise_location(corpora, path, line, column);
+            if let Some(resolved) = resolved {
                 return Ok(resolved);
             }
             precise_graph = loaded;
@@ -98,6 +91,29 @@ impl FriggMcpServer {
             precise_graph,
             ..resolved?
         })
+    }
+
+    fn resolve_precise_location(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        path: &str,
+        line: usize,
+        column: usize,
+    ) -> (Option<CachedPreciseGraph>, Option<ResolvedNavigationTarget>) {
+        let (loaded, found) = self.precise_target_at(corpora, path, line, column);
+        let resolved = found.and_then(|(direct, resolved)| {
+            resolved.or_else(|| {
+                Self::resolved_target_outside_corpus(
+                    &corpora[0],
+                    &direct.precise_target,
+                    loaded.as_ref()?,
+                )
+            })
+        });
+        let place = (path, line, &[column][..]);
+        let resolved =
+            resolved.or_else(|| Self::outside_target_at(corpora, loaded.as_ref(), place));
+        (loaded, resolved)
     }
 
     pub(in crate::mcp::server) fn validate_navigation_target_inputs(
@@ -281,39 +297,78 @@ impl FriggMcpServer {
                             "Attach the target repository and issue a fresh result.",
                         )
                     })?;
-                let index = Self::anchor_symbol_index(corpus, &anchor).ok_or_else(|| {
-                    if anchor.stable_symbol_id.is_some() {
-                        Self::target_not_found(
-                            "TARGET_NOT_FOUND",
-                            "target symbol was not found",
-                            "Issue a fresh symbol-bearing result.",
-                        )
-                    } else {
-                        Self::target_invalid_params(
-                            "TARGET_ANCHOR_INSUFFICIENT",
-                            "target anchor cannot be resolved exactly",
-                            "Issue a fresh result with an exact symbol target.",
-                        )
+                // A result may name a SCIP-only symbol or point at a use inside another
+                // declaration. Never replace an issued identity with a nearby name.
+                let mut precise_graph = None;
+                let resolved = match anchor.stable_symbol_id.as_deref() {
+                    Some(id) if StableSymbolId::parse(id).is_none() => {
+                        let graph = self.precise_graph_for_corpus(
+                            corpus,
+                            self.find_references_resource_budgets(),
+                        )?;
+                        graph
+                            .graph
+                            .precise_symbol(&corpus.repository_id, id)
+                            .and_then(|symbol| {
+                                Self::resolved_target_outside_corpus(corpus, &symbol, &graph)
+                            })
                     }
-                })?;
+                    Some(_) => None,
+                    None => anchor.column.and_then(|column| {
+                        let (loaded, resolved) = self.resolve_precise_location(
+                            std::slice::from_ref(corpus),
+                            &anchor.path,
+                            anchor.line,
+                            column,
+                        );
+                        precise_graph = loaded;
+                        resolved
+                    }),
+                };
+                if let Some(resolved) = resolved {
+                    return Ok(ResolvedNavigationTarget {
+                        resolution_source: "result_match",
+                        ..resolved
+                    });
+                }
+                let outlined = Self::anchor_symbol_index(corpus, &anchor)
+                    .ok_or_else(|| {
+                        if anchor.stable_symbol_id.is_some() {
+                            Self::target_not_found(
+                                "TARGET_NOT_FOUND",
+                                "target symbol was not found",
+                                "Issue a fresh symbol-bearing result.",
+                            )
+                        } else {
+                            Self::target_invalid_params(
+                                "TARGET_ANCHOR_INSUFFICIENT",
+                                "target anchor cannot be resolved exactly",
+                                "Issue a fresh result with an exact symbol target.",
+                            )
+                        }
+                    })
+                    .map(|index| ResolvedNavigationTarget {
+                        symbol_query: corpus.symbols[index].name.clone(),
+                        selection: Self::selection_of_only(
+                            corpus,
+                            Self::symbol_candidate(corpus, corpus.symbols[index].clone(), 0),
+                        ),
+                        resolution_source: "location_enclosing_symbol",
+                        precise_graph: None,
+                    });
+                let outlined = match (&anchor.stable_symbol_id, anchor.column) {
+                    (None, Some(column)) => Self::unless_open(
+                        outlined,
+                        std::slice::from_ref(corpus),
+                        precise_graph.as_ref(),
+                        (&anchor.path, anchor.line, column),
+                    ),
+                    _ => outlined,
+                };
                 Ok(ResolvedNavigationTarget {
-                    symbol_query: corpus.symbols[index].name.clone(),
-                    selection: NavigationTargetSelection::Resolved(Box::new(
-                        ResolvedSymbolTarget {
-                            candidate: Self::symbol_candidate(
-                                corpus,
-                                corpus.symbols[index].clone(),
-                                0,
-                            ),
-                            corpus: Arc::clone(corpus),
-                            candidate_count: 1,
-                            selected_rank_candidate_count: 1,
-                            namesakes: Vec::new(),
-                            precise_symbol: None,
-                        },
-                    )),
                     resolution_source: "result_match",
-                    precise_graph: None,
+                    precise_graph,
+                    ..outlined?
                 })
             }
             TargetRef::StableSymbol {

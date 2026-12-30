@@ -186,6 +186,9 @@ impl<'a> Lower<'a> {
                     }
                 }
                 Kind::PlatformExposed => header.exposes.push(self.copy(part)),
+                Kind::ExposedName if node.k() == Kind::ModuleHeader => {
+                    header.exposes.push(self.copy(part));
+                }
                 Kind::TypedName | Kind::RequiresFor => {
                     let names = part.parts().filter(|part| part.k() == Kind::Module);
                     let names: Vec<_> = names.collect();
@@ -286,11 +289,18 @@ impl<'a> Lower<'a> {
         let last = alias.or(nested.last().copied()).unwrap_or(module);
         let exposing = node.part(Kind::Exposing);
         let exposing = exposing.into_iter().flat_map(|names| names.parts());
+        let dotted = (path.k() == Kind::ImportName
+            && matches!(root, Root::Up(0))
+            && alias.is_none()
+            && !nested.is_empty()
+            && !path.has_error())
+        .then(|| self.copy(path));
         Some(Import {
             root,
             directories,
             module: self.copy(module),
             nested: nested.iter().map(|part| self.name(*part)).collect(),
+            dotted,
             name: self.name(last),
             exposing: exposing.map(|name| self.name(name)).collect(),
         })

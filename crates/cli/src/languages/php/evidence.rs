@@ -347,7 +347,7 @@ fn collect_node_evidence<'a>(
                 }
             }
         }
-        "property_element" => {
+        "property_element" | "property_promotion_parameter" => {
             if let Some((kind, name)) = symbol_from_node(source, node)
                 && let Some(symbol) = find_symbol_for_node(file_symbols, kind, &name, node)
                 && let Some(class_name) = class_canonical_name

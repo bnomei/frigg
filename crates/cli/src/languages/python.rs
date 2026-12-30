@@ -1,5 +1,5 @@
-//! Python outlines include module and class declarations but exclude everything inside
-//! functions, including members of local classes.
+//! Python outlines include local classes and their members, but omit function-local
+//! helpers and type aliases.
 
 use std::path::Path;
 
@@ -19,17 +19,16 @@ enum PythonScope {
 pub(crate) fn is_python_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("py") || extension.eq_ignore_ascii_case("pyi")
+        })
 }
 
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
-        "class_definition" => |source, node| {
-            (enclosing_python_scope(node) != PythonScope::Function)
-                .then(|| node_name_text(node, source))
-                .flatten()
-                .map(|name| (SymbolKind::Class, name))
-        },
+        "class_definition" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Class, name))
+        }
         "function_definition" | "async_function_definition" => {
             |source, node| match enclosing_python_scope(node) {
                 PythonScope::Module => {
@@ -58,11 +57,10 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
 }
 
 fn enclosing_python_scope(node: Node<'_>) -> PythonScope {
-    let mut saw_class = false;
     let mut current = node.parent();
     while let Some(parent) = current {
         match parent.kind() {
-            "class_definition" => saw_class = true,
+            "class_definition" => return PythonScope::Class,
             "function_definition" | "async_function_definition" | "lambda" => {
                 return PythonScope::Function;
             }
@@ -70,9 +68,5 @@ fn enclosing_python_scope(node: Node<'_>) -> PythonScope {
         }
         current = parent.parent();
     }
-    if saw_class {
-        PythonScope::Class
-    } else {
-        PythonScope::Module
-    }
+    PythonScope::Module
 }

@@ -107,24 +107,46 @@ impl FriggMcpServer {
                         + manifest_read_diagnostics_count
                         + symbol_extraction_diagnostics_count;
 
-                    let find = |path_class_filter| {
+                    let mut files = RankedFiles::default();
+                    let find = |path_class_filter, files: &mut RankedFiles| {
                         Self::ranked_symbol_matches(
                             &corpora,
                             &query,
                             path_class_filter,
                             path_regex.as_ref(),
+                            files,
                         )
                     };
                     let mut path_class_filter = params_for_blocking
                         .path_class
                         .unwrap_or(SearchSymbolPathClass::Runtime);
-                    let mut ranked_matches = find(path_class_filter)?;
+                    let mut ranked_matches = find(path_class_filter, &mut files)?;
                     // Only the implicit runtime filter may broaden to include unclassified paths.
                     if ranked_matches.is_empty() && params_for_blocking.path_class.is_none() {
                         path_class_filter = SearchSymbolPathClass::Any;
-                        ranked_matches = find(path_class_filter)?;
+                        // No name reached the path filters: widening cannot change the result.
+                        if files.has_candidates() {
+                            ranked_matches = find(path_class_filter, &mut files)?;
+                        }
                     }
                     let total_symbols = ranked_matches.len();
+                    let recovery = if total_symbols == 0 && files.has_candidates() {
+                        if path_class_filter == SearchSymbolPathClass::Runtime
+                            && path_regex.is_none()
+                        {
+                            RecoveryFields::runtime_zero_name_known(&query)
+                        } else {
+                            RecoveryFields::scoped_miss(
+                                &query,
+                                params_for_blocking.path_regex.as_deref(),
+                                params_for_blocking
+                                    .path_class
+                                    .map(SearchSymbolPathClass::as_str),
+                            )
+                        }
+                    } else {
+                        RecoveryFields::default()
+                    };
                     let matches = ranked_matches
                         .into_iter()
                         .skip(resume_offset)
@@ -203,7 +225,7 @@ impl FriggMcpServer {
                         latency_class: None,
                         metadata,
                         note,
-                        recovery: RecoveryFields::default(),
+                        recovery,
                     };
                     Ok(Json(server.present_search_symbol_response(
                         response,
@@ -264,12 +286,12 @@ impl FriggMcpServer {
         query: &str,
         path_class_filter: SearchSymbolPathClass,
         path_regex: Option<&regex::Regex>,
+        files: &mut RankedFiles,
     ) -> Result<Vec<RankedSymbolMatch<'a>>, ErrorData> {
         let path_class_filter = Some(path_class_filter);
         let query_lower = query.to_ascii_lowercase();
         let query_looks_canonical =
             query.contains('\\') || query.contains("::") || query.contains('$');
-        let mut files = RankedFiles::default();
         let mut ranked_matches: Vec<RankedSymbolMatch<'a>> = Vec::new();
         for corpus in corpora {
             if crate::mcp::search_work_should_stop() {
@@ -279,7 +301,7 @@ impl FriggMcpServer {
                 ));
             }
             ranked_matches.extend(Self::ranked_full_name_matches(
-                &mut files,
+                files,
                 corpus,
                 query,
                 path_class_filter,
@@ -294,7 +316,7 @@ impl FriggMcpServer {
                     _ => 2,
                 };
                 ranked_matches.extend(Self::build_ranked_symbol_match(
-                    &mut files,
+                    files,
                     corpus,
                     symbol_index,
                     rank_offset + rank,
@@ -348,7 +370,7 @@ impl FriggMcpServer {
             }
             for symbol_index in containing.into_iter().flatten() {
                 if let Some(candidate) = Self::build_ranked_symbol_match(
-                    &mut files,
+                    files,
                     corpus,
                     symbol_index,
                     if query_looks_canonical { 6 } else { 3 },

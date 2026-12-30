@@ -23,8 +23,7 @@ struct Meaning {
     definition: crate::graph::PreciseOccurrenceRecord,
 }
 
-/// SCIP target and optional corpus counterpart. Rust outlines omit fields, variants,
-/// macros, and local variables.
+/// SCIP target and optional corpus counterpart. Rust outlines omit fields and locals.
 pub(in crate::mcp::server) type PreciseTarget = (
     DirectPreciseNavigationTarget,
     Option<ResolvedNavigationTarget>,
@@ -593,8 +592,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// Keep unresolved names from selecting the enclosing function or a single word of
-    /// a compound name like `cart.total-price`. Rust `Self` needs separate type resolution.
+    /// An unresolved occurrence cannot identify a namesake or its enclosing function.
+    /// Rust `Self` needs separate type resolution.
     pub(in crate::mcp::server) fn unless_open(
         resolved: Result<ResolvedNavigationTarget, ErrorData>,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -612,18 +611,31 @@ impl FriggMcpServer {
         let open_name = || {
             let path = Self::canonicalize_navigation_path(&corpus.root, path);
             let graph = &precise_graph?.graph;
-            let found = graph.open_name_at(&corpus.repository_id, &path, line, column)?;
-            let source =
-                OccurrenceSource::new(read_text(&corpus.root, &corpus.root.join(&path))?, false);
-            source.word_at(&found.range).map(str::to_owned)
-        };
-        let has_several_words = |name: &String| {
-            let words = name.split(|letter: char| letter != '_' && !letter.is_alphanumeric());
-            words.filter(|word| !word.is_empty()).count() > 1
+            let file = corpus.root.join(&path);
+            if let Some(found) = graph.open_name_at(&corpus.repository_id, &path, line, column) {
+                let source = OccurrenceSource::new(read_text(&corpus.root, &file)?, false);
+                return source.word_at(&found.range).map(str::to_owned);
+            }
+            // Nim embeds other languages and format arguments in strings. A token there
+            // without an indexed binding is not a call to a same-named Nim procedure.
+            if SymbolLanguage::from_path(&file) != Some(SymbolLanguage::Nim) {
+                return None;
+            }
+            let source = read_text(&corpus.root, &file)?;
+            let offset = byte_offset_for_line_column(&source, line, column)?;
+            let mut parser = crate::languages::parser_for_path(SymbolLanguage::Nim, &file).ok()?;
+            let tree = parser.parse(&source)?;
+            tree.root_node().descendants().find(|node| {
+                matches!(
+                    node.kind(),
+                    "long_string_literal" | "raw_string_literal" | "interpreted_string_literal"
+                ) && node.byte_range().contains(&offset)
+            })?;
+            Self::identifier_token_around_offset(&source, offset)
         };
         let mut self_type = None;
         let name = if is_about_word {
-            open_name().filter(has_several_words)
+            open_name()
         } else {
             match Self::rust_self_at_place(corpora, (path, line, column), None) {
                 Some(own_type) => {
@@ -1142,13 +1154,12 @@ impl FriggMcpServer {
 
     pub(in crate::mcp::server) fn resolved_target_outside_corpus(
         corpus: &Arc<RepositorySymbolCorpus>,
-        target: &DirectPreciseNavigationTarget,
-        precise_graph: Option<CachedPreciseGraph>,
+        precise_target: &crate::graph::PreciseSymbolRecord,
+        precise_graph: &CachedPreciseGraph,
     ) -> Option<ResolvedNavigationTarget> {
-        let precise_target = &target.precise_target;
         let definition = Self::precise_definition_occurrence_for_symbol(
-            &target.graph,
-            &target.repository_id,
+            &precise_graph.graph,
+            &corpus.repository_id,
             &precise_target.symbol,
         )?;
         let name = Self::precise_symbol_label(precise_target);
@@ -1157,7 +1168,7 @@ impl FriggMcpServer {
             corpus,
             candidate,
             precise_target,
-            precise_graph,
+            Some(precise_graph.clone()),
         ))
     }
 
@@ -1289,11 +1300,25 @@ impl FriggMcpServer {
         let repository_id = &corpus.repository_id;
         let language = SymbolLanguage::of_names_in(&target_symbol.path);
         let file = Self::relative_display_path(&corpus.root, &target_symbol.path);
-        let mut named = graph.matching_precise_symbols_for_navigation(
-            repository_id,
-            symbol_query,
-            &target_symbol.name,
-        );
+        // Blade outlines use dotted view names. The PHP index binds the template to the
+        // file itself, whose empty definition range intentionally never wins a cursor lookup.
+        if target_symbol.language == SymbolLanguage::Blade
+            && target_symbol.kind == SymbolKind::Module
+            && let Some(template) = graph
+                .precise_definitions_in_line(repository_id, &file, 1)
+                .filter_map(|entry| graph.precise_symbol(repository_id, &entry.symbol))
+                .find(|symbol| symbol.kind == "file")
+        {
+            return vec![template];
+        }
+        let name = match (language, target_symbol.kind) {
+            (Some(SymbolLanguage::Php), SymbolKind::Property) => {
+                target_symbol.name.trim_start_matches('$')
+            }
+            _ => &target_symbol.name,
+        };
+        let mut named =
+            graph.matching_precise_symbols_for_navigation(repository_id, symbol_query, name);
         if Self::is_own_jvm_file(graph, repository_id, &file) {
             // A search result selects one JVM outline, not every overload with the same name.
             named.retain(|target| {
@@ -1783,100 +1808,101 @@ impl FriggMcpServer {
         });
         matches
     }
+}
 
-    pub(in crate::mcp::server) fn precise_incoming_matches_from_relationships(
-        graph: &SymbolGraph,
-        repository_id: &str,
+/// Occurrences arrive in path order. Keep only the current file's callee ranges, not its AST.
+#[derive(Default)]
+pub(in crate::mcp::server) struct CallSources {
+    files: OccurrenceSources,
+    typescript_path: String,
+    typescript_calls: BTreeSet<PreciseRange>,
+}
+
+impl CallSources {
+    fn calls(
+        &mut self,
         root: &Path,
-        target_symbol_name: &str,
-        coverage_mode: PreciseCoverageMode,
-        precise_target: &crate::graph::PreciseSymbolRecord,
-    ) -> Vec<CallHierarchyMatch> {
-        let precision = Self::precise_match_precision(coverage_mode).to_owned();
-        let relationships = Self::precise_relationships_to_symbol_by_kind(
-            graph,
-            repository_id,
-            &precise_target.symbol,
-            &[PreciseRelationshipKind::Reference],
-        );
-        if relationships.is_empty() {
-            return Vec::new();
+        occurrence: &crate::graph::PreciseOccurrenceRecord,
+        target: Option<&crate::graph::PreciseSymbolRecord>,
+    ) -> bool {
+        let Some(source) = self.files.of(root, occurrence) else {
+            return false;
+        };
+        let range = &occurrence.range;
+        let path = Path::new(&occurrence.path);
+        if SymbolLanguage::TypeScript.matches_path(path) {
+            if self.typescript_path != occurrence.path {
+                self.typescript_path.clone_from(&occurrence.path);
+                self.typescript_calls.clear();
+                if let Ok(mut parser) =
+                    crate::languages::parser_for_path(SymbolLanguage::TypeScript, path)
+                    && let Some(tree) = parser.parse(&source.text)
+                {
+                    self.typescript_calls
+                        .extend(tree.root_node().descendants().filter_map(typescript_callee));
+                }
+            }
+            return self.typescript_calls.contains(range);
         }
-        let mut references: BTreeMap<String, Vec<_>> = BTreeMap::new();
-        for occurrence in graph.precise_references_for_symbol(repository_id, &precise_target.symbol)
+        // Another mention on the same line may be a call even when this one isn't.
+        // Keep the legacy name lookup only for external indexes without a usable word range.
+        if let Some(target) = target
+            && !source.is_lua
+            && !crate::graph::is_local_symbol(&target.symbol)
+            && !is_symbol_of_own_index(&target.symbol)
+            && source.word_at(range).is_none()
         {
-            references
-                .entry(occurrence.path.clone())
-                .or_default()
-                .push(occurrence);
+            let name = FriggMcpServer::precise_symbol_label(target);
+            return source
+                .line_calls(range.start_line.saturating_sub(1), &name)
+                .unwrap_or_else(|| source.calls(range));
         }
-        let mut sources = OccurrenceSources::default();
-        let mut relations: BTreeMap<String, &'static str> = BTreeMap::new();
-        let mut matches = relationships
-            .into_iter()
-            .filter_map(|relationship| {
-                let caller_symbol =
-                    graph.precise_symbol(repository_id, &relationship.from_symbol)?;
-                let caller_definition = Self::precise_definition_occurrence_for_symbol(
-                    graph,
-                    repository_id,
-                    &relationship.from_symbol,
-                )?;
-                let relation = *relations
-                    .entry(caller_definition.path.clone())
-                    .or_insert_with(|| {
-                        let calls = references
-                            .get(&caller_definition.path)
-                            .into_iter()
-                            .flatten()
-                            .any(|occurrence| {
-                                Self::precise_occurrence_has_call_like_source(
-                                    root,
-                                    precise_target,
-                                    occurrence,
-                                    &mut sources,
-                                )
-                            });
-                        if calls { "calls" } else { "refers_to" }
-                    });
-                Some(CallHierarchyMatch {
-                    match_id: None,
-                    target_ref: None,
-                    source_stable_symbol_id: None,
-                    target_stable_symbol_id: None,
-                    source_symbol: if caller_symbol.display_name.is_empty() {
-                        caller_symbol.symbol
-                    } else {
-                        caller_symbol.display_name
-                    },
-                    target_symbol: if precise_target.display_name.is_empty() {
-                        target_symbol_name.to_owned()
-                    } else {
-                        precise_target.display_name.clone()
-                    },
-                    repository_id: repository_id.to_owned(),
-                    path: Self::canonicalize_navigation_path(root, &caller_definition.path),
-                    line: caller_definition.range.start_line,
-                    column: caller_definition.range.start_column,
-                    relation: relation.to_owned(),
-                    source_container: None,
-                    target_container: None,
-                    source_signature: None,
-                    target_signature: None,
-                    precision: Some(precision.clone()),
-                    call_path: None,
-                    call_line: None,
-                    call_column: None,
-                    call_end_line: None,
-                    call_end_column: None,
-                    follow_up_structural: Vec::new(),
-                })
-            })
-            .collect::<Vec<_>>();
-        Self::sort_call_hierarchy_matches(&mut matches);
-        matches
+        source.calls(range)
     }
+}
 
+/// A method declaration also has a name followed by `(`. Only the function or constructor
+/// of an invocation is a callee, not the receiver, type arguments or argument expressions.
+fn typescript_callee(call: frigg_syntax::Node<'_>) -> Option<PreciseRange> {
+    let mut callee = match call.kind() {
+        "call_expression" => call.child_by_field_name("function")?,
+        "new_expression" => call.child_by_field_name("constructor")?,
+        _ => return None,
+    };
+    loop {
+        let mut parts = callee.named_children().filter(|node| !node.is_extra());
+        callee = match callee.kind() {
+            "parenthesized_expression"
+            | "non_null_expression"
+            | "instantiation_expression"
+            | "as_expression"
+            | "satisfies_expression" => parts.next()?,
+            "type_assertion" | "sequence_expression" => parts.last()?,
+            "member_expression" => callee.child_by_field_name("property")?,
+            "subscript_expression" => {
+                // For obj["name"]() the indexer links the text inside the quotes, not
+                // the object or a variable used as a computed key in obj[key]().
+                callee = callee.child_by_field_name("index")?;
+                if callee.kind() != "string" || callee.end_byte() < callee.start_byte() + 2 {
+                    return None;
+                }
+                break;
+            }
+            "identifier" | "property_identifier" | "private_property_identifier" | "super" => break,
+            _ => return None,
+        };
+    }
+    let quoted = usize::from(callee.kind() == "string");
+    let (start, end) = (callee.start_position(), callee.end_position());
+    Some(PreciseRange {
+        start_line: start.row + 1,
+        start_column: start.column + 1 + quoted,
+        end_line: end.row + 1,
+        end_column: end.column + 1 - quoted,
+    })
+}
+
+impl FriggMcpServer {
     fn precise_enclosing_symbol_for_occurrence<'a>(
         target_corpus: &'a RepositorySymbolCorpus,
         root: &Path,
@@ -1926,22 +1952,19 @@ impl FriggMcpServer {
         precise_target: &crate::graph::PreciseSymbolRecord,
         occurrences: Vec<crate::graph::PreciseOccurrenceRecord>,
     ) -> Vec<CallHierarchyMatch> {
-        let mut sources = OccurrenceSources::default();
+        let mut sources = CallSources::default();
         let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = occurrences
             .into_iter()
             .filter_map(|occurrence| {
+                if !sources.calls(root, &occurrence, Some(precise_target)) {
+                    return None;
+                }
                 let enclosing_symbol = Self::precise_enclosing_symbol_for_occurrence(
                     target_corpus,
                     root,
                     &occurrence,
                     &mut symbols_of_files,
-                );
-                let relation = Self::classify_precise_incoming_occurrence_relation(
-                    root,
-                    precise_target,
-                    &occurrence,
-                    &mut sources,
                 );
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, &occurrence);
@@ -1953,13 +1976,12 @@ impl FriggMcpServer {
                         symbol.span.start_column,
                     ),
                     // No declaration contains this call, so its file is the caller.
-                    None if relation == "calls" => {
+                    None => {
                         let path = Self::canonicalize_navigation_path(root, &occurrence.path);
                         let file = path.rsplit('/').next().unwrap_or(&path).to_owned();
                         let range = &occurrence.range;
                         (file, path, range.start_line, range.start_column)
                     }
-                    None => return None,
                 };
                 let source_id = enclosing_symbol.map(|symbol| symbol.stable_id);
                 let (source_container, source_signature) = source_id
@@ -1980,7 +2002,7 @@ impl FriggMcpServer {
                     path,
                     line,
                     column,
-                    relation: relation.to_owned(),
+                    relation: "calls".to_owned(),
                     source_container,
                     target_container: None,
                     source_signature,
@@ -2014,44 +2036,6 @@ impl FriggMcpServer {
         matches
     }
 
-    fn classify_precise_incoming_occurrence_relation(
-        root: &Path,
-        precise_target: &crate::graph::PreciseSymbolRecord,
-        occurrence: &crate::graph::PreciseOccurrenceRecord,
-        sources: &mut OccurrenceSources,
-    ) -> &'static str {
-        if Self::precise_occurrence_has_call_like_source(root, precise_target, occurrence, sources)
-        {
-            "calls"
-        } else {
-            "refers_to"
-        }
-    }
-
-    fn precise_occurrence_has_call_like_source(
-        root: &Path,
-        precise_target: &crate::graph::PreciseSymbolRecord,
-        occurrence: &crate::graph::PreciseOccurrenceRecord,
-        sources: &mut OccurrenceSources,
-    ) -> bool {
-        let Some(source) = sources.of(root, occurrence) else {
-            return false;
-        };
-        let range = &occurrence.range;
-        if source.is_lua
-            || crate::graph::is_local_symbol(&precise_target.symbol)
-            || is_symbol_of_own_index(&precise_target.symbol)
-        {
-            // Whole-line matching can mistake a substring for a local name or a Lua
-            // string terminator for call syntax. Check the exact occurrence instead.
-            return source.calls(range);
-        }
-        let name = Self::precise_target_call_name(precise_target);
-        source
-            .line_calls(range.start_line.saturating_sub(1), &name)
-            .unwrap_or_else(|| source.calls(range))
-    }
-
     pub(in crate::mcp::server) fn precise_symbol_label(
         precise_symbol: &crate::graph::PreciseSymbolRecord,
     ) -> String {
@@ -2059,10 +2043,6 @@ impl FriggMcpServer {
             .or_else(|| crate::graph::precise_navigation_identifier(&precise_symbol.symbol))
             .unwrap_or(&precise_symbol.symbol)
             .to_owned()
-    }
-
-    fn precise_target_call_name(precise_target: &crate::graph::PreciseSymbolRecord) -> String {
-        Self::precise_symbol_label(precise_target)
     }
 
     /// Limit guesses to unresolved occurrences the built-in resolver accepts in context.
@@ -2113,7 +2093,7 @@ impl FriggMcpServer {
         root: &Path,
         symbol: &SymbolDefinition,
         occurrence_cache: &mut BTreeMap<String, Vec<crate::graph::PreciseOccurrenceRecord>>,
-        sources: &mut OccurrenceSources,
+        sources: &mut CallSources,
     ) -> Option<usize> {
         let path = Self::canonicalize_navigation_path(root, &symbol.path.to_string_lossy());
         if !graph.is_file_of_own_index(&corpus.repository_id, &path) {
@@ -2134,9 +2114,7 @@ impl FriggMcpServer {
                     &mut symbols_of_files,
                 )
                 .is_some_and(|enclosing| enclosing.stable_id == symbol.stable_id)
-                && sources
-                    .of(root, occurrence)
-                    .is_some_and(|source| source.calls(range))
+                && sources.calls(root, occurrence, None)
         });
         Some(open_calls.count())
     }
@@ -2151,7 +2129,7 @@ impl FriggMcpServer {
         precise_target: &crate::graph::PreciseSymbolRecord,
         enclosing_symbol_id: StableSymbolId,
         occurrence_cache: &mut BTreeMap<String, Vec<crate::graph::PreciseOccurrenceRecord>>,
-        sources: &mut OccurrenceSources,
+        sources: &mut CallSources,
     ) -> Vec<CallHierarchyMatch> {
         let precision = Self::precise_match_precision(coverage_mode).to_owned();
         let source_definition = match Self::precise_definition_occurrence_for_symbol(
@@ -2186,12 +2164,7 @@ impl FriggMcpServer {
 
                 let callee_symbol =
                     graph.precise_symbol(&target_corpus.repository_id, &occurrence.symbol)?;
-                if !Self::precise_occurrence_has_call_like_source(
-                    root,
-                    &callee_symbol,
-                    occurrence,
-                    sources,
-                ) {
+                if !sources.calls(root, occurrence, Some(&callee_symbol)) {
                     return None;
                 }
                 let callee_definition = Self::precise_definition_occurrence_for_symbol(

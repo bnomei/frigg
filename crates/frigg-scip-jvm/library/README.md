@@ -20,6 +20,10 @@ there is one.
 | `kotlin/test.kt` | `kotlin-test` 2.3.21 |
 | `kotlinx`, except for `test.kt` | `kotlinx-coroutines-core` 1.9.0 |
 | `kotlinx/test.kt` | `kotlinx-coroutines-test` 1.10.2 |
+| `androidx` | AndroidX `fragment` 1.8.7 and `preference` 1.2.1 |
+| `rikka` | RikkaX `core-ktx` 1.4.1 and `recyclerview-adapter` 1.3.0 |
+
+`android/content.java` describes the two Android `Context.getString` overloads used for resources.
 
 `kotlin/numbers.kt` and `kotlin/builtin.kt` describe what the language builds in, for which there are no
 such classes.

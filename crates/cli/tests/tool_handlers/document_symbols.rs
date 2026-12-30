@@ -292,6 +292,71 @@ async fn document_symbols_returns_python_outline() {
 }
 
 #[tokio::test]
+async fn document_symbols_nests_python_methods_in_stub_and_function_local_classes() {
+    let workspace_root = temp_workspace_root("document-symbols-python-classes");
+    fs::create_dir_all(&workspace_root).expect("failed to create Python workspace");
+    fs::write(
+        workspace_root.join("api.pyi"),
+        concat!(
+            "class Api:\n",
+            "    class Execution:\n",
+            "        def set_progress(self, value: float) -> None: ...\n",
+        ),
+    )
+    .expect("failed to write stub");
+    fs::write(
+        workspace_root.join("test_inputs.py"),
+        concat!(
+            "@pytest.mark.asyncio\n",
+            "async def test_inputs():\n",
+            "    class Consumer:\n",
+            "        @classmethod\n",
+            "        def check_lazy_status(cls, rows):\n",
+            "            return []\n",
+        ),
+    )
+    .expect("failed to write Python test");
+    let server = server_for_workspace_root(&workspace_root).await;
+
+    for (path, root, class, method, line) in [
+        ("api.pyi", "Api", "Execution", "set_progress", 3),
+        (
+            "test_inputs.py",
+            "test_inputs",
+            "Consumer",
+            "check_lazy_status",
+            5,
+        ),
+    ] {
+        let response = server
+            .document_symbols(Parameters(DocumentSymbolsParams {
+                path: path.to_owned(),
+                repository_id: Some("repo-001".to_owned()),
+                response_mode: Some(ResponseMode::Full),
+                top_level_only: Some(false),
+                ..Default::default()
+            }))
+            .await
+            .expect("Python outline should resolve")
+            .0;
+        assert_eq!(response.symbols.len(), 1);
+        let outer = &response.symbols[0];
+        assert_eq!(outer.symbol, root);
+        let inner = &outer.children[0];
+        assert_eq!(inner.symbol, class);
+        assert_eq!(inner.kind, "class");
+        assert_eq!(inner.container.as_deref(), Some(root));
+        let member = &inner.children[0];
+        assert_eq!(member.symbol, method);
+        assert_eq!(member.kind, "method");
+        assert_eq!(member.container.as_deref(), Some(class));
+        assert_eq!(member.line, line);
+    }
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn document_symbols_returns_additional_baseline_language_outlines() {
     let workspace_root = temp_workspace_root("document-symbols-additional-baselines");
     let src_root = workspace_root.join("src");
@@ -888,6 +953,7 @@ async fn document_symbols_rejects_unsupported_extension_with_typed_error() {
             ".ts",
             ".tsx",
             ".py",
+            ".pyi",
             ".go",
             ".kt",
             ".kts",

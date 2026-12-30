@@ -219,6 +219,57 @@ app/parts/Button/Button#view(). app/Page/Page# app/Page/Page#Kind# app/Page/Page
     );
 }
 
+#[test]
+fn dotted_module_paths_require_an_import_and_an_exported_type() {
+    let run = resolve(&[
+        ("src/main.roc", "package [Pg.Result, Pg.Other] {}\n"),
+        (
+            "src/Pg/Result.roc",
+            "module [RowField]\nimport Protocol.Backend\nRowField : Protocol.Backend.RowField\nHidden : Protocol.Backend.Private\n",
+        ),
+        (
+            "src/Pg/Other.roc",
+            "module [Other]\nOther : Protocol.Backend.RowField\n",
+        ),
+        (
+            "src/Protocol/Backend.roc",
+            "module [RowField]\nRowField : { name : Str }\nPrivate : U64\n",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "src/Pg/Result.roc", 3..=3),
+        "3: src/Protocol/Backend/RowField#"
+    );
+    assert!(!names(&run, "src/Pg/Result.roc", 4..).contains("src/Protocol/Backend/"));
+    assert!(!names(&run, "src/Pg/Other.roc", 2..).contains("src/Protocol/Backend/"));
+}
+
+#[test]
+fn indented_lambdas_resolve_helpers_in_bindings_and_nested_interpolation() {
+    let run = resolve(&[(
+        "Cmd.roc",
+        r#"module [inspect]
+inspect = |cmd|
+    { kind, bindings } = cmd
+    kind_str = inspect_kind(kind)
+    more = bindings
+        |> List.map(|val|
+            n = val
+            "${inspect_binding(n)}",
+        )
+    "${kind_str}${more}"
+inspect_kind = |kind| kind
+inspect_binding = |val| val
+"#,
+    )]);
+    assert_eq!(names(&run, "Cmd.roc", 4..=4), "4: Cmd/inspect_kind(). 3:6");
+    assert_eq!(
+        names(&run, "Cmd.roc", 8..=8),
+        "8: Cmd/inspect_binding(). 7:12"
+    );
+    assert_eq!(names(&run, "Cmd.roc", 10..=10), "10: 4:4 5:4");
+}
+
 /// Type paths prefer the module; expressions prefer the nearest type with that name.
 #[test]
 fn a_type_can_have_the_name_of_its_module() {

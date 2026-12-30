@@ -402,7 +402,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn locals(&self, root: Node<'_>, items: &[Item]) -> Vec<(Name, bool)> {
+    fn locals(&self, root: Node<'_>, items: &[Item]) -> Vec<(Name, Option<u32>)> {
         let all = root.descendants();
         if !self.budget.spend(all.len() / 4 + items.len()) {
             return Vec::new();
@@ -432,7 +432,8 @@ impl<'a> Lower<'a> {
                 && !items.contains(&(name.name_range().start as u32))
                 && self.budget.spend(8 + name.byte_range().len() / 16)
             {
-                found.insert((name_of(name.text(self.text)), is_routine));
+                let limit = is_routine.then(|| self.max_arguments(node));
+                found.insert((name_of(name.text(self.text)), limit));
             }
         }
         let mut found = found.into_iter().collect::<Vec<_>>();
@@ -440,8 +441,45 @@ impl<'a> Lower<'a> {
         found
     }
 
+    /// Local overloads can compete at template instantiation, but not if the
+    /// call has more arguments than the routine can take.
+    fn max_arguments(&self, routine: Node<'_>) -> u32 {
+        if self.has_pragma(routine, "varargs") {
+            return u32::MAX;
+        }
+        let Some(list) = routine.field("parameters") else {
+            return 0;
+        };
+        if list.has_error() || !self.budget.spend(list.descendants().len()) {
+            return u32::MAX;
+        }
+        let mut limit = 0;
+        for part in list.parts().filter(|part| part.k() == Kind::Parameter) {
+            // An omitted type may come from a `using` declaration.
+            let Some(ty) = part.field("type").or_else(|| part.field("value")) else {
+                return u32::MAX;
+            };
+            if ty
+                .descendants()
+                .filter(|ty| ty.is_name())
+                .any(|ty| *normalized(ty.text(self.text)) == *"varargs")
+            {
+                return u32::MAX;
+            }
+            let Some(names) = part.part(Kind::Symbols) else {
+                return u32::MAX;
+            };
+            limit += names.parts().count() as u32;
+        }
+        limit
+    }
+
     /// Collect arrow parameters and `except Type as name` bindings. Returns true for arrows.
-    pub(crate) fn given_names(&self, node: Node<'_>, found: &mut FxHashSet<(Name, bool)>) -> bool {
+    pub(crate) fn given_names(
+        &self,
+        node: Node<'_>,
+        found: &mut FxHashSet<(Name, Option<u32>)>,
+    ) -> bool {
         let sign = node.field("operator").map(|sign| sign.text(self.text));
         let is_arrow = sign == Some("=>");
         let side = match sign {
@@ -457,7 +495,7 @@ impl<'a> Lower<'a> {
             if !self.budget.spend(8 + name.byte_range().len() / 16) {
                 break;
             }
-            found.insert((name_of(name.text(self.text)), false));
+            found.insert((name_of(name.text(self.text)), None));
         }
         is_arrow
     }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use crate::indexer::{FileMetadataDigest, ManifestDiagnosticKind};
-use crate::manifest_validation::{LiveFiles, live_files};
+use crate::manifest_validation::{LiveFiles, live_files_for_listing};
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::{WalkBuilder, WalkState};
 use rayon::prelude::*;
@@ -179,6 +179,7 @@ pub(super) fn retain_wanted_files(
 pub(super) fn walk_repository(
     repository_id: &str,
     root: &Path,
+    include_hidden: bool,
     diagnostics: &mut SearchExecutionDiagnostics,
 ) -> Option<Arc<LiveFiles>> {
     let mut report = |path: Option<&Path>, kind, message| {
@@ -189,7 +190,7 @@ pub(super) fn walk_repository(
             message,
         });
     };
-    let live = match live_files(root) {
+    let live = match live_files_for_listing(root, include_hidden) {
         Ok(live) => live,
         Err(error) => {
             report(None, SearchDiagnosticKind::Walk, error.to_string());

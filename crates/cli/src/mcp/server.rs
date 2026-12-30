@@ -2774,7 +2774,12 @@ impl ServerHandler for FriggMcpServer {
                 },
             )
         });
-        result.await.map_err(|mut error| {
+        let result = result.await;
+        // Count the client's call, including failures, not internal probes or unknown names.
+        if let Some(route) = self.tool_router().get(&tool) {
+            crate::mcp::routing_stats::record_tool_call(&route.name);
+        }
+        result.map_err(|mut error| {
             // Versions without `initialize` also omit RESOURCE_NOT_FOUND. rmcp maps other methods.
             if !has_initialize && error.code == ErrorCode::RESOURCE_NOT_FOUND {
                 error.code = ErrorCode::INVALID_PARAMS;

@@ -11,7 +11,8 @@
 //!
 //! Library and language-provided names, including implicit enum `values()`, count as outside.
 //! Type propagation uses partial signatures for JDK 21, Kotlin stdlib 2.4 and coroutines
-//! core 1.9. The test libraries target Kotlin test 2.3 and coroutines test 1.10.
+//! core 1.9, and selected Android, AndroidX and RikkaX APIs. The test libraries target
+//! Kotlin test 2.3 and coroutines test 1.10.
 //! Project packages, labels and implicit `it` and `field` produce no references.
 //!
 //! References stay open when a project target is possible but uncertain:
@@ -109,7 +110,7 @@ fn read(path: &str, text: &str, budget: &Budget) -> Option<ast::Ast> {
 
 impl Language for Jvm {
     const NAME: &'static str = "jvm";
-    const VERSION: u64 = 1;
+    const VERSION: u64 = 3;
 
     type Facts = ast::Facts;
     type Project = project::Project;

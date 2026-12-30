@@ -117,4 +117,12 @@ pub(crate) fn define(
         };
         out.define(*place, *key, definition);
     }
+    let directives = code
+        .directives
+        .iter()
+        .zip(&lowered.directive_places)
+        .zip(&keys.directives);
+    for ((name, place), key) in directives {
+        out.define(*place, *key, Definition::new(name, SymbolKind::Macro));
+    }
 }

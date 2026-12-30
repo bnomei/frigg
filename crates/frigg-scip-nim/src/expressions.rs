@@ -1153,6 +1153,15 @@ impl<'p> Engine<'_, 'p> {
         let word = word.as_deref().unwrap_or("");
         let is_meta = matches!(routine.kind, RoutineKind::Template | RoutineKind::Macro);
         if is_certain {
+            if word == "fmt"
+                && let [pattern] = given
+                && pattern.node.k() == Kind::CodedString
+                && node
+                    .is_some_and(|callee| pattern.node.byte_range().contains(&callee.start_byte()))
+                && let Some(content) = pattern.node.part(Kind::StringContent)
+            {
+                self.interpolate(content);
+            }
             if is_meta && self.has_template(given) {
                 // A supplied template may turn any other argument into a binding.
                 let names = given.iter_mut().filter(|given| given.is_name());
@@ -1778,6 +1787,13 @@ impl<'p> Engine<'_, 'p> {
         let (Some(left), Some(right)) = (node.field("left"), node.field("right")) else {
             return self.inside(node);
         };
+        // In macro input an infix assignment target can declare syntax such
+        // as `param? int = 1`, rather than calling a binary operator.
+        if self.macros > 0 && left.k() == Kind::Infix {
+            self.inside(left);
+            self.value(right, UNKNOWN);
+            return;
+        }
         if left.k() == Kind::Dot
             && let (Some(object), Some(name)) = (left.field("left"), left.field("right"))
             && name.is_name()
@@ -1967,6 +1983,15 @@ impl<'p> Engine<'_, 'p> {
         match sign.text(self.text) {
             "=>" => return self.arrow(left, sign, right, expected),
             "->" => {
+                // A trailing block is a third macro argument, not part of a type.
+                if let Some(body) = node.part(Kind::Statements) {
+                    let block = Given {
+                        is_block: true,
+                        ..Given::new(body)
+                    };
+                    let given = vec![Given::new(left), Given::new(right), block];
+                    return self.operator(sign, given, expected, is_loop);
+                }
                 self.mention(sign, Mention::Outside);
                 return Ty::Typedesc(self.type_of(node).into());
             }
@@ -2129,6 +2154,46 @@ impl<'p> Engine<'_, 'p> {
             Kind::Dot => self.dot(function, Some(given), UNKNOWN, false),
             _ if function.is_name() => self.call_named(function, Vec::new(), given, UNKNOWN, false),
             _ => Ty::Unknown,
+        }
+    }
+
+    /// Only a resolved standard `fmt` interprets `{name}` as Nim code. Do
+    /// not treat escaped braces, arbitrary expressions or format text as names.
+    fn interpolate(&mut self, content: Node<'_>) {
+        let mut rest = content.text(self.text);
+        if self.is_silent || self.is_cut || !self.budget().spend(rest.len() / 16) {
+            return;
+        }
+        while let Some((_, field)) = rest.split_once('{') {
+            if let Some(after) = field.strip_prefix('{') {
+                rest = after;
+                continue;
+            }
+            let Some((inside, after)) = field.split_once('}') else {
+                break;
+            };
+            // Nested or quoted braces can change where this field ends.
+            if inside.contains(['{', '"', '\'', '\\']) || !self.budget().spend(8) {
+                break;
+            }
+            rest = after;
+            let value = inside.split_once(':').map_or(inside, |(value, _)| value);
+            let written = value.trim();
+            if !written.starts_with(char::is_alphabetic)
+                || !written.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
+            {
+                continue;
+            }
+            let name = name_of(written);
+            let candidates = self.candidates(name, false);
+            if candidates.implicit.is_none()
+                && let Pick::One(decl) = self.pick(name, &candidates, UNKNOWN)
+                && !decl.is_library
+            {
+                let start = content.end_byte() - field.trim_start().len();
+                self.interpolations
+                    .push((start as u32, (start + written.len()) as u32, decl.id));
+            }
         }
     }
 

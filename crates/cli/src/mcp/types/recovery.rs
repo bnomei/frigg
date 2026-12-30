@@ -75,6 +75,9 @@ pub struct SuggestedNext {
     /// Repository-relative include glob.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glob: Option<String>,
+    /// Visibility of hidden paths for `search_text` and `list_files`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
     /// Path class filter (`runtime`, `project`, `support`) when applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_class: Option<String>,
@@ -172,6 +175,7 @@ struct CanonicalActionDraft {
     pattern_type: Option<String>,
     path_regex: Option<String>,
     glob: Option<String>,
+    include_hidden: Option<bool>,
     path_class: Option<String>,
     symbol: Option<String>,
     repository_id: Option<String>,
@@ -224,6 +228,7 @@ impl From<SuggestedNext> for CanonicalActionDraft {
             pattern_type: suggestion.pattern_type,
             path_regex: suggestion.path_regex,
             glob: suggestion.glob,
+            include_hidden: suggestion.include_hidden,
             path_class: suggestion.path_class,
             symbol: suggestion.symbol,
             repository_id: suggestion.repository_id,
@@ -248,6 +253,8 @@ pub struct ZeroHitScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glob: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path_class: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository_id: Option<String>,
@@ -260,9 +267,27 @@ impl ZeroHitScope {
     pub fn is_empty(&self) -> bool {
         self.path_regex.is_none()
             && self.glob.is_none()
+            && self.include_hidden.is_none()
             && self.path_class.is_none()
             && self.repository_id.is_none()
             && self.excluded_by_policy.is_empty()
+    }
+
+    pub(crate) fn for_search_text(params: &SearchTextParams) -> Option<Self> {
+        let mut scope = Self {
+            include_hidden: params.include_hidden,
+            ..Self::default()
+        };
+        if let Some(path_regex) = &params.path_regex {
+            scope = scope.with_path_regex(path_regex);
+        }
+        if let Some(glob) = &params.glob {
+            scope = scope.with_glob(glob);
+        }
+        if let Some(repository_id) = &params.repository_id {
+            scope = scope.with_repository_id(repository_id);
+        }
+        (!scope.is_empty()).then_some(scope)
     }
 
     /// Ignores an empty filter rather than replacing an existing scope.
@@ -538,6 +563,7 @@ impl RecoveryFields {
                 target: NextActionTarget::SearchText(SearchTextParams {
                     query: query.to_owned(),
                     glob: Some(recursive.clone()),
+                    include_hidden: self.scope.as_ref().and_then(|scope| scope.include_hidden),
                     ..SearchTextParams::default()
                 }),
                 reason: "non-recursive glob zero; retry with recursive ** form".to_owned(),
@@ -566,6 +592,22 @@ impl RecoveryFields {
         index: Option<ZeroHitIndex>,
     ) -> Self {
         if let Some(scope) = scope.filter(|scope| !scope.is_empty()) {
+            // Widen path filters without dropping hidden files from the search universe.
+            if let Some(include_hidden) = scope.include_hidden {
+                let mut actions = std::mem::take(&mut self.next_actions);
+                for action in &mut actions {
+                    match &mut action.target {
+                        NextActionTarget::SearchText(params) => {
+                            params.include_hidden = Some(include_hidden)
+                        }
+                        NextActionTarget::ListFiles(params) => {
+                            params.include_hidden = Some(include_hidden)
+                        }
+                        _ => {}
+                    }
+                }
+                self.set_next_actions(actions);
+            }
             self.scope = Some(scope);
         }
         if let Some(index) = index.filter(|index| !index.is_empty()) {
@@ -663,7 +705,8 @@ impl RecoveryFields {
         let scope_is_tight = scope.as_ref().is_some_and(|scope| {
             scope.path_regex.is_some() || scope.glob.is_some() || scope.path_class.is_some()
         });
-        if scope_is_tight {
+        // Symbol ranking reports actual exclusions. An echoed filter alone is not evidence.
+        if tool != "search_symbol" && scope_is_tight {
             let path_regex = scope.as_ref().and_then(|scope| scope.path_regex.as_deref());
             let path_class = scope.as_ref().and_then(|scope| scope.path_class.as_deref());
             return Self::scoped_miss(query.unwrap_or(""), path_regex, path_class)
@@ -786,10 +829,12 @@ impl RecoveryFields {
             message: Some(format!(
                 "Indexed search via {tool} returned no matches for {query_label:?}."
             )),
-            correction_hint: Some(
+            correction_hint: Some(if tool == "search_symbol" {
+                "Check workspace and index freshness, or try search_text for textual matches.".to_owned()
+            } else {
                 "Trust this zero when scope and index look right; broaden path_regex/path_class, check workspace, or pivot tools before shell grep."
-                    .to_owned(),
-            ),
+                    .to_owned()
+            }),
             related_tools: vec![
                 tool.to_owned(),
                 "workspace".to_owned(),
@@ -948,7 +993,7 @@ impl RecoveryFields {
         let suggested_next = vec![
             legacy_suggestion("search_symbol")
                 .with_symbol(name)
-                .with_path_class("project")
+                .with_path_class("any")
                 .with_reason("broaden path_class after runtime zero"),
             legacy_suggestion("search_text")
                 .with_query(name)
@@ -1822,6 +1867,7 @@ fn legacy_target(suggestion: &CanonicalActionDraft) -> Option<NextActionTarget> 
             repository_id,
             path_regex: non_empty(suggestion.path_regex.as_deref()),
             glob: non_empty(suggestion.glob.as_deref()),
+            include_hidden: suggestion.include_hidden,
             ..SearchTextParams::default()
         })),
         "search_symbol" => Some(NextActionTarget::SearchSymbol(SearchSymbolParams {
@@ -1846,6 +1892,7 @@ fn legacy_target(suggestion: &CanonicalActionDraft) -> Option<NextActionTarget> 
             repository_id,
             path_regex: non_empty(suggestion.path_regex.as_deref()),
             glob: non_empty(suggestion.glob.as_deref()),
+            include_hidden: suggestion.include_hidden,
             path_class: legacy_path_class(suggestion.path_class.as_deref()),
             ..ListFilesParams::default()
         })),

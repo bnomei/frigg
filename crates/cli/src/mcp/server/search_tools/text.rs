@@ -37,8 +37,7 @@ impl FriggMcpServer {
                             params_for_blocking.include_context_efficiency,
                             context_efficiency_log_enabled,
                         ) || server.tool_call_display_enabled();
-                    let query = params_for_blocking.query.trim().to_owned();
-                    if query.is_empty() {
+                    if params_for_blocking.query.trim().is_empty() {
                         return Err(Self::invalid_params("query must not be empty", None));
                     }
                     if params_for_blocking.max_count_per_file == Some(0) {
@@ -57,7 +56,7 @@ impl FriggMcpServer {
                     }
 
                     let (query, pattern_type) =
-                        Self::normalize_search_text_rg_pattern(&params_for_blocking, query)?;
+                        Self::normalize_search_text_rg_pattern(&params_for_blocking)?;
                     if pattern_type == SearchPatternType::Regex {
                         Self::reject_empty_matching_search_query_regex(&server, &query)?;
                     }
@@ -91,7 +90,17 @@ impl FriggMcpServer {
                     let scoped_workspaces = scoped_execution_context.scoped_workspaces.clone();
                     scoped_repository_ids = scoped_execution_context.scoped_repository_ids.clone();
                     let cache_freshness = scoped_execution_context.cache_freshness.clone();
-                    let snapshot_fingerprints = cache_freshness.file_versions.clone();
+                    let snapshot_fingerprints = if include_hidden {
+                        // An indexed snapshot doesn't cover changes to hidden files.
+                        let mut versions = Vec::with_capacity(scoped_workspaces.len());
+                        for workspace in &scoped_workspaces {
+                            let (_, version) = Self::live_listing_with_version(workspace, true)?;
+                            versions.push(version);
+                        }
+                        versions
+                    } else {
+                        cache_freshness.file_versions.clone()
+                    };
                     let row_mode = if params_for_blocking.files_with_matches == Some(true)
                         || params_for_blocking.collapse_by_file == Some(true)
                     {
@@ -281,26 +290,17 @@ impl FriggMcpServer {
                     if params_for_blocking.count_only == Some(true) {
                         response.count_only = Some(true);
                     }
+                    let scope = ZeroHitScope::for_search_text(&params_for_blocking);
                     if response.total_matches == 0 {
                         let pattern_type_is_literal = !matches!(
                             params_for_blocking.pattern_type,
                             Some(SearchPatternType::Regex)
                         );
-                        let mut scope = ZeroHitScope::default();
-                        if let Some(path_regex) = params_for_blocking.path_regex.as_ref() {
-                            scope = scope.with_path_regex(path_regex.clone());
-                        }
-                        if let Some(glob) = params_for_blocking.glob.as_ref() {
-                            scope = scope.with_glob(glob.clone());
-                        }
-                        if let Some(repository_id) = params_for_blocking.repository_id.as_ref() {
-                            scope = scope.with_repository_id(repository_id.clone());
-                        }
                         response.recovery = RecoveryFields::for_zero_hit(ZeroHitInput {
                             tool: "search_text",
                             query: Some(params_for_blocking.query.as_str()),
                             pattern_type_is_literal: Some(pattern_type_is_literal),
-                            scope: Some(scope).filter(|scope| !scope.is_empty()),
+                            scope,
                             index: server.zero_hit_index_for_repositories(&scoped_repository_ids),
                             reason_override: None,
                         });
@@ -311,19 +311,7 @@ impl FriggMcpServer {
                             );
                         }
                     } else {
-                        let mut scope = ZeroHitScope::default();
-                        if let Some(path_regex) = params_for_blocking.path_regex.as_ref() {
-                            scope = scope.with_path_regex(path_regex.clone());
-                        }
-                        if let Some(glob) = params_for_blocking.glob.as_ref() {
-                            scope = scope.with_glob(glob.clone());
-                        }
-                        if let Some(repository_id) = params_for_blocking.repository_id.as_ref() {
-                            scope = scope.with_repository_id(repository_id.clone());
-                        }
-                        if !scope.is_empty() {
-                            response.recovery.scope = Some(scope);
-                        }
+                        response.recovery.scope = scope;
                     }
                     let compact_metadata_seed = response.metadata.clone();
                     response_source_refs = json!({
@@ -520,7 +508,6 @@ impl FriggMcpServer {
 
     fn normalize_search_text_rg_pattern(
         params: &SearchTextParams,
-        query: String,
     ) -> Result<(String, SearchPatternType), ErrorData> {
         match (params.case_sensitive, params.ignore_case) {
             (Some(true), Some(true)) => {
@@ -542,6 +529,10 @@ impl FriggMcpServer {
             .pattern_type
             .clone()
             .unwrap_or(SearchPatternType::Literal);
+        let query = match pattern_type {
+            SearchPatternType::Regex => params.query.clone(),
+            SearchPatternType::Literal => params.query.trim().to_owned(),
+        };
         let ignore_case = params.ignore_case == Some(true) || params.case_sensitive == Some(false);
         let word = params.word == Some(true);
         if !ignore_case && !word {

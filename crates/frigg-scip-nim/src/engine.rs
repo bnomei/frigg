@@ -82,8 +82,6 @@ pub(crate) struct Candidates<'p> {
     pub is_open: bool,
     /// The name may occur elsewhere in the project, even if not visible here.
     pub exists: bool,
-    /// Whether the standard library declares the name.
-    pub is_common: bool,
     /// Only later declarations were found.
     pub is_late: bool,
 }
@@ -99,7 +97,6 @@ impl<'p> Candidates<'p> {
         }
         self.is_open = names.is_open;
         self.exists = names.exists;
-        self.is_common = names.is_common;
     }
 
     /// A conditional binding matters only if another target could take its place.
@@ -164,6 +161,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub branches: Rc<[Branch]>,
     pub frames: Vec<Frame>,
     pub mentions: Vec<(u32, u32, Mention)>,
+    /// Bound names without identifier nodes, inside `strformat` literals.
+    pub interpolations: Vec<(u32, u32, Id)>,
     pub defined: Vec<Defined>,
     /// Suppress occurrence output during speculative inference.
     pub is_silent: bool,
@@ -235,6 +234,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             branches: Rc::default(),
             frames: Vec::new(),
             mentions: Vec::new(),
+            interpolations: Vec::new(),
             defined: Vec::new(),
             is_silent: false,
             is_outline: false,

@@ -37,6 +37,7 @@ const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".ts",
     ".tsx",
     ".py",
+    ".pyi",
     ".go",
     ".kt",
     ".kts",
@@ -70,6 +71,7 @@ const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".ts",
     ".tsx",
     ".py",
+    ".pyi",
     ".go",
     ".kt",
     ".kts",
@@ -103,6 +105,7 @@ const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".ts",
     ".tsx",
     ".py",
+    ".pyi",
     ".go",
     ".kt",
     ".kts",
@@ -124,6 +127,7 @@ const SOURCE_FILTER_VALUES: &[&str] = &[
     "tsx",
     "python",
     "py",
+    "pyi",
     "go",
     "golang",
     "kotlin",
@@ -437,14 +441,13 @@ impl SymbolLanguage {
         }
     }
 
-    /// Classifies names independently of outline support: PHP for Blade,
-    /// TypeScript for JavaScript and Python for `.pyi` stubs.
+    /// Classifies names independently of outline support: PHP for Blade
+    /// and TypeScript for JavaScript.
     pub(crate) fn of_names_in(path: &Path) -> Option<Self> {
         match Self::from_path(path) {
             Some(Self::Blade) => Some(Self::Php),
             None => match path.extension()?.to_str()? {
                 "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" => Some(Self::TypeScript),
-                "pyi" => Some(Self::Python),
                 _ => None,
             },
             language => language,
@@ -458,7 +461,7 @@ impl SymbolLanguage {
             "php" => Some(Self::Php),
             "blade" => Some(Self::Blade),
             "typescript" | "ts" | "tsx" => Some(Self::TypeScript),
-            "python" | "py" => Some(Self::Python),
+            "python" | "py" | "pyi" => Some(Self::Python),
             "go" | "golang" => Some(Self::Go),
             "kotlin" | "kt" | "kts" => Some(Self::Kotlin),
             "java" => Some(Self::Java),

@@ -1292,18 +1292,18 @@ impl<'p> Engine<'_, 'p> {
     }
 
     pub(crate) fn can_be_replaced(&self, decl: &Decl, candidates: &Candidates<'p>) -> bool {
-        self.is_late(candidates) && self.has_other(decl, false)
+        self.is_late(candidates) && self.has_other(decl, None)
     }
 
     /// Nested templates can expose bindings outside the current module's imports.
-    fn has_other(&self, decl: &Decl, is_routine: bool) -> bool {
+    fn has_other(&self, decl: &Decl, arguments: Option<u32>) -> bool {
         let Id::Key(of) = decl.id else {
             return false;
         };
         let question = Question::HasOther {
             of,
             name: decl.name,
-            is_routine,
+            arguments,
         };
         self.ask(question).is_some()
     }
@@ -1325,7 +1325,8 @@ impl<'p> Engine<'_, 'p> {
         } {
             return false;
         }
-        if self.again == Again::Dotted && self.has_other(&chosen.decl, true) {
+        if self.again == Again::Dotted && self.has_other(&chosen.decl, Some(arguments.len() as u32))
+        {
             return true;
         }
         let is_iterator = |decl: &Decl| {
@@ -1416,7 +1417,8 @@ impl<'p> Engine<'_, 'p> {
             && !arguments.is_empty()
             && shown.next().is_none()
             && !(routine.is_meta() && arguments.iter().any(|argument| argument.is_block));
-        let fits = match candidates.is_common {
+        // An unrelated file's library imports cannot supply a rival here.
+        let fits = match candidates.all.iter().any(|(_, decl)| decl.is_library) {
             true => is_exact,
             false => !chosen.fits.contains(&Fit::Converted),
         };

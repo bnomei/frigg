@@ -640,6 +640,20 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 0 => self.first_type(*name, is_code || path.len() == 1),
                 _ => self.inner_type(found, *name),
             };
+            // A dotted import can be a module file rather than nested types.
+            // Link only its exported declaration, not the directory segments.
+            if position == 0 && matches!(found, Named::Unknown) && path.len() >= 3 && !is_code {
+                let question = Question::DottedType {
+                    file: self.file,
+                    path: path.iter().map(|(name, _)| *name).collect(),
+                };
+                if let Some(Answer::Type(ty)) = self.view.ask(question)
+                    && let Some((_, at)) = path.last()
+                {
+                    self.say_type(ty, *at);
+                    return Self::found(Some(Answer::Type(ty)));
+                }
+            }
             match found {
                 Named::Key {
                     is_builtin: true, ..

@@ -520,12 +520,11 @@ async fn a_handle_outlives_other_requests_and_never_leads_to_another_result() {
     assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 }
 
-// Calls from the same function can share a match ID without being the same call site.
 #[tokio::test]
 async fn impact_lists_every_call_of_a_function_that_calls_the_target_twice() {
     let fixture = Fixture::new();
     let root = fixture.repository("library");
-    let source = "pub fn target() {}\n\npub fn caller() {\n    target();\n    target();\n}\n";
+    let source = "pub fn target() {}\n\npub fn caller() {\n    target(); // first\n    target(); // second\n}\n";
     write(&root, "src/lib.rs", source);
     let server = Server::start(&[]).await;
     server.open(&root).await;
@@ -552,6 +551,26 @@ async fn impact_lists_every_call_of_a_function_that_calls_the_target_twice() {
     let rows = impact["incoming_calls"].as_array().expect("calls");
     let lines: Vec<_> = rows.iter().map(|row| row["call_line"].as_u64()).collect();
     assert_eq!(lines, [Some(4), Some(5)], "{impact}");
+    assert_ne!(rows[0]["match_id"], rows[1]["match_id"]);
+    for (row, label) in rows.iter().zip(["first", "second"]) {
+        let read = server
+            .call(
+                "read_match",
+                json!({
+                    "result_handle": calls["result_handle"], "match_id": row["match_id"],
+                    "before": 0, "after": 0, "presentation_mode": "json"
+                }),
+            )
+            .await
+            .expect("read the distinct invocation");
+        assert_eq!(read["line"], row["call_line"]);
+        assert!(text(&read["content"]).contains(label), "{read}");
+        let caller = server
+            .call("go_to_definition", json!({"target": row["target_ref"]}))
+            .await
+            .expect("navigate to the caller");
+        assert_eq!(caller["matches"][0]["symbol"], "caller");
+    }
 
     let proofs = calls["proof_targets"].as_array().expect("proofs");
     assert_eq!(proofs.len(), 2, "{calls}");

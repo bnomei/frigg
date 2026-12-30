@@ -130,6 +130,9 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "enum_item" => {
             |source, node| node_name_text(node, source).map(|name| (SymbolKind::Enum, name))
         }
+        "enum_variant" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::EnumCase, name))
+        }
         "trait_item" => {
             |source, node| node_name_text(node, source).map(|name| (SymbolKind::Trait, name))
         }
@@ -1171,6 +1174,40 @@ mod tests {
         relative_path_module_segments, self_at, source_suffix_looks_like_call,
     };
     use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind};
+
+    #[test]
+    fn rust_outline_keeps_each_enum_variant_declaration() {
+        let source = "enum State {\n\
+                          ResizingBounds,\n\
+                          Moving(u32),\n\
+                          Dragging { axis: bool },\n\
+                      }\n\
+                      enum Other { ResizingBounds = 1 }\n\
+                      fn state() -> State { State::ResizingBounds }";
+        let symbols = crate::indexer::extract_symbols_from_source(
+            SymbolLanguage::Rust,
+            Path::new("src/state.rs"),
+            source,
+        )
+        .expect("rust source should extract symbols");
+        let variants = symbols
+            .iter()
+            .filter(|symbol| symbol.kind == SymbolKind::EnumCase)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            variants
+                .iter()
+                .map(|symbol| (symbol.name.as_str(), symbol.line))
+                .collect::<Vec<_>>(),
+            [
+                ("ResizingBounds", 2),
+                ("Moving", 3),
+                ("Dragging", 4),
+                ("ResizingBounds", 6),
+            ]
+        );
+        assert_ne!(variants[0].stable_id, variants[3].stable_id);
+    }
 
     #[test]
     fn parse_impl_signature_handles_trait_and_inherent_impls() {

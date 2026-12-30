@@ -1187,11 +1187,12 @@ impl<'p> Coder<'_, '_, 'p> {
         all
     }
 
-    pub(super) fn call_by_name(&mut self, call: &Call, is_alone: bool) -> On {
+    pub(super) fn call_by_name(&mut self, call: &Call, is_alone: bool, is_qualifier: bool) -> On {
         let name = call.name;
         let types = call.types.iter().map(|ty| self.ty(*ty)).collect::<Vec<_>>();
         let mut calling = self.calling(name, &types, &call.arguments, call.has_trailing);
         calling.is_alone = is_alone;
+        calling.is_qualifier = is_qualifier;
         self.null = Null::Unknown;
         self.implied = None;
         let before = std::mem::take(&mut self.doubt);
@@ -1242,12 +1243,39 @@ impl<'p> Coder<'_, '_, 'p> {
         Ty::Unknown
     }
 
-    fn can_be_other(&self, found: &Candidate<'p>, calling: &Calling, more: More) -> bool {
+    fn can_be_other(
+        &self,
+        found: &Candidate<'p>,
+        among: &[Candidate<'p>],
+        receiver: Option<&Ty>,
+        calling: &Calling,
+        more: More,
+    ) -> bool {
         match more {
-            More::Nothing => false,
-            More::Library => self.fits(found, calling) != Likely::Yes,
-            More::Project => !self.is_exact(found, calling),
+            More::Nothing => return false,
+            More::Project => return !self.is_exact(found, calling),
+            More::Library => {}
         }
+        let fits = self.fits(found, calling);
+        if fits != Likely::Maybe {
+            return fits == Likely::No;
+        }
+        // An unknown argument alone need not hide the sole fixed-arity Java method
+        // declared on the receiver itself just because its base is external.
+        let (Some(Ty::Class(class, _)), Some(types)) = (receiver, found.types) else {
+            return true;
+        };
+        let info = found.info;
+        let mut args = calling.passed.iter();
+        let direct = among.len() == 1
+            && info.owner == Some(*class)
+            && !info.is_std
+            && info.language == Language::Java
+            && info.values.len() == calling.count()
+            && !info.values.iter().any(|value| value.is_vararg)
+            && types.values.iter().all(Ty::is_complete)
+            && args.any(|arg| matches!(&arg.what, What::Value(value) if value.ty.is_unknown()));
+        !direct
     }
 
     /// A low-priority overload must yield to other applicable candidates in the same scope.
@@ -1301,7 +1329,7 @@ impl<'p> Coder<'_, '_, 'p> {
         match choice {
             // An unknown overload can still be more specific.
             Choice::One(only)
-                if self.can_be_other(&only, calling, more)
+                if self.can_be_other(&only, found, receiver, calling, more)
                     || self.is_last(&only, found, receiver, calling) =>
             {
                 self.not_found(calling.name, true);
@@ -2119,9 +2147,10 @@ impl<'p> Coder<'_, '_, 'p> {
         None
     }
 
-    pub(super) fn call_on(&mut self, on: On, call: &Call) -> On {
+    pub(super) fn call_on(&mut self, on: On, call: &Call, is_qualifier: bool) -> On {
         let types = call.types.iter().map(|ty| self.ty(*ty)).collect::<Vec<_>>();
         let mut calling = self.calling(call.name, &types, &call.arguments, call.has_trailing);
+        calling.is_qualifier = is_qualifier;
         let name = call.name;
         self.null = Null::Unknown;
         self.implied = None;
