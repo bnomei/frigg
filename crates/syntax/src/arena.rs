@@ -1,8 +1,8 @@
-//! The nodes that a parse creates (`subtree.c`).
+//! Arena for transient parse nodes (`subtree.c`).
 //!
-//! Frigg parses whole files and never edits a tree, so a node stores where it starts and ends in
-//! the file. It needs no reference count: the arena keeps all nodes until the parse ends, also
-//! those of the versions that the parser gave up. [`crate::tree`] then copies the visible nodes.
+//! Whole-file parsing allows absolute byte offsets. Stack versions share nodes without
+//! reference counts; compaction reclaims unreachable nodes and remaps live IDs.
+//! [`crate::tree`] copies only the visible nodes into the final tree.
 //!
 //! A node is a run of words:
 //!
@@ -49,8 +49,7 @@ pub(crate) const NEW_STATE: u16 = 1 << 8;
 
 const PARENT_WORDS: usize = 6;
 
-/// A comparison of two trees that takes more steps than this looks for the pairs of nodes that
-/// earlier ones compared.
+/// Only long comparisons consult or populate the node-pair cache.
 const STEPS_BEFORE_LOOKUP: usize = 16;
 
 /// A node of the current parse.
@@ -85,7 +84,6 @@ impl ChildRange {
 /// The memory that each array of a parser keeps for the next file.
 const KEPT_BYTES: usize = 1 << 20;
 
-/// Empties an array, and gives its memory back if a large file made it large.
 pub(crate) fn clear<T>(array: &mut Vec<T>) {
     array.clear();
     array.shrink_to(KEPT_BYTES / size_of::<T>());
@@ -93,14 +91,11 @@ pub(crate) fn clear<T>(array: &mut Vec<T>) {
 
 pub(crate) struct Arena {
     words: Vec<u32>,
-    /// The numbers of children that callers see of hidden nodes, as far as an error asked for them.
-    /// Each error can ask for the same nodes again.
+    /// Cache visible child counts for hidden nodes revisited during error recovery.
     visible_child_counts: HashMap<NodeId, u32>,
-    /// The hidden nodes of a walk, empty between two walks. Each comes with its count so far and
-    /// the place of its parent, which comes first.
+    /// Traversal scratch: hidden node, running count and earlier parent index.
     hidden: Vec<(NodeId, u32, usize)>,
-    /// The orders of pairs of nodes that a long comparison met. Two versions that go on side by side
-    /// ask for the same pairs with each item of a list.
+    /// Parallel stack versions compare the same list prefixes as each item is appended.
     orders: HashMap<(NodeId, NodeId), Ordering>,
     pub(crate) scanner_states: ScannerStates,
 }
@@ -160,7 +155,6 @@ impl Arena {
         }
     }
 
-    /// Forgets all nodes.
     pub(crate) fn clear(&mut self) {
         clear(&mut self.words);
         self.words.push(0);
@@ -176,8 +170,7 @@ impl Arena {
         size_of_val(&self.words[..]) + self.scanner_states.bytes.len()
     }
 
-    /// Frees the nodes and the scanner states that none of the given ones needs. The others move, so
-    /// the caller has to change its own copies of them.
+    /// Compacts reachable nodes and scanner states. Callers must remap their IDs with [`Renames`].
     pub(crate) fn free_unused(
         &mut self,
         nodes: impl Iterator<Item = NodeId>,
@@ -438,8 +431,8 @@ impl Arena {
         node
     }
 
-    /// Removes a root. A root after it takes its place. No node has a root as its child, so nobody
-    /// asks for what [`Arena::compare`] noted about it.
+    /// Moves any following root into this slot. Roots are never children, so cached child
+    /// comparisons cannot reference a recycled root ID.
     pub(crate) fn remove_root(&mut self, root: NodeId) {
         let first = root.0 as usize;
         let end = first + self.size(root) as usize;
@@ -576,9 +569,8 @@ impl Arena {
                 .equal(self.scanner_state(left), self.scanner_state(right))
     }
 
-    /// Orders two arrays of trees by the numbers of trees, and then the first trees that differ by
-    /// their symbols and numbers of children (`ts_subtree_compare`). Also returns the number of pairs
-    /// of nodes that it looked at.
+    /// Compares sibling counts, then symbols and child lists in preorder (`ts_subtree_compare`).
+    /// The number of node pairs examined counts against the parser's work budget.
     pub(crate) fn compare(&mut self, left: &[NodeId], right: &[NodeId]) -> (Ordering, usize) {
         let mut pending = Vec::new();
         // The compared pairs, each with the number of pairs that were pending behind it.
@@ -618,7 +610,7 @@ impl Arena {
             if self.orders.len() > self.words.len() / 4 {
                 self.orders = HashMap::new();
             }
-            // The nodes above the place that decided have its order, and those before it are equal.
+            // Ancestors inherit the deciding order; earlier subtrees compared equal.
             let mut above = pending.len();
             for (pair, behind) in compared.into_iter().rev() {
                 let is_above = behind <= above;
@@ -765,8 +757,7 @@ mod tests {
         })
     }
 
-    /// Lists that grow side by side, as in two versions of the stack. Each comparison would go down
-    /// to the first element again.
+    /// Without caching, each comparison of growing lists revisits the entire prefix.
     #[test]
     fn a_comparison_uses_the_ones_before_it() {
         for (last_symbol, expected) in [(2, Ordering::Less), (1, Ordering::Equal)] {

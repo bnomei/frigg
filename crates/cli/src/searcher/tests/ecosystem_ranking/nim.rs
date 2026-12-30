@@ -1,4 +1,4 @@
-//! Regression tests for Nim hybrid ranking across CLI dispatch, module entrypoints, and test-init noise separation.
+//! Nim ranking switches between implementation and tests with query intent.
 
 use super::*;
 

@@ -1,7 +1,4 @@
-//! Canonical Frigg-first agent directive text, managed-block markers, and hook nudge copy.
-//!
-//! Shared by `frigg adopt`, MCP `instructions`, Claude PreToolUse soft context, and docs
-//! consistency checks so every host surface ships the same versioned routing policy.
+//! Frigg-first routing policy for managed Markdown, MCP instructions, and Claude PreToolUse.
 
 /// Version of the canonical Frigg-first directive contract.
 pub const FRIGG_DIRECTIVE_VERSION: &str = "2026-07-08";
@@ -19,10 +16,7 @@ pub const MANAGED_BLOCK_START: &str = "<!-- frigg-directive:start version=2026-0
 /// Closing marker for generated Frigg directive blocks.
 pub const MANAGED_BLOCK_END: &str = "<!-- frigg-directive:end -->";
 
-/// Soft PreToolUse `additionalContext` only — never a hard allow/deny decision.
-///
-/// Compact checklist aligned with `policy-pack/.../shell-indexed-src-justification.md`.
-/// Kept short so hosts do not ignore over-long hook context the way they ignore long skills.
+/// Advisory PreToolUse `additionalContext`, not a permission decision.
 pub const HOOK_NUDGE: &str = "\
 Frigg is the default for code discovery, file listing, navigation, exact code search, and bounded source reads. \
 Advisory context only — does not block or auto-approve shell tools.
@@ -41,12 +35,12 @@ pub enum AgentsPolicy {
     /// Lightweight pointer: core Frigg-first rules plus skill reference.
     #[default]
     Lightweight,
-    /// Expanded compact routing policy without dumping the full skill.
+    /// Includes tool selection rules without embedding the full skill.
     Expanded,
 }
 
 impl AgentsPolicy {
-    /// Returns the directive body for this policy mode.
+    /// The embedded Markdown without managed-block markers.
     pub fn directive_body(self) -> &'static str {
         match self {
             Self::Lightweight => FRIGG_FIRST_DIRECTIVE,
@@ -252,8 +246,7 @@ mod tests {
         );
     }
 
-    /// Live-surface SSOT: scenario tools the skill routes to must stay on the public MCP set.
-    /// Inventory freezes and non-public `#[tool]` handlers are not a second catalog.
+    // A registered handler is not necessarily a public MCP tool.
     #[test]
     fn skill_scenario_tools_are_subset_of_public_tool_names() {
         use crate::mcp::types::PUBLIC_TOOL_NAMES;

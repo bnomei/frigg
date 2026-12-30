@@ -1,4 +1,4 @@
-//! Where Composer looks for classes, to choose between files that declare the same one.
+//! Composer autoload rules for resolving duplicate PHP declarations.
 
 use std::sync::Arc;
 
@@ -6,27 +6,25 @@ use frigg_scip::{Budget, stored};
 use serde_json::Value;
 
 stored! {
-    /// One `composer.json` of the repository.
     #[derive(Debug, Default)]
     pub struct Manifest {
-        /// Prefixes of names in lower case, with the directories that their files are in.
+        /// Lowercase PSR-4 prefixes and repository-relative directories.
         prefixes: Vec<(Box<str>, Box<str>)>,
-        /// The same for the older rule, where `_` in the name of a class separates directories too.
+        /// PSR-0 also treats `_` in the class basename as a directory separator.
         old_prefixes: Vec<(Box<str>, Box<str>)>,
-        /// Files that are always loaded.
+        /// Eagerly loaded paths from Composer's `files` rule.
         files: Vec<Box<str>>,
-        /// Whether it asks for Laravel, or for a part of it.
+        /// Dependency on Laravel or an Illuminate component.
         pub has_laravel: bool,
     }
 }
 
-/// The rules of all manifests with their directories, those in deeper ones first. A directory has a
-/// `/` behind it, and the root is nothing. A manifest is `None` if nobody knows what it says.
+/// Deepest manifests first. Directory prefixes end in `/` except at the root (`""`);
+/// `None` distinguishes unread manifests from empty ones.
 #[derive(Debug, Default)]
 pub(crate) struct Autoload(Vec<(Arc<str>, Option<Manifest>)>);
 
-/// Follows a path from a directory, given by the names that lead to it. Returns `None` if it leads
-/// out of the repository.
+/// Applies path components in place, failing on `..` above the repository root.
 pub(crate) fn follow<'p>(directory: &mut Vec<&'p str>, path: &'p str) -> Option<()> {
     for name in path.split('/') {
         match name {
@@ -40,7 +38,7 @@ pub(crate) fn follow<'p>(directory: &mut Vec<&'p str>, path: &'p str) -> Option<
     Some(())
 }
 
-/// Puts a relative path behind a directory. Returns `None` if it leads out of the repository.
+/// Resolves a relative path without traversing above the repository root.
 pub(crate) fn join(directory: &str, path: &str) -> Option<Box<str>> {
     let mut names = Vec::new();
     follow(&mut names, directory)?;
@@ -57,7 +55,7 @@ fn texts(value: &Value) -> Vec<&str> {
 }
 
 impl Manifest {
-    /// Reads a `composer.json`. One that is no JSON says nothing, also to Composer.
+    /// Reads `autoload` and `autoload-dev`. Invalid JSON contributes no rules.
     pub(crate) fn read(path: &str, text: &str, budget: &Budget) -> Self {
         let mut manifest = Self::default();
         let directory = path.strip_suffix("composer.json").unwrap_or_default();
@@ -103,7 +101,7 @@ impl Manifest {
         manifest
     }
 
-    /// What it takes to compare a path with all rules.
+    /// Work estimate for matching one path against every autoload rule.
     fn work(&self) -> usize {
         let rules = self.prefixes.iter().chain(&self.old_prefixes);
         let rules = rules.map(|(prefix, directory)| 4 + (prefix.len() + directory.len()) / 16);
@@ -111,7 +109,6 @@ impl Manifest {
         4 + rules.chain(files).sum::<usize>()
     }
 
-    /// Whether Composer finds a class in a file.
     fn loads_class(&self, name: &str, path: &str) -> bool {
         let Some(path) = path.strip_suffix(".php") else {
             return false;
@@ -152,21 +149,19 @@ impl Manifest {
 }
 
 impl Autoload {
-    /// Puts manifests together, given with their paths.
     pub(crate) fn new(manifests: impl Iterator<Item = (String, Option<Manifest>)>) -> Self {
         let manifests = manifests.map(|(path, manifest)| {
             let directory = path.strip_suffix("composer.json").unwrap_or_default();
             (directory.into(), manifest)
         });
         let mut manifests = manifests.collect::<Vec<(Arc<str>, _)>>();
-        // The nearest one around a file comes first.
         manifests.sort_by(|(one, _), (other, _)| {
             other.len().cmp(&one.len()).then_with(|| one.cmp(other))
         });
         Self(manifests)
     }
 
-    /// The directory of the application or package that a file belongs to, with a `/` at the end.
+    /// Nearest package directory with trailing `/`, or empty for the repository root.
     pub(crate) fn directory(&self, path: &str, budget: &Budget) -> Arc<str> {
         if !budget.spend(self.0.len()) {
             return Arc::default();
@@ -178,8 +173,8 @@ impl Autoload {
             .unwrap_or_default()
     }
 
-    /// The namespace of the classes in `app/`, for the application that a file belongs to. It ends
-    /// with `\\` and is in lower case. `Err` if a manifest could say it that nobody can read.
+    /// Lowercase PSR-4 prefix mapped to `app/`. `Err` means a missing manifest or
+    /// exhausted budget prevented lookup; `Ok(None)` means no mapping matched.
     pub(crate) fn own_namespace(&self, path: &str, budget: &Budget) -> Result<Option<&str>, ()> {
         let around = self.0.iter();
         for (directory, manifest) in around.filter(|(around, _)| path.starts_with(&**around)) {
@@ -199,11 +194,8 @@ impl Autoload {
         Ok(None)
     }
 
-    /// Chooses the file that the code in `from` gets when it asks for a class, or for a function if
-    /// `class` is `None`. Returns its position.
-    ///
-    /// The manifests around the file decide, the nearest one first. If they load none or several of
-    /// the files, all manifests together have to agree on one.
+    /// Selects a unique candidate index using the nearest decisive enclosing manifest.
+    /// Otherwise all manifests must agree. Without a class name, only autoloaded files count.
     pub(crate) fn choose(
         &self,
         class: Option<&str>,
@@ -215,7 +207,7 @@ impl Autoload {
             Some(name) => manifest.loads_class(name, path),
             None => manifest.files.iter().any(|file| **file == *path),
         };
-        // `Err` if several files are loaded, or if that is not known.
+        // Fail on ambiguity or incomplete manifest information.
         let only = |found: Option<usize>, manifest: &Option<Manifest>| {
             let manifest = manifest.as_ref().ok_or(())?;
             if !spend(manifest.work().saturating_mul(paths.len())) {
@@ -237,7 +229,7 @@ impl Autoload {
         for (_, manifest) in around {
             match (manifest, only(None, manifest)) {
                 (_, Ok(Some(found))) => return Some(found),
-                // This one could have settled it.
+                // A missing enclosing manifest could have selected a different candidate.
                 (None, _) => return None,
                 _ => {}
             }
@@ -298,7 +290,7 @@ mod tests {
             symbol("App/Http/`Kernel[1]`#")
         );
         assert_eq!(target(&texts, "old/a.php"), symbol("Old_One#"));
-        // Another manifest does not load the first file.
+        // The sibling manifest does not load the first candidate.
         texts.insert("composer.json".to_owned(), "{".to_owned());
         assert_eq!(target(&texts, "app/a.php"), symbol("App/Http/`Kernel[1]`#"));
         texts.remove("other/composer.json");

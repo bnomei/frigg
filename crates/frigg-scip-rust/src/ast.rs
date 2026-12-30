@@ -1,7 +1,5 @@
-//! Syntax that outlives its parse tree: types, paths, generics and declarations.
-//!
-//! Everything sits in flat vectors and refers to other parts by number. Declarations and function
-//! bodies share [`Ast`], so types are looked up in one place. Lifetimes are left out.
+//! Flat, indexed Rust syntax shared by declaration and body resolution.
+//! Types, paths and generics outlive the parse tree. Lifetimes are omitted.
 
 use rustc_hash::FxHashMap;
 
@@ -24,7 +22,7 @@ macro_rules! reserved_names {
     (@number $number:expr,) => {};
 }
 
-// These have the same number in every table.
+// Reserved IDs must agree across file and project tables.
 reserved_names! {
     NONE = "",
     UNDERSCORE = "_",
@@ -41,13 +39,12 @@ reserved_names! {
 }
 
 impl Name {
-    /// Whether a path that starts with this name starts at a certain module.
+    /// `crate`, `self` and `super` anchor paths to a module.
     pub(crate) fn is_keyword(self) -> bool {
         matches!(self, Self::CRATE | Self::SELF | Self::SUPER)
     }
 }
 
-/// Interned identifiers.
 #[derive(Debug, Clone)]
 pub(crate) struct Names {
     texts: Vec<Box<str>>,
@@ -68,12 +65,12 @@ impl Default for Names {
 }
 
 impl Names {
-    /// A table without the reserved names, for names that were moved to another table.
+    /// No reserved prefix: local IDs are offset by the shared table length.
     pub(crate) fn empty() -> Self {
         Self::only_texts(Vec::new())
     }
 
-    /// A table in which no name can be looked up.
+    /// Decode spellings by index without constructing a reverse lookup table.
     pub(crate) fn only_texts(texts: Vec<Box<str>>) -> Self {
         Self {
             texts,
@@ -115,7 +112,7 @@ impl Intern for Names {
     }
 }
 
-/// Names of one body: those of the project, which cannot change, and those only the body uses.
+/// Body-local identifiers follow the immutable project IDs in one number space.
 pub(crate) struct LocalNames<'n> {
     pub shared: &'n Names,
     own: Names,
@@ -146,8 +143,7 @@ impl Intern for LocalNames<'_> {
     }
 }
 
-/// Byte range in a file. An empty span means that the text is not in the file, for example because
-/// a macro wrote it.
+/// Half-open source byte range. Empty spans mark missing or synthetic source locations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub(crate) struct Span {
     pub start: u32,
@@ -162,7 +158,7 @@ impl Span {
     }
 }
 
-/// Part of one of the vectors.
+/// Contiguous range in an AST vector, selected by the containing field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct List {
     pub start: u32,
@@ -196,7 +192,7 @@ pub(crate) enum Type {
     Ref(bool, TypeId),
     Pointer(bool, TypeId),
     Slice(TypeId),
-    /// With its length, if that is written as a number.
+    /// Length is known only for supported integer literals.
     Array(TypeId, Option<u32>),
     /// Types in `type_lists`.
     Tuple(List),
@@ -232,7 +228,7 @@ pub(crate) enum Argument {
     Binding(Name, Span, TypeId),
     /// `Name: Bounds`.
     Bounded(Name, Span, List),
-    /// A constant, whose value is not kept.
+    /// Preserves the argument slot but not the const value.
     Constant,
 }
 
@@ -261,7 +257,7 @@ impl Ast {
         &self.segments[self.paths[path as usize].segments.range()]
     }
 
-    /// The name of a path without a qualifier, such as a local variable.
+    /// Unqualified path eligible for local lookup.
     pub(crate) fn single_name(&self, path: PathId) -> Option<Segment> {
         let written = &self.paths[path as usize];
         match self.segments(path) {
@@ -294,7 +290,7 @@ pub(crate) struct Generics {
 }
 
 impl Generics {
-    /// All bounds of parameters and in the `where` clause.
+    /// Includes both inline bounds and `where` predicates.
     pub(crate) fn bounds(&self) -> impl Iterator<Item = List> + '_ {
         let parameters = self.parameters.iter().map(|parameter| parameter.bounds);
         parameters.chain(self.predicates.iter().map(|(_, bounds)| *bounds))
@@ -315,22 +311,21 @@ pub(crate) enum Visibility {
     In(PathId),
 }
 
-/// How a function takes its receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SelfKind {
     None,
     Value,
     Ref,
     RefMut,
-    /// `self: Type`, whose type is the first parameter.
+    /// Explicit `self: Type` occupies the first parameter slot.
     Typed,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Field {
-    /// Position for the fields of a tuple, as text.
+    /// Tuple positions are interned as decimal names.
     pub name: Name,
-    /// Empty for the fields of a tuple.
+    /// Tuple fields have no source name.
     pub span: Span,
     pub ty: TypeId,
     pub visibility: Visibility,
@@ -353,29 +348,26 @@ pub(crate) struct Variant {
     pub removal: Removal,
 }
 
-/// One name that a `use` brings in.
+/// One leaf of a `use` tree.
 #[derive(Debug, Clone)]
 pub(crate) struct Import {
     pub path: PathId,
-    /// The name in this module, or [`Name::UNDERSCORE`] for `as _`. Without meaning for a glob.
+    /// Local binding or [`Name::UNDERSCORE`] for `as _`. Ignored for globs.
     pub name: Name,
-    /// The name after `as`.
+    /// Source span of the alias after `as`.
     pub alias: Span,
     pub is_glob: bool,
 }
 
-/// Something in an item that can have conditions of its own.
+/// Independently configurable part of an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Part {
     /// An attribute that could be a macro.
     Attribute,
     Derive(u32),
-    /// The type of a parameter.
     Parameter(u32),
-    /// A field of a struct.
     Field(u32),
     Variant(u32),
-    /// A field of a variant.
     VariantField(u32, u32),
 }
 
@@ -383,10 +375,10 @@ pub(crate) enum Part {
 pub(crate) enum ItemData {
     Module {
         is_inline: bool,
-        /// From `#[path = ".."]`, with the condition of `cfg_attr` around it.
+        /// `#[path]` values paired with their enclosing `cfg_attr` conditions.
         paths: Box<[(Box<str>, Box<str>)]>,
     },
-    /// A block that declares items. It is a scope of its own.
+    /// A block with item declarations introduces a scope.
     Block,
     Struct {
         shape: Shape,
@@ -397,7 +389,7 @@ pub(crate) enum ItemData {
         variants: Box<[Variant]>,
         derives: Box<[PathId]>,
     },
-    /// The super traits are predicates on `Self`.
+    /// Supertraits are stored as predicates on `Self`.
     Trait,
     Impl {
         implemented: Option<PathId>,
@@ -428,7 +420,7 @@ pub(crate) enum ItemData {
         rules: Snippet,
         is_exported: bool,
     },
-    /// `macro name { .. }`. A path leads to it, and names in it mean what they mean there.
+    /// Path-scoped `macro` declaration with definition-site name resolution.
     Macro,
     MacroCall {
         path: PathId,
@@ -440,46 +432,46 @@ pub(crate) enum ItemData {
 #[derive(Debug, Clone)]
 pub(crate) struct Item {
     pub name: Name,
-    /// The name, or a keyword for items without one. For a block, its start.
+    /// Name span, keyword for anonymous items, or block start.
     pub span: Span,
-    /// Where the whole item is in the text that it was read from.
+    /// Entire item in the parsed input, which may be a macro expansion.
     pub place: Span,
-    /// The module, block, trait or impl around it.
+    /// Enclosing module, block, trait or impl.
     pub parent: Option<ItemIndex>,
-    /// The function, constant or static whose body holds this block.
+    /// Function, constant or static containing this block.
     pub owner: Option<ItemIndex>,
     pub visibility: Visibility,
     /// Conditions of all `cfg` attributes, joined by newlines.
     pub cfg: Option<Box<str>>,
-    /// Conditions of single parts of the item.
+    /// Per-part conditions, independent of the enclosing item's `cfg`.
     pub conditions: Box<[(Part, Box<str>)]>,
     /// `#[macro_use]` on a module or extern crate.
     pub is_macro_use: bool,
-    /// An attribute that could be a macro, which can add impls.
+    /// An unrecognized attribute may generate additional impls.
     pub has_unknown_attribute: bool,
-    /// The name of the macro that a function of a proc-macro crate implements.
+    /// Exported macro name for a procedural macro entry point.
     pub macro_name: Name,
     pub generics: Generics,
     pub data: ItemData,
 }
 
-/// What one file declares. This depends on nothing but the text of the file.
+/// File-local declarations before workspace configuration and name remapping.
 #[derive(Debug, Default)]
 pub struct FileItems {
     pub(crate) names: Names,
     pub(crate) ast: Ast,
-    /// Items come after the item that contains them.
+    /// Parent and owner indices must precede their children.
     pub(crate) items: Vec<Item>,
     /// Conditions of `#![cfg(..)]` at the top of the file.
     pub(crate) cfg: Option<Box<str>>,
-    /// Names in attributes that could be macros. Such a macro can declare them, as salsa does with
+    /// Possible declarations in skipped code or opaque attributes, e.g. salsa's
     /// `constructor = new_internal`.
     pub(crate) mentioned: Vec<Name>,
 }
 
 impl Item {
-    /// Takes away the parts that `cfg` removes. `removals` has one for each condition. Fields and
-    /// variants are only marked, because other removed code can mean them.
+    /// Apply one removal per condition. Keep disabled variants and fields for references
+    /// from other disabled code; number active tuple fields after filtering.
     pub(crate) fn apply_conditions(&mut self, removals: &[Removal], names: &mut Names) {
         let mut removed = FxHashMap::default();
         for ((part, _), removal) in self.conditions.iter().zip(removals) {
@@ -532,11 +524,11 @@ impl Item {
 }
 
 impl FileItems {
-    /// Replaces the numbers of the own table by those of a shared one.
+    /// Remap file-local identifiers into the project interner.
     pub(crate) fn rename(&mut self, shared: &mut Names) {
         let table = self.names.texts.iter().map(|text| shared.intern(text));
         let table = table.collect::<Vec<_>>();
-        // A state that somebody forged can have numbers without a name.
+        // Untrusted state may contain out-of-range name IDs.
         let rename = |name: &mut Name| {
             *name = table.get(name.0 as usize).copied().unwrap_or(Name::NONE);
         };

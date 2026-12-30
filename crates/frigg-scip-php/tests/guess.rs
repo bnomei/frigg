@@ -1,9 +1,9 @@
-//! Which open places Frigg lists as likely uses of the only symbol with their name.
+//! Syntax and external-method filters for tentative PHP references.
 
 use frigg_scip::{Guess, Language};
 use frigg_scip_php::Php;
 
-/// The place is between `[` and `]`.
+/// Square brackets delimit the open name in its source context.
 fn is_likely(symbol: &str, name: &str, line: &str) -> bool {
     let (before, rest) = line.split_once('[').expect("a place");
     let (written, after) = rest.split_once(']').expect("the end of the place");
@@ -27,7 +27,7 @@ fn a_likely_use_is_written_like_what_the_symbol_is() {
         ("App/ship().", "ship"),
         ("`resources/views/ship.blade.php`/", "ship"),
     ];
-    // The numbers of the kinds above.
+    // Expected indices into `kinds`.
     let places = [
         ("$order->[ship]();", vec![0]),
         ("    ?->[ship] (1)", vec![0]),
@@ -55,14 +55,12 @@ fn a_likely_use_is_written_like_what_the_symbol_is() {
     ));
 }
 
-/// Objects of packages have these methods too.
 #[test]
 fn methods_of_packages_are_not_likely() {
-    // Of PHP, of a collection, of a test response, and of a date.
     for name in ["setTimezone", "groupBy", "assertSessionHas", "startOfDay"] {
         let line = format!("$x->[{name}]()");
         assert!(!is_likely(&format!("App/Order#{name}()."), name, &line));
-        // What a model has as a column is not in question.
+        // Method exclusions must not also suppress same-named properties.
         assert!(is_likely(
             &format!("App/Order#${name}."),
             name,

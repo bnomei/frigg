@@ -1,6 +1,5 @@
-//! Durable storage for manifests, semantic state, and retrieval projections. Storage is the
-//! handoff point that lets indexing, search, and MCP runtime share consistent repository state
-//! across process boundaries and refresh cycles.
+//! SQLite storage for the manifests, source facts, projections and semantic state
+//! shared by indexing, search and MCP processes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -54,8 +53,7 @@ const INVARIANT_SEMANTIC_HEAD_REQUIRES_MANIFEST_SNAPSHOT: &str =
 const INVARIANT_SEMANTIC_CHUNKS_HAVE_VALID_EMBEDDINGS: &str =
     "semantic_chunks_have_valid_embeddings";
 
-/// Owns Frigg's durable SQLite state so indexing and serving can share the same repository
-/// snapshots, projections, and semantic artifacts.
+/// Path-based handle. Cloning it does not open or duplicate a database connection.
 #[derive(Debug, Clone)]
 pub struct Storage {
     db_path: PathBuf,
@@ -79,7 +77,7 @@ pub(crate) struct StorageSession {
 pub const DEFAULT_VECTOR_DIMENSIONS: usize = 1_536;
 /// Manifest snapshot epochs retained per repository after pruning.
 pub const DEFAULT_RETAINED_MANIFEST_SNAPSHOTS: usize = 8;
-/// Most chunks that one semantic vector query considers.
+/// Maximum candidates retained by a vector scan before filtering.
 pub(crate) const MAX_SEMANTIC_VECTOR_MATCHES: usize = 4_096;
 /// Hidden workspace directory containing durable Frigg storage artifacts.
 pub const PROVENANCE_STORAGE_DIR: &str = ".frigg";

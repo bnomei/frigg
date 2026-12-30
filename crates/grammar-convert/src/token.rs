@@ -1,7 +1,4 @@
-//! Splits a generated `parser.c` into tokens.
-//!
-//! Tree-sitter writes these files, so only the C that its generator emits is covered. Anything else
-//! is an error with a line number, never a guess.
+//! Tokenizes the C subset emitted by Tree-sitter, reporting unsupported tokens by line number.
 
 use crate::Result;
 
@@ -41,7 +38,6 @@ impl<'a> Tokens<'a> {
         Ok(tokens)
     }
 
-    /// An error message that names the current line.
     pub(crate) fn error<T>(&self, message: impl std::fmt::Display) -> Result<T> {
         Err(format!("line {}: {message}", self.line))
     }

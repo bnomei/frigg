@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Copies the standard library of Goose from the commit that library/UPSTREAM names, or from another
-# one, and lists its files in src/library.rs.
+# Replace the bundled Goose library and license, update library/UPSTREAM and regenerate
+# src/library.rs. The commit defaults to the revision pinned in library/UPSTREAM.
 #
 #   crates/frigg-scip-goose/update-library.sh [<commit>]
 #
-# Needs git and rustfmt. Raise the VERSION in src/lib.rs when the library changed.
+# Requires git and rustfmt. Bump VERSION in src/lib.rs when the library changes.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

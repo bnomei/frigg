@@ -1,7 +1,4 @@
-//! Runtime status summaries for repository health, precise generation, and tasks.
-//!
-//! Aggregates repository health, index readiness, and precise-generation summaries for workspace
-//! status tools.
+//! Workspace status reporting and precise generator selection by project markers and edits.
 
 use super::*;
 use std::ffi::OsStr;

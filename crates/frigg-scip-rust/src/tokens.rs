@@ -1,9 +1,6 @@
-//! Tokens of macro calls, and the expansion of `macro_rules!`.
-//!
-//! The matcher follows the chapter "Macros By Example" of the Rust Reference. It skips over a
-//! fragment such as `$e:expr` by its delimiters instead of parsing it, which is enough because the
-//! compiler has already accepted the code. Every token keeps its place in the file, so names that a
-//! call passes to a macro can be found again in the expansion.
+//! Source-mapped tokenization and bounded `macro_rules!` expansion.
+//! The matcher follows “Macros By Example” in the Rust Reference but approximates
+//! fragment boundaries from tokens and delimiters rather than parsing each fragment.
 
 use std::rc::Rc;
 
@@ -12,17 +9,16 @@ use smallvec::SmallVec;
 use crate::ast::Span;
 use crate::work::Work;
 
-/// Where a piece of text comes from.
+/// Maps parsed token offsets back to source spans.
 #[derive(Debug, Clone)]
 pub(crate) enum Origin {
-    /// The text starts at this offset in the file. It is negative when something was put in front.
+    /// Signed byte adjustment; negative for a synthetic prefix.
     Offset(i64),
-    /// Places of single tokens by their start in the text, sorted.
+    /// Original spans sorted by token start in the expansion.
     Tokens(Box<[(u32, Span)]>),
 }
 
 impl Origin {
-    /// The place in the file of a token of the text.
     pub(crate) fn span(&self, token: Span) -> Span {
         match self {
             Self::Offset(offset) => Span {
@@ -36,7 +32,7 @@ impl Origin {
     }
 }
 
-/// Text of a macro call or macro definition.
+/// Reparseable macro text with source provenance.
 #[derive(Debug, Clone)]
 pub(crate) struct Snippet {
     pub text: Box<str>,
@@ -57,16 +53,15 @@ pub(crate) enum TokenKind {
 pub(crate) struct Token<'a> {
     pub kind: TokenKind,
     pub text: &'a str,
-    /// Place in the file, if it has one.
+    /// `Span::NONE` for synthetic tokens.
     pub span: Span,
-    /// For an opening delimiter, how many tokens there are up to the closing one.
+    /// Token distance from an opening delimiter to its close.
     pub length: u32,
-    /// Belongs together with the next token: `>>` can also end two lists of arguments.
+    /// Preserve joint punctuation: `>>` may also close two generic argument lists.
     pub is_joint: bool,
 }
 
 impl Token<'_> {
-    /// A token that is not in the file.
     pub(crate) fn made(text: &'static str, kind: TokenKind) -> Self {
         Self {
             kind,
@@ -87,7 +82,7 @@ const PUNCTUATION: [&str; 21] = [
     "&&", "||", "..", "::", "->", "=>",
 ];
 
-/// Splits a text into tokens. Comments and white space are dropped.
+/// Discard comments and whitespace, retaining group boundaries and joint punctuation.
 pub(crate) fn tokenize<'a>(text: &'a str, origin: &Origin) -> Vec<Token<'a>> {
     let bytes = text.as_bytes();
     let mut tokens = Vec::<Token<'a>>::new();
@@ -156,7 +151,7 @@ pub(crate) fn tokenize<'a>(text: &'a str, origin: &Origin) -> Vec<Token<'a>> {
                     TokenKind::Ident
                 }
             },
-            // The end of `>=`.
+            // Keep the `=` in `>=` separate from following punctuation.
             '=' if tokens.last().is_some_and(|last| last.is_joint) => {
                 at += 1;
                 TokenKind::Punctuation
@@ -178,7 +173,7 @@ pub(crate) fn tokenize<'a>(text: &'a str, origin: &Origin) -> Vec<Token<'a>> {
             is_joint: first == '>' && matches!(bytes.get(at), Some(b'>' | b'=')),
         });
     }
-    // Delimiters that are never closed reach to the end.
+    // Treat unmatched groups as extending to end of input.
     for opened in open {
         tokens[opened].length = (tokens.len() - opened - 1) as u32;
     }
@@ -269,7 +264,7 @@ fn prefixed_literal_length(text: &str) -> Option<usize> {
 fn number_length(text: &str) -> usize {
     let mut length = ident_length(text);
     let rest = &text[length..];
-    // `1.0` is one number, but `1..2` and `1.max(2)` are not.
+    // Distinguish decimals from ranges and method calls: `1.0`, `1..2`, `1.max(2)`.
     if let Some(fraction) = rest.strip_prefix('.')
         && !fraction.starts_with(|c: char| c == '.' || is_ident_start(c))
     {
@@ -282,7 +277,7 @@ fn number_length(text: &str) -> usize {
     length
 }
 
-/// Text that a parser can read, and where its tokens come from.
+/// Reconstruct parseable text with a token-to-source map, excluding synthetic wrappers.
 pub(crate) fn write_tokens(tokens: &[Token<'_>], prefix: &str, suffix: &str) -> Snippet {
     let mut text = String::from(prefix);
     let mut places = Vec::new();
@@ -291,7 +286,7 @@ pub(crate) fn write_tokens(tokens: &[Token<'_>], prefix: &str, suffix: &str) -> 
             places.push((text.len() as u32, token.span));
         }
         text.push_str(token.text);
-        // The grammar reads `$name` and `macro_rules!` as one token.
+        // Preserve grammar tokens `$name` and `macro_rules!` across reconstruction.
         if !token.is_joint && !matches!(token.text, "$" | "macro_rules") {
             text.push(' ');
         }
@@ -303,7 +298,7 @@ pub(crate) fn write_tokens(tokens: &[Token<'_>], prefix: &str, suffix: &str) -> 
     }
 }
 
-/// Splits tokens at a separator that is outside of delimiters.
+/// Split only at top-level separators.
 pub(crate) fn split_tokens<'s, 'a>(
     tokens: &'s [Token<'a>],
     separator: &str,
@@ -324,14 +319,13 @@ pub(crate) fn split_tokens<'s, 'a>(
     parts
 }
 
-/// Where a token is that is outside of delimiters.
+/// Index of the first match outside delimited groups.
 pub(crate) fn position(tokens: &[Token<'_>], wanted: &str) -> Option<usize> {
     let at = until(tokens, |token| token.is(wanted));
     (at < tokens.len()).then_some(at)
 }
 
-/// Names that a string literal takes from around it when it is used as a format string, as places
-/// in the literal.
+/// Byte ranges of implicit format captures, including dynamic width and precision.
 pub(crate) fn captured_names(literal: &str) -> Vec<(usize, usize)> {
     let bytes = literal.as_bytes();
     let is_raw = literal.starts_with('r');
@@ -384,7 +378,6 @@ fn after(tokens: &[Token<'_>], at: usize) -> usize {
     (at + tokens[at].length as usize + 1).min(tokens.len())
 }
 
-/// The tokens inside the delimiters around `tokens`.
 pub(crate) fn inside<'s, 'a>(tokens: &'s [Token<'a>]) -> &'s [Token<'a>] {
     match tokens.first() {
         Some(first) if first.kind == TokenKind::Open => {
@@ -401,14 +394,13 @@ enum Matcher<'a> {
     Fragment(&'a str, &'a str),
     Repeat {
         body: Vec<Matcher<'a>>,
-        /// Variables in the body.
         names: Vec<&'a str>,
         separator: Option<Token<'a>>,
         operator: &'a str,
     },
 }
 
-/// What a macro variable stands for.
+/// A captured fragment or the bindings from each round of a repetition.
 #[derive(Debug, Clone)]
 enum Binding<'t, 'a> {
     Tokens(&'a str, &'t [Token<'a>]),
@@ -417,22 +409,19 @@ enum Binding<'t, 'a> {
 
 type Bindings<'t, 'a> = SmallVec<[(&'a str, Binding<'t, 'a>); 2]>;
 
-/// Limits the work for one expansion, because the code decides how much there is.
+/// Per-expansion limit shared by matching, lookahead and transcription.
 struct Fuel {
     left: usize,
-    /// How many calls of [`match_all`] are inside of each other.
     depth: usize,
 }
 
-/// What it costs to parse a token, compared with one step of anything else that work is counted for.
+/// Work charged per token when reparsing an expansion.
 pub(crate) const PARSE_COST: usize = 16;
 
 const MAX_FUEL: usize = 1_000_000;
 const MAX_TOKENS: usize = 200_000;
-/// How deep delimiters can be nested.
 pub(crate) const MAX_NESTING: usize = 200;
-/// How deep a match can look ahead from within another one. Nobody writes that many repetitions in
-/// a row.
+/// Repetition lookahead can recurse independently of delimiter nesting.
 const MAX_MATCHES: usize = 500;
 
 impl Fuel {
@@ -456,24 +445,22 @@ pub(crate) fn nesting(tokens: &[Token<'_>]) -> usize {
     deepest
 }
 
-/// The crate that a macro belongs to.
+/// The defining crate determines `$crate` and fragment edition rules.
 #[derive(Clone, Copy)]
 pub(crate) struct MacroCrate<'a> {
-    /// What `$crate` stands for.
     pub name: &'a str,
     pub edition: u16,
 }
 
-/// Expands a call with the first rule that matches. `rules` is everything between the outer
-/// delimiters of the definition, and `arguments` everything between those of the call. `work` is
-/// what can still be spent, on this and on parsing the result.
+/// Expand the first matching rule. Both input slices exclude their outer delimiters.
+/// Charge matching and reparsing to `work`.
 pub(crate) fn expand<'a>(
     rules: &[Token<'a>],
     arguments: &[Token<'a>],
     macro_crate: MacroCrate<'a>,
     work: &Work,
 ) -> Option<Vec<Token<'a>>> {
-    // Looking at a token is much faster than other steps.
+    // Four matching fuel units cost one shared work step.
     let limit = MAX_FUEL.min(work.left().saturating_mul(4));
     let mut fuel = Fuel {
         left: limit,
@@ -518,7 +505,7 @@ fn expand_within<'a>(
             transcribe(body, &scope, macro_crate.name, &mut out, fuel)?;
             return Some(with_lengths(out));
         }
-        // Another rule must not be taken because this one was too much work.
+        // Exhaustion is not a mismatch: trying later rules could select a wrong expansion.
         if fuel.left == 0 {
             return None;
         }
@@ -530,7 +517,7 @@ fn expand_within<'a>(
     None
 }
 
-/// Lengths of groups change when variables are replaced.
+/// Substitution invalidates the original delimiter distances.
 fn with_lengths(mut tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
     let mut open = Vec::new();
     for at in 0..tokens.len() {
@@ -547,8 +534,7 @@ fn with_lengths(mut tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
     tokens
 }
 
-/// Reads `$( .. ) separator? operator` whose group starts at `at`. Returns the separator, the
-/// operator and the position after it.
+/// Parse `$( ... ) separator? operator` from the opening delimiter through the operator.
 fn repetition<'a>(tokens: &[Token<'a>], at: usize) -> Option<(Option<Token<'a>>, &'a str, usize)> {
     let end = after(tokens, at);
     let is_operator = |token: &Token<'_>| matches!(token.text, "*" | "+" | "?");
@@ -615,7 +601,7 @@ fn read_matchers<'a>(
     Some(matchers)
 }
 
-/// Matches from the start of `tokens` and returns how many were used.
+/// Match a prefix, returning the consumed token count. Lookahead shares the depth limit.
 fn match_all<'t, 'a>(
     matchers: &[Matcher<'a>],
     tokens: &'t [Token<'a>],
@@ -643,7 +629,7 @@ fn match_each<'t, 'a>(
         fuel.burn(1)?;
         match matcher {
             Matcher::Token(expected) => {
-                // `>` is not the first half of `>>`.
+                // A standalone `>` cannot match the start of `>>`.
                 let token = tokens.get(at)?;
                 if (token.text, token.is_joint) != (expected.text, expected.is_joint) {
                     return None;
@@ -689,7 +675,7 @@ fn match_each<'t, 'a>(
                         }
                         start += 1;
                     }
-                    // A token that has to come next ends the repetition.
+                    // Reserve a required following literal for the rest of the matcher.
                     if let Some(Matcher::Token(next)) = rest.first()
                         && next.text == tokens.get(start).map_or("", |token| token.text)
                         && !matches!(body.first(), Some(Matcher::Token(first)) if first.text == next.text)
@@ -733,7 +719,7 @@ fn names_in<'a>(matchers: &[Matcher<'a>]) -> Vec<&'a str> {
     found
 }
 
-/// The length of a visibility, which can be missing.
+/// `vis` can match an empty prefix.
 fn visibility_length(tokens: &[Token<'_>]) -> usize {
     match tokens {
         [first, open, ..]
@@ -746,7 +732,6 @@ fn visibility_length(tokens: &[Token<'_>]) -> usize {
     }
 }
 
-/// How many tokens a fragment takes, or `None` if it does not match.
 fn fragment_length(fragment: &str, tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     if fragment == "vis" {
         return Some(visibility_length(tokens));
@@ -757,7 +742,7 @@ fn fragment_length(fragment: &str, tokens: &[Token<'_>], fuel: &mut Fuel) -> Opt
         "ident" => usize::from(is_ident(first)),
         "lifetime" => usize::from(first.kind == TokenKind::Lifetime),
         "tt" if first.is_joint => {
-            // `>>`, `>=` and `>>=` are one token here.
+            // A `tt` fragment consumes joint `>>`, `>=` and `>>=` as single operators.
             let is_shift = tokens.get(1).is_some_and(|next| next.is(">"));
             let ends_with_equals = tokens.get(2).is_some_and(|last| last.is("="));
             2 + usize::from(is_shift && tokens[1].is_joint && ends_with_equals)
@@ -781,7 +766,7 @@ fn fragment_length(fragment: &str, tokens: &[Token<'_>], fuel: &mut Fuel) -> Opt
         "ty" => type_length(tokens, true, fuel)?,
         "path" => {
             let path = path_length(tokens, PathStyle::Type, fuel);
-            // `Fn(u8) -> u8`.
+            // Function traits may continue past the path: `Fn(u8) -> u8`.
             match tokens.get(path) {
                 Some(arrow) if path > 0 && arrow.is("->") && tokens[path - 1].is(")") => {
                     path + 1 + type_length(&tokens[path + 1..], false, fuel)?
@@ -829,11 +814,11 @@ fn until(tokens: &[Token<'_>], is_end: impl Fn(&Token<'_>) -> bool) -> usize {
     at
 }
 
-/// The position after `<..>` that starts at `at`.
+/// Skip balanced generic arguments starting at `<`.
 fn after_angles(tokens: &[Token<'_>], mut at: usize, fuel: &mut Fuel) -> usize {
     let mut depth = 0i32;
     while at < tokens.len() {
-        // Without fuel, the next step ends the match.
+        // The caller checks fuel after this scan.
         let _ = fuel.burn(1);
         match tokens[at].text {
             "<" => depth += 1,
@@ -850,18 +835,16 @@ fn after_angles(tokens: &[Token<'_>], mut at: usize, fuel: &mut Fuel) -> usize {
     at
 }
 
-/// What a path can contain besides names.
 #[derive(Clone, Copy, PartialEq)]
 enum PathStyle {
-    /// Nothing, as in attributes.
+    /// Attribute paths have no generic arguments.
     Plain,
     /// `Vec<u8>` and `Fn(u8)`.
     Type,
-    /// `Vec::<u8>`, because `<` compares.
+    /// Require `::<...>` because bare `<` can start a comparison.
     Value,
 }
 
-/// The length of a path, or 0 if there is none.
 fn path_length(tokens: &[Token<'_>], style: PathStyle, fuel: &mut Fuel) -> usize {
     let is = |at: usize, text: &str| tokens.get(at).is_some_and(|token| token.is(text));
     let is_name = |at: usize| tokens.get(at).is_some_and(is_path_name);
@@ -891,16 +874,15 @@ fn is_path_name(token: &Token<'_>) -> bool {
     token.kind == TokenKind::Ident && token.text != "_" && !is_keyword(token.text)
 }
 
-/// The length of `<A as B>::C`, or that of `<A>` alone.
+/// Includes the associated path in `<A as B>::C` if present.
 fn qualified_length(tokens: &[Token<'_>], style: PathStyle, fuel: &mut Fuel) -> usize {
     let end = after_angles(tokens, 0, fuel);
     end + path_length(&tokens[end..], style, fuel)
 }
 
-/// The length of a type, or 0 if there is none. `has_bounds` is false where `+` is an operator.
+/// Disable bounds where `+` belongs to the enclosing expression.
 fn type_length(tokens: &[Token<'_>], has_bounds: bool, fuel: &mut Fuel) -> Option<usize> {
     let (mut at, mut end) = (0, 0);
-    // Types follow `->` and `+`, so this goes on until neither comes next.
     while let Some((length, has_result)) = type_part(&tokens[at..], fuel) {
         end = at + length;
         match tokens.get(end) {
@@ -911,7 +893,7 @@ fn type_length(tokens: &[Token<'_>], has_bounds: bool, fuel: &mut Fuel) -> Optio
     Some(end)
 }
 
-/// The length of a type up to `->` or `+`, and whether `->` can follow.
+/// Return the part length and whether a result type may follow.
 fn type_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<(usize, bool)> {
     let mut at = 0;
     while let Some(token) = tokens.get(at) {
@@ -948,7 +930,7 @@ fn type_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<(usize, bool)> {
                 return Some((after_angles(tokens, at + 1, fuel), false));
             }
             "try" => return None,
-            // `&'a u8`, `A + 'a` and `extern "C" fn()`.
+            // Lifetime prefixes and bounds, e.g. `&'a u8` and `A + 'a`.
             _ if token.kind == TokenKind::Lifetime => {
                 at += 1;
                 if at == 1 {
@@ -977,7 +959,7 @@ fn type_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<(usize, bool)> {
     (at > 0).then_some((at, false))
 }
 
-/// The length of a pattern, or 0 if there is none.
+/// Only `pat` in Rust 2021 and later accepts top-level alternatives.
 fn pattern_length(tokens: &[Token<'_>], has_alternatives: bool, fuel: &mut Fuel) -> Option<usize> {
     let starts_with_or = has_alternatives && tokens.first().is_some_and(|first| first.is("|"));
     let (mut at, mut end) = (usize::from(starts_with_or), 0);
@@ -991,7 +973,7 @@ fn pattern_length(tokens: &[Token<'_>], has_alternatives: bool, fuel: &mut Fuel)
     Some(end)
 }
 
-/// The length of a pattern up to `@` or `|`.
+/// Stop before binding (`@`) or alternative (`|`) operators.
 fn pattern_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     let is_prefix = |token: &&Token<'_>| matches!(token.text, "&" | "&&" | "ref" | "mut");
     let mut at = tokens.iter().take_while(is_prefix).count();
@@ -1027,7 +1009,6 @@ fn pattern_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     Some(at)
 }
 
-/// The length of a number, another literal or a path.
 fn range_bound_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> usize {
     let sign = usize::from(tokens.first().is_some_and(|first| first.is("-")));
     match tokens.get(sign) {
@@ -1044,7 +1025,6 @@ fn is_literal(token: &Token<'_>) -> bool {
     token.kind == TokenKind::Literal || matches!(token.text, "true" | "false")
 }
 
-/// Keywords that cannot be a name in a path.
 pub(crate) fn is_keyword(name: &str) -> bool {
     matches!(
         name,
@@ -1084,17 +1064,16 @@ pub(crate) fn is_keyword(name: &str) -> bool {
     )
 }
 
-/// Where an expression is.
+/// Fragment context controls acceptable starts and statement boundaries.
 #[derive(Clone, Copy, PartialEq)]
 enum ExpressionStyle {
     Any,
-    /// It cannot be `_` or start with `const {`.
+    /// Exclude top-level `_` and `const { ... }` expressions.
     Before2024,
-    /// `match x { .. }` at the start is all of it, except before `.` and `?`.
+    /// A leading block-like expression can end the statement unless `.` or `?` follows.
     Statement,
 }
 
-/// The length of an expression, or 0 if there is none.
 fn expression_length(
     tokens: &[Token<'_>],
     style: ExpressionStyle,
@@ -1108,12 +1087,12 @@ fn expression_length(
             .is_some_and(|token| token.kind == TokenKind::Open)
     };
     let mut at = 0;
-    // The end of the last part that can be the end of the expression.
+    // Last complete expression boundary before speculative operators.
     let mut end = 0;
     let mut needs_operand = true;
-    // How many of `if`, `while`, `for` and `match` still wait for their braces.
+    // Pending control-flow bodies; their braces do not start struct literals.
     let mut waiting = 0;
-    // Whether the next braces that nothing waits for can end the statement.
+    // A standalone braced expression can terminate a statement without `;`.
     let mut ends_with_braces = style == ExpressionStyle::Statement
         && match tokens.first()?.text {
             "{" | "if" | "while" | "match" | "loop" => true,
@@ -1158,7 +1137,7 @@ fn expression_length(
                     needs_operand = true;
                     continue;
                 }
-                // `>>`, `>=` and `>>=` are several tokens.
+                // Reassemble joint `>` punctuation in operator position.
                 ">" => {
                     while tokens.get(at).is_some_and(|token| token.is_joint) {
                         at += 1;
@@ -1186,7 +1165,7 @@ fn expression_length(
                 needs_operand = true;
                 continue;
             }
-            // What follows these does not have to be there.
+            // These tokens can terminate an expression without a following operand.
             ".." | "..=" | "..." | "return" | "break" | "continue" | "yield" => {
                 at += 1;
                 needs_operand = true;
@@ -1278,7 +1257,6 @@ fn expression_length(
     Some(end.min(tokens.len()))
 }
 
-/// The length of `#[..]` as often as it is there.
 fn attributes_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     let mut at = 0;
     while tokens.get(at)?.is("#") {
@@ -1289,7 +1267,7 @@ fn attributes_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     Some(at)
 }
 
-/// The length of a statement. The `;` only belongs to it if it is an item.
+/// A `stmt` fragment excludes the trailing `;` of a `let` or expression statement.
 fn statement_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     let start = attributes_length(tokens, fuel)?;
     let tokens = &tokens[start..];
@@ -1307,7 +1285,7 @@ fn statement_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
         }
         return Some(start + at);
     }
-    // These are only keywords in an item.
+    // Contextual `default` and `safe` may be expression identifiers here.
     let item = match is(0, "default") || is(0, "safe") {
         true => None,
         false => declaration_length(tokens, fuel),
@@ -1319,7 +1297,6 @@ fn statement_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     Some(start + length)
 }
 
-/// The length of an item without its attributes.
 fn item_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     if let Some(length) = declaration_length(tokens, fuel) {
         return Some(length);
@@ -1338,7 +1315,6 @@ fn item_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     }
 }
 
-/// The length of an item that starts with a keyword, perhaps after its visibility.
 fn declaration_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     let mut at = visibility_length(tokens);
     let is = |at: usize, text: &str| tokens.get(at).is_some_and(|token| token.is(text));
@@ -1364,7 +1340,7 @@ fn declaration_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
         "{" if after_extern => true,
         "crate" if after_extern => false,
         "type" | "use" => false,
-        // Not `static || ..`.
+        // Exclude `static` closures.
         "static" if is_name(at + 1) || is(at + 1, "mut") => false,
         _ if is_const && (is_name(at) || is(at, "_") || is(at, "mut")) => false,
         _ => return None,
@@ -1373,7 +1349,7 @@ fn declaration_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
         fuel.burn(1)?;
         let token = &tokens[at];
         at = match token.text {
-            // There can be braces in `Matrix<{ N }>`.
+            // Braces inside const arguments such as `Matrix<{ N }>` do not end the item.
             "<" if ends_with_braces => after_angles(tokens, at, fuel),
             _ => after(tokens, at),
         };
@@ -1384,7 +1360,7 @@ fn declaration_length(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
     None
 }
 
-/// Whether tokens have to be put in delimiters to stay together.
+/// Parenthesize substituted expressions when token splicing could change precedence.
 fn needs_grouping(tokens: &[Token<'_>]) -> bool {
     let mut at = 0;
     while tokens.len() > 1 && at < tokens.len() {
@@ -1402,14 +1378,13 @@ fn needs_grouping(tokens: &[Token<'_>]) -> bool {
     false
 }
 
-/// Variables that can be used in a part of a macro body.
+/// Captures visible at one repetition depth, including enclosing bindings.
 struct Scope<'s, 't, 'a> {
     own: Vec<&'s Bindings<'t, 'a>>,
     outer: Option<&'s Scope<'s, 't, 'a>>,
 }
 
 impl<'s, 't, 'a> Scope<'s, 't, 'a> {
-    /// How many variables there are.
     fn len(&self) -> usize {
         let own = self.own.iter().map(|bindings| bindings.len());
         own.sum::<usize>() + self.outer.map_or(0, Self::len)
@@ -1427,7 +1402,7 @@ impl<'s, 't, 'a> Scope<'s, 't, 'a> {
         None
     }
 
-    /// The rounds of a repetition, which are those of the repeated variables that it uses.
+    /// Repeated variables in the same transcription must have identical iteration counts.
     fn rounds(&self, body: &[Token<'a>]) -> Option<Vec<&'s Rc<[Bindings<'t, 'a>]>>> {
         let mut found = Vec::<&Rc<[Bindings<'t, 'a>]>>::new();
         for pair in body.windows(2) {
@@ -1494,13 +1469,13 @@ fn transcribe<'t, 'a>(
                 at = end;
                 continue;
             }
-            // This is much faster than other steps.
+            // Binding lookup scans the scope linearly.
             fuel.burn(scope.len() / 16)?;
             if let Some(bound) = scope.get(next.text) {
                 let Binding::Tokens(fragment, tokens) = bound else {
                     return None;
                 };
-                // The text of an expansion can be much longer than that of its tokens.
+                // Charge copied bytes as well as tokens to bound repeated long literals.
                 fuel.burn(tokens.iter().map(|token| token.text.len() / 8).sum())?;
                 let is_qualifier = body.get(at + 2).is_some_and(|token| token.is("::"));
                 match *fragment {
@@ -1516,7 +1491,7 @@ fn transcribe<'t, 'a>(
                     }
                     _ => out.extend(*tokens),
                 }
-                // What follows is another token, even after the `>` of `Vec<u8>` in `<Vec<u8>>`.
+                // Never join punctuation across a substitution boundary, even adjacent `>`s.
                 if let Some(last) = out.last_mut() {
                     last.is_joint = false;
                 }
@@ -1530,7 +1505,7 @@ fn transcribe<'t, 'a>(
     Some(())
 }
 
-/// Names in the definition of a macro are not names of the call.
+/// Macro-definition tokens have no source location at the call site.
 fn without_place(token: Token<'_>) -> Token<'_> {
     Token {
         span: Span::NONE,
@@ -1663,7 +1638,7 @@ mod tests {
         }
     }
 
-    /// The numbers are what `rustc 1.101` says.
+    /// Expected rule numbers come from `rustc 1.101`.
     #[test]
     fn a_call_takes_the_same_rule_as_in_rustc() {
         for (edition, pattern, call, rule) in [
@@ -1791,7 +1766,7 @@ mod tests {
             let (rules, call) = (tokenize(rules, &origin), tokenize(call, &origin));
             expand(&rules, &call, macro_crate(2021), &Work::new(100_000)).is_some()
         };
-        // Every token starts something that has no end, or has it far away.
+        // Repeated failed lookahead can rescan the remaining input.
         let tries = |fragment| format!("($($($x:{fragment})? $t:tt)*) => {{}}");
         for (fragment, token) in [
             ("item", "struct "),
@@ -1804,14 +1779,14 @@ mod tests {
             assert!(is_expanded(&rules, &token.repeat(20)), "{fragment}");
             assert!(!is_expanded(&rules, &token.repeat(2000)), "{fragment}");
         }
-        // A few long tokens.
+        // Repetition amplifies byte length even with few input tokens.
         let rules = format!("($a:tt) => {{ [{}] }}", "$a,".repeat(100));
         assert!(is_expanded(&rules, "\"text\""));
         assert!(!is_expanded(
             &rules,
             &format!("\"{}\"", "a".repeat(100_000))
         ));
-        // Names that are listed again at every level.
+        // Nested repetitions revisit the same large binding set.
         let names = (0..5000).map(|name| format!("$a{name}:ident"));
         let names = names.collect::<Vec<_>>().join(" ");
         let nested = |depth| {

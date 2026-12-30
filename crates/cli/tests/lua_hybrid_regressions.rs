@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Integration regressions for Lua hybrid retrieval that ranks CLI entrypoints above test-init fixture noise.
+//! Lua hybrid search should rank CLI entrypoints ahead of test initialization files.
 
 use std::fs;
 use std::path::{Path, PathBuf};

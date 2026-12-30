@@ -1,9 +1,9 @@
-//! A continued run says the same as a fresh one, whatever was edited in between.
+//! Incremental PHP indexing must match a fresh run after each fixture edit.
 
 use frigg_scip::check::{self, Texts};
 use frigg_scip_php::Php;
 
-/// Every part of a file with its variants. An edit exchanges or removes one.
+/// Each edit replaces or removes one fragment of a file.
 type Parts<'a> = &'a [(&'a str, &'a [&'a [&'a str]])];
 
 const CLASSES: Parts<'_> = &[
@@ -652,7 +652,7 @@ const LARAVEL: Parts<'_> = &[
     ),
 ];
 
-/// Code of which nobody knows what it declares, because that takes too long.
+/// Deep anonymous classes force an incomplete declaration pass.
 fn endless(name: &str) -> String {
     let (open, close) = (
         "new class { function f() { ".repeat(700),
@@ -699,7 +699,6 @@ fn files_that_nobody_can_read_change_what_other_files_mean() {
     check::edits(&Php, files, 8);
 }
 
-/// The first variant of every part.
 fn project() -> Texts {
     let files = CLASSES
         .iter()
@@ -720,12 +719,12 @@ fn code_that_only_moves_changes_nothing_else() {
 
 #[test]
 fn an_unreadable_file_could_contain_anything() {
-    // Nobody expects these to declare a name that another file has too: classes are looked for in
-    // files with their names, and names for components in providers.
+    // Unread classes and component registrations are inferred from matching filenames
+    // and service providers. These fixtures fall outside both heuristics.
     let except = ["old/alias.php", "src/functions.php", "tests/Setup.php"];
     let mut project = project();
     check::unreadable_files(&Php, &project, &except);
-    // Now Laravel comes from outside.
+    // Repeat with Laravel stubs instead of framework sources.
     project.remove("laravel/Model.php");
     let manifest = project
         .get_mut("composer.json")
@@ -737,7 +736,6 @@ fn an_unreadable_file_could_contain_anything() {
 #[test]
 fn broken_code_and_states_are_survived() {
     check::broken_code(&Php, &project(), 150);
-    // Each damaged state means reading what PHP declares again, which takes long without
-    // optimization.
+    // A corrupt state forces a fresh parse of the bundled PHP declarations.
     check::broken_states(&Php, &project(), 10);
 }

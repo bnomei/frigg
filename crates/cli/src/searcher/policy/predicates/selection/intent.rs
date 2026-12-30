@@ -1,7 +1,4 @@
-//! Selection predicates over normalized retrieval intent and witness-recall combinators.
-//!
-//! Leaves normalize retrieval intent and witness-recall combinators before runtime-witness and
-//! test-witness rules apply.
+//! Selection predicates for retrieval intent and combinations of witness goals.
 
 use super::{PredicateLeaf, SelectionFacts};
 
@@ -129,8 +126,8 @@ fn wants_language_locality_bias(ctx: &SelectionFacts) -> bool {
     ctx.wants_language_locality_bias
 }
 
-// The question alone decides these leaves. `wants_class` also depends on the class of the
-// candidate and `lexical_only_mode` on the caller, so they are declared below the list.
+// Pruning uses only facts derived from the query. `wants_class` depends on the candidate
+// and `lexical_only_mode` on channel execution.
 macro_rules! leaf {
     ($name:ident, $id:literal, $pred:ident) => {
         pub(crate) const fn $name() -> PredicateLeaf<SelectionFacts> {

@@ -1,12 +1,6 @@
-//! Keeps results, also when finding them goes in a circle.
-//!
-//! The type of a call can need the type of an argument, which needs the type that the call expects
-//! there. Whoever needs something that is still being looked at gets a result without it. That is
-//! only good as long as the other thing is being looked at: asked again later, the same question can
-//! have a better answer.
-//!
-//! Results also remember their [`Doubt`], such as whether something was left out because of a
-//! limit. Whoever uses such a result, now or later, cannot be certain of what it says.
+//! Memoization for recursive type queries. A call may depend on an argument whose
+//! contextual type depends on the call. Results computed with an open dependency
+//! remain provisional; cache hits propagate the original [`Doubt`].
 
 use std::hash::Hash;
 
@@ -16,9 +10,9 @@ use crate::checker::{Checker, Doubt};
 
 #[derive(Debug)]
 pub(crate) enum Slot<T> {
-    /// It is being looked at. The number says how many others were before it.
+    /// Stack depth of the active query.
     Open(u32),
-    /// The result came from a circle around it.
+    /// Provisional result that depends on an open ancestor.
     Tried(Tried<T>),
     Known(T, Doubt),
 }
@@ -27,18 +21,18 @@ pub(crate) enum Slot<T> {
 pub(crate) struct Tried<T> {
     found: T,
     doubt: Doubt,
-    /// How often it was looked at in different circles.
+    /// Attempts across distinct recursion cycles.
     count: u8,
     needed: Needed,
-    /// Which question the last one of `needed` was.
+    /// Identity of the frame at `needed.last`; depth alone can be reused.
     serial: u64,
 }
 
-/// Which questions something needed while they were being looked at, as their numbers.
+/// Inclusive range of stack depths covering dependencies on open queries.
 #[derive(Clone, Copy, Debug)]
 struct Needed {
     first: u32,
-    /// Not before the last one, but it can be behind it.
+    /// Conservative upper bound after truncating the range on return.
     last: u32,
 }
 
@@ -59,7 +53,7 @@ impl Needed {
         }
     }
 
-    /// Without the question with a number and those behind it.
+    /// Keep only dependencies still open after popping frame `number`.
     fn before(self, number: u32) -> Self {
         match self.first < number {
             true => Self {
@@ -73,15 +67,15 @@ impl Needed {
 
 pub(crate) type Memo<K, T> = FxHashMap<K, Slot<T>>;
 
-/// After so many circles the last result is kept, so that they cannot multiply the work.
+/// Bound retries across cycles. Keep the final result with [`Doubt::Cut`].
 const MAX_TRIES: u8 = 6;
 
 #[derive(Debug)]
 pub(crate) struct Circles {
-    /// The questions that are being looked at. Each has a number of its own.
+    /// Unique query serials in stack order.
     open: Vec<u64>,
     count: u64,
-    /// Those of them that something needed since the last question began.
+    /// Open dependencies encountered by the current query.
     needed: Needed,
 }
 
@@ -96,8 +90,8 @@ impl Default for Circles {
 }
 
 impl<'v, 'p> Checker<'v, 'p> {
-    /// The result for a key, which `find` finds the first time. `without` is what it gets when it
-    /// needs itself.
+    /// Memoize `find`, returning `without` on recursive access to the same key.
+    /// Retry provisional results once the dependency's stack frame has changed.
     pub(crate) fn once<K: Copy + Eq + Hash, T: Clone>(
         &mut self,
         memo: fn(&mut Self) -> &mut Memo<K, T>,
@@ -134,7 +128,7 @@ impl<'v, 'p> Checker<'v, 'p> {
             None => {}
         }
         if count == 0 {
-            // Results stay until the end.
+            // Charge retained storage once per key, not per retry.
             _ = self.types.keep(64);
         }
         memo(self).insert(key, Slot::Open(own));
@@ -166,7 +160,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         found
     }
 
-    /// Does something and says whether it needed something that is still being looked at.
+    /// Report whether `inner` depended on a query still on the stack.
     pub(crate) fn watch_circles<T>(&mut self, inner: impl FnOnce(&mut Self) -> T) -> (T, bool) {
         let before = std::mem::replace(&mut self.circles.needed, Needed::NOTHING);
         let found = inner(self);

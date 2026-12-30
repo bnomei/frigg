@@ -1,4 +1,4 @@
-//! Regression tests for semantic chunking, embedding persistence across index, and runtime executor integration.
+//! Semantic chunking, embedding reuse and concurrent refresh tests.
 
 use super::manifest::assert_changed_run_equals_new_index;
 use super::support::*;
@@ -634,8 +634,7 @@ fn semantic_indexing_failure_rolls_back_new_manifest_snapshot() -> FriggResult<(
     Ok(())
 }
 
-/// Indexes the repository without embeddings, `edits` times with a new edit or once as it is, while
-/// the run that asks for embeddings waits for them.
+/// Runs manifest-only refreshes while the embedding request is in flight.
 struct IndexingSemanticEmbeddingExecutor {
     workspace_root: PathBuf,
     db_path: PathBuf,
@@ -663,7 +662,6 @@ impl SemanticRuntimeEmbeddingExecutor for IndexingSemanticEmbeddingExecutor {
                     let source = format!("pub fn edit_{edit}() {{}}\n");
                     fs::write(root.join("src/main.rs"), source).expect("edit");
                     let class = format!("<?php\nclass Mail{edit} extends Mailer {{}}\n");
-                    // Every second edit adds a file, which changes more rows.
                     fs::write(root.join(format!("app/Mail{}.php", edit / 2)), class)
                         .expect("edit or add a file");
                 }
@@ -715,7 +713,7 @@ fn edits_are_indexed_while_embeddings_are_computed() -> FriggResult<()> {
     let storage = Storage::new(&db_path);
     let latest = storage.load_latest_manifest_snapshot_id("repo-001")?;
     assert_ne!(latest.as_ref(), Some(&embedded.snapshot_id));
-    // So many edits prune the first snapshot, but its embeddings are of no use without it.
+    // In-flight embedding work must protect its snapshot past the normal retention window.
     assert_eq!(
         storage.load_latest_manifest_snapshot_id_with_semantic_embeddings_for_repository_model(
             "repo-001",
@@ -1091,8 +1089,7 @@ fn semantic_indexing_leaves_out_files_that_are_not_utf8() -> FriggResult<()> {
     };
     let executor = CountingSemanticEmbeddingExecutor::default();
     let storage = Storage::new(&db_path);
-    // Indexes, then returns the files left out, the files with chunks, the number of texts embedded
-    // so far, and the freshness the server sees.
+    // Count provider inputs cumulatively to distinguish embedding reuse from a rebuild.
     let index = |mode| -> FriggResult<_> {
         let summary = index_repository_with_semantic_executor(
             "repo-001",
@@ -1689,7 +1686,7 @@ fn changed_only_reuses_previous_digests_for_unchanged_unreadable_files() -> Frig
     assert_eq!(second.files_scanned, 2);
     assert_eq!(second.files_changed, 0);
     assert_eq!(second.files_deleted, 0);
-    // It could have another text of the same size by now.
+    // Unchanged size does not prove an unreadable file still has its indexed content.
     let unread = second.diagnostics.entries.iter();
     let unread = unread.map(|diagnostic| (diagnostic.kind, diagnostic.path.as_deref()));
     assert_eq!(
@@ -1979,7 +1976,7 @@ fn index_plan_embeds_what_changed_since_the_embedded_snapshot() -> FriggResult<(
         assert_eq!(refresh.deleted_paths, ["src/deleted.rs"]);
     }
 
-    // Without the files of the embedded snapshot nobody knows which ones were deleted since then.
+    // Missing or damaged base manifests prevent incremental detection of deletions.
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
     for damage in [
         "UPDATE snapshot SET files = '[]' WHERE snapshot_id = ?1",
@@ -2025,7 +2022,7 @@ fn index_with_fixture_embeddings(
     )
 }
 
-/// All chunks of `model` with their embeddings, without what tells runs apart.
+/// Exclude run-specific metadata when comparing stored chunks and vectors.
 fn stored_embeddings(db_path: &Path, model: &str) -> Vec<String> {
     let conn = rusqlite::Connection::open(db_path).expect("open index database");
     let mut stmt = conn
@@ -2091,7 +2088,7 @@ fn embeddings_after_runs_without_them_equal_those_of_a_full_run() -> FriggResult
     write("src/main.rs", "pub fn edited_api() {}\n");
     embed(MODEL, delta, "edit");
 
-    // So many runs that only the embeddings keep their own snapshot.
+    // Only the semantic head keeps its snapshot past the normal retention window.
     for number in 0..DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 2 {
         write("src/added.rs", &format!("pub fn added_{number}() {{}}\n"));
     }
@@ -2141,7 +2138,7 @@ fn a_changed_file_that_cannot_be_read_is_embedded_later() -> FriggResult<()> {
         IndexMode::ChangedOnly,
     )?;
     set_file_mode(&file, 0o000)?;
-    // Some users, such as root, can read it anyway.
+    // Privileged users may bypass the permission bits.
     if fs::read(&file).is_err() {
         let error = embed().expect_err("the file cannot be read").to_string();
         assert!(error.contains("src/main.rs"), "{error}");

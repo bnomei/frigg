@@ -1,7 +1,4 @@
-//! Human event router that classifies structured CLI events into display components.
-//!
-//! This layer keeps event semantics decoupled from terminal layout choices, so new CLI events can
-//! reuse the same stdout/stderr contract while gaining an appropriate TTY presentation.
+//! Select terminal renderers from structured CLI event fields.
 
 use frigg::human_output::HumanRow;
 
@@ -15,7 +12,6 @@ use super::human_block::{
 };
 use super::{OutputField, OutputLevel};
 
-/// Structured CLI event classification used to choose the human presentation component.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HumanEventKind {
     Error,
@@ -38,7 +34,6 @@ pub(crate) enum HumanEventKind {
 }
 
 impl HumanEventKind {
-    /// Maps stable area/event fields into one human renderer branch without changing CLI output data.
     fn classify(level: OutputLevel, area: &str, event: &str, fields: &[OutputField]) -> Self {
         if area == "tool" && event == "call" {
             return Self::ToolCall;

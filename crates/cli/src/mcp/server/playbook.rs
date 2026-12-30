@@ -1,6 +1,4 @@
-//! Playbook MCP tool handlers: run, replay, and citation composition over trace artifacts.
-//!
-//! Runs and replays trace-backed playbooks and composes citations from stored workload artifacts.
+//! Extended MCP handlers for playbook execution, trace replay, and citation composition.
 
 use super::*;
 

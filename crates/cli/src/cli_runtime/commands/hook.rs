@@ -1,7 +1,4 @@
-//! Hidden Claude Code hook handlers.
-//!
-//! Hidden Claude Code hook entrypoints that proxy into adopt and workspace workflows with stable
-//! event output.
+//! Claude Code PreToolUse matching for search, file discovery, and whole-file code reads.
 
 use std::io::{self, Read, Write};
 
@@ -10,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::cli_args::HookMode;
 
-/// Handles the hidden Claude Code PreToolUse hook and may append Frigg navigation nudges to stdout.
+/// Emit a single JSON response for a match. Invalid or unrelated events produce no output.
 pub(crate) fn run_pretooluse_hook_command<R: Read, W: Write>(
     mut stdin: R,
     mut stdout: W,
@@ -29,17 +26,14 @@ fn render_pretooluse_hook_output(input: &str, mode: HookMode) -> Option<String> 
     let value = serde_json::from_str::<Value>(input).ok()?;
     should_nudge_pretooluse(&value).then(|| {
         match mode {
-            // Advisory only: attach context and let the call through. Never blocks, never
-            // auto-approves, so a wrong guess costs the agent nothing but a few tokens.
+            // Advisory context leaves the host's permission decision unchanged.
             HookMode::Nudge => json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "additionalContext": HOOK_NUDGE,
                 }
             }),
-            // Opt-in enforcement: turn the call into a permission prompt. Still `ask` rather
-            // than `deny`, because Frigg cannot serve every case the matcher catches and the
-            // user has to stay able to say yes.
+            // Ask rather than deny: the matcher can flag commands Frigg cannot replace.
             HookMode::Ask => json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -63,7 +57,6 @@ fn should_nudge_pretooluse(value: &Value) -> bool {
     }
 
     match value.get("tool_name").and_then(Value::as_str) {
-        // `Glob` is the host's file-finding tool, the case `list_files` replaces.
         Some("Grep" | "Glob") => true,
         Some("Bash") => value
             .get("tool_input")
@@ -103,9 +96,7 @@ fn command_segments(command: &str) -> Vec<Vec<&str>> {
     segments
 }
 
-/// True when one shell command has a Frigg equivalent the agent should have reached for first.
 fn segment_is_frigg_replaceable(segment: &[&str]) -> bool {
-    // Step past leading `FOO=bar` assignments and wrappers such as `sudo` or `env`.
     let mut index = 0;
     while let Some(word) = segment.get(index) {
         if is_shell_assignment(word) || is_command_wrapper(command_name(word)) {
@@ -133,7 +124,7 @@ fn segment_is_frigg_replaceable(segment: &[&str]) -> bool {
     false
 }
 
-/// True when a `git` invocation is `git grep` (allowing leading global flags).
+/// Test the first non-flag argument so `git log --grep` is not mistaken for `git grep`.
 fn git_subcommand_is_grep(arguments: &[&str]) -> bool {
     for argument in arguments {
         if *argument == "grep" {
@@ -163,10 +154,7 @@ fn is_file_read_command_name(command_name: &str) -> bool {
     matches!(command_name, "cat" | "head" | "tail" | "sed")
 }
 
-/// True when a read-shaped command names a source file.
-///
-/// Requiring a code path keeps `cat package.json` and `tail -f server.log` quiet; those are not
-/// reads Frigg replaces. In-place `sed` is an edit, and Frigg has no write tool, so it never nudges.
+/// Only source paths before the first redirection count. In-place `sed` edits are not reads.
 fn read_command_targets_code(command_name: &str, arguments: &[&str]) -> bool {
     if command_name == "sed"
         && arguments
@@ -185,10 +173,7 @@ fn read_command_targets_code(command_name: &str, arguments: &[&str]) -> bool {
         })
 }
 
-/// True for `>`, `>>`, `<`, and their fused forms such as `>out.rs`.
-///
-/// Everything from the first redirection onward names a stream target, not a file being read.
-/// `cat > src/lib.rs <<'EOF'` writes a file, and Frigg has no write tool, so it must not nudge.
+/// Include fused forms like `>out.rs` so an output path cannot trigger a read suggestion.
 fn is_redirection_token(argument: &str) -> bool {
     argument.starts_with('>') || argument.starts_with('<')
 }
@@ -202,8 +187,7 @@ fn is_sed_in_place_flag(argument: &str) -> bool {
     if argument.starts_with("--") || !argument.starts_with('-') {
         return false;
     }
-    // Bundled short options: everything up to an optional suffix is a flag letter, so `-Ei` and
-    // `-ni` are in-place just as much as a bare `-i`.
+    // Look for `i` among bundled flags, not in the backup extension.
     argument
         .trim_start_matches('-')
         .split('.')
@@ -522,7 +506,6 @@ mod tests {
         }
     }
 
-    /// `Glob` is the host's file-finding tool and the case `list_files` replaces, so it must nudge.
     #[test]
     fn pretooluse_glob_emits_nudge() {
         let input = json!({
@@ -535,7 +518,6 @@ mod tests {
         assert!(render_pretooluse_hook_output(&input, HookMode::Nudge).is_some());
     }
 
-    /// The skill claims `find`/`fd` and the read family, not just the grep family.
     #[test]
     fn pretooluse_bash_file_discovery_and_code_reads_emit_nudge() {
         for command in [
@@ -568,8 +550,6 @@ mod tests {
         }
     }
 
-    /// Read-shaped commands only nudge on source paths, and in-place `sed` is an edit Frigg
-    /// cannot serve at all, so neither should produce advisory context.
     #[test]
     fn pretooluse_bash_non_code_reads_and_in_place_edits_are_silent() {
         for command in [
@@ -616,8 +596,6 @@ mod tests {
         }
     }
 
-    /// `ask` turns the call into a permission prompt. Still `ask`, never `deny`: Frigg cannot
-    /// serve every case the matcher catches, so the user has to stay able to say yes.
     #[test]
     fn ask_mode_requests_permission_and_keeps_the_reason() {
         let input = json!({
@@ -648,7 +626,6 @@ mod tests {
         );
     }
 
-    /// The default stays advisory, so an install that never opts in cannot start prompting.
     #[test]
     fn nudge_mode_never_emits_a_permission_decision() {
         let input = json!({
@@ -667,7 +644,6 @@ mod tests {
         );
     }
 
-    /// A call Frigg cannot serve is silent in every mode.
     #[test]
     fn ask_mode_stays_silent_for_calls_frigg_does_not_replace() {
         let input = json!({

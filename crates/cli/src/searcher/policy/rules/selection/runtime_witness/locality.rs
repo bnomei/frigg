@@ -1,6 +1,4 @@
-//! Runtime-witness locality rules: workspace subtree affinity and path-witness sourcing.
-//!
-//! Applies workspace subtree affinity and path-witness sourcing bias within runtime recall.
+//! Workspace subtree affinity favors path witnesses near selected runtime anchors.
 
 use super::super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::super::facts::SelectionFacts;

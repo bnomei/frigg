@@ -1,28 +1,23 @@
-//! Heuristic symbol registration and relation traversal on the in-memory graph.
-//!
-//! Registers tree-sitter symbol nodes and walks heuristic relation edges so graph-channel search
-//! and navigation can expand from lexical seeds without waiting for SCIP ingest.
+//! Bidirectional symbol traversal for search and navigation without SCIP coverage.
 
 use std::collections::BTreeSet;
 
 use super::string_table::Interner;
 use super::*;
 
-/// Tree-sitter symbols and the relations between them, with every distinct string stored once.
+/// Interned ids index nodes directly; separate label storage shares paths and names.
 #[derive(Debug, Clone, Default)]
 pub(super) struct HeuristicGraph {
-    /// Symbol ids. The number of an id is also the position of its symbol in `nodes`.
     ids: Interner,
     /// Repository ids, display names, kinds, and paths.
     labels: Interner,
     nodes: Vec<StoredNode>,
     /// Source symbol, target symbol, and relation.
     outgoing: BTreeSet<(u32, u32, RelationKind)>,
-    /// The same relations as target symbol, source symbol, and relation.
+    /// Reverse index ordered by target, source and relation.
     incoming: BTreeSet<(u32, u32, RelationKind)>,
 }
 
-/// Label numbers and line of one symbol.
 #[derive(Debug, Clone)]
 struct StoredNode {
     repository_id: u32,
@@ -46,7 +41,6 @@ impl HeuristicGraph {
         }
     }
 
-    /// Symbols that relate to `symbol_id` in one direction, together with its own number.
     fn neighbors<'g>(
         &self,
         direction: &'g BTreeSet<(u32, u32, RelationKind)>,
@@ -65,9 +59,8 @@ impl HeuristicGraph {
 }
 
 impl SymbolGraph {
-    /// Inserts or updates a heuristic symbol node by `symbol_id`; returns `true` when newly created.
-    ///
-    /// A symbol that no longer fits the 32-bit string tables is left out.
+    /// Returns `true` only for a new id. Updating metadata and skipping a symbol that
+    /// exceeds the 32-bit string tables both return `false`.
     pub fn register_symbol(&mut self, symbol: SymbolNode) -> bool {
         let graph = &mut self.heuristic;
         let mut label = |value: &str| graph.labels.intern(value).ok();
@@ -110,18 +103,15 @@ impl SymbolGraph {
         self.heuristic.nodes.shrink_to_fit();
     }
 
-    /// Looks up a registered heuristic symbol by stable id.
     pub fn symbol(&self, symbol_id: &str) -> Option<SymbolNode> {
         let id = self.heuristic.ids.find(symbol_id)?;
         Some(self.heuristic.node(id))
     }
 
-    /// Number of heuristic symbol nodes currently registered.
     pub fn symbol_count(&self) -> usize {
         self.heuristic.nodes.len()
     }
 
-    /// Number of directed heuristic relation edges currently stored.
     pub fn relation_count(&self) -> usize {
         self.heuristic.outgoing.len()
     }
@@ -146,9 +136,7 @@ impl SymbolGraph {
                 .sum::<usize>()
     }
 
-    /// Adds a directed heuristic edge if both endpoints exist and the edge is not already present.
-    ///
-    /// Returns `Ok(true)` when inserted; `Ok(false)` on duplicate; errors if either symbol is unknown.
+    /// Returns `Ok(false)` for a duplicate directed edge and errors on unknown endpoints.
     pub fn add_relation(
         &mut self,
         from_symbol: &str,
@@ -168,9 +156,7 @@ impl SymbolGraph {
         Ok(graph.outgoing.insert((from, to, relation)))
     }
 
-    /// Outgoing heuristic edges from `symbol_id`, sorted for stable graph-channel expansion.
-    ///
-    /// Unknown symbols yield an empty list rather than an error.
+    /// Sorted by target id then relation. Unknown sources yield an empty list.
     pub fn outgoing_relations(&self, symbol_id: &str) -> Vec<SymbolRelation> {
         let graph = &self.heuristic;
         let mut relations = graph
@@ -185,7 +171,7 @@ impl SymbolGraph {
         relations
     }
 
-    /// Incoming heuristic edges to `symbol_id`, sorted for stable graph-channel expansion.
+    /// Sorted by source id then relation. Unknown targets yield an empty list.
     pub fn incoming_relations(&self, symbol_id: &str) -> Vec<SymbolRelation> {
         let graph = &self.heuristic;
         let mut relations = graph
@@ -200,12 +186,12 @@ impl SymbolGraph {
         relations
     }
 
-    /// Neighbor nodes reachable via outgoing heuristic edges (relation + full node payload).
+    /// Outgoing neighbors ordered by relation before symbol id.
     pub fn outgoing_adjacency(&self, symbol_id: &str) -> Vec<AdjacentSymbol> {
         self.adjacency(&self.heuristic.outgoing, symbol_id)
     }
 
-    /// Neighbor nodes that point at `symbol_id` via heuristic edges.
+    /// Incoming neighbors ordered by relation before symbol id.
     pub fn incoming_adjacency(&self, symbol_id: &str) -> Vec<AdjacentSymbol> {
         self.adjacency(&self.heuristic.incoming, symbol_id)
     }
@@ -227,7 +213,7 @@ impl SymbolGraph {
         adjacency
     }
 
-    /// Incoming heuristic relations as ranked hints (confidence + path/line) for navigation UX.
+    /// Incoming references ranked by descending confidence, then source location.
     pub fn heuristic_relation_hints_for_target(
         &self,
         target_symbol_id: &str,
@@ -247,7 +233,6 @@ impl SymbolGraph {
     }
 }
 
-/// Stable ordering for heuristic relation edge lists.
 fn symbol_relation_order(left: &SymbolRelation, right: &SymbolRelation) -> std::cmp::Ordering {
     left.from_symbol
         .cmp(&right.from_symbol)
@@ -255,7 +240,6 @@ fn symbol_relation_order(left: &SymbolRelation, right: &SymbolRelation) -> std::
         .then(left.relation.cmp(&right.relation))
 }
 
-/// Stable ordering for heuristic adjacency results (relation, then symbol id/path/line).
 fn adjacent_symbol_order(left: &AdjacentSymbol, right: &AdjacentSymbol) -> std::cmp::Ordering {
     left.relation
         .cmp(&right.relation)
@@ -264,7 +248,6 @@ fn adjacent_symbol_order(left: &AdjacentSymbol, right: &AdjacentSymbol) -> std::
         .then(left.symbol.line.cmp(&right.symbol.line))
 }
 
-/// Orders heuristic hints by descending confidence, then source location.
 fn heuristic_relation_hint_order(
     left: &HeuristicRelationHint,
     right: &HeuristicRelationHint,

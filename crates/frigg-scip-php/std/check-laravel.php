@@ -1,18 +1,14 @@
 <?php
-// Compares `laravel.php` with an installation of Laravel, and prints what does not fit:
-//
-//     php check-laravel.php PROJECT
-//
-// PROJECT has a `vendor` directory with `laravel/framework`. Members that a release does not have
-// yet are listed too, because older and newer releases differ.
+// Compare laravel.php stubs against a trusted installation: php check-laravel.php PROJECT
+// Loads PROJECT/vendor/autoload.php and evaluates local stubs. Missing members can reflect
+// a difference between Laravel versions.
 
 if ($argc !== 2 || ! is_file("$argv[1]/vendor/autoload.php")) {
     exit("usage: php check-laravel.php PROJECT\n");
 }
 require "$argv[1]/vendor/autoload.php";
 
-// The declarations get names of their own, so that both can be loaded. Each is loaded when another
-// one needs it, whatever order they are in.
+// Isolate stubs in the Ours namespace and autoload them in dependency order.
 $source = file_get_contents(__DIR__.'/laravel.php');
 $source = preg_replace('/\\\\Illuminate(?=\\\\)/', '\Ours$0', $source);
 $source = str_replace('\Frigg\\', '\Ours\Frigg\\', $source);
@@ -23,7 +19,7 @@ foreach (preg_split('/^namespace /m', $source) as $block) {
     $pattern = "/^$comment(?:abstract )?(class|interface|trait|function) (\w+)(?:[^{]*\{\}|.*?^\})\$/ms";
     preg_match_all($pattern, $block, $found, PREG_SET_ORDER);
     foreach ($found as [$text, $kind, $name]) {
-        // The classes leave out much of what their interfaces ask for.
+        // Partial stubs need not implement every interface method.
         $text = preg_replace('/^class /m', 'abstract class ', $text);
         $pieces["$space\\$name"] = "namespace $space; $text";
         $functions = [...$functions ?? [], ...$kind === 'function' ? ["$space\\$name"] : []];
@@ -33,7 +29,7 @@ spl_autoload_register(function (string $name) use ($pieces): void {
     if (isset($pieces[$name])) {
         eval($pieces[$name]);
     } elseif (str_starts_with($name, 'Ours\\')) {
-        // What `laravel.php` names but does not declare.
+        // Synthesize placeholders for referenced types omitted from the partial stubs.
         $real = substr($name, strlen('Ours\\'));
         $kind = interface_exists($real) ? 'interface' : 'class';
         if ($kind === 'class' && ! class_exists($real)) {
@@ -44,7 +40,7 @@ spl_autoload_register(function (string $name) use ($pieces): void {
     }
 });
 
-/** What a comment says after a tag. */
+/** Extracts the tagged type, preserving nested parentheses and generic arguments. */
 function tag(ReflectionFunctionAbstract $of, string $tag): string
 {
     $pattern = "/^[\\s*\\/]*@$tag\\s+((?:\\((?:[^()]|(?1))*\\)|<(?:[^<>]|(?1))*>|[^\\s(<])+)/m";
@@ -53,13 +49,13 @@ function tag(ReflectionFunctionAbstract $of, string $tag): string
     return $found[1] ?? '';
 }
 
-/** Whether a type is the object itself, or `$this|T`, where a callback gives the other one. */
+/** Recognizes receiver return types, including `$this|T` but excluding `$this|mixed`. */
 function is_itself(string $type): bool
 {
     return preg_match('/^(static|\$this|self)\b(?!\|mixed)/', $type) === 1;
 }
 
-/** A method of a class, or of what it hands calls on to. */
+/** Follows Eloquent relation and builder forwarding when a method is absent. */
 function method_of(ReflectionClass $class, string $name): ?ReflectionMethod
 {
     if ($class->hasMethod($name)) {
@@ -96,7 +92,7 @@ function compare(string $name, ReflectionFunctionAbstract $ours, ReflectionFunct
     $gives = fn ($of) => tag($of, 'return') ?: (string) $of->getReturnType();
     [$ours_gives, $real_gives] = [$gives($ours), $gives($real)];
     $is_same = is_itself($ours_gives) === is_itself($real_gives);
-    // Types of our own say more than Laravel does.
+    // Synthetic `laravel-` types refine the framework's own return types.
     $is_exact = str_contains($ours_gives, 'laravel-') || $real_gives === '';
     if (! $is_same && ! $is_exact || getenv('ALL')) {
         echo "$name: gives $ours_gives, but $real_gives there\n";

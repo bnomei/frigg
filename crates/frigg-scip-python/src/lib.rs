@@ -1,20 +1,11 @@
-//! Finds what the names in a Python project refer to, from the text alone.
+//! Resolves Python names statically from repository sources and bundled standard library stubs.
 //!
-//! No interpreter runs, and only the files of the repository are read. Python settles many names
-//! only at run time, so this follows what the code tells: imports, bases of classes, annotations,
-//! and what is assigned to variables and attributes and returned by functions.
+//! [`lower`] compiles scope headers and bodies to type operations. [`slice`] retains cross-file
+//! dependencies. [`project`] resolves imports via [`modules`] and iterates [`machine`] over these
+//! summaries. [`resolve`] runs the full programs for each requested file without executing Python.
 //!
-//! 1. [`lower`] turns a file into short programs, one for the header and one for the body of every
-//!    class and function, and [`slice`] keeps what other files can notice of them.
-//! 2. [`project`] finds the files that imports mean ([`modules`]), and runs those programs on types
-//!    instead of values ([`machine`]) until nothing changes any more.
-//! 3. [`resolve`] runs the whole programs of a file and says where their names lead.
-//!
-//! What a name can be is a set of possibilities. A name is linked to every definition that is among
-//! them, and it is open if none is and the project has something with that name.
-//!
-//! The files in `library` describe the parts of the standard library through which the types of a
-//! project pass, such as containers, iterators and decorators.
+//! Imports, bases, annotations, assignments and return types can yield several definitions for a
+//! name. Links include all known targets. Unresolved names with project candidates stay open.
 
 mod code;
 mod infer;
@@ -31,13 +22,13 @@ mod view;
 
 use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
-/// Python, as [`frigg_scip::update`] needs it.
+/// Python source, stub and manifest adapter for [`frigg_scip::update`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Python;
 
 macro_rules! library {
     ($($path:literal,)+) => {
-        /// The files that describe the standard library. No path of a repository starts with `/`.
+        /// A leading `/` distinguishes bundled stubs from repository paths.
         const LIBRARY: &[(&str, &str)] = &[
             $((concat!("/", $path), include_str!(concat!("../library/", $path))),)+
         ];
@@ -69,8 +60,7 @@ library! {
     "weakref.pyi",
 }
 
-/// The attributes of what code has without an import: values of the built-in types, open files,
-/// generators and exceptions.
+/// Built-in, file, generator and exception attributes excluded from name-only guesses.
 const COMMON_ATTRIBUTES: &str = "\
     aclose add add_note append args as_integer_ratio asend athrow bit_count bit_length buffer \
     c_contiguous capitalize casefold cast center characters_written clear close closed conjugate \
@@ -118,9 +108,8 @@ impl Language for Python {
                 .any(|common| common == guess.name)
     }
 
-    /// Measured in twelve repositories such as Django and ComfyUI, at names that they declare too, with
-    /// Pyright and the installed packages, and by reading where that says nothing. Of 1,000 random
-    /// names none was wrong, and of 60 from each repository 2 of 720.
+    /// External-name calibration against Pyright with installed packages and manual review:
+    /// 0/1,000 errors in a random sample and 2/720 sampling 60 overlapping names per repository.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
@@ -131,7 +120,7 @@ impl Language for Python {
         }
         let tree = syntax::parse(text)?;
         let lowered = lower::lower(text, &tree, budget);
-        // Code that is too deep could declare anything.
+        // Truncation can hide declarations, so a partial outline is unsafe to reuse.
         (!lowered.is_cut).then(|| slice::outline(&lowered))
     }
 

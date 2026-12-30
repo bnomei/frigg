@@ -1,4 +1,4 @@
-//! Blade view and component symbol extraction plus Flux relation evidence.
+//! Blade view and component symbols, template references, and Livewire and Flux usage.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,6 +15,8 @@ use crate::indexer::{
 
 use super::registry::SymbolLanguage;
 
+/// Appends template symbols under a module named from the view path, falling back
+/// to the filename stem and then `blade`.
 pub(crate) fn collect_symbols_from_source(
     path: &Arc<Path>,
     source: &str,
@@ -130,7 +132,7 @@ pub(crate) fn collect_symbols_from_source(
     collect_property_symbols(source, path, symbols, "@aware");
 }
 
-/// Blade template relation categories used when resolving view and component graph edges.
+/// Template construct that introduced a reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum BladeRelationKind {
     Extends,
@@ -140,7 +142,7 @@ pub(crate) enum BladeRelationKind {
     DynamicComponent,
 }
 
-/// One Blade `@extends` / `@include` / component relation with optional owner symbol.
+/// Unresolved `@extends`, `@include` or component reference with its expected target kind.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BladeRelationEvidence {
     pub(crate) owner_symbol_id: Option<StableSymbolId>,
@@ -150,7 +152,7 @@ pub(crate) struct BladeRelationEvidence {
     pub(crate) line: usize,
 }
 
-/// Flux UI component prop/slot/variant hints extracted from Blade for ranking and graph edges.
+/// Flux UI component properties, slots and variants used for ranking and graph edges.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FluxComponentHint {
     pub(crate) props: Vec<String>,
@@ -160,7 +162,7 @@ pub(crate) struct FluxComponentHint {
     pub(crate) local_overlay: bool,
 }
 
-/// Blade template evidence bundle covering relations, Livewire usage, and Flux component hints.
+/// Deduplicated references and component hints for one template.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BladeSourceEvidence {
     pub(crate) relations: Vec<BladeRelationEvidence>,
@@ -172,7 +174,7 @@ pub(crate) struct BladeSourceEvidence {
 
 pub(crate) const FLUX_REGISTRY_VERSION: &str = "2026-03-08-mvp";
 
-/// Extracts Blade relation and component evidence from template source and module symbols.
+/// Attributes references to the template's module when it has an indexed symbol.
 pub(crate) fn extract_source_evidence_from_source(
     source: &str,
     file_symbols: &[SymbolDefinition],
@@ -285,7 +287,8 @@ pub(crate) fn extract_source_evidence_from_source(
     evidence
 }
 
-/// Resolves Blade relation evidence into graph edges between indexed symbols.
+/// Emits distinct, non-self `RefersTo` edges for unique targets of the expected kind.
+/// Case-insensitive lookup applies only when no exact match exists.
 pub(crate) fn resolve_relation_evidence_edges(
     symbols: &[SymbolDefinition],
     symbol_index_by_stable_id: impl Fn(StableSymbolId) -> Option<usize>,

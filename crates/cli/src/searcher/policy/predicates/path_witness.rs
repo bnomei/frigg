@@ -1,7 +1,4 @@
-//! Path-witness predicates over recall intent, query terms, and witness candidate shape.
-//!
-//! Leaves gate witness-recall eligibility from query terms, recall intent, and candidate shape
-//! before overlap scoring runs.
+//! Path-witness eligibility and scoring predicates over intent, query terms, and path shape.
 
 #![allow(dead_code)]
 

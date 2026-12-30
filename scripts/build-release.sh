@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Build the release from Cargo.lock. Musl targets prefer cross and require
+# a target C compiler on PATH for the Cargo fallback.
 set -euo pipefail
 
 : "${TARGET:?TARGET is required}"

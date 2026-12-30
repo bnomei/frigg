@@ -1,7 +1,4 @@
-//! Runtime cache helpers used by the MCP server.
-//!
-//! These helpers make the declared cache budgets operational by trimming process-wide response
-//! caches with approximate serialized-size accounting instead of entry count alone.
+//! Process-wide cache eviction, repository invalidation, and watch status reporting.
 
 use super::*;
 use crate::mcp::server_cache::ResultHandleSourceRevision;
@@ -9,8 +6,7 @@ use serde::Serialize;
 use std::io::Read;
 
 impl FriggMcpCacheState {
-    /// Drops everything the server remembers about a repository, which can be gigabytes. The next
-    /// call builds it again.
+    /// Releases repository caches and pending generation state without deleting the stored index.
     pub(super) fn forget_repository(
         &self,
         runtime_state: &FriggMcpRuntimeState,
@@ -38,7 +34,7 @@ impl FriggMcpCacheState {
             .remove(repository_id);
         write(&self.precise_generator_probe_cache)
             .retain(|key, _| key.repository_id != *repository_id);
-        // The epochs keep a call that is still running from storing what it read before.
+        // In-flight requests must not repopulate these caches with pre-invalidation data.
         self.repository_response_freshness_cache_epoch
             .fetch_add(1, Ordering::AcqRel);
         write(&self.repository_response_freshness_cache)
@@ -91,9 +87,7 @@ impl FriggMcpServer {
         telemetry.entry(family).or_default().record(event, count);
     }
 
-    /// Trims a process-wide cache against its configured entry and byte budget.
-    /// The byte estimator is intentionally approximate; the goal is bounded residency for
-    /// long-lived servers rather than exact heap accounting.
+    /// Enforces entry limits and estimated byte budgets, not exact heap usage.
     pub(super) fn trim_runtime_cache_to_budget<K, V, F>(
         &self,
         family: RuntimeCacheFamily,
@@ -181,7 +175,7 @@ impl FriggMcpServer {
         Ok(Arc::new(FileContentSnapshot::from_bytes(bytes)))
     }
 
-    /// Revision of a file that a result row names. A snapshot would also split and decode its text.
+    /// Computes a match revision without decoding or splitting the source into lines.
     pub(super) fn file_source_revision(
         &self,
         root: &Path,
@@ -334,10 +328,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Compact agent-facing watch projection from mode, leases, dual-class queue, and tasks.
-    ///
-    /// Does not dump raw `WatchEvent` history. Queue depth / dirty counts (EXP-hotpath-queue D)
-    /// help choose `wait_watch` vs path-scoped live-disk; dual-class only (no third queue).
+    /// Summarizes watch leases and manifest and semantic refresh activity without exposing events.
     pub(super) fn watch_status_summary(
         &self,
         workspace: Option<&crate::mcp::workspace_registry::AttachedWorkspace>,

@@ -1,12 +1,6 @@
-//! Projection rows and file lists, stored as blocks that snapshots share.
-//!
-//! The rows of a family are cut into blocks, and each block is stored once under the hash of its
-//! text. A head lists the blocks of its snapshot. An edit changes the rows of few files, so an index
-//! run writes only the blocks around them and refers to the stored ones for the rest. The files of
-//! a snapshot are stored in the same way, and the snapshot lists their blocks.
-//!
-//! Next to each list is the hash of its blocks. Rows that do not fit the hashes are damaged. They
-//! count as missing, so no question and no index run works with them or stops at them.
+//! Content-addressed blocks shared by manifest snapshots and projection heads.
+//! Each owner stores an ordered list of block IDs and a digest of the corresponding
+//! hashes. A mismatch makes the rows unavailable for search or incremental reuse.
 
 use crate::domain::{FriggError, FriggResult};
 use crate::storage::{
@@ -27,16 +21,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::common::normalize_repository_snapshot_ids;
 use super::rows::{ProjectionRows, RowBlock};
 
-/// Average number of paths whose rows share a block. Smaller blocks repeat less after an edit but
-/// make the lists longer that every head stores.
+/// Target paths per block. Smaller blocks reduce rewrites but lengthen each head's ID list.
 const PATHS_PER_BLOCK: u8 = 64;
 
-/// A row of one projection family, or a file of a snapshot. Rows are stored as JSON arrays of their
-/// columns.
+/// Manifest entries and projection rows serialize as positional JSON arrays.
 pub(crate) trait ProjectionRow: Serialize + DeserializeOwned + Send + Sync {
     const FAMILY: &'static str;
 
-    /// Path that keeps the rows of one file together.
+    /// Rows with the same path must stay in one block.
     fn block_path(&self) -> &str;
 }
 
@@ -84,13 +76,13 @@ projection_row!(PathAnchorSketchProjection, "path_anchor_sketch",
 projection_row!(ManifestEntry, "file_manifest",
     path, sha256, size_bytes, mtime_ns; path);
 
-/// The rows of a stored block. They can borrow its texts.
+/// Decoded rows can borrow strings from the block buffer.
 pub(crate) fn rows_of_block<'a, R: Deserialize<'a>>(text: &'a [u8]) -> FriggResult<Vec<R>> {
     serde_json::from_slice(text)
         .map_err(|err| FriggError::Internal(format!("failed to decode stored rows: {err}")))
 }
 
-/// A text of a stored row, borrowed unless it has an escaped character.
+/// JSON strings borrow from the block unless they require unescaping.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub(crate) struct Text<'a>(#[serde(borrow)] pub(crate) Cow<'a, str>);
 
@@ -100,7 +92,7 @@ impl<'a> From<&'a String> for Text<'a> {
     }
 }
 
-/// A column with a list of blocks. The column `<column>_hash` next to it has the hash of the list.
+/// A block ID column paired with its `<column>_hash` digest.
 pub(in crate::storage) struct BlockList {
     pub(in crate::storage) table: &'static str,
     pub(in crate::storage) column: &'static str,
@@ -116,10 +108,8 @@ pub(in crate::storage) const ROWS_OF_HEAD: BlockList = BlockList {
 };
 
 impl BlockList {
-    /// SQL that joins each row of the table, as `owner`, with the ids that it lists, as `entry`.
-    ///
-    /// A list that is no JSON array any more has no ids, because an error would stop every index run
-    /// until somebody deletes the database.
+    /// Joins each `owner` to its block IDs as `entry`. Treat malformed lists as empty
+    /// so `json_each` cannot abort a rebuild or prevent cleanup of unused blocks.
     pub(in crate::storage) fn entries(&self) -> String {
         let Self { table, column } = self;
         format!(
@@ -133,15 +123,13 @@ impl BlockList {
     }
 }
 
-/// Text of one block and the hash that names it.
 pub(in crate::storage) struct EncodedBlock {
     hash: [u8; 32],
     rows: String,
 }
 
-/// A block of a new list.
 pub(in crate::storage) enum Block {
-    /// One that another list has already.
+    /// Reuse the existing block ID without serializing its rows again.
     Stored(ListedBlock),
     New(EncodedBlock),
 }
@@ -235,13 +223,9 @@ fn anchors_in_order(bundle: &mut RetrievalProjectionBundle) -> Vec<PathAnchorSke
     rows
 }
 
-/// Replaces the rows of `files`, or of those that `bundle` names for a family, in the stored blocks of
-/// the family by those in `bundle`, and returns the blocks and the number of rows of the new head. They
-/// are those that [`encode_family`] would make of all rows. Families that follow from paths keep their
-/// blocks if the list of files is the same.
-///
-/// Returns `None` if a stored text does not fit its hash. Taken over, it would stay damaged until
-/// the files around it change.
+/// Applies per-file replacements to a family, reusing unaffected blocks. The resulting
+/// blocks and row count must match a full [`encode_family`] of the updated rows.
+/// Returns `None` if the base blocks cannot be verified.
 pub(super) fn change_family(
     conn: &Connection,
     family: &str,
@@ -308,7 +292,7 @@ fn change_blocks<R: ProjectionRow>(
     let Some(first_paths) = first_paths else {
         return Ok(None);
     };
-    // The rows of a file are in the last block that does not start after it.
+    // A path belongs to the block with the greatest start path at or below it.
     let block_of = |path: &str| {
         first_paths
             .partition_point(|first| first.as_str() <= path)
@@ -323,7 +307,7 @@ fn change_blocks<R: ProjectionRow>(
     for path in files {
         let block = block_of(path);
         changed[block] = true;
-        // Without the rows that it starts with, a block is a part of the one before it.
+        // Deleting a boundary path merges the remaining rows into the preceding block.
         if block > 0 && first_paths[block] == *path && !has_new_rows(path) {
             changed[block - 1] = true;
         }
@@ -366,15 +350,14 @@ fn change_blocks<R: ProjectionRow>(
         {
             rows.push(row);
         }
-        // Keeps the order of the rows of one file.
+        // Stable sort preserves ranking order within a file.
         rows.sort_by(|left, right| left.block_path().cmp(right.block_path()));
         result.extend(encode_blocks(&rows)?);
     }
     Ok(Some((result, row_count)))
 }
 
-/// Reads something from the text of each block. Returns `None` if a text is gone or does not fit its
-/// hash.
+/// Returns `None` for the entire list if any block is missing, mismatched or rejected by `read`.
 fn read_texts<T>(
     conn: &Connection,
     blocks: &[ListedBlock],
@@ -392,15 +375,13 @@ fn read_texts<T>(
     blocks.iter().map(&mut read_text).collect()
 }
 
-/// Path of the first row in the text of a block.
 fn first_path<R: ProjectionRow>(text: &[u8]) -> Option<String> {
     let after_bracket = text.get(1..)?;
     let mut rows = serde_json::Deserializer::from_slice(after_bracket).into_iter::<R>();
     Some(rows.next()?.ok()?.block_path().to_owned())
 }
 
-/// Cuts rows before some paths, chosen by the path alone. Adding or removing a file then moves the
-/// cuts next to it and leaves every other block as it is.
+/// Path hashes determine boundaries so insertions and deletions do not shift distant blocks.
 pub(in crate::storage) fn encode_blocks<R: ProjectionRow>(rows: &[R]) -> FriggResult<Vec<Block>> {
     let starts_block =
         |path: &str| blake3::hash(path.as_bytes()).as_bytes()[0].is_multiple_of(PATHS_PER_BLOCK);
@@ -421,7 +402,7 @@ pub(in crate::storage) fn encode_blocks<R: ProjectionRow>(rows: &[R]) -> FriggRe
     .collect()
 }
 
-/// One hash for a list of blocks. It is another one if any of them is missing, replaced or changed.
+/// The digest covers both block identity and order, independent of SQLite row IDs.
 pub(in crate::storage) fn hash_of_list(hashes: impl IntoIterator<Item = [u8; 32]>) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     for hash in hashes {
@@ -430,9 +411,8 @@ pub(in crate::storage) fn hash_of_list(hashes: impl IntoIterator<Item = [u8; 32]
     *hasher.finalize().as_bytes()
 }
 
-/// Stores the blocks that are not stored yet and returns the ids of all of them as a JSON array.
-///
-/// A stored block with another text than its hash says is damaged. It gets the right text again.
+/// Returns ordered block IDs as JSON. Newly encoded rows repair stored content
+/// that no longer matches its hash.
 pub(in crate::storage) fn store_blocks(
     tx: &Transaction<'_>,
     blocks: &[Block],
@@ -457,7 +437,7 @@ pub(in crate::storage) fn store_blocks(
     Ok(serde_json::Value::from(ids).to_string())
 }
 
-/// Deletes the blocks that no head and no snapshot lists any more.
+/// A block can be reclaimed only when neither a head nor a snapshot references it.
 pub(in crate::storage) fn delete_unused_blocks(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
     tx.execute(
         &format!(
@@ -537,11 +517,9 @@ impl Storage {
         self.load_projection_rows(repository_id, snapshot_id)
     }
 
-    /// Loads the rows of a family, or `None` if the snapshot has no complete rows of this version.
-    /// Damaged ones count as missing.
-    ///
-    /// Reads and decodes only the blocks that `earlier` does not have yet. `decode` gets the text of a
-    /// block, for [`rows_of_block`], and returns how many rows it has and what it made of them.
+    /// Reuses decoded blocks from `earlier` by hash. For each new block, `decode`
+    /// returns the stored row count separately from the transformed rows.
+    /// A missing head or a version, hash or row-count mismatch returns `None`.
     pub(crate) fn load_projection_family<R: ProjectionRow, T: Send + Sync>(
         &self,
         repository_id: &str,
@@ -564,8 +542,7 @@ impl Storage {
             ))
         };
 
-        // One transaction, so an index run cannot delete blocks between the statements. It only reads,
-        // and must not wait for that run.
+        // Keep one read snapshot across head and block lookups without acquiring a write lock.
         let mut conn = self.open_current_schema_connection()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -642,14 +619,13 @@ impl Storage {
     }
 }
 
-/// The stored state of one projection family.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct StoredHead {
     pub(super) heuristic_version: i64,
     pub(super) scip_key: String,
     pub(super) outdated_paths: String,
     pub(super) row_count: i64,
-    /// The blocks of its rows in their order, or `None` if the list does not fit its hash.
+    /// Ordered block references, or `None` on a list digest mismatch.
     pub(super) blocks: Option<Vec<ListedBlock>>,
 }
 
@@ -659,9 +635,7 @@ pub(in crate::storage) struct ListedBlock {
     hash: [u8; 32],
 }
 
-/// Loads the heads of a snapshot by family, all of them or the one of `family`.
-///
-/// This does not read the text of the blocks, which whoever loads rows compares with the hash.
+/// Verifies the ordered list of block hashes. Row loaders verify block contents separately.
 pub(super) fn load_heads(
     conn: &Connection,
     repository_id: &str,
@@ -693,7 +667,7 @@ pub(super) fn load_heads(
                 head.insert((stored, row.get::<_, Vec<u8>>(5)?, Vec::new()))
             }
         };
-        // Without a block that is gone or has no such hash, the hash of the list is another one.
+        // Omitting absent or invalid hashes exposes missing blocks in the list digest.
         if let Ok(hash) = row.get(8) {
             let id = row.get(7)?;
             blocks.push((row.get::<_, i64>(6)?, ListedBlock { id, hash }));
@@ -714,12 +688,8 @@ pub(super) fn load_heads(
     Ok(heads.collect())
 }
 
-/// Loads the wanted rows of the list that `condition` finds, in the order they were stored, and the
-/// snapshot they belong to.
-///
-/// Returns `None` without such a list, and if the rows are not the ones that were stored, because a
-/// block is missing or has another text. Everything is read with one statement, so an index run of
-/// another process cannot delete blocks in between.
+/// Reads the owner and blocks in one statement so concurrent pruning cannot split the read.
+/// Returns matching rows in stored order, or `None` for a missing list or digest mismatch.
 pub(in crate::storage) fn load_listed_rows<R: ProjectionRow>(
     conn: &Connection,
     list: &BlockList,

@@ -1,7 +1,4 @@
-//! `find_implementations` across precise, Rust-fact, and language-specific heuristic strategies.
-//!
-//! `find_implementations` chains precise coverage, Rust facts, and language-specific heuristics
-//! before ranking locations.
+//! Implementation and call hierarchy queries using SCIP, Rust facts, and language heuristics.
 
 use super::*;
 use crate::mcp::server::navigation_precise::OccurrenceSources;
@@ -27,7 +24,7 @@ impl FriggMcpServer {
             .await
     }
 
-    /// Run implementations against a target selected by a composite navigation operation.
+    /// Reuse the impact bundle's selected target when supplied.
     pub(in crate::mcp::server) async fn find_implementations_for_resolved_target_impl(
         &self,
         params: FindImplementationsParams,
@@ -323,7 +320,7 @@ impl FriggMcpServer {
             .await
     }
 
-    /// Run incoming-call discovery against a target selected by a composite navigation operation.
+    /// Reuse the impact bundle's selected target when supplied.
     pub(in crate::mcp::server) async fn incoming_calls_for_resolved_target_impl(
         &self,
         params: IncomingCallsParams,
@@ -654,8 +651,7 @@ impl FriggMcpServer {
                     }));
                 }
 
-                // That nothing was found says something only if the index knows the target and leaves
-                // no call open that could be meant.
+                // Rule out callers only for an indexed target with no unresolved matches.
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
                     && open_places.unwrap_or_default() == 0
@@ -1046,9 +1042,8 @@ impl FriggMcpServer {
                     }));
                 }
 
-                // That nothing was found says something only if the index knows the target and leaves
-                // no call open that could be meant. What a variable stands for can have calls, but only
-                // symbols of the corpus have a known extent.
+                // Ruling out outgoing calls requires a known body span and no unresolved calls.
+                // An indexed variable alone does not identify the body of its value.
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
                     && target_corpus

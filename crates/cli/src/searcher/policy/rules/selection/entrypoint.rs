@@ -1,7 +1,4 @@
-//! Selection rules for entrypoint runtime, build-flow, and Laravel bootstrap paths.
-//!
-//! Boosts entrypoint runtime, build-flow, and Laravel bootstrap paths during witness-heavy
-//! retrieval.
+//! Entrypoint selection balances build workflows against runtime and Laravel bootstrap paths.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

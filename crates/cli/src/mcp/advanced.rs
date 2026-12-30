@@ -1,5 +1,4 @@
-//! Advanced-consumer MCP extensions that build on the stable runtime surface.
+//! Replay and citation workflows built on core MCP tools.
 
-/// Deep-search playbook, trace-artifact, and citation contracts for advanced MCP workflows.
 #[path = "deep_search.rs"]
 pub mod deep_search;

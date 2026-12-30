@@ -1,23 +1,19 @@
-//! Syntax tree for Blade templates, for structural search and syntax inspection.
+//! Blade template syntax trees for structural search and inspection.
 //!
-//! [`parse`] always returns a tree. A lexer splits the template into markup, echo, PHP and directive
-//! tokens; directives are then paired with their ends; a builder nests elements and blocks. An
-//! element or block that is not closed ends with its parent, so one mistake stays local.
-//!
-//! The rules follow the Laravel Blade documentation (directives and their ends, echoes, `@`
-//! escapes) and the HTML standard (tags, void elements, optional end tags, raw text, comments).
-//! Node names and positions follow what structural search has always returned for Blade.
+//! The rules follow the Laravel Blade documentation and the HTML standard. [`parse`] always
+//! returns a tree, pairing directives within their lexical scopes before nesting elements
+//! and blocks. Unclosed constructs end at their parent boundary.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// After this many argument lists without an end, later ones may only be [`SHORT_ARGUMENTS`] long.
-/// Without it, a file of `@if(@if(@if(` would be read to its end once per directive.
+/// Cap later scans at [`SHORT_ARGUMENTS`] after this many unterminated argument lists
+/// to avoid rescanning the remaining template for every `@if(`.
 const MAX_UNCLOSED_ARGUMENTS: usize = 64;
 const SHORT_ARGUMENTS: usize = 512;
 
-/// Every node type a tree can have, so a query can name an unknown one instead of finding nothing.
+/// Named node kinds for validating structural queries before matching.
 pub const NAMED_KINDS: &[&str] = &[
     "ERROR",
     "attribute",
@@ -246,8 +242,8 @@ fn starts_of(end: &str) -> Vec<String> {
     starts
 }
 
-/// One node. Children follow their parent in [`Tree::nodes`], and `next` is the index after the
-/// last descendant.
+/// A node with a byte range in the template. Its subtree occupies the entries in
+/// [`Tree::nodes`] from this node up to, but not including, `next`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     pub kind: &'static str,
@@ -749,9 +745,8 @@ impl Lexer<'_> {
         }
     }
 
-    /// Blade compiles a component also between the attributes of another tag, where it prints some.
-    /// Reads only a self-closing one. Any other ends at the `>` that ends the outer tag too, so the
-    /// caller need not try again in that tag.
+    /// Recognize only self-closing components between attributes. Otherwise the `>` closes
+    /// the outer tag, so roll back and stop trying components in this tag.
     fn component_in_tag(&mut self) -> bool {
         let (start, tokens, absent) = (self.at, self.tokens.len(), self.absent.len());
         self.in_component = true;
@@ -948,7 +943,7 @@ fn section_has_content(source: &str, directive: &Directive) -> bool {
         .is_some_and(|arguments| split_arguments(source, arguments).len() > 1)
 }
 
-/// Goes through PHP code. Parentheses, commas and quotes inside strings and comments mean nothing.
+/// Skips PHP strings and comments so their delimiters do not split directive arguments.
 #[derive(Default)]
 struct PhpUnits {
     /// No comment up to the end of a line begins before this position.
@@ -978,8 +973,8 @@ impl PhpUnits {
         at + length
     }
 
-    /// Length of a comment up to the end of its line. A line that closes a parenthesis it did not
-    /// open is no comment: in `@color(#fff)` and `@link(//host)` the directive ends there.
+    /// An unmatched `)` ends the directive, not a PHP comment, as in `@color(#fff)`
+    /// and `@link(//host)`.
     fn line_comment(&mut self, rest: &[u8], at: usize) -> usize {
         if at < self.no_comment_before {
             return 1;
@@ -990,7 +985,7 @@ impl PhpUnits {
                 b'\n' => return length,
                 b'(' => depth += 1,
                 b')' if depth == 0 => {
-                    // It is also one that a later part of the line did not open.
+                    // The same unmatched `)` rules out later comment starts before it.
                     self.no_comment_before = at + length;
                     return 1;
                 }
@@ -1161,7 +1156,7 @@ impl<'a> Builder<'a> {
         self.end = range.end;
     }
 
-    /// Text and PHP code include the space after them, except behind a few signs.
+    /// Preserve trailing whitespace in text and PHP spans except after punctuation below.
     fn with_space(&self, range: Range<usize>, limit: usize) -> Range<usize> {
         let last = self.source.as_bytes()[range.end - 1];
         if matches!(last, b'!' | b'(' | b')' | b'-' | b'{' | b'}') {
@@ -1587,8 +1582,7 @@ mod tests {
         );
     }
 
-    /// Cuts a template that uses every construct at every character, and joins the halves of two
-    /// cuts, as an unfinished edit does.
+    /// Test prefixes, suffixes and rotations at every UTF-8 character boundary.
     #[test]
     fn unfinished_templates_still_give_a_well_formed_tree() {
         let source = concat!(

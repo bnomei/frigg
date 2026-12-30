@@ -1,15 +1,12 @@
-//! Frees the caches of repositories that nobody asks about any more.
+//! Releases repository caches after [`KEPT_UNUSED`] without a tool call.
 //!
-//! The rule is the same for all clients: the caches of a repository go when no tool call has used
-//! it for [`KEPT_UNUSED`]. Edits and index runs are no use. A session keeps the watcher of its
-//! repositories, so their index stays up to date.
+//! Background tasks delay release but do not reset the idle timer. Sessions keep their watch
+//! leases; sessionless repositories reacquire a watcher on the next call.
 
 use super::symbol_index::lock;
 use super::*;
 
-/// How long a repository keeps its caches after the last call that used it.
 const KEPT_UNUSED: Duration = Duration::from_secs(15 * 60);
-/// How often to look whether the index run that delays a release has ended.
 const RUNNING_TASK_CHECK: Duration = Duration::from_secs(1);
 
 pub(super) struct RepositoryUses {
@@ -65,8 +62,7 @@ impl RepositoryUses {
     }
 }
 
-/// The repositories that one call uses. All clones of the server that work for the call share it,
-/// so it lasts until the last of them is done, also when nobody waits for the answer any more.
+/// Shared by all workers for a call. Cancellation cannot release caches a worker still uses.
 pub(super) struct CallUses {
     all: Arc<RepositoryUses>,
     repository_ids: Mutex<BTreeSet<String>>,
@@ -80,7 +76,6 @@ impl Drop for CallUses {
     }
 }
 
-/// A repository whose caches go once it is unused.
 struct UsedRepository {
     workspace: AttachedWorkspace,
     runtime_state: FriggMcpRuntimeState,
@@ -89,7 +84,7 @@ struct UsedRepository {
 }
 
 impl UsedRepository {
-    /// Frees the caches, or returns when to look again.
+    /// Returns the next check time if a call, task, or idle timeout prevents eviction.
     fn free_if_unused(&self) -> Result<(), Instant> {
         let repository_id = &self.workspace.repository_id;
         let uses = &self.runtime_state.repository_uses;
@@ -119,7 +114,7 @@ impl UsedRepository {
                 return Err(now + RUNNING_TASK_CHECK);
             }
             repositories.remove(repository_id);
-            // A call that comes now waits for the lock, and then finds no watcher and gets one.
+            // Detach under the usage lock so a new call acquires its own watcher.
             self.sessionless.take_watcher(repository_id)
         };
         self.cache_state
@@ -131,7 +126,7 @@ impl UsedRepository {
     async fn free_when_unused(self: Arc<Self>) {
         loop {
             let repository = Arc::clone(&self);
-            // Freeing hundreds of megabytes takes a while.
+            // Large corpus drops must not block the async runtime.
             let freed = task::spawn_blocking(move || repository.free_if_unused()).await;
             let Ok(Err(look_again_at)) = freed else {
                 return;
@@ -148,7 +143,7 @@ impl FriggMcpServer {
         *lock(&self.runtime_state.repository_uses.kept_unused) = kept_unused;
     }
 
-    /// The server for one tool call.
+    /// Starts a shared usage record for this call and its workers.
     pub(super) fn recording_uses(mut self) -> Self {
         self.session_state.uses = Some(Arc::new(CallUses {
             all: Arc::clone(&self.runtime_state.repository_uses),
@@ -157,14 +152,14 @@ impl FriggMcpServer {
         self
     }
 
-    /// The server for work that goes on after the call that started it.
+    /// Detaches background work from the initiating call's idle timer.
     pub(super) fn for_background_work(&self) -> Self {
         let mut server = self.clone();
         server.session_state.uses = None;
         server
     }
 
-    /// Keeps the caches of `workspace` while the current call runs and for a while after it.
+    /// Counts each repository once per call and schedules eviction on first use.
     pub(super) fn record_use(&self, workspace: &AttachedWorkspace) {
         let Some(call) = &self.session_state.uses else {
             return;

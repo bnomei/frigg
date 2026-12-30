@@ -1,10 +1,5 @@
-//! Dogfood board (`surface=dogfood`).
-//!
-//! Default: realistic monorepo-shaped fixture under
-//! `tests/fixtures/futura_dogfood/` (stable `^crates/` anchors).
-//!
-//! Optional live checkout: set `FUTURA_BENCH_DOGFOOD_ROOT` to pin the Frigg
-//! repository root under test (slower; writes `.frigg/` under that root).
+//! Search and navigation scenarios on a copy of `tests/fixtures/futura_dogfood`.
+//! `FUTURA_BENCH_DOGFOOD_ROOT` selects a live checkout and writes `.frigg/` there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,7 +19,7 @@ use crate::harness::{
     structured_tool_result,
 };
 
-/// Resolve dogfood workspace: env pin, else materialize the dogfood-shaped fixture.
+/// The flag authorizes cleanup only for a temporary fixture, never the live checkout.
 fn prepare_dogfood_workspace() -> (PathBuf, bool) {
     if let Ok(override_root) = std::env::var("FUTURA_BENCH_DOGFOOD_ROOT") {
         let path = PathBuf::from(override_root);
@@ -373,8 +368,7 @@ async fn run_read_match_handle(report: &Mutex<harness::BenchReport>, root: &Path
 async fn run_ignored_docs_absence(report: &Mutex<harness::BenchReport>, root: &Path) {
     let started = Instant::now();
     let outcome = async {
-        // Fixture (and live Frigg) keep /docs/ out of the indexed tree. Distinctive
-        // contract phrases must not appear under docs/ in search hits.
+        // The fixture excludes `docs/` even when those files contain exact query terms.
         let server = server_for_root(root).await;
         let response = server
             .search_text(Parameters(SearchTextParams {
@@ -581,9 +575,7 @@ async fn run_impact_bundle_if_registered(report: &Mutex<harness::BenchReport>, r
             !response.symbols.is_empty(),
             format!("impact_bundle expected symbol hits: {response:?}"),
         )?;
-        // Composition: prefer non-empty refs/callers when graph available; otherwise
-        // recovery diagnostics. Note: success paths always populate recovery.suggested_next
-        // (single next-step channel), so that alone does not prove graph composition.
+        // Suggested steps count as recovery, not evidence that graph results were returned.
         let composed = !response.references.is_empty() || !response.incoming_calls.is_empty();
         let has_zero_hit_recovery = response.recovery.correction_hint.is_some()
             || response.recovery.error_code.is_some()
@@ -615,7 +607,7 @@ async fn run_wrong_repo_zero_recovery(report: &Mutex<harness::BenchReport>, root
     let started = Instant::now();
     let outcome = async {
         let server = server_for_root(root).await;
-        // Explicit nonsense repository_id should fail or zero with recovery, not hang.
+        // An unknown ID must not fall back to the session's default repository.
         let result = server
             .search_text(Parameters(SearchTextParams {
                 query: "PUBLIC_TOOL_NAMES".to_owned(),
@@ -645,7 +637,6 @@ async fn run_wrong_repo_zero_recovery(report: &Mutex<harness::BenchReport>, root
                 )?;
             }
             Err(err) => {
-                // Typed invalid/not-found is acceptable recovery for bad repository_id.
                 let msg = format!("{err:?}");
                 require(
                     msg.contains("repository")

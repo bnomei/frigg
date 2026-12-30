@@ -1,4 +1,4 @@
-//! Repository discovery MCP wire types returned by `list_repositories` and workspace summaries.
+//! Repository discovery, file listings, and index health for MCP and the HTTP status endpoint.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

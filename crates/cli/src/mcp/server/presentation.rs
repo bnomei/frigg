@@ -1,7 +1,5 @@
-//! Compact versus full response shaping, text-first read surfaces, and `result_handle` allocation.
-//!
-//! Shapes compact versus full tool payloads and allocates `result_handle` ids for deferred
-//! `read_match` follow-ups. A session stores what its ids mean. Without one, see `sessionless`.
+//! Compact and full MCP responses, recovery actions, and source-bound result handles.
+//! Sessions cache handle and continuation bindings; sessionless calls encode them in tokens.
 
 use super::*;
 use crate::domain::model::TextMatch;
@@ -21,9 +19,8 @@ use std::hash::{Hash, Hasher};
 /// How much of one line a search row shows. A minified line can be megabytes long.
 pub(super) const MAX_ROW_LINE_BYTES: usize = 500;
 
-/// Cuts each line of an excerpt that is longer than [`MAX_ROW_LINE_BYTES`], or returns `None` when
-/// there is none. The line of the match, which has `lines_before` lines before it, keeps the part
-/// around `column`, and the other lines keep their start.
+/// Clips long lines at UTF-8 boundaries, preserving the match column and the start of context
+/// lines. Returns `None` if no line needs clipping.
 pub(super) fn shorten_lines(excerpt: &str, lines_before: usize, column: usize) -> Option<String> {
     const BYTES_BEFORE_MATCH: usize = 100;
     if excerpt.len() <= MAX_ROW_LINE_BYTES
@@ -78,9 +75,7 @@ pub(in crate::mcp::server) enum SessionResultHandleLookup {
 }
 
 impl FriggMcpServer {
-    /// Follow-up navigation actions must preserve the opaque target issued with the result row.
-    /// They intentionally carry no reconstructed symbol or coordinate fields: replaying these
-    /// params routes through the shared target resolver without falling back to name ranking.
+    /// Reuse the issued target without name or coordinate hints that could select a different symbol.
     pub(super) fn target_follow_up_actions(
         target: Option<&crate::mcp::types::TargetRef>,
     ) -> Vec<crate::mcp::types::NextAction> {
@@ -121,8 +116,7 @@ impl FriggMcpServer {
         ]
     }
 
-    /// First target that resolves to exactly one symbol. Without a held corpus, only the files of
-    /// the targets are looked at: the corpus of a repository is too expensive for a suggestion.
+    /// Finds an unambiguous target without building a repository corpus just for a suggestion.
     pub(super) fn first_resolvable_target<'a>(
         &self,
         targets: impl IntoIterator<Item = &'a crate::mcp::types::TargetRef>,
@@ -156,8 +150,7 @@ impl FriggMcpServer {
         recovery.set_next_actions(actions);
     }
 
-    /// Navigation continuations always need a positive page width. Returning a token from an
-    /// empty explicit page would retain the same offset and create an infinite replay loop.
+    /// Rejects zero-width pages because replay would never advance the offset.
     pub(super) fn navigation_page_limit(
         &self,
         requested: Option<usize>,
@@ -173,8 +166,7 @@ impl FriggMcpServer {
             .min(self.config.max_search_results.max(1)))
     }
 
-    /// Stable v2 binding identity for navigation requests. The opaque continuation itself is
-    /// deliberately excluded: replay validates the repeated, behavior-affecting request.
+    /// Binds the tool, arguments, and repository scope but excludes the continuation itself.
     pub(super) fn navigation_continuation_digest<T: serde::Serialize>(
         tool: &str,
         params: &T,
@@ -195,12 +187,8 @@ impl FriggMcpServer {
         format!("navigation-v2:{:016x}", hasher.finish())
     }
 
-    /// Resolve the page offset and replay binding for navigation surfaces. Navigation recomputes
-    /// rows rather than retaining them, so the binding deliberately carries only identity and
-    /// offset. This is also used for branches whose target resolution discovers the final scope
-    /// late (route helpers, direct precise fallback, and disambiguation).
-    ///
-    /// The scope comes from the symbol corpus, which may have to be built first.
+    /// Validates a navigation offset against the resolved repository scope. Without file versions,
+    /// the response cannot issue a replayable continuation.
     pub(super) async fn navigation_continuation_context<T>(
         &self,
         tool: &'static str,
@@ -362,8 +350,7 @@ impl FriggMcpServer {
         matches!(Self::response_mode(mode), ResponseMode::Full)
     }
 
-    /// Hybrid pivot rows for recovery. Exact preference uses post-guardrail `rank_reasons` when
-    /// present, else strong lexical sources (production probe runs before rank_reasons are filled).
+    /// Strong lexical anchors can guide recovery even before `rank_reasons` are populated.
     pub(super) fn hybrid_pivot_match_sources(
         matches: &[SearchHybridMatch],
     ) -> Vec<HybridPivotMatchSource<'_>> {
@@ -447,8 +434,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Allocate an opaque, metadata-only v2 continuation in this MCP session.
-    #[allow(dead_code)] // public-to-crate lifecycle hook consumed by subsequent surface tasks.
+    /// Issues a continuation without retaining result rows.
+    #[allow(dead_code)]
     pub(crate) fn store_session_continuation(&self, binding: ContinuationBinding) -> String {
         if let Some(call) = &self.session_state.call {
             return call.continuation(&binding);
@@ -485,9 +472,8 @@ impl FriggMcpServer {
         token
     }
 
-    /// Where the page of a token starts, for a search that keeps no more rows than it needs.
-    /// `binding` describes the request, still without its files. Without a session this refuses a
-    /// token of another request, because its position could be any number.
+    /// Estimates how many rows to collect before file versions are known. A sessionless token
+    /// must match the request before its client-supplied offset can influence allocation.
     pub(crate) fn session_continuation_position(
         &self,
         token: &str,
@@ -509,10 +495,9 @@ impl FriggMcpServer {
         Ok(position)
     }
 
-    /// Resolve a continuation only when all behavior-affecting request and snapshot bindings
-    /// match. The returned entry carries just a next position, never retained result rows.
+    /// Checks request identity and snapshot freshness before accepting a replay offset.
     #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // public-to-crate lifecycle hook consumed by subsequent surface tasks.
+    #[allow(dead_code)]
     pub(crate) fn session_continuation_lookup(
         &self,
         token: &str,
@@ -563,7 +548,7 @@ impl FriggMcpServer {
         Ok(binding.clone())
     }
 
-    #[allow(dead_code)] // reached through the continuation hooks above.
+    #[allow(dead_code)]
     fn prune_session_continuations(cache: &mut SessionContinuationCache, now: Instant) {
         while let Some(oldest) = cache.insertion_order.front().cloned() {
             let Some(entry) = cache.entries.get(&oldest) else {
@@ -708,14 +693,9 @@ impl FriggMcpServer {
         Self::drop_repository_continuations(&mut cache, &[repository_id]);
     }
 
-    /// Drop only anchors whose paths are in `dirty_paths` (EXP-handle-inval D).
-    ///
-    /// Handles with remaining clean-path matches stay valid. Handles that lose all matches
-    /// are removed (subsequent `read_match` → StaleHandle). **Empty** `dirty_paths` is a
-    /// known-empty set (noop refresh) and skips handle invalidation — use
-    /// [`Self::invalidate_session_result_handles_for_repository_ids`] for unknown sets.
-    ///
-    /// Fans out to every live session handle cache (HTTP multi-session).
+    /// Removes dirty anchors across live sessions, preserving handles with clean matches.
+    /// An empty list means no changes. For unknown paths, use
+    /// [`Self::invalidate_session_result_handles_for_repository_ids`].
     pub(super) fn invalidate_session_result_handles_for_paths(
         &self,
         repository_ids: &[&str],
@@ -755,9 +735,7 @@ impl FriggMcpServer {
                 cache.insertion_order.retain(|h| h != &handle);
             }
         });
-        // Continuation entries intentionally do not retain source paths. A dirty path can alter
-        // cardinality/order anywhere in a deterministic result set, so invalidate the affected
-        // repository conservatively instead of risking a cross-snapshot page.
+        // A single edit can reorder the whole result set, invalidating every page in scope.
         self.for_each_session_result_handle_cache(|cache| {
             Self::drop_repository_continuations(cache, repository_ids);
         });
@@ -847,7 +825,7 @@ impl FriggMcpServer {
         format!("{scope}:m{}", index + 1)
     }
 
-    /// Opaque per-session correlation scope used by additive result targets.
+    /// Result targets use the session's display ID, or `server` for sessionless HTTP.
     pub(super) fn result_target_scope(&self) -> String {
         self.session_state.display_session_id()
     }
@@ -864,8 +842,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// When the handles of this answer end: with the session, or once the file has changed or no call
-    /// has used the repository for a while.
+    /// Wire lifetime label. Idle release also invalidates sessionless handles.
     pub(super) fn handle_expires(&self) -> String {
         match &self.session_state.call {
             Some(_) => "source_change".to_owned(),
@@ -888,9 +865,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Resolve and snapshot each distinct producer source once before assigning any match ids.
-    /// Failed containment, authorization, bounded-read, or digest work leaves that discovery row
-    /// visible but deliberately unhandleable.
+    /// Binds each distinct file once. Rows without a verified source stay visible but receive
+    /// no match id.
     fn bind_result_handle_source_snapshots(
         &self,
         pending: impl IntoIterator<Item = (String, String)>,
@@ -901,7 +877,7 @@ impl FriggMcpServer {
         }
         let mut snapshots = BTreeMap::new();
         for (repository_id, paths) in files {
-            // Looked up once, because each time tells the watcher that the repository is in use.
+            // Root resolution records repository use, so do it once per repository.
             let Ok(roots) = self.canonical_roots_for_repository(Some(&repository_id)) else {
                 continue;
             };
@@ -919,13 +895,12 @@ impl FriggMcpServer {
                 };
                 Some(((repository_id.clone(), path), Arc::new(snapshot)))
             };
-            // An answer can list hundreds of files, and each of them is read.
             snapshots.par_extend(paths.into_par_iter().with_min_len(8).filter_map(of_file));
         }
         snapshots
     }
 
-    /// Stores the anchors of one result and returns its handle with one match id per anchor.
+    /// Preserves row positions for unbound matches and omits the handle if no anchors are bound.
     fn issue_result_handle(
         &self,
         tool_name: &'static str,
@@ -953,8 +928,7 @@ impl FriggMcpServer {
         (handle, match_ids)
     }
 
-    /// The only result-handle assignment path. It binds sources before exposing match ids so
-    /// every tool family shares identical containment and bounded-snapshot behavior.
+    /// Assigns match ids and navigation targets only after binding source revisions.
     fn assign_bound_result_handle<T>(
         &self,
         tool_name: &'static str,
@@ -1584,7 +1558,7 @@ impl FriggMcpServer {
             &[],
         );
         self.validate_recovery_actions(&mut response.recovery);
-        // Last, because the next actions come from words of the whole line.
+        // Derive follow-up actions from the full line before shortening excerpts.
         for matched in &mut response.matches {
             if let Some(excerpt) = shorten_lines(&matched.excerpt, 0, matched.column) {
                 matched.excerpt = excerpt;
@@ -1642,7 +1616,7 @@ impl FriggMcpServer {
                     if let Some(path_regex) = params.path_regex.as_ref() {
                         scope = scope.with_path_regex(path_regex.clone());
                     }
-                    // Without a class, all of them were searched.
+                    // A miss without an explicit filter already includes the all-classes fallback.
                     if let Some(path_class) = path_class {
                         scope = scope.with_path_class(path_class.as_str());
                     }
@@ -1732,7 +1706,7 @@ impl FriggMcpServer {
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }
-        // A guess by name that finds nothing does not show that there is nothing.
+        // A heuristic miss cannot establish absence without precise coverage.
         let reason_override = matches!(
             mode,
             NavigationMode::HeuristicNoPrecise | NavigationMode::UnavailableNoPrecise
@@ -1748,9 +1722,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// Says that the same call finds more shortly, if the index or precise data for it is just being
-    /// written. Then the rows change at any place, so there is no way to continue after this page.
-    /// Precise data also needs an index, so a heuristic answer says when there is none.
+    /// Reports missing index or precise data. Pending writes can reorder any page, so those
+    /// responses require a fresh request instead of a continuation.
     fn announce_missing_data(
         &self,
         recovery: &mut RecoveryFields,
@@ -1817,7 +1790,7 @@ impl FriggMcpServer {
             held_corpora,
             response.matches.is_empty(),
         );
-        // Whatever else the answer lacks, it is not about the name that was asked for.
+        // Lead with the name mismatch even when other recovery guidance applies.
         let name_off_line = response
             .metadata
             .as_ref()
@@ -3425,8 +3398,6 @@ mod tests {
         ));
     }
 
-    /// EXP-handle-inval D: dirty-path anchors drop; clean-path anchors on the same
-    /// handle (or other handles) remain valid for `read_match`.
     #[test]
     fn path_scoped_handle_invalidation_drops_only_dirty_anchors() {
         let server = presentation_test_server();

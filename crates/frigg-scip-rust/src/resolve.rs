@@ -1,4 +1,4 @@
-//! Finds everything that the names in one file refer to.
+//! Per-file Rust references from signatures, attributes, bodies and macro expansions.
 
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -16,10 +16,9 @@ use crate::types::{DefTypes, NO_VARIANT, Signature, Target, Ty, View};
 
 #[derive(Debug, Default)]
 pub(crate) struct FileLinks {
-    /// Places that declare something, sorted.
+    /// Sorted, deduplicated source definitions.
     pub definitions: Vec<(Span, Target)>,
-    /// Places that refer to something, sorted. If that is outside of the repository, there is no
-    /// other target for the place.
+    /// Sorted by span. Outside markers yield to other meanings at the same location.
     pub references: Vec<(Span, Target)>,
 }
 
@@ -30,7 +29,7 @@ struct FileResolver<'v, 'p> {
     definitions: Vec<(Span, Target)>,
 }
 
-/// Resolves the names in a file. `names` gets those that only this file has.
+/// Resolve original and expanded units using a file-local extension of project names.
 pub(crate) fn resolve_file<'p>(
     view: &View<'p>,
     names: &mut LocalNames<'p>,
@@ -92,7 +91,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
             .map(|place| (place, root))
             .collect::<FxHashMap<_, _>>();
         for node in root.descendants().filter(|node| node.is_named()) {
-            // Of several nodes in the same place, the innermost is the last.
+            // For coincident spans the innermost node wins.
             if let Some(found) = nodes.get_mut(&node.place()) {
                 *found = node;
             }
@@ -105,7 +104,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         view.set_removal(Removal::KEPT);
     }
 
-    /// Attribute macros, such as `#[tokio::test]`. Their scope is nearly always that of the file.
+    /// Approximate attribute macro visibility with file scope, including nested attributes.
     fn attributes(&mut self, s: Text<'_>, node: Node<'_>, scope: ModuleId) {
         for part in node.parts() {
             match part.k() {
@@ -135,7 +134,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                     };
                     let arguments = lower.snippet(arguments);
                     let tokens = tokenize(&arguments.text, &arguments.origin);
-                    // `cfg_attr(condition, attribute, ..)`.
+                    // The first `cfg_attr` argument is a predicate, not an attribute.
                     for part in split_tokens(inside(&tokens), ",").into_iter().skip(1) {
                         let mut ast = Ast::default();
                         let names = part.iter().step_by(2);
@@ -167,7 +166,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         }
     }
 
-    /// Reports the name of an attribute macro of the project.
+    /// Emit attribute path segments only when the final name resolves to a macro definition.
     fn attribute(&mut self, ast: &Ast, path: PathId, scope: ModuleId) {
         let (found, _) = self.view.resolve_path(scope, ast, path, |_, _| ());
         if !matches!(found.get(Space::Macros), Some(Res::Def(_))) {
@@ -290,7 +289,6 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         }
     }
 
-    /// The path in `pub(in path)`.
     fn visibility(&mut self, ast: &Ast, scope: ModuleId, path: PathId) {
         let out = &mut self.out;
         self.view.resolve_path(scope, ast, path, |index, meaning| {
@@ -315,7 +313,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         });
     }
 
-    /// Names of derive macros, which are traits of the standard library or unknown.
+    /// Prefer resolved macro paths over fallback classification of standard derives.
     fn derives(&mut self, ast: &Ast, id: DefId, derives: &[u32]) {
         for path in derives {
             let segments = ast.segments(*path);
@@ -336,7 +334,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         }
     }
 
-    /// Sorts what was found, and marks the names that nothing was said about.
+    /// Merge targets by source span and classify identifiers missed by semantic resolution.
     fn finish(mut self, text: &str, root: Node<'_>) -> FileLinks {
         let view = self.view;
         let is_spent = view.unrecorded().is_spent;
@@ -344,7 +342,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         definitions.sort_unstable();
         definitions.dedup();
         let mut links = std::mem::take(&mut self.out.links);
-        // A macro can use a part of its arguments several times, for example as code and as text.
+        // Expansion can reuse the same argument as both code and text.
         links.sort_unstable();
         links.dedup();
         let mut references = Vec::<(Span, Target)>::with_capacity(links.len());
@@ -396,11 +394,10 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         }
     }
 
-    /// What is known about a name if nobody found out what it means.
     fn not_understood(&mut self, text: &str, span: Span) -> Target {
         let (before, written) = text[..span.end as usize].split_at(span.start as usize);
         let before = before.trim_end();
-        // No variable can stand here.
+        // After `::` or `.`, but not `..`, a local variable cannot supply the name.
         let is_member = before.ends_with("::") || before.ends_with('.') && !before.ends_with("..");
         match is_member && !self.is_declared(written) {
             true => Target::Outside,
@@ -409,7 +406,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
     }
 
     fn is_declared(&mut self, name: &str) -> bool {
-        // `const _` declares nothing that code can name.
+        // Anonymous `const _` items cannot be referenced.
         name != "_" && {
             let name = self.names.intern(name.strip_prefix("r#").unwrap_or(name));
             self.view.declares(name)
@@ -440,7 +437,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
             self.add_unseen(text, part, seen, references);
         }
         if node.k() == Kind::TokenTree {
-            // This name is a keyword to the grammar where it does not know better.
+            // The grammar may classify the identifier `default` as a keyword.
             for token in node.children().filter(|token| token.kind() == "default") {
                 if !seen.contains(&token.place()) {
                     references.push((token.place(), Target::Open));
@@ -450,7 +447,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
     }
 }
 
-/// The item without its body, for enums and structs all of it.
+/// Restrict signature lookup to the type of impls, constants and statics or the trait name.
 fn signature_part(node: Node<'_>) -> Node<'_> {
     match node.k() {
         Kind::ImplItem | Kind::ConstItem | Kind::StaticItem => {
@@ -461,7 +458,7 @@ fn signature_part(node: Node<'_>) -> Node<'_> {
     }
 }
 
-/// Attributes of the language, which do not name anything that a project declares.
+/// Skip built-in attributes and bare markers during fallback identifier scanning.
 fn is_plain_attribute(node: Node<'_>, text: &str) -> bool {
     let attribute = node.part(Kind::Attribute);
     let name = attribute.and_then(|attribute| attribute.parts().first().copied());
@@ -475,7 +472,7 @@ fn is_plain_attribute(node: Node<'_>, text: &str) -> bool {
         || crate::lower::is_plain_attribute(name.text(text))
 }
 
-/// Whether a word stands for something that has a declaration with a name of its own.
+/// Only independently named declarations can have open references.
 fn can_be_asked(name: &str) -> bool {
     !matches!(name, "_" | "Self") && !is_keyword(name)
 }

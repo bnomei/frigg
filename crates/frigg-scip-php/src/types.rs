@@ -1,43 +1,34 @@
-//! What a value can be.
-//!
-//! Only what decides about members counts: the class of an object, and what is inside of an array.
-//!
-//! Classes are known by [`class_name`], so types need no texts.
+//! Bounded PHP types for member lookup and flow inference. Class names use case-insensitive
+//! identities; arrays retain element types and, when available, individual keys.
 
 use frigg_scip::{Name, stored};
 
-/// How many parts a type can have. Types grow with every step that puts one into another, and
-/// nothing useful comes from larger ones.
+/// Bound structural growth from nested generic substitutions and unions.
 pub(crate) const MAX_SIZE: usize = 64;
 
-/// How many type parameters a class or function can have. All of them fit into a type.
 pub(crate) const MAX_TEMPLATES: usize = 50;
 
-/// How many alternatives a type can have.
 const MAX_ALTERNATIVES: usize = 12;
 
 stored! {
-    /// Where a type parameter belongs to.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Scope { Class, Function }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Ty {
-        /// Could be anything.
         Unknown,
-        /// Nothing ever has this type, such as the value of `exit`.
+        /// No possible value, e.g. the result of `exit`.
         Never,
-        /// Numbers, `null` and everything else that has no members and names no class.
+        /// Includes `null` and numbers; excludes strings that may name classes.
         Scalar,
-        /// A text that is not known. It can be the name of any class.
+        /// An unknown string may name any class.
         AnyText,
-        /// A text that the code spells out. It can be the name of a class.
+        /// String literal retained as a potential class name.
         Text(Text),
-        /// An object of a class, with what its type parameters stand for.
         Class((Name, Vec<Ty>)),
-        /// `static` and `$this`, with what the type parameters stand for if the code says it.
+        /// Late-bound `static` or `$this` with optional generic arguments.
         Static(Vec<Ty>),
-        /// `self` in a trait, which is the class that uses it.
+        /// Trait-relative `self` binds to the consuming class.
         Own,
         /// `parent` in a trait.
         Parent,
@@ -46,45 +37,41 @@ stored! {
         Array(Box<(Ty, Ty)>),
         /// An array with known keys.
         Shape(Vec<(Name, Ty)>),
-        /// The name of a class as a text.
+        /// Class-string carrying the represented object type.
         ClassName(Box<Ty>),
-        /// Parameters and result.
         Callable((Vec<Ty>, Box<Ty>)),
         Union(Vec<Ty>),
         Intersection(Vec<Ty>),
         Conditional(Box<Conditional>),
-        /// What Laravel finds for a class. Only `std/laravel.php` has it.
+        /// Framework-specific markers supplied by `std/laravel.php`.
         Related((Related, Box<Ty>)),
     }
 
-    /// What Laravel finds for a model or a factory, see `laravel.rs`.
+    /// Laravel type projections interpreted by the framework resolver.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Related {
-        /// The factory of a model. It makes one object.
+        /// A model's default single-instance factory.
         Factory,
-        /// What the queries for a model are made with.
         Builder,
-        /// What holds several objects of a model.
         Collection,
-        /// The model of a factory.
         Model,
-        /// The same factory, but it makes one object.
+        /// Factory configured for one instance.
         One,
-        /// The same factory, but it makes several objects.
+        /// Factory configured for multiple instances.
         Many,
-        /// What a factory makes.
+        /// Model or collection according to the factory's cardinality.
         Made,
-        /// The model for who is logged in. It belongs to no class.
+        /// Authenticated user model, independent of any receiver.
         User,
-        /// Not `null`, an array or a function. This is only the test of a condition.
+        /// Conditional test only; excludes `null`, arrays and callables.
         Number,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Text {
-        /// What the text would mean as the name of a class.
+        /// Candidate class identity if this literal is used as a class name.
         pub class: Name,
-        /// Whether it has a `\` inside, as hardly anything but the name of a class does.
+        /// A namespace separator is evidence that a string denotes a class.
         pub is_qualified: bool,
     }
 
@@ -93,7 +80,7 @@ stored! {
     pub struct Conditional {
         pub subject: Subject,
         pub test: Ty,
-        /// Whether the test is for `null`.
+        /// Distinguish a literal `null` test from other scalar tests.
         pub is_null: bool,
         pub is_negated: bool,
         pub yes: Ty,
@@ -108,8 +95,7 @@ stored! {
     }
 }
 
-/// The name of something for which PHP does not tell upper and lower case apart. That is so for
-/// classes, functions and methods.
+/// Case-insensitive lookup key for PHP classes, functions and methods.
 pub(crate) fn class_name(name: &str) -> Name {
     match name.bytes().any(|byte| byte.is_ascii_uppercase()) {
         true => Name::of(&name.to_ascii_lowercase()),
@@ -122,7 +108,6 @@ impl Ty {
         Self::Class((name, Vec::new()))
     }
 
-    /// A class that PHP itself declares.
     pub(crate) fn of_php(name: &str) -> Self {
         Self::class(class_name(name))
     }
@@ -146,7 +131,6 @@ impl Ty {
         Self::Array(Box::new((Self::Unknown, Self::Unknown)))
     }
 
-    /// Adds the number of parts, and stops soon after the limit.
     fn add_size(&self, size: &mut usize) {
         *size += 1;
         if *size > MAX_SIZE {
@@ -188,13 +172,12 @@ impl Ty {
         }
     }
 
-    /// What it takes to copy the type, in steps of the budget. Most parts take memory of their own.
-    /// Of a type that is too large, only the first ones count.
+    /// Estimate copy cost from the bounded component count.
     pub(crate) fn work(&self) -> usize {
         self.size() * 4
     }
 
-    /// The number of parts, up to a little more than [`MAX_SIZE`].
+    /// Count components only until the size limit is exceeded.
     pub(crate) fn size(&self) -> usize {
         let mut size = 0;
         self.add_size(&mut size);
@@ -205,7 +188,7 @@ impl Ty {
         self.size() <= MAX_SIZE
     }
 
-    /// The type itself. If it is too large, what is inside of it is unknown.
+    /// Widen oversized types while retaining the outer class, array or callable when possible.
     pub(crate) fn limited(self) -> Self {
         if self.is_small() {
             return self;
@@ -223,14 +206,13 @@ impl Ty {
         }
     }
 
-    /// Something that is declared, but too deep or too large to be read. Other than
-    /// [`Ty::Unknown`], it does not give way to what else is declared.
+    /// Preserve an unreadable declaration as a sentinel. Unlike `Unknown`, it blocks fallback
+    /// to a competing declaration.
     pub(crate) fn unclear() -> Self {
-        // No class has this name.
+        // `?` cannot collide with a valid PHP class name.
         Self::class(Name::of("?"))
     }
 
-    /// Whether it has no members, and is no array and no name that `::class` gives.
     pub(crate) fn is_plain(&self) -> bool {
         self.alternatives().iter().all(|part| {
             matches!(
@@ -240,7 +222,7 @@ impl Ty {
         })
     }
 
-    /// What is left of it if it is not `null`.
+    /// Approximate non-null narrowing by removing the shared scalar alternative.
     pub(crate) fn without_null(&self) -> Self {
         let parts = self.alternatives().iter();
         Self::union(parts.filter(|part| **part != Self::Scalar).cloned())
@@ -250,7 +232,6 @@ impl Ty {
         matches!(self, Self::Unknown)
     }
 
-    /// The alternatives of a union, or the type itself.
     pub(crate) fn alternatives(&self) -> &[Self] {
         match self {
             Self::Union(parts) => parts,
@@ -258,7 +239,7 @@ impl Ty {
         }
     }
 
-    /// Any of the types.
+    /// Flatten unions, widening to unknown on an unknown arm or too many alternatives.
     pub(crate) fn union(parts: impl IntoIterator<Item = Self>) -> Self {
         let mut all = Vec::<Self>::new();
         for part in parts {
@@ -289,7 +270,6 @@ impl Ty {
         Self::union([self, other])
     }
 
-    /// Returns false if there are too many.
     fn add_alternative(all: &mut Vec<Self>, part: Self) -> bool {
         if part == Self::Never || all.contains(&part) {
             return true;
@@ -297,7 +277,7 @@ impl Ty {
         for known in all.iter_mut() {
             match (&mut *known, &part) {
                 (Self::Class((name, parts)), Self::Class((other, others))) if name == other => {
-                    // The same class with different parts.
+                    // Merge instantiations positionally only when their arities match.
                     if parts.len() == others.len() {
                         for (part, other) in parts.iter_mut().zip(others) {
                             *part = std::mem::replace(part, Self::Never).or(other.clone());
@@ -348,7 +328,6 @@ impl Ty {
         }
     }
 
-    /// The keys and values of an array.
     pub(crate) fn items(self) -> (Self, Self) {
         match self {
             Self::Array(parts) => *parts,
@@ -360,7 +339,7 @@ impl Ty {
         }
     }
 
-    /// Replaces parts from the outside in. `replace` returns `None` for parts to look into.
+    /// Substitute outermost types first. Returning `None` descends into the current type.
     pub(crate) fn map(&self, replace: &mut impl FnMut(&Self) -> Option<Self>) -> Self {
         if let Some(replaced) = replace(self) {
             return replaced;
@@ -421,7 +400,6 @@ impl Ty {
         }
     }
 
-    /// All of the types at once.
     pub(crate) fn intersection(parts: impl IntoIterator<Item = Self>) -> Self {
         let mut all = Vec::<Self>::new();
         for part in parts {
@@ -430,7 +408,7 @@ impl Ty {
                 part => vec![part],
             };
             for part in parts {
-                // The other parts have the same members, but not the ones that are used.
+                // An unresolved constituent may define the selected member; do not drop it.
                 if part == Self::unclear() {
                     return part;
                 }
@@ -448,10 +426,8 @@ impl Ty {
         }
     }
 
-    /// Whether the type mentions something that only a call can settle.
     pub(crate) fn has(&self, is_wanted: &mut impl FnMut(&Self) -> bool) -> bool {
         let mut found = false;
-        // The result is thrown away.
         let _ = self.map(&mut |part| {
             found |= is_wanted(part);
             found.then_some(Self::Never)

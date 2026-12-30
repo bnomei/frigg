@@ -1,6 +1,4 @@
-//! Shared helpers for `frigg-futura-bench`.
-//!
-//! Exercises shipped `FriggMcpServer` tool handlers — not a reimplementation.
+//! Fixture isolation, MCP workspace adoption, and scenario reporting for `futura-bench`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +12,7 @@ use rmcp::model::CallToolResult;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Surface tag required by bench phase scoring.
+/// Group scenario counts by fixture family in the JSON report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Surface {
@@ -33,7 +31,6 @@ impl Surface {
     }
 }
 
-/// One scenario outcome for machine-readable summaries.
 #[derive(Debug, Clone, Serialize)]
 pub struct ScenarioResult {
     pub name: String,
@@ -43,7 +40,6 @@ pub struct ScenarioResult {
     pub duration_ms: u64,
 }
 
-/// Aggregated report printed as JSON lines (and optionally written to disk).
 #[derive(Debug, Default, Serialize)]
 pub struct BenchReport {
     pub results: Vec<ScenarioResult>,
@@ -70,7 +66,6 @@ impl BenchReport {
             duration_ms,
         };
         let line = serde_json::to_string(&result).expect("scenario result should serialize");
-        // Human + machine: one JSON object per scenario on stdout.
         println!("FUTURA_BENCH {line}");
         self.results.push(result);
     }
@@ -138,7 +133,6 @@ impl BenchReport {
     }
 }
 
-/// Absolute path to `crates/cli/tests/fixtures`.
 pub fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
@@ -198,17 +192,15 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 pub async fn server_for_root(workspace_root: &Path) -> FriggMcpServer {
     let mut config = FriggConfig::from_workspace_roots(vec![workspace_root.to_path_buf()])
         .expect("workspace root must produce valid config");
-    // Keep bench lean: no full SCIP ingest required for scripted search scenarios.
     config.full_scip_ingest = false;
-    // Prefer native lexical on tiny fixtures (Auto already does this for small universes;
-    // set Native so SLO measurements never spawn a secondary ripgrep process).
+    // Keep subprocess startup exclusive to the ripgrep side of the latency comparison.
     config.lexical_runtime.backend = frigg::settings::LexicalBackendMode::Native;
     let server = FriggMcpServer::new(config);
     adopt_workspace(&server, workspace_root).await;
     server
 }
 
-/// Always adopt the target under test (no sticky wrong default).
+/// Set the fixture as the session default so unscoped probes target the intended repository.
 pub async fn adopt_workspace(server: &FriggMcpServer, workspace_root: &Path) {
     let path = workspace_root
         .canonicalize()
@@ -230,7 +222,6 @@ pub async fn adopt_workspace(server: &FriggMcpServer, workspace_root: &Path) {
     );
 }
 
-/// Whether a public tool name is on the shipped surface (skip gracefully if missing).
 pub fn public_tool_registered(name: &str) -> bool {
     PUBLIC_TOOL_NAMES.contains(&name)
 }

@@ -1,8 +1,8 @@
-//! Resolves the files that git knows in a repository: `links <root> [state] [links.tsv]`.
+//! Index tracked Python files: `links <root> [state] [links.tsv]`.
 //!
-//! Continues from the state file if there is one, and replaces it. The links are lines of path,
-//! place, `D`, `I` for what a definition implements, or `R`, and symbol, only for files that were
-//! resolved now. With `SHOW=<path>` the document of that file is printed.
+//! Reads and replaces optional state (`-` disables it). The TSV covers only newly resolved files:
+//! path, range, role (`D` definition, `R` reference, `I` implementation) and symbol. `I` pairs
+//! the definition range with the implemented symbol. `SHOW=<path>` prints the matching document.
 
 use std::fmt::Write as _;
 use std::io::Write as _;

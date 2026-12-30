@@ -1,7 +1,4 @@
-//! Path-quality multipliers for Laravel blade, Livewire, layout, and view-component surfaces.
-//!
-//! Laravel blade, Livewire, layout, and view-component multipliers gated by Laravel surface
-//! classification.
+//! Laravel UI path quality favors Blade views and layouts over component classes.
 
 use crate::searcher::policy::dsl::{Predicate, ScoreRule, ScoreRuleSet, apply_score_rule_sets};
 use crate::searcher::policy::facts::PathQualityFacts;

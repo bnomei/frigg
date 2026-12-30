@@ -64,14 +64,13 @@ impl Delimiter {
     }
 }
 
-/// The indentation and the strings around this place.
+/// Indentation and string delimiter stacks for the current parse position.
 struct Scanner {
     indents: Vec<u16>,
     delimiters: Vec<Delimiter>,
     inside_interpolated_string: bool,
-    /// The last run of comment lines, from its first `#` to the line after the last comment. The
-    /// parser asks for a token before each comment, and all of them need the indentation after the
-    /// run. This is no state of the scanner, because it depends only on the file.
+    /// Cache the last comment run so each comment can reuse the indentation lookahead.
+    /// This range depends only on the file and is not serialized.
     comments: Range<usize>,
 }
 
@@ -116,9 +115,7 @@ impl ExternalScanner for Scanner {
             && !error_recovery_mode
         {
             let end_char = delimiter.end_character();
-            // C's `advanced_once` is always false here because both paths in
-            // the interpolation escape branch return immediately after setting
-            // it.
+            // C's `advanced_once` is always false here: both paths that set it return immediately.
             let mut has_content = false;
             while lexer.lookahead() != 0 {
                 if (lexer.lookahead() == i32::from(b'{') || lexer.lookahead() == i32::from(b'}'))
@@ -388,9 +385,7 @@ impl ExternalScanner for Scanner {
         }
         let mut size = 2 + delimiter_count;
         for &indent in self.indents.iter().skip(1) {
-            // C checks only size < 1024. With an odd delimiter count it can
-            // write one byte past the buffer. Avoid that undefined behavior by
-            // writing only complete u16 values that fit in the supplied slice.
+            // An odd delimiter count can leave a single byte. Write only complete u16 values.
             if size >= SERIALIZATION_BUFFER_SIZE || size + 2 > buffer.len() {
                 break;
             }

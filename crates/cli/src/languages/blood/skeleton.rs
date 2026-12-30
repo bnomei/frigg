@@ -1,8 +1,5 @@
-//! Parses a source for its declarations only.
-//!
-//! Most of a program is inside functions, and building syntax trees is what takes the time when a
-//! project is indexed. Declarations never occur in a body, so bodies are blanked before parsing.
-//! Everything else keeps its line and column.
+//! Fast Blood declaration parsing. Masking function and test bodies avoids building
+//! expression trees while preserving declaration byte offsets, lines and columns.
 
 use std::ops::Range;
 
@@ -11,9 +8,8 @@ use frigg_syntax::Tree;
 use super::super::registry::{SymbolLanguage, parser_for_language};
 use crate::domain::{FriggError, FriggResult};
 
-/// A syntax tree with every declaration of `source`, in which functions and tests are empty.
-///
-/// A source with syntax errors is parsed whole, because its brackets may not mean what they seem to.
+/// Falls back to parsing the full source if scanning fails or the skeleton has syntax errors.
+/// Failure to obtain a syntax tree is an error in either mode.
 pub(crate) fn parse_blood_declarations(source: &str) -> FriggResult<Tree> {
     let mut parser = parser_for_language(SymbolLanguage::Blood)?;
     let mut parse = |source: &[u8]| {
@@ -30,8 +26,6 @@ pub(crate) fn parse_blood_declarations(source: &str) -> FriggResult<Tree> {
     parse(source.as_bytes())
 }
 
-/// `source` with blanks for everything in a function or test but its line breaks, or `None` when
-/// brackets or quotes do not pair up.
 fn skeleton(source: &[u8]) -> Option<Vec<u8>> {
     let bodies = function_bodies(source)?;
     let mut skeleton = source.to_vec();
@@ -43,7 +37,7 @@ fn skeleton(source: &[u8]) -> Option<Vec<u8>> {
     Some(skeleton)
 }
 
-/// Words that a braced list follows in the head of a function or test.
+/// Braced lists after these keywords belong to the header, not the body.
 const LISTS: [&[u8]; 6] = [
     b"needs",
     b"fails",
@@ -52,7 +46,7 @@ const LISTS: [&[u8]; 6] = [
     b"requires",
     b"ensures",
 ];
-/// Words that start a declaration other than a function or test.
+/// A new declaration can end a bodyless signature.
 const DECLARATIONS: [&[u8]; 10] = [
     b"namespace",
     b"struct",
@@ -66,8 +60,7 @@ const DECLARATIONS: [&[u8]; 10] = [
     b"bundle",
 ];
 
-/// What is between the braces of each function and test, or `None` when brackets or quotes do not
-/// pair up.
+/// Body byte ranges exclude the surrounding braces.
 fn function_bodies(source: &[u8]) -> Option<Vec<Range<usize>>> {
     let mut bodies = Vec::new();
     let mut scanner = Scanner {
@@ -123,16 +116,15 @@ enum Token<'a> {
 struct Scanner<'a> {
     source: &'a [u8],
     at: usize,
-    /// How many strings have a `${` that is not closed before the current position.
+    /// Active `${` interpolations, each with a suspended string scan.
     open_strings: usize,
 }
 
-/// Strings in strings are read recursively. No program needs more levels than this.
+/// Bounds recursion through strings nested in interpolations.
 const MAX_OPEN_STRINGS: usize = 64;
 
 impl<'a> Scanner<'a> {
-    /// The next token, or `Some(None)` at the end. `None` when a quote or bracket is not closed, or
-    /// when strings are nested too deep.
+    /// `Some(None)` marks end of input; `None` signals an incomplete or over-nested literal.
     fn token(&mut self) -> Option<Option<Token<'a>>> {
         self.skip_blanks();
         let start = self.at;
@@ -179,7 +171,6 @@ impl<'a> Scanner<'a> {
         self.source.get(self.at).copied()
     }
 
-    /// How many of the next bytes are wanted in a row.
     fn count(&self, is_wanted: impl Fn(u8) -> bool) -> usize {
         let rest = self.source[self.at..].iter();
         rest.take_while(|byte| is_wanted(**byte)).count()
@@ -195,19 +186,15 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Moves to the end of the line.
     fn skip_line(&mut self) {
         let rest = &self.source[self.at..];
         self.at += memchr::memchr(b'\n', rest).unwrap_or(rest.len());
     }
 
-    /// Moves behind the bracket that closes the one before the current position.
-    ///
-    /// Most of a file is read here, so this looks for marks in 64 bytes at a time, and does not read
-    /// the tokens between them.
+    /// With the opener consumed, scan 64-byte blocks for delimiters without tokenizing the body.
     fn finish_group(&mut self) -> Option<()> {
         let mut depth = 1;
-        // The end of the last name such as `r#b`. Its letters do not belong to a quote after it.
+        // The final letter of a raw identifier such as `r#b` cannot prefix a string.
         let mut name_end = self.at;
         let mut block = self.at & !63;
         let mut marks = marks_in(&self.source[block..]);
@@ -251,8 +238,7 @@ impl<'a> Scanner<'a> {
         Some(())
     }
 
-    /// The word that ends at the current position, if it is one letter and starts at `start` or
-    /// later.
+    /// A literal prefix must be a single letter, not the end of another word.
     fn letter_after(&self, start: usize) -> Option<u8> {
         match self.source[start..self.at] {
             [.., before, _] if is_word_byte(before) => None,
@@ -261,8 +247,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Moves behind a string whose first quote is before the current position. Only strings with
-    /// single quotes have `${ .. }`, which can hold other strings.
+    /// Skip `${ .. }` interpolation scanning inside triple-quoted strings.
     fn finish_string(&mut self) -> Option<()> {
         if self.source[self.at..].starts_with(b"\"\"") {
             self.at += 2;
@@ -290,7 +275,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Moves behind `quote`, which is on the same line and not after a backslash.
+    /// Requires an unescaped closing quote on the same line.
     fn finish_quote(&mut self, quote: u8) -> Option<()> {
         loop {
             self.at += self.count(|byte| byte != quote && !matches!(byte, b'\\' | b'\n'));
@@ -304,14 +289,13 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Moves behind the byte after a backslash, which is on the same line.
     fn skip_escaped(&mut self) -> Option<()> {
         self.peek().filter(|byte| *byte != b'\n')?;
         self.at += 1;
         Some(())
     }
 
-    /// Whether `"` or `#"` follows, and not a name such as `r#type`.
+    /// Distinguishes raw strings (`"` or `#"` after `r`) from raw identifiers like `r#type`.
     fn starts_raw_string(&self) -> bool {
         self.source.get(self.at + self.count(|byte| byte == b'#')) == Some(&b'"')
     }
@@ -336,14 +320,14 @@ fn marks_in(source: &[u8]) -> u64 {
         padded[..source.len()].copy_from_slice(source);
         &padded
     });
-    // Without branches, so that the compiler can compare many bytes at once.
+    // Branchless comparisons allow vectorization across the block.
     let is_mark = block.map(|byte| {
         let bracket = (byte | 1 == b')') | (byte | 0x20 == b'{') | (byte | 0x20 == b'}');
         u8::from(bracket | (byte | 1 == b'#') | (byte | 8 == b'/'))
     });
     let (words, _) = is_mark.as_chunks::<8>();
     words.iter().rev().fold(0, |bits, word| {
-        // The product has the lowest bit of each byte in its highest byte.
+        // Pack each byte's low bit into the high byte of the product.
         bits << 8 | u64::from_le_bytes(*word).wrapping_mul(0x0102_0408_1020_4080) >> 56
     })
 }
@@ -370,7 +354,7 @@ fn raw() { r#"}"# """ } " """ b"${" r"\" r##"}"#"## }
 fn r#type() = match 1 { _ => 2 }
 fn names() { r#b"${ "}" }" r#r"\"}" bar"\"}" 1 / 2 }
 "###;
-        // The scanner looks at blocks of 64 bytes, so each token should be at the end of one once.
+        // Exercise every token alignment across 64-byte scanner blocks.
         for shift in 0..64 {
             let source = " ".repeat(shift) + source;
             let bodies = function_bodies(source.as_bytes()).expect("all brackets are closed");

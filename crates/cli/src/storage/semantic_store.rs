@@ -1,7 +1,5 @@
-//! Semantic corpus write paths, health probes, and snapshot retention.
-//!
-//! Writes live semantic partitions keyed by repository and provider model; retention hooks prune
-//! superseded snapshot corpora without touching manifest rows.
+//! Live semantic corpora are partitioned by repository, provider and model.
+//! Manifest pruning protects snapshots referenced by semantic heads.
 
 use crate::domain::{FriggError, FriggResult};
 
@@ -51,7 +49,8 @@ impl Storage {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// Incrementally advances semantic embeddings to a new manifest snapshot.
+    /// Replaces embeddings for changed paths and removes deleted paths atomically with the
+    /// head update. A mismatched `previous_snapshot_id` requires a full rebuild.
     pub fn advance_semantic_embeddings_for_repository(
         &self,
         repository_id: &str,
@@ -77,10 +76,7 @@ impl Storage {
         )
     }
 
-    /// Performs the explicit, potentially expensive embedding audit for one semantic partition.
-    ///
-    /// Normal serving and workspace status paths must not call this; use it only from
-    /// [`Storage::validate_embeddings`].
+    /// Audits embedding integrity across a partition. This full scan is not a status probe.
     pub fn audit_semantic_embedding_partition(
         &self,
         repository_id: &str,
@@ -141,10 +137,8 @@ impl Storage {
         })
     }
 
-    /// Prunes older manifest snapshots for a repository, keeping the newest `keep_latest` epochs. It
-    /// also removes those that index runs keep because the files may go back to them.
-    ///
-    /// Semantic heads and live corpora are preserved; only superseded snapshot rows are removed.
+    /// Releases snapshots retained for source-fact reuse, then prunes manifests outside
+    /// the newest `keep_latest` unless a semantic head still references them.
     pub fn prune_repository_snapshots(
         &self,
         repository_id: &str,
@@ -162,7 +156,6 @@ impl Storage {
 }
 
 impl StorageSession {
-    /// Session-scoped full replace of a repository provider-model semantic partition.
     pub(crate) fn replace_semantic_embeddings_for_repository(
         &mut self,
         repository_id: &str,
@@ -181,7 +174,6 @@ impl StorageSession {
         )
     }
 
-    /// Session-scoped incremental advance of semantic embeddings onto a new manifest snapshot.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance_semantic_embeddings_for_repository(
         &mut self,
@@ -207,9 +199,7 @@ impl StorageSession {
         )
     }
 
-    /// Session-scoped retention prune of superseded manifest snapshots. Kept snapshots stay, and
-    /// `snapshot_to_embed`, because the embeddings that are being computed for it cannot be used
-    /// without it.
+    /// Index-time pruning also protects retained source facts and the snapshot awaiting embeddings.
     pub(crate) fn prune_repository_snapshots(
         &mut self,
         repository_id: &str,

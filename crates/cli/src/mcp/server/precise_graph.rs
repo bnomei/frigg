@@ -1,7 +1,4 @@
-//! Workspace precise-graph generation, SCIP artifact discovery, ingest, and cache reuse.
-//!
-//! Orchestrates SCIP artifact discovery, ingest, generation triggers, and process-wide
-//! precise-graph cache reuse.
+//! Workspace SCIP generation, artifact discovery, and process-wide precise graph caching.
 
 use super::*;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -53,22 +50,18 @@ pub(super) struct WorkspacePreciseConfig {
     generator_extra_args: BTreeMap<String, Vec<String>>,
 }
 
-/// What the SCIP files of a repository are looked up for.
-///
-/// The signature of the symbol corpus tells the state of the source files. With it, the server
-/// remembers whether an index fits them.
+/// Lookup policy for built-in indexes. Requests and prewarming share freshness checks
+/// keyed by the symbol corpus signature.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ScipLookup<'a> {
-    /// A question. It starts a run for every index that is outdated.
+    /// A navigation request can trigger a rebuild of stale indexes.
     Question(&'a str),
-    /// To load what the next question needs. Nobody asks yet, so no run starts. Otherwise one would
-    /// follow the other as long as files change, because each run loads what it wrote.
+    /// Prewarming after a rebuild must not trigger another rebuild on concurrent edits.
     Ahead(&'a str),
-    /// The state of the repository, for which the files are looked at each time.
+    /// Recheck the sources without scheduling work.
     Status,
 }
 
-/// Whether to start a generator again whose last run failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RepeatFailed {
     Yes,
@@ -93,7 +86,7 @@ pub(super) struct PreciseGeneratorSpec {
 #[derive(Debug)]
 pub(super) enum PreciseToolProbeError {
     MissingTool,
-    /// Frigg would stand in, but the repository is too large. Tells what users can do.
+    /// User guidance when the built-in fallback exceeds its memory budget.
     TooLarge(String),
     Failed(String),
 }
@@ -104,7 +97,7 @@ pub(super) struct ResolvedPreciseGeneratorTool {
     pub(super) display: String,
 }
 
-/// The tool of a generator with its version, or why there is none.
+/// The resolved generator and its reported version.
 type PreciseToolLookup = Result<(ResolvedPreciseGeneratorTool, String), PreciseToolProbeError>;
 
 pub(in crate::mcp::server) fn workspace_is_laravel_php_precise_workspace(

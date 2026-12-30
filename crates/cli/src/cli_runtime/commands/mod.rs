@@ -1,7 +1,4 @@
-//! CLI command handlers for storage bootstrap, indexing, portable caches, and runtime utilities.
-//!
-//! Dispatches handlers that bootstrap storage, rebuild manifests, move validated portable cache
-//! state between checkouts, and run synchronous precise generation hooks.
+//! One-shot CLI commands and their shared storage and SCIP generation routines.
 
 mod adopt;
 mod cache;

@@ -1,8 +1,5 @@
-//! Reads Kotlin files.
-//!
-//! The Tree-sitter grammar for Kotlin loses parts of real files: 71 of the 946 in okhttp and okio,
-//! for example every `fun interface`. A lost declaration sends names to another one with the same
-//! name, so this follows the grammar in the Kotlin specification itself.
+//! Parses Kotlin according to the language specification. Missing a declaration such as
+//! `fun interface` during syntax recovery could redirect references to a namesake.
 
 use std::cell::Cell;
 
@@ -19,13 +16,12 @@ use crate::builder::{Breaks, Builder};
 use crate::java;
 use crate::lexer::{Lexeme, Token, has_whole_blocks, lex};
 
-/// How many tokens a type can have where it only may be one: `a < b` starts like `a<b>()`. A file
-/// with a longer one is not read.
+/// Distinguishing `a < b` from `a<b>()` requires speculative type parsing. Exceeding
+/// either the token or nesting limit invalidates the file rather than guessing.
 const MAX_LOOK_AHEAD: usize = 400;
-/// The same for how deep it is nested.
 const MAX_TYPE_DEPTH: u32 = 40;
 
-/// Keywords that never are names.
+/// Hard keywords, unlike contextual modifiers.
 const KEYWORDS: &[&str] = &[
     "as",
     "break",
@@ -87,7 +83,7 @@ const MODIFIERS: &[&str] = &[
     "vararg",
 ];
 
-/// Reads a file. `file_name` is the last part of its path.
+/// `file_name` is the basename used for JVM facade and script detection.
 pub(crate) fn read(text: &str, file_name: &str, budget: &Budget) -> Ast {
     let tokens = lex(text);
     let mut reader = Reader {
@@ -105,7 +101,7 @@ pub(crate) fn read(text: &str, file_name: &str, budget: &Budget) -> Ast {
         is_static: false,
         is_too_long: Cell::new(false),
     };
-    // With another number of brackets, declarations can seem to be anywhere.
+    // Unbalanced braces make declaration ownership unreliable.
     if has_whole_blocks(text, &reader.tokens) {
         reader.file(file_name);
         reader.b.ast.is_cut |= reader.is_too_long.get();
@@ -119,7 +115,7 @@ pub(crate) fn read(text: &str, file_name: &str, budget: &Budget) -> Ast {
 }
 
 impl Reader<'_> {
-    /// What a script declares belongs to its run, and no other file can use it.
+    /// Script declarations are private to the script.
     fn hide_top(&mut self) {
         let facts = &mut self.b.ast.facts;
         for class in facts
@@ -159,7 +155,7 @@ fn ends(text: &str, tokens: &[Lexeme]) -> Vec<u32> {
     ends
 }
 
-/// The class in which Java finds what is at the top of a file.
+/// JVM facade class for top-level declarations.
 pub(crate) fn file_class(file_name: &str) -> String {
     let stem = file_name.split('.').next().unwrap_or(file_name);
     let mut chars = stem.chars();
@@ -167,7 +163,7 @@ pub(crate) fn file_class(file_name: &str) -> String {
     format!("{}{}Kt", first.unwrap_or_default(), chars.as_str())
 }
 
-/// What Java can call the getter and the setter of a property.
+/// Java accessor names for a Kotlin property.
 pub(crate) fn accessor_names(property: &str) -> Vec<Name> {
     java_names(&Modifiers::default(), property, true)
 }
@@ -181,23 +177,20 @@ struct Reader<'s> {
     no_lambda: bool,
     /// Whether this is in parentheses, where line breaks end nothing.
     ignores_lines: bool,
-    /// How many assignments there were.
     assigned: usize,
     breaks: Breaks<'s>,
-    /// That of the loop that starts here.
+    /// Label for the next loop.
     label: Option<&'s str>,
     /// Whether the next declaration is in `companion { .. }`.
     is_static: bool,
     /// See [`ends`].
     ends: Vec<u32>,
-    /// Where the modifiers and annotations end that start at a token, or 0 if nobody looked. A
-    /// long row of them would be looked at again for each one.
+    /// Cache the end of each modifier run to avoid rescanning every suffix. Zero means unvisited.
     after: Vec<u32>,
-    /// Whether something was longer than looking ahead goes.
+    /// A failed lookahead due to a limit invalidates the entire file.
     is_too_long: Cell<bool>,
 }
 
-/// What modifiers and annotations say about a declaration.
 #[derive(Debug, Default)]
 struct Modifiers<'s> {
     flags: Flags,
@@ -232,7 +225,7 @@ impl<'s> Reader<'s> {
 
     fn peek(&self, ahead: usize) -> Lexeme {
         let last = self.tokens.len() - 1;
-        // Every token can look at many others. Without a budget the text seems to end.
+        // Charge lookahead separately; budget exhaustion acts as EOF.
         let is_spent = match ahead {
             0 => self.b.budget.is_spent(),
             _ => !self.b.budget.spend(1),
@@ -253,7 +246,6 @@ impl<'s> Reader<'s> {
         self.peek(0).token == Token::End
     }
 
-    /// Whether the token there is this sign or word.
     fn is_at(&self, ahead: usize, text: &str) -> bool {
         let lexeme = self.peek(ahead);
         matches!(lexeme.token, Token::Sign | Token::Word) && self.text_of(lexeme) == text
@@ -305,7 +297,6 @@ impl<'s> Reader<'s> {
         Some(self.ident(lexeme))
     }
 
-    /// The name of a declaration.
     fn word(&self, ident: Ident) -> Word {
         let range = ident.span.start as usize..ident.span.end as usize;
         let text = self.text.get(range).unwrap_or_default();
@@ -317,7 +308,7 @@ impl<'s> Reader<'s> {
         self.b.ident(text, lexeme.span())
     }
 
-    /// Whether nothing is between the last token and this one.
+    /// Adjacent tokens with no intervening whitespace or comments.
     fn is_glued(&self, ahead: usize) -> bool {
         let at = self.at + ahead;
         at > 0 && self.peek(ahead).start == self.tokens[(at - 1).min(self.tokens.len() - 1)].end
@@ -351,7 +342,6 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Takes a sign that has to be there.
     fn expect(&mut self, text: &str) -> bool {
         let is_there = self.eat(text);
         if !is_there {
@@ -360,7 +350,7 @@ impl<'s> Reader<'s> {
         is_there
     }
 
-    /// Goes to the end of a list or block. What is before it could not be read.
+    /// Recover at the closing delimiter of a malformed list or block.
     fn close(&mut self, end: &str) {
         while !self.at(end) {
             // A missing bracket must not take the rest of the file with it.
@@ -373,7 +363,7 @@ impl<'s> Reader<'s> {
         self.bump();
     }
 
-    /// Goes one level deeper, or leaves out what is there.
+    /// On depth exhaustion, invalidate the file and skip to a delimiter.
     fn deeper<T: Default>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let budget = self.b.budget;
         if let Some(value) = budget.deeper(|| read(self)) {
@@ -393,7 +383,7 @@ impl<'s> Reader<'s> {
         value
     }
 
-    /// Reads something in parentheses, or something that ends with its line.
+    /// Temporarily allow lambdas and set whether newlines terminate expressions.
     fn within<T>(&mut self, ignores_lines: bool, read: impl FnOnce(&mut Self) -> T) -> T {
         let no_lambda = std::mem::replace(&mut self.no_lambda, false);
         let before = std::mem::replace(&mut self.ignores_lines, ignores_lines);
@@ -411,20 +401,19 @@ impl<'s> Reader<'s> {
         self.within(false, read)
     }
 
-    /// Stands for an expression that the code can leave out.
+    /// Omitted optional expression, not a parse error.
     fn nothing(&mut self) -> ExprId {
         self.b.expr(Expr::Missing)
     }
 
-    /// Stands for an expression that has to be there.
+    /// Missing required expressions invalidate the enclosing scope.
     fn missing(&mut self) -> ExprId {
         self.b.broken();
         self.nothing()
     }
 
-    // Looking ahead. These return the position after what they look for.
+    // Lookahead returns the first position after a match.
 
-    /// Whether the end of looking ahead is reached. Then nobody knows what is there.
     fn is_far(&self, at: usize) -> bool {
         let is_far = at >= MAX_LOOK_AHEAD;
         self.is_too_long.set(self.is_too_long.get() || is_far);
@@ -570,7 +559,6 @@ impl<'s> Reader<'s> {
                 || self.is_at(at + 1, "@"))
     }
 
-    /// Finds the word after modifiers and annotations.
     fn after_modifiers(&mut self) -> usize {
         let mut at = 0;
         let mut starts = Vec::new();
@@ -825,7 +813,7 @@ impl<'s> Reader<'s> {
             if matches!(word, "public" | "protected" | "private" | "internal")
                 && std::mem::replace(&mut has_access, true)
             {
-                // The first one belongs to something that is not there yet.
+                // Duplicate visibility modifiers can indicate an incomplete preceding declaration.
                 self.b.broken();
             }
             let flag = match word {
@@ -866,7 +854,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Reads annotations of which nothing but their names matters.
+    /// Record annotation names without applying declaration modifiers.
     fn annotations(&mut self) {
         while self.at("@") {
             self.annotation(&mut Modifiers::default(), None, false);
@@ -1008,7 +996,7 @@ impl<'s> Reader<'s> {
     fn type_ref(&mut self) -> TypeRef {
         self.annotations();
         let mut contexts = Box::default();
-        // They can be in any order.
+        // `context` and `suspend` can appear in either order.
         loop {
             if self.at("context") && self.is_at(1, "(") {
                 self.bump();
@@ -1145,7 +1133,7 @@ impl<'s> Reader<'s> {
             return;
         }
         self.bump();
-        // Of a file that is cut nothing is used, and lists are not longer than they can be.
+        // Stop extending the bounds list as soon as its limit invalidates the file.
         while !self.b.ast.is_cut {
             self.annotations();
             let Some(name) = self.name() else {
@@ -1240,7 +1228,6 @@ impl<'s> Reader<'s> {
         })
     }
 
-    /// Reads the code of a member.
     fn member_code(
         &mut self,
         member: MemberIndex,
@@ -1272,7 +1259,7 @@ impl<'s> Reader<'s> {
                 .is_some_and(|end| *end as usize == self.at);
         let is_broken = self.b.member_mut(member).flags.has(Flags::BROKEN);
         if code.is_none() && is_broken && !is_whole {
-            // It can contain the next declarations, too.
+            // A malformed body may absorb subsequent declarations.
             self.b.broken();
         }
         self.b.leave(around);
@@ -1314,7 +1301,6 @@ impl<'s> Reader<'s> {
         self.b.expr(Expr::Class(index))
     }
 
-    /// Everything behind the name of a class.
     fn class_rest(&mut self, index: ClassIndex, is_named: bool) {
         let around = self.b.enter(Owner::Class(index));
         let no_lambda = std::mem::replace(&mut self.no_lambda, false);
@@ -1426,7 +1412,7 @@ impl<'s> Reader<'s> {
                 if is_var {
                     flags.add(Flags::VAR);
                 }
-                // Both have the type, and every type belongs to one place.
+                // The constructor parameter and property need distinct type nodes.
                 let end = std::mem::replace(&mut self.at, start);
                 let again = self.eat(":").then(|| self.placed(true, Self::ty));
                 self.at = end;
@@ -1478,7 +1464,7 @@ impl<'s> Reader<'s> {
         values
     }
 
-    /// What a class extends, with calls of constructors and objects that do the work.
+    /// Supertypes, constructor calls and interface delegates.
     fn supers(&mut self, index: ClassIndex) {
         let mut supers = Vec::new();
         loop {
@@ -1653,7 +1639,6 @@ impl<'s> Reader<'s> {
         let mut values = modifiers.contexts.clone();
         match self.at("(") {
             true => values.extend(self.values(false)),
-            // Somebody writes it just now.
             false => self.b.broken(),
         }
         let ty = match self.eat(":") {
@@ -1663,7 +1648,7 @@ impl<'s> Reader<'s> {
         self.placed(true, |reader| reader.constraints(&mut parameters));
         self.b.leave(around);
         let is_value = self.at("=");
-        // Without any code, it can be that somebody still writes it.
+        // An incomplete expression body may still supply the return type.
         if ty.is_none() && !self.at("{") {
             flags.add(Flags::INFERRED);
         }
@@ -1695,7 +1680,7 @@ impl<'s> Reader<'s> {
             self.member_code(member, ty.is_none(), Self::expr);
         } else if self.at("{") {
             if self.is_at(1, "contract") && self.is_at(2, "{") {
-                // Most say how often a lambda runs, and only `implies` is about types.
+                // Only `implies` affects argument types after the call.
                 let ends = |at: &usize| self.is_at(*at, "}") || self.is_at(*at, "implies");
                 let end = (3..MAX_LOOK_AHEAD).find(ends);
                 if end.is_none_or(|end| self.is_at(end, "implies")) {
@@ -1803,7 +1788,7 @@ impl<'s> Reader<'s> {
                 .scan_brackets(0)
                 .is_some_and(|end| self.is_at(end, "="))
         {
-            // Scripts can take values apart at the top.
+            // Scripts allow top-level destructuring.
             self.b.leave(around);
             self.pattern();
             self.eat("=");
@@ -1836,7 +1821,7 @@ impl<'s> Reader<'s> {
                 && self.is_at(at, "field")
                 && (self.is_at(at + 1, "=") || self.is_at(at + 1, ":"));
             if is_field {
-                // What the property has in the class, with a type that is only known there.
+                // An explicit backing field can have a type visible only inside the class.
                 self.modifiers();
                 self.bump();
                 value = Some(self.code_in(member, false, |reader| {
@@ -2028,7 +2013,6 @@ impl<'s> Reader<'s> {
         self.b.expr(Expr::Block(statements.into()))
     }
 
-    /// Statements up to the end of the block.
     fn statements(&mut self) -> Vec<ExprId> {
         let previous = self.b.previous;
         let mut statements = Vec::new();
@@ -2157,7 +2141,7 @@ impl<'s> Reader<'s> {
         }))
     }
 
-    /// A loop, with what to forget at its start.
+    /// Mark loops with assignments so flow analysis can invalidate smart casts.
     fn repeated(&mut self, read: impl FnOnce(&mut Self) -> ExprId) -> ExprId {
         let start = self.start();
         let read = read(self);
@@ -2186,7 +2170,6 @@ impl<'s> Reader<'s> {
         self.is_name_at(0) && self.is_at(1, "@") && self.is_glued(1) && is_after(self)
     }
 
-    /// Something in parentheses.
     fn condition(&mut self) -> ExprId {
         if !self.eat("(") {
             return self.missing();
@@ -2205,7 +2188,7 @@ impl<'s> Reader<'s> {
             return self.nothing();
         }
         if self.is_declaration(false) {
-            // Kotlin does not allow that. Somebody is still writing what belongs in front of it.
+            // An unbraced branch cannot be a declaration.
             self.b.broken();
         }
         self.statement_or_missing()
@@ -2402,7 +2385,6 @@ impl<'s> Reader<'s> {
                         match self.name() {
                             Some(name) => Link::Field(on, name, text == "?."),
                             None => {
-                                // The name is still missing while somebody writes it.
                                 self.b.broken();
                                 Link::Expr(self.b.expr(Expr::Unknown(Box::new([on]))))
                             }
@@ -2499,7 +2481,7 @@ impl<'s> Reader<'s> {
         self.is_name_at(0) && self.is_at(1, "@") && self.is_glued(1) && self.is_at(2, "{")
     }
 
-    /// The arguments behind something, with at most one lambda after the parentheses.
+    /// A call accepts at most one trailing lambda.
     fn call(&mut self, link: Link, types: Box<[TypeId]>) -> Link {
         let span = self.peek(0).span();
         let has_arguments = self.at("(");
@@ -2509,7 +2491,7 @@ impl<'s> Reader<'s> {
         };
         let is_labeled = self.is_at_label();
         let is_block = self.at("{");
-        // Behind arguments, it can start in the next line.
+        // A trailing lambda may start on the line after the argument list.
         let is_near = !self.is_first() || is_block && (has_arguments || !types.is_empty());
         let has_trailing = (is_block || is_labeled) && is_near && !self.no_lambda;
         if has_trailing {
@@ -2716,7 +2698,7 @@ impl<'s> Reader<'s> {
             "when" => self.when(),
             "try" => self.try_catch(),
             "object" => self.object(),
-            // The next declaration, behind something that is not finished.
+            // Do not consume the next declaration as part of an incomplete expression.
             "fun" if self.is_first() && self.is_named_function(0) => self.missing(),
             "fun" => self.anonymous_function(),
             "return" => {
@@ -3052,7 +3034,6 @@ impl IntoIterator for TypeList {
     }
 }
 
-/// The type of a number.
 fn number(text: &str) -> Literal {
     let is_hex = text.starts_with("0x") || text.starts_with("0X");
     let is_binary = text.starts_with("0b") || text.starts_with("0B");

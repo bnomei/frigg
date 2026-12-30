@@ -1,7 +1,4 @@
-//! Selection predicates over rolling coverage counts and diversification state.
-//!
-//! Leaves over rolling coverage counts and diversification state so tail stages can repair sparse
-//! top-k results.
+//! Coverage predicates that distinguish missing witnesses from repeats after each selection.
 
 use super::{PredicateLeaf, SelectionFacts};
 

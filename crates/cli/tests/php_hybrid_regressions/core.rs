@@ -1,4 +1,4 @@
-//! Shared PHP hybrid regression harness helpers and top-k witness-group assertions for provider-style queries.
+//! PHP search fixtures and top-k witness assertions for provider queries.
 
 use super::*;
 

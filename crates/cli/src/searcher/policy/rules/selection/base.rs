@@ -1,7 +1,4 @@
-//! Selection base stage: canonical match, runtime overlap, and build-flow excerpt anchors.
-//!
-//! First selection stage: canonical match, runtime overlap tiers, and build-flow excerpt anchors
-//! before witness-specific rules.
+//! Canonical match, runtime overlap, and build-flow excerpt multipliers precede witness bonuses.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

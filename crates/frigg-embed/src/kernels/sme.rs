@@ -1,11 +1,6 @@
-//! Matrix products on the matrix unit of Apple M4 and later chips, which Arm calls SME2.
-//!
-//! One instruction multiplies 16 rows with 16 columns and adds all 256 products to a tile. The unit
-//! has four tiles, so 32 rows and 32 columns are in work at a time. All cores share the unit, and
-//! one of them can keep it busy.
-//!
-//! This is assembly because Rust has no stable intrinsics for it, and because the compiler must not
-//! put its own vector instructions between `smstart` and `smstop`.
+//! SME2 matrix products on Apple silicon. Four 16 × 16 tiles accumulate a 32 × 32
+//! block on the shared matrix unit. A single assembly block keeps compiler-generated
+//! vector instructions out of streaming mode between `smstart` and `smstop`.
 
 use std::arch::asm;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -13,11 +8,9 @@ use std::mem::MaybeUninit;
 
 use super::{Kernels, Rows, aarch64};
 
-/// Values of one vector.
 const LANES: usize = 16;
-/// Rows, and also columns, that the four tiles hold.
 const TILE: usize = 2 * LANES;
-/// The longest side that both matrices can share. Texts have at most this many ids.
+/// Maximum inner dimension, bounded by the model's token limit.
 const DEPTH: usize = 512;
 
 pub(super) const SME2: Kernels = Kernels {
@@ -37,11 +30,11 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// Whether this CPU has SME2 with the vector length that [`multiply`] is written for.
+/// [`multiply`] requires SME2 and a specific streaming vector length.
 pub(super) fn is_supported() -> bool {
     let read = |name: &CStr| {
         let (mut value, mut length) = (0_i32, size_of::<i32>());
-        // SAFETY: the name ends with a zero, and `length` says how much `value` can take.
+        // SAFETY: `name` is NUL-terminated and `length` is the byte capacity of `value`.
         let result = unsafe {
             sysctlbyname(
                 name.as_ptr(),
@@ -57,7 +50,7 @@ pub(super) fn is_supported() -> bool {
         && read(c"hw.optional.arm.sme_max_svl_b") == Some((LANES * size_of::<f32>()) as i32)
 }
 
-/// Columns of up to 32 rows: first those of the rows 0 to 15, then those of the others.
+/// Transposed left operand, split into two groups of 16 rows.
 #[repr(align(64))]
 struct Columns([[MaybeUninit<f32>; DEPTH * LANES]; 2]);
 
@@ -85,7 +78,7 @@ unsafe fn multiply(
                 "smstart",
                 "ptrue p0.s",
                 "ptrue pn8.s",
-                // p1 and p2 select the rows that exist, below and from 16.
+                // p1 and p2 mask missing rows in the two halves of a partial tile.
                 "whilelt p1.s, xzr, {rows}",
                 "whilelt p2.s, {lanes}, {rows}",
 
@@ -114,7 +107,7 @@ unsafe fn multiply(
                 "add {at}, {at}, #16",
                 "cmp {at}, {depth}",
                 "b.lo 3b",
-                // The same for the rows from 16 on, if there are any.
+                // Transpose the second half only when more than 16 rows are present.
                 "cbz {rest}, 6f",
                 "add {left}, {left}, {left_stride}, lsl #4",
                 "mov {buffer}, {second}",

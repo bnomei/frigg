@@ -1,10 +1,9 @@
-//! What every language has to keep to, and that continuing after an edit says the same as starting
-//! again.
+//! Rust incremental equivalence, unreadable inputs and nesting limits.
 
 use frigg_scip::check::{self, Texts, run};
 use frigg_scip_rust::Rust;
 
-/// Paths with the parts of the file. Of every part the file has one of the variants, or none.
+/// Each file part selects one variant or is omitted.
 const FILES: &[(&str, &[&[&str]])] = &[
     (
         "Cargo.toml",
@@ -40,7 +39,7 @@ const FILES: &[(&str, &[&[&str]])] = &[
     (
         "base/src/lib.rs",
         &[
-            // The order of macros and modules decides what a macro means in the files of a module.
+            // Textual macro scope depends on module declaration order.
             &[
                 "macro_rules! local { () => { crate::shapes::Circle::new() }; }\n",
                 "#[cfg(flag)] macro_rules! local { () => { crate::shapes::Circle::new() }; }\n",
@@ -199,7 +198,7 @@ const FILES: &[(&str, &[&[&str]])] = &[
                 "pub fn largest<T: Area>(from: &[T]) -> Option<&T> { from.first() }\n",
                 "pub fn largest<T: Area>(from: &[T]) -> Option<T::Unit> { todo!() }\n",
             ],
-            // The length alone decides which impl `code().sized()` means.
+            // Only the array length distinguishes the `code().sized()` impls.
             &[
                 "pub fn code() -> [u8; 2] { [0; 2] }\n",
                 "pub fn code() -> [u8; 3] { [0; 3] }\n",
@@ -327,7 +326,6 @@ const FILES: &[(&str, &[&[&str]])] = &[
     ),
 ];
 
-/// The project with the first variant of every part.
 fn first_variants() -> Texts {
     let texts = FILES.iter().map(|(path, parts)| {
         let text = parts.iter().map(|variants| variants[0]);
@@ -385,9 +383,8 @@ fn moved_code_leads_to_no_work_in_other_files() {
 
 #[test]
 fn an_unreadable_file_could_contain_anything() {
-    // Without the manifest nobody knows the features and the edition of the package, so what depends on
-    // them counts. And a method with `&self` in an unknown trait would be found before a method of the
-    // type itself that needs `&mut self`.
+    // An unreadable manifest obscures features and edition. A missing trait can hide
+    // an `&self` method that precedes an inherent `&mut self` method.
     let except = ["base/Cargo.toml", "base/src/traits.rs"];
     check::unreadable_files(&Rust, &first_variants(), &except);
 }
@@ -423,7 +420,7 @@ fn code_that_is_nested_too_deep_is_open() {
     let around = |before: &str, inner: &str, after: &str, depth: usize| {
         format!("{}{inner}{}", before.repeat(depth), after.repeat(depth))
     };
-    // Lines end after a declaration, so that its line does not depend on the depth.
+    // Nesting checks compare declaration text through the end of its line.
     project(&|depth| {
         let calls = around("(", "one", ".grow())", depth);
         format!("fn run(one: One) {{\n{calls}.size; }}\n")

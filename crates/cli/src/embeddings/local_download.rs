@@ -1,8 +1,5 @@
-//! Downloads model files from the Hugging Face Hub into the cache that its tools share.
-//!
-//! Written from the Hub's description of the cache layout. A repository directory holds
-//! `blobs/<hash>` with the content, `snapshots/<commit>/<file>` linking to it, and `refs/main` with
-//! the commit.
+//! Resumable downloads using the Hugging Face Hub's documented cache layout.
+//! `refs/main` selects a commit; `snapshots/<commit>/<file>` links to `blobs/<hash>`.
 
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
@@ -16,10 +13,10 @@ use ring::digest::{Context, SHA256};
 
 use super::http_client_builder;
 
-/// Every process that loads the model checks files up to this size, and only the size of others.
+/// At load time, hash small files but check larger files by size only.
 const CHEAP_TO_CHECK: u64 = 1 << 20;
 
-/// A server that sends nothing for this long ends the download. The next one continues it.
+/// Read timeout. An interrupted download leaves a resumable `.part` file.
 const STALLED: Duration = Duration::from_secs(60);
 
 /// Receives the state of one file while it downloads.
@@ -29,7 +26,7 @@ pub(super) trait DownloadProgress {
     fn finish(&mut self);
 }
 
-/// A file of a model repository with every content that was published under its name.
+/// Accepted versions of one file in the model repository.
 pub(super) struct ModelFile {
     pub(super) name: &'static str,
     /// The current content comes first.
@@ -40,7 +37,7 @@ pub(super) struct ModelFile {
 pub(super) struct KnownContent {
     pub(super) size: u64,
     pub(super) sha256: &'static str,
-    /// The name that the Hub gives this content: a Git object, or the SHA-256 of a large file.
+    /// Hub blob name: Git object ID or SHA-256 for large files.
     pub(super) blob: &'static str,
 }
 
@@ -52,10 +49,8 @@ struct Hub<'a> {
     commits: [&'a str; 2],
 }
 
-/// Downloads those of `files` that are missing or damaged, and checks their content.
-///
-/// They go to the snapshot of the first of `commits`. The second one is asked for a file whose
-/// content is wrong in the first. `url` is the address of all commits.
+/// Repairs the first commit's snapshot. A checksum mismatch triggers a fresh
+/// download from the second commit, not a change of snapshot.
 pub(super) fn download_files<P: DownloadProgress>(
     url: &str,
     repository_dir: &Path,
@@ -122,7 +117,7 @@ impl Hub<'_> {
         if file.content_of(&target).map_err(io_error)?.is_none() {
             let blob = blobs.join(expected.blob);
             let mut content = expected;
-            // With several contents, only the server knows which one belongs to this commit.
+            // A cached blob alone cannot identify which version this commit uses.
             if file.contents.len() > 1 || file.content_of(&blob).map_err(io_error)?.is_none() {
                 let part = blob.with_extension("part");
                 content = self.fetch(file, &part, &mut progress).await?;
@@ -168,7 +163,7 @@ impl Hub<'_> {
         }
         let mut response = request.send().await.map_err(request_error)?;
         let status = response.status();
-        // The part is longer than the file on this server. Its checksum will not match.
+        // Let checksum verification discard the stale partial file and restart the download.
         if status == StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
             return Ok(());
         }
@@ -192,7 +187,7 @@ impl Hub<'_> {
 }
 
 impl ModelFile {
-    /// Whether loading `path` would fail or give wrong vectors, as far as a cheap check can tell.
+    /// The size-only check cannot detect same-length corruption in large files.
     pub(super) fn is_damaged(&self, path: &Path) -> io::Result<bool> {
         let size = fs::metadata(path)?.len();
         if size > CHEAP_TO_CHECK {
@@ -201,7 +196,7 @@ impl ModelFile {
         Ok(self.content_of(path)?.is_none())
     }
 
-    /// Which of the published contents `path` holds, if any.
+    /// Matches both size and SHA-256, including for large files.
     pub(super) fn content_of(&self, path: &Path) -> io::Result<Option<&'static KnownContent>> {
         let file = match File::open(path) {
             Ok(file) => file,
@@ -233,9 +228,8 @@ fn sha256(mut file: File) -> io::Result<String> {
     Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Points `target` at the blob. Without symbolic links, as on most Windows machines, it is moved.
+/// If symlinking fails, move the blob into the snapshot instead.
 fn link(blobs: &Path, blob: &str, target: &Path) -> io::Result<()> {
-    // Another link, or a file with other content.
     let _ = fs::remove_file(target);
     let relative = Path::new("../../blobs").join(blob);
     #[cfg(unix)]
@@ -245,7 +239,7 @@ fn link(blobs: &Path, blob: &str, target: &Path) -> io::Result<()> {
     linked.or_else(|_| fs::rename(blobs.join(blob), target))
 }
 
-/// The token that `hf auth login` saves, for mirrors that need one.
+/// Optional mirror credential saved by `hf auth login`.
 fn saved_token() -> Option<String> {
     let home = std::env::home_dir()?;
     let token = fs::read_to_string(home.join(".cache").join("huggingface").join("token")).ok()?;
@@ -261,7 +255,6 @@ fn request_error(error: reqwest::Error) -> String {
     format!("request error: {}", root_cause(&error))
 }
 
-/// The cause that the user can act on, such as a refused connection.
 fn root_cause(error: &dyn Error) -> &dyn Error {
     let mut cause = error;
     while let Some(next) = cause.source() {
@@ -297,7 +290,7 @@ mod tests {
         fn finish(&mut self) {}
     }
 
-    /// Downloads `FILE` from a server that gives these answers, and returns the requests.
+    /// Records the request path and byte range for each scripted response.
     fn download(directory: &Path, answers: &[(&str, &str)]) -> (Result<(), String>, Vec<String>) {
         let server = TcpListener::bind("127.0.0.1:0").expect("loopback should bind");
         let url = format!("http://{}", server.local_addr().expect("address"));
@@ -344,7 +337,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&snapshot).expect("snapshot"), GOOD);
         assert!(!FILE.is_damaged(&snapshot).expect("check"));
-        // Nothing is left to do.
+        // A repaired snapshot needs no network requests.
         assert_eq!(download(&directory, &[]).0, Ok(()));
         assert_eq!(
             fs::read_to_string(directory.join("refs/main")).expect("ref"),
@@ -374,11 +367,11 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(requests, ["/c0ff33/model.onnx bytes=5-"]);
 
-        // Complete, but never renamed: nothing is left to ask for.
+        // Simulate interruption after the last byte but before the rename.
         fs::rename(directory.join("blobs/abc123"), &part).expect("part");
         assert_eq!(download(&directory, &[]).0, Ok(()));
 
-        // The server has a shorter file than the part.
+        // A stale partial file can exceed the remote length.
         fs::remove_file(directory.join("blobs/abc123")).expect("blob");
         fs::write(&part, &BAD[..12]).expect("part");
         let answers = [("416 Range Not Satisfiable", ""), ("200 OK", GOOD)];

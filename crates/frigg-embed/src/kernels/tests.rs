@@ -1,11 +1,11 @@
-//! Every kernel that this CPU can run, against the formulas in 64 bits.
+//! Compare all supported kernels with `f64` reference calculations.
 
 use super::*;
 
 /// x times the normal distribution function, from the power series of the error function.
 pub(crate) fn plain_gelu(x: f64) -> f64 {
     let z = x.abs().min(9.0) / std::f64::consts::SQRT_2;
-    // All terms of this form of the series are positive, so nothing cancels.
+    // A positive-term series avoids cancellation.
     let (mut term, mut sum) = (z, z);
     for n in 1..400 {
         term *= 2.0 * z * z / f64::from(2 * n + 1);

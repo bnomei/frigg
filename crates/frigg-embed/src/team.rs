@@ -1,11 +1,5 @@
-//! Threads that go through the same steps together.
-//!
-//! Between two rayon loops, threads without work go to sleep, and waking them can take longer than
-//! a whole step for a short text. The members of a team wait actively instead, which lasts
-//! microseconds because the work of a step is shared evenly.
-//!
-//! Nobody waits for a thread that has not joined. When rayon is busy with other work, such as an
-//! index run, the calling thread does all steps itself, and late threads find nothing left to do.
+//! Rayon workers spin briefly between encoder steps to avoid sleep and wake-up overhead.
+//! Each step waits for completed work, not worker arrivals, so the caller can finish alone.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -23,18 +17,16 @@ struct Team<P> {
     program: P,
 }
 
-/// One thread's way through the steps.
+/// A worker's position in the shared sequence of steps.
 pub(crate) struct Member<'a> {
     steps: std::slice::Iter<'a, Step>,
     failed: &'a AtomicBool,
 }
 
-/// Runs `program` on the calling thread and on every rayon thread that has time, but not on more
-/// than `most` threads.
+/// Runs `program` on up to `most` threads, including the caller.
 ///
 /// All members must call [`Member::share`] with the same counts in the same order, `steps` times.
-/// The program also completes when no other thread joins. It owns what it uses, because a thread
-/// may still look at it after this function has returned.
+/// Late workers can still access the program after `run` returns, so it must own its inputs.
 pub(crate) fn run(most: usize, steps: usize, program: impl Fn(Member) + Send + Sync + 'static) {
     let team = Arc::new(Team {
         steps: (0..steps).map(|_| Step::default()).collect(),
@@ -43,7 +35,7 @@ pub(crate) fn run(most: usize, steps: usize, program: impl Fn(Member) + Send + S
     });
     for _ in 1..rayon::current_num_threads().min(most) {
         let team = Arc::clone(&team);
-        // A panic would end the process here. The calling thread passes it on instead.
+        // Report work panics on the caller instead of letting Rayon abort the process.
         rayon::spawn(move || drop(catch_unwind(AssertUnwindSafe(|| team.join()))));
     }
     team.join();
@@ -63,10 +55,9 @@ impl<P: Fn(Member)> Team<P> {
 }
 
 impl Member<'_> {
-    /// Calls `work` once for each number below `count`, whichever member does it, and returns when
-    /// all calls have returned.
+    /// Runs each index in `0..count` once across the team, then waits for the step to finish.
     pub(crate) fn share(&mut self, count: usize, mut work: impl FnMut(usize)) {
-        /// Counts work as done even when it panics, so that nobody waits for it forever.
+        /// Count panicking work as complete to unblock the other workers.
         struct Done<'a>(&'a AtomicUsize, &'a AtomicBool);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
@@ -105,7 +96,6 @@ mod tests {
 
     use super::*;
 
-    /// Runs steps with 0 to 6 pieces of work and returns them in the order they were done.
     fn logged() -> Vec<(usize, usize)> {
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::clone(&log);

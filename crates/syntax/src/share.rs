@@ -1,9 +1,8 @@
-//! The memory of all parses that run at the same time.
+//! Shared memory budget for concurrent parses.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-/// What parses take together before one of them waits. Few ordinary files need more than 30 MB, and
-/// a parse can take more than this alone. Tests wait earlier, because their files are smaller.
+/// Soft limit on total reservations. Debug builds use a lower limit to exercise contention.
 const SHARED_BYTES: usize = if cfg!(debug_assertions) {
     4 << 20
 } else {
@@ -11,10 +10,8 @@ const SHARED_BYTES: usize = if cfg!(debug_assertions) {
 };
 
 struct Shared {
-    /// What the shares have together.
     used_bytes: usize,
-    /// Whether a parse may take all that it needs. It waits for nothing, so it ends, and then the next
-    /// one can go on, also if all threads wait.
+    /// Allow one parse to exceed the shared budget to prevent deadlock.
     is_unlimited: bool,
 }
 
@@ -29,8 +26,7 @@ fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What one parse may take. A parse that finds no room waits for others and then goes on, so whether
-/// a file has a tree does not depend on them.
+/// Per-parse reservation. Contention delays a parse rather than changing its result.
 #[derive(Default)]
 pub(crate) struct Share {
     bytes: usize,
@@ -38,7 +34,7 @@ pub(crate) struct Share {
 }
 
 impl Share {
-    /// Lets the parse take `bytes` in all.
+    /// Reserves `bytes` in total, waiting for other parses if necessary.
     pub(crate) fn grow(&mut self, bytes: usize) {
         if bytes <= self.bytes || self.is_unlimited {
             return;
@@ -61,7 +57,6 @@ impl Share {
 
 impl Drop for Share {
     fn drop(&mut self) {
-        // Most files are too small for a share.
         if self.bytes == 0 && !self.is_unlimited {
             return;
         }

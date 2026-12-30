@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for workspace attach/prepare/index adoption and index lifecycle gates.
+//! Session adoption, repository selection, and attach-time indexing behavior.
 
 use super::*;
 use crate::mcp::types::{
@@ -1401,7 +1401,7 @@ printf '%s' "local-python-scip" > "${{6}}"
         .expect("workspace_attach should succeed")
         .0;
 
-    // The provider cannot be reached, so the task for the embeddings ends right after it starts.
+    // The unreachable provider can fail before the first poll, so check task history.
     let deadline = Instant::now() + Duration::from_secs(20);
     while !server
         .runtime_status_summary()
@@ -1421,7 +1421,7 @@ printf '%s' "local-python-scip" > "${{6}}"
     let _ = fs::remove_dir_all(workspace_root);
 }
 
-/// The lookup takes 0.3 seconds, so an answer that does not wait for it still sees the generation.
+/// Delayed tool discovery exposes replies that report generation before confirming availability.
 #[test]
 fn workspace_promises_no_precise_data_when_the_tool_is_missing() {
     let workspace_root = temp_workspace_root("attach-missing-precise-tool");
@@ -1429,7 +1429,7 @@ fn workspace_promises_no_precise_data_when_the_tool_is_missing() {
     fs::create_dir_all(&tools).expect("tool directory");
     fs::write(workspace_root.join("build.gradle.kts"), "\n").expect("manifest");
     fs::write(workspace_root.join("App.kt"), "fun alpha() {}\n").expect("source");
-    // A manual index prevents Frigg from standing in for the missing tool.
+    // A manual index disables the built-in fallback for the missing generator.
     let indexes = workspace_root.join(".frigg/scip");
     fs::create_dir_all(&indexes).expect("index directory");
     fs::write(
@@ -1704,7 +1704,7 @@ async fn attach_of_an_unindexed_repository_leaves_the_thread_to_others_while_a_g
         panic!("nothing else runs");
     };
 
-    // Both share one thread, so the generator ends only when the attach gives the thread away.
+    // On a shared thread, generation cannot finish unless attach yields.
     let ((lifecycle, _), ()) = tokio::join!(
         server.ensure_workspace_index_for_attach(&workspace, true, Duration::from_secs(5)),
         async {

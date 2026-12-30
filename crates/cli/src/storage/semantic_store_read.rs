@@ -1,7 +1,5 @@
-//! Semantic read APIs for heads, embeddings, vector search, and chunk payloads.
-//!
-//! Read-only semantic paths for hybrid search and MCP tools; membership probes and payload loads
-//! stay separate so callers can budget embedding IO.
+//! Semantic retrieval separates snapshot coverage, vector ranking and payload reads
+//! so callers can check readiness without loading embeddings or chunk text.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,7 +40,6 @@ fn require_trimmed_input<'a>(value: &'a str, field: &str) -> FriggResult<&'a str
 }
 
 impl StorageSession {
-    /// Loads the live semantic head for a repository provider-model partition.
     pub(crate) fn load_semantic_head_for_repository_model(
         &self,
         repository_id: &str,
@@ -60,7 +57,6 @@ impl StorageSession {
         )
     }
 
-    /// Loads full semantic chunk records for a subset of chunk ids in one provider-model partition.
     pub(crate) fn load_semantic_embeddings_for_repository_model_chunk_ids(
         &self,
         repository_id: &str,
@@ -517,7 +513,8 @@ impl Storage {
         })
     }
 
-    /// Runs cosine KNN over the live semantic vector partition for one provider-model snapshot.
+    /// Ranks a bounded candidate set by cosine distance, then filters by snapshot and
+    /// language. Filtering can leave fewer than `limit` matches.
     #[allow(clippy::too_many_arguments)]
     pub fn load_semantic_vector_topk_for_repository_snapshot_model(
         &self,
@@ -652,7 +649,7 @@ impl Storage {
             )
     }
 
-    /// Convenience map of chunk id → content text after payload load.
+    /// Returns only the text of matching chunks, keyed by chunk ID.
     pub fn load_semantic_chunk_texts_for_repository_snapshot(
         &self,
         repository_id: &str,
@@ -672,7 +669,6 @@ impl Storage {
 }
 
 impl SemanticReadContext {
-    /// KNN over the live vector partition; language filter is optional post-partition narrowing.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_semantic_vector_topk_for_repository_snapshot_model(
         &self,
@@ -709,7 +705,6 @@ impl SemanticReadContext {
         )
     }
 
-    /// Loads full text payloads for selected chunk ids without reopening the connection.
     pub(crate) fn load_semantic_chunk_payloads_for_repository_snapshot(
         &self,
         repository_id: &str,
@@ -730,7 +725,7 @@ impl SemanticReadContext {
         )
     }
 
-    /// Loads truncated previews for bounded MCP/CLI response surfaces.
+    /// Reads at most 512 characters of each chunk's text from SQLite.
     pub(crate) fn load_semantic_chunk_previews_for_repository_snapshot(
         &self,
         repository_id: &str,
@@ -751,7 +746,6 @@ impl SemanticReadContext {
         )
     }
 
-    /// Membership probe on a reused semantic read connection.
     pub(crate) fn has_semantic_embeddings_for_repository_snapshot_model(
         &self,
         repository_id: &str,
@@ -773,7 +767,6 @@ impl SemanticReadContext {
         )
     }
 
-    /// Latest snapshot id with a ready semantic head for provider/model on this connection.
     pub(crate) fn load_latest_manifest_snapshot_id_with_semantic_embeddings_for_repository_model(
         &self,
         repository_id: &str,

@@ -1,9 +1,5 @@
-//! head-to-head latency: warm shipped `search_text` vs local `rg` on the
-//! **same** fixture, query, and path scope.
-//!
-//! Agent-facing comparison:
-//! - Frigg: in-process MCP handler after warm index (HTTP/stdio agent path once attached)
-//! - rg: subprocess `rg -n --glob '*.rs' QUERY path` (shell habit cost)
+//! Compare warm in-process `search_text` latency with a fresh `rg` subprocess per sample.
+//! Both search the fixture's `src/` tree; only `rg` uses a `*.rs` glob.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,9 +16,7 @@ use crate::harness::{
 const QUERY: &str = "greeting";
 const WARMUP: usize = 10;
 const N: usize = 50;
-/// Release responsiveness ceiling for the warm tiny-fixture probe. The `rg` ratio remains an
-/// emitted diagnostic, but is not a stable CI gate: both small subprocess and shared-runner
-/// contention have produced multi-fold p95 swings without a product regression.
+/// Gate release builds on absolute p95. Subprocess timing makes the `rg` ratio too noisy for CI.
 const RELEASE_MAX_P95_MS: f64 = 250.0;
 
 #[test]
@@ -116,8 +110,7 @@ async fn time_frigg_search_text_samples(
     warmup: usize,
     n: usize,
 ) -> Result<LatencyStats, String> {
-    // Equivalent scoped probe to `rg -n --glob '*.rs' QUERY src/`:
-    // path_regex alone (avoid combining glob+path_regex which forces post-filter over-fetch).
+    // Combining a glob with path_regex would add post-filtering to the timed search.
     let params = SearchTextParams {
         query: query.to_owned(),
         pattern_type: Some(SearchPatternType::Literal),
@@ -128,7 +121,6 @@ async fn time_frigg_search_text_samples(
         ..Default::default()
     };
 
-    // Warm path: attach/index already done by server_for_root; discard first samples.
     for i in 0..warmup {
         let response = server
             .search_text(Parameters(params.clone()))
@@ -165,7 +157,7 @@ async fn time_frigg_search_text_samples(
     LatencyStats::from_samples(samples)
 }
 
-/// Publish snapshot markdown when `FUTURA_SLO_OUT` is set (operator refresh path).
+/// Write the Markdown snapshot only when `FUTURA_SLO_OUT` is set.
 fn maybe_write_snapshot(
     workspace: &Path,
     rg: &LatencyStats,
@@ -300,21 +292,17 @@ by Frigg core for / .
 }
 
 fn chrono_like_utc_now() -> String {
-    // Avoid pulling chrono into the test binary; use system time formatted as RFC3339-ish UTC.
     use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Enough for snapshot labeling; not a full date library.
     format!("unix-{secs}")
 }
 
 pub async fn run_search_text_latency(report: &Mutex<harness::BenchReport>, fixture: &Path) {
     let started = Instant::now();
     let root = materialize_fixture_workspace(fixture, "synth-slo-vs-rg");
-    // Ensure fixture contains the shared QUERY string (synth seed uses greeting in comments/names).
-    // Prefer materializing a dedicated SLO seed if present; else rewrite lib.rs with QUERY.
     ensure_query_in_fixture(&root, QUERY);
 
     let outcome = async {
@@ -330,7 +318,6 @@ pub async fn run_search_text_latency(report: &Mutex<harness::BenchReport>, fixtu
         };
         let meets_exact = frigg.p95_ms <= rg.p95_ms;
         let meets_release = frigg.p95_ms <= RELEASE_MAX_P95_MS;
-        // Snapshot Status tracks the binding absolute release gate, not the noisy rg ratio.
         maybe_write_snapshot(&root, &rg, &frigg, meets_release)?;
 
         let comparison = serde_json::json!({
@@ -352,7 +339,7 @@ pub async fn run_search_text_latency(report: &Mutex<harness::BenchReport>, fixtu
             serde_json::to_string(&comparison).unwrap_or_default()
         );
 
-        // Soft interactive budget always (debug or release): prevents catastrophic regressions.
+        // The two-second limit applies even to debug builds.
         require(
             frigg.p95_ms < 2000.0,
             format!(
@@ -361,8 +348,6 @@ pub async fn run_search_text_latency(report: &Mutex<harness::BenchReport>, fixtu
             ),
         )?;
 
-        // Strict head-to-head is a **release** gate only (CI / `cargo futura-bench`).
-        // Debug builds log ratios but do not fail on measurement noise.
         if cfg!(debug_assertions) {
             if !meets_exact {
                 println!(

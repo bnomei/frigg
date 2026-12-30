@@ -105,8 +105,7 @@ fn matches_are_those_of_c() {
     }
 }
 
-/// C takes an error in the place of a child that the grammar renames for a node with that name, and
-/// looks inside it for patterns without a fixed root.
+/// C searches inside errors in aliased child positions for patterns without a fixed root.
 #[test]
 fn an_error_can_be_in_the_place_of_a_renamed_child() {
     let language = frigg_grammar_typescript::LANGUAGE_TSX.into();
@@ -204,7 +203,7 @@ fn matches_can_be_deep() {
     }
 }
 
-/// Each of these takes minutes without the flag.
+/// Overlapping repetitions exercise cancellation during both search and pattern analysis.
 #[test]
 fn a_flag_stops_a_query() {
     let stop = Arc::new(AtomicBool::new(false));

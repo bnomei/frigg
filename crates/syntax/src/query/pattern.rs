@@ -1,8 +1,5 @@
-//! Compiles the text of a query into steps (`query.c`).
-//!
-//! A pattern becomes a list of steps, one for each node that it names. A step has the depth of its
-//! node, so the steps after it with a higher depth are its children. Alternations and quantifiers
-//! add branches: a step can have an alternative, which is the index of another step.
+//! Compiles query patterns into steps (`query.c`). Depth encodes nesting; alternative
+//! step indices encode branches and repetitions.
 
 use std::ops::Range;
 
@@ -200,11 +197,8 @@ struct Compiler<'a> {
     patterns: Patterns,
 }
 
-/// The way past the step at `index`: its alternative, or [`NONE`]. Always a later step.
-///
-/// A repeat step matches nothing itself, so what follows it comes next. C takes its alternative,
-/// which goes back to where the repetition starts. For a repetition that can match nothing, like
-/// `((a)?)+`, C then never ends.
+/// Returns the forward alternative or [`NONE`]. Skip repeat back-edges to avoid cycles
+/// when the repeated body can match nothing, as in `((a)?)+`.
 pub(super) fn next_alternative(steps: &[Step], index: usize) -> usize {
     let step = &steps[index];
     if step.is_pass_through {
@@ -304,11 +298,8 @@ impl Patterns {
         }
     }
 
-    /// Keeps the repetition of one alternation branch from trying the others.
-    ///
-    /// A `+` or `*` jumps back to the first step of its branch, and that step's alternative is the
-    /// next branch. Such a jump now goes to a copy of the step without an alternative, which
-    /// continues after the original. The copies follow the steps of the pattern and its end.
+    /// Keep `+` and `*` within their alternation branch. Each back-edge targets a copy
+    /// of the first step without its alternative, then rejoins the original branch.
     fn separate_loops_from_branches(&mut self, Range { start, end }: Range<usize>) {
         for index in start..end {
             let step = self.steps[index];
@@ -384,8 +375,7 @@ impl Compiler<'_> {
         &mut self.patterns.steps
     }
 
-    /// Not a part of [`Compiler::pattern`], which calls itself: in a debug build, each step that a
-    /// function creates takes more of the stack.
+    /// Construct steps outside recursive [`Compiler::pattern`] to limit debug stack frames.
     fn add_step(&mut self, symbol: Symbol, place: Place) {
         let step = Step::new(symbol, place.depth, place.is_immediate);
         self.steps().push(step);

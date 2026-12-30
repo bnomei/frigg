@@ -1,7 +1,4 @@
-//! Hybrid search execution: multi-channel retrieval orchestration and fusion.
-//!
-//! Coordinates lexical widening, path-witness recall, graph channel, optional semantic retrieval,
-//! ranker blending, and post-selection guardrails into one `SearchHybridExecutionOutput`.
+//! Hybrid retrieval pipeline and channel fusion, from lexical widening to post-selection guardrails.
 
 #[path = "hybrid_execution/fusion.rs"]
 mod fusion;

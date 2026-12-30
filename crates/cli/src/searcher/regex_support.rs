@@ -1,7 +1,5 @@
-//! Patterns for text search: budgets for regexes from outside, and matching within lines.
-//!
-//! A match never crosses a line. Files are still searched as a whole, because looking at every
-//! line on its own costs far more than the search.
+//! Bounded compilation of user regexes and line-local matching over whole-file buffers.
+//! Required literals and trigram filters may reject candidates but never prove a match.
 
 use std::borrow::Cow;
 
@@ -21,7 +19,7 @@ use super::{
     MAX_REGEX_PATTERN_BYTES, MAX_REGEX_QUANTIFIERS, MAX_REGEX_SIZE_LIMIT_BYTES,
 };
 
-/// What a text search looks for in each line of a file.
+/// A line-scoped matcher and its optional prefilters.
 #[derive(Debug, Clone)]
 pub(super) enum LinePattern {
     Literal {
@@ -47,7 +45,7 @@ impl LinePattern {
     pub(super) fn regex(pattern: &str) -> Result<Self, RegexSearchError> {
         validate_regex_budget(pattern)?;
         let Ok(hir) = regex_syntax::parse(pattern) else {
-            // Fails as well, with an error that shows the place in the pattern.
+            // Compile the original pattern to report the error at its source position.
             let regex = compile(pattern)?;
             return Ok(Self::Regex {
                 regex,
@@ -65,16 +63,14 @@ impl LinePattern {
         })
     }
 
-    /// What the file of a match has. `None` if any file can have a match.
+    /// Required trigrams, or `None` when the pattern cannot safely exclude files.
     pub(super) fn needed(&self) -> Option<&Needed> {
         match self {
             Self::Literal { needed, .. } | Self::Regex { needed, .. } => needed.as_ref(),
         }
     }
 
-    /// Whether [`Self::find_required`] finds a part of every match.
-    ///
-    /// Decoding only adds the replacement character, so any other text is in the bytes as well.
+    /// Byte prefiltering is safe only when lossy decoding cannot introduce the required text.
     pub(super) fn has_required(&self) -> bool {
         match self {
             Self::Literal { text, .. } => {
@@ -95,7 +91,7 @@ impl LinePattern {
         }
     }
 
-    /// `$` has to match in front of either kind of line end.
+    /// Normalize CRLF so `$` matches immediately before either line ending.
     pub(super) fn prepare<'a>(&self, text: Cow<'a, str>) -> Cow<'a, str> {
         if matches!(self, Self::Regex { .. }) && text.contains("\r\n") {
             return Cow::Owned(text.replace("\r\n", "\n"));
@@ -150,8 +146,7 @@ fn within_line(hir: &Hir) -> Hir {
     }
 }
 
-/// The longest part of a pattern that every match contains and that is quick to find: a text, one of
-/// several texts, or a text in any case.
+/// Extract a mandatory literal run or alternation for fast byte-level rejection.
 fn required_part(hir: &Hir) -> Option<Hir> {
     match hir.kind() {
         HirKind::Capture(capture) => required_part(&capture.sub),
@@ -165,7 +160,7 @@ fn required_part(hir: &Hir) -> Option<Hir> {
             for parts in parts.chunk_by(|left, right| is_text(left) && is_text(right)) {
                 found.extend(match parts {
                     [part] => required_part(part),
-                    // A look finds a place between two characters, so the text goes on after it.
+                    // Zero-width assertions do not interrupt a literal run.
                     parts => Some(Hir::concat(
                         parts
                             .iter()
@@ -183,14 +178,14 @@ fn required_part(hir: &Hir) -> Option<Hir> {
     }
 }
 
-/// Whether a pattern stands for one text, in any case.
+/// A literal, small Unicode class, or zero-width assertion that can join a required run.
 fn is_text(hir: &Hir) -> bool {
     match hir.kind() {
         HirKind::Literal(text) => {
             std::str::from_utf8(&text.0).is_ok_and(|text| !text.contains('\u{fffd}'))
         }
         HirKind::Class(Class::Unicode(class)) => {
-            // `[Kk]` has the Kelvin sign as a third character.
+            // Unicode case folding can add alternatives such as the Kelvin sign for `k`.
             let chars = class.iter().flat_map(|range| range.start()..=range.end());
             let chars = chars.take(5).collect::<Vec<_>>();
             (1..5).contains(&chars.len()) && !chars.contains(&'\u{fffd}')

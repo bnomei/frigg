@@ -1,30 +1,26 @@
-//! What a file declares and what its expressions look like, without places in the text.
+//! TypeScript declarations, expressions and flow facts grouped by module and unit.
 //!
-//! A file is one [`Module`], and every `declare module "x"` and `declare global` in it is another
-//! one. A module consists of [`Unit`]s, one for each statement at its top. A unit has its own
-//! lists of declarations, types and expressions, which refer to each other by number. These
-//! numbers can come from a state that anybody wrote, so whoever follows them has to expect that
-//! they lead nowhere or in circles.
+//! Each file, `declare module` and `declare global` has its own [`Module`]. Within a
+//! [`Unit`], declarations, types and expressions refer to each other by index. Stored
+//! indices are untrusted: lookups must handle missing entries and cycles.
 //!
-//! For its own names a file uses everything in it. Other files see only the part that can matter
-//! outside, which [`crate::facts`] keeps. Bodies of functions that say what they return are not in
-//! it, so most edits change nothing there.
+//! Local resolution uses the full file. [`crate::facts`] retains only cross-file dependencies,
+//! omitting function bodies when an explicit return type suffices.
 
 use std::sync::LazyLock;
 
 use frigg_scip::{Name, stored};
 
-/// Nothing. The first entry of every list stands for it.
+/// Reserved index for absent entries in unit tables.
 pub(crate) const NONE: u32 = 0;
 
-/// Something in a list, or [`NONE`].
 pub(crate) fn some(number: u32) -> Option<u32> {
     (number != NONE).then_some(number)
 }
 
 macro_rules! words {
     ($($field:ident = $text:literal,)+) => {
-        /// Names that mean something to the language or to its library.
+        /// Precomputed names for language and library lookups.
         #[derive(Debug)]
         pub(crate) struct Words { $(pub $field: Name,)+ }
 
@@ -91,7 +87,7 @@ words! {
 stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
     pub(crate) enum DeclKind {
-        /// The first entry of a list, which stands for nothing.
+        /// Sentinel at index zero.
         Nothing,
         Variable,
         Parameter,
@@ -104,7 +100,7 @@ stored! {
         EnumMember,
         Namespace,
         TypeParameter,
-        /// Of a class, an interface, an object type or an object.
+        /// Property of a class, interface, object type or object literal.
         Property,
         Method,
         Getter,
@@ -131,7 +127,7 @@ stored! {
 }
 
 impl DeclKind {
-    /// What a name with this kind of declaration can be used as.
+    /// Namespaces in which the declaration binds its name.
     pub(crate) fn meaning(self) -> Meaning {
         match self {
             Self::Variable | Self::Parameter | Self::Function | Self::ExportedValue => {
@@ -161,7 +157,6 @@ impl DeclKind {
         )
     }
 
-    /// Something that other declarations are members of.
     pub(crate) fn has_members(self) -> bool {
         matches!(
             self,
@@ -175,7 +170,7 @@ impl DeclKind {
     }
 }
 
-/// What a name is used as. One name can be a value, a type and a namespace at the same time.
+/// A single name can denote a value, a type and a namespace simultaneously.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Meaning(pub u8);
 
@@ -205,13 +200,13 @@ pub(crate) mod flags {
     /// Assigned to after its declaration.
     pub(crate) const REASSIGNED: u32 = 1 << 7;
     pub(crate) const ARROW: u32 = 1 << 8;
-    /// A parameter without a type, whose type can come from what is around the function.
+    /// Unannotated parameter eligible for contextual typing.
     pub(crate) const UNTYPED: u32 = 1 << 9;
-    /// It has a name that is known.
+    /// Statically known name.
     pub(crate) const NAMED: u32 = 1 << 10;
     /// `{ a }`, which means `{ a: a }`.
     pub(crate) const SHORTHAND: u32 = 1 << 11;
-    /// The name is computed, so nobody knows it.
+    /// Computed name without a known key.
     pub(crate) const COMPUTED: u32 = 1 << 12;
     /// In a `.d.ts` file or behind `declare`, where everything in a namespace is exported.
     pub(crate) const AMBIENT: u32 = 1 << 13;
@@ -226,13 +221,13 @@ pub(crate) mod flags {
     pub(crate) const PARAMETER_PROPERTY: u32 = 1 << 18;
     /// The attributes of an element.
     pub(crate) const ATTRIBUTES: u32 = 1 << 19;
-    /// The names in the pattern of a parameter or variable, which has none itself.
+    /// Destructuring pattern whose bindings carry the names instead of the declaration.
     pub(crate) const PATTERN: u32 = 1 << 20;
     /// Has a body or a value, so it is not only a signature.
     pub(crate) const HAS_BODY: u32 = 1 << 21;
-    /// There is a gap in it, so it can have more members or results than those that are known.
+    /// A parse gap may hide members or return values.
     pub(crate) const BROKEN: u32 = 1 << 22;
-    /// A member of a class that no other class can have, whatever its name and type are.
+    /// Private members match by declaration identity, not just name and type.
     pub(crate) const PRIVATE: u32 = 1 << 23;
     /// A function that can end without returning a value.
     pub(crate) const ENDS: u32 = 1 << 24;
@@ -243,39 +238,36 @@ stored! {
     pub(crate) struct Decl {
         pub kind: DeclKind,
         pub flags: u32,
-        /// The name of nothing if there is none, or if it is not known.
+        /// Empty for anonymous declarations and unresolved names.
         pub name: Name,
-        /// The declaration around this one.
+        /// Enclosing declaration.
         pub parent: u32,
         /// The next declaration in the same block with the same name.
         pub next: u32,
-        /// The first of those, if it is another one.
+        /// Head of the same-name chain, unless this declaration is first.
         pub first: u32,
         pub type_parameters: Box<[u32]>,
         /// Members of a class, namespace or object, or parameters of a function.
         pub members: Box<[u32]>,
-        /// The type of a variable, the result of a function, what an alias stands for, or what a
-        /// type parameter extends.
+        /// Variable or return type, alias target or type parameter constraint.
         pub ty: u32,
-        /// The type that a type parameter has if there is no other, or the type of the keys of an
-        /// index signature.
+        /// Type parameter default or index signature key type.
         pub default_type: u32,
-        /// The value of a variable or property, or the class that a class extends.
+        /// Initializer or base class expression.
         pub value: u32,
-        /// Type arguments of the class that a class extends.
+        /// Type arguments supplied to the base class.
         pub base_arguments: Box<[u32]>,
-        /// What an interface extends or a class implements.
+        /// Extended or implemented interfaces.
         pub bases: Box<[u32]>,
-        /// What a function returns, or all that a variable without a value gets later.
+        /// Return expressions or later assignments to an uninitialized variable.
         pub results: Box<[u32]>,
-        /// What a generator yields.
         pub yields: Box<[u32]>,
-        /// Where a function or object is, which can tell its types.
+        /// Context supplying expected types for a function or object.
         pub context: u32,
     }
 
-    /// A name in the text. It means the declaration `local` of the same unit, or is looked up by
-    /// its text in the namespaces around `within` and then in the module.
+    /// Resolve `local` within the unit, or look up the name in enclosing namespaces
+    /// starting at `within`, then in the module.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Binding {
         pub name: Name,
@@ -302,7 +294,6 @@ stored! {
         False,
     }
 
-    /// A part of a tuple type.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Part {
         pub ty: u32,
@@ -348,7 +339,7 @@ stored! {
         Infer(u32),
         Mapped {
             parameter: u32,
-            /// The keys.
+            /// Key constraint in `[K in T]`.
             over: u32,
             renamed: u32,
             template: u32,
@@ -359,50 +350,49 @@ stored! {
         Predicate { name: Name, ty: u32, asserts: bool },
         /// `this` in a class or interface.
         This(u32),
-        /// Text with something in it.
+        /// Template literal type with substitutions.
         Template,
-        /// A name that broken code could declare.
+        /// Name potentially declared in a parse gap.
         Lost,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Expr {
-        /// A name that broken code could declare.
+        /// Name potentially declared in a parse gap.
         Lost,
-        /// Something whose type does not matter or is not known.
+        /// Expression with an unknown or unused type.
         Unknown,
         Keyword(Keyword),
         Text(Name),
         Number(Name),
-        /// A name, and what is known where it is used.
+        /// Binding with flow facts at the use site.
         Name { binding: Binding, flow: u32 },
         /// `this` in a class, object or function.
         This { owner: u32, flow: u32 },
         /// `super` in a class.
         Super(u32),
-        /// The flag says that there is a `?.` in it, before the name or before what is in front.
+        /// `is_chain` includes `?.` on the receiver as well as the member.
         Member { object: u32, name: Name, flow: u32, is_chain: bool },
         /// `object[index]`.
         Element { object: u32, index: u32, flow: u32 },
-        /// The context tells which type is expected. The flag says that `?.` is before the
-        /// arguments.
+        /// `context` supplies the expected type. `is_chain` marks optional calls.
         Call {
             callee: u32,
             arguments: Box<[u32]>,
             type_arguments: Box<[u32]>,
             context: u32,
             is_chain: bool,
-            /// It loads a file of the project, such as `require("./a")`.
+            /// Module load, such as `require("./a")`.
             is_loading: bool,
         },
         New { callee: u32, arguments: Box<[u32]>, type_arguments: Box<[u32]>, context: u32 },
-        /// An element with its attributes, which are an object. It works like a call.
+        /// JSX call with attributes as an object argument.
         Jsx { tag: u32, attributes: u32, type_arguments: Box<[u32]> },
         /// An object, function or class.
         Declared(u32),
         Array { elements: Box<[u32]>, is_const: bool },
         Spread(u32),
-        /// `x as T`, and a value that has an own type for another reason.
+        /// Expression with an explicit type, such as `x as T`.
         Typed(u32),
         /// `x satisfies T` and `x as const`.
         Same(u32),
@@ -417,59 +407,57 @@ stored! {
         /// `||` and `??`.
         Or { left: u32, right: u32 },
         Choice { condition: u32, yes: u32, no: u32 },
-        /// `===` and the like, or `!==`.
+        /// Equality or inequality, strict or loose.
         Equals { left: u32, right: u32, is_not: bool },
         InstanceOf { left: u32, right: u32 },
         In { left: u32, right: u32 },
         Plus { left: u32, right: u32 },
         /// `import("x")`.
         Import(Name),
-        /// The value of a parameter before its pattern takes it apart.
+        /// Parameter value before destructuring.
         Parameter(u32),
         /// `{ name }` of a value in a pattern, with a default or [`NONE`].
         Picked { source: u32, name: Name, default: u32 },
         /// `[, x]` of a value in a pattern, with a default or [`NONE`].
         Indexed { source: u32, index: u32, default: u32 },
-        /// `...rest` in a pattern for an object. The names are those that are taken before.
+        /// Object `...rest` with the keys already extracted.
         Rest { source: u32, names: Box<[Name]> },
         /// `...rest` in a pattern for an array.
         RestElements(u32),
-        /// What a loop goes over. The flag says `for await`.
+        /// `for ... of` or `for await ... of`.
         Iterated { over: u32, is_async: bool },
     }
 
-    /// Where a function, object or array is, because this can say what types its parts have.
+    /// Source of contextual types for function, object and array expressions.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Context {
         Type(u32),
         /// An argument of a call.
         Argument { call: u32, index: u32 },
-        /// The parts of a union that an object can be, going by its own properties.
+        /// Union alternatives compatible with the object's properties.
         Object { context: u32, object: u32 },
         /// A property of an object with a context.
         Property { object: u32, name: Name },
         /// An element of an array with a context.
         Element { array: u32, index: u32 },
-        /// What a function returns.
+        /// Function return context.
         Result(u32),
-        /// Assigned to something.
+        /// Assignment target.
         Target(u32),
     }
 
-    /// Something that is known at a place because of what ran before it.
+    /// Control-flow evidence for narrowing at a use site.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Fact {
-        /// An expression was true, or false.
         Condition { condition: u32, is_true: bool },
-        /// A statement that is only a call, which can say `asserts x is T`.
+        /// Standalone call that may narrow an argument via `asserts x is T`.
         Asserted { call: u32 },
         /// `switch` on the subject with one of the values, or with none of them.
         Case { subject: u32, values: Box<[u32]>, is_one: bool },
         Assigned { target: u32, value: u32 },
-        /// Several ways lead here, and some of them change these names, given by their bits.
+        /// Bitmask of names potentially reassigned on incoming paths.
         Join { names: u64 },
-        /// Two ways lead here, and one ends with a call. If that never returns, only the other way
-        /// leads here.
+        /// If `call` never returns, only `other` reaches the join.
         Ended { call: u32, other: u32 },
         /// The start of a function, which can run later.
         Function,
@@ -479,11 +467,11 @@ stored! {
     pub(crate) struct Flow {
         pub before: u32,
         pub fact: Fact,
-        /// A bit for every name that this and all facts before it are about.
+        /// Bitmask of names affected by this fact or any predecessor.
         pub names: u64,
     }
 
-    /// One statement at the top of a module.
+    /// Top-level statement group with unit-local indices.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct Unit {
         pub decls: Vec<Decl>,
@@ -493,12 +481,12 @@ stored! {
         pub flows: Vec<Flow>,
     }
 
-    /// What a name at the top of a module stands for.
+    /// Top-level binding in a module.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Local {
         /// A declaration in a unit.
         Decl { unit: u32, decl: u32 },
-        /// Something that an import brings, by the number of its module specifier.
+        /// Import by module specifier index and imported name.
         Import { module: u32, name: Imported },
     }
 
@@ -517,13 +505,13 @@ stored! {
         Local(Name),
         /// The value behind `export default` or `export =`.
         Value { unit: u32, decl: u32 },
-        /// Something from another module.
+        /// Re-export from another module.
         From { module: u32, name: Imported },
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum ModuleKind {
-        /// Its top names are only visible in it.
+        /// Top-level names are local to this module.
         Module,
         /// A file without imports and exports, whose names are visible everywhere.
         Script,
@@ -533,10 +521,10 @@ stored! {
         Ambient,
     }
 
-    /// Where the types of JSX elements come from, as a comment in the file says it.
+    /// Source of JSX element types selected by file pragmas.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Jsx {
-        /// Nothing says it, so the settings of the project do.
+        /// No file pragma; use project settings.
         Settings,
         /// `@jsxImportSource`, by the number of the module specifier.
         Module(u32),
@@ -544,36 +532,36 @@ stored! {
         Factory(Name),
     }
 
-    /// What something is called that others know by another name.
+    /// Original name behind an alias.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Own {
         Name(Box<str>),
-        /// It is what another module exports by default, by the number of the module specifier.
+        /// A default import, by module specifier index.
         Default(u32),
     }
 
-    /// Names that lead somewhere, and what a file or block exports.
+    /// Module bindings, exports and dependencies.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct Names {
         pub kind: ModuleKind,
         /// The name of a [`ModuleKind::Ambient`] module.
         pub name: Box<str>,
-        /// Whether the file only declares things that exist elsewhere.
+        /// Ambient context from a declaration file or a `declare` block.
         pub is_declaration: bool,
-        /// There is a gap at its top, so it can declare and export more.
+        /// A top-level gap may hide declarations or exports.
         pub is_broken: bool,
         /// The texts in imports, exports and `import("x")`.
         pub specifiers: Vec<Box<str>>,
-        /// Sorted by name, and by place within one name.
+        /// Sorted by name, then source order.
         pub locals: Vec<(Name, Local)>,
         /// Sorted by name.
         pub exports: Vec<(Name, Export)>,
         /// `export * from`, by the number of the module specifier.
         pub stars: Vec<u32>,
-        /// Names by which others can know something that has another one here. What a module exports
-        /// by default is known by [`module_name`](crate::config::module_name).
+        /// Export aliases paired with original names. Default exports use
+        /// [`module_name`](crate::config::module_name) as the alias.
         pub renamed: Vec<(Name, Own)>,
-        /// Files that `templateUrl` names, as [`template_name`](crate::config::template_name) says.
+        /// `templateUrl` paths normalized by [`template_name`](crate::config::template_name).
         pub templates: Vec<Name>,
         /// `export as namespace x`.
         pub global_name: Option<Name>,
@@ -609,7 +597,7 @@ impl Decl {
 }
 
 impl Default for Unit {
-    /// A unit in which only the entries that stand for nothing exist.
+    /// Reserve index zero for `NONE` in each table.
     fn default() -> Self {
         Self {
             decls: vec![Decl::new(DeclKind::Nothing, 0, WORDS.empty, NONE)],
@@ -659,14 +647,14 @@ impl Names {
     }
 }
 
-/// Nothing is found if a forged state has another order.
+/// Requires name order for correct matches. Unsorted stored data may miss entries.
 fn range_of<T>(all: &[(Name, T)], name: Name) -> &[(Name, T)] {
     let start = all.partition_point(|(other, _)| *other < name);
     let length = all[start..].partition_point(|(other, _)| *other == name);
     &all[start..start + length]
 }
 
-/// Bytes in the text.
+/// Half-open byte range in the original source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Span {
     pub start: u32,
@@ -679,7 +667,7 @@ impl Span {
     }
 }
 
-/// A place in the text that names something.
+/// A definition or reference to resolve at a source span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mention {
     Declaration(u32),
@@ -705,9 +693,9 @@ pub(crate) enum Mention {
     Block(u32),
     /// The parameter in `x is T`.
     Binding(Binding),
-    /// Text with code in another language, such as a template of Angular or Vue.
+    /// Embedded code, such as an Angular or Vue template.
     Template,
-    /// A name in code that could not be read.
+    /// Name in an unparsed region.
     Unknown,
 }
 
@@ -719,7 +707,7 @@ pub(crate) struct Mentioned {
     pub what: Mention,
 }
 
-/// A module with all of its units.
+/// Module units and their original declaration spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Module<'a> {
     pub names: Names,
@@ -728,13 +716,13 @@ pub(crate) struct Module<'a> {
     pub texts: Vec<Vec<&'a str>>,
 }
 
-/// A file with everything in it.
+/// Full per-file IR before pruning for cross-file queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileIr<'a> {
     pub modules: Vec<Module<'a>>,
     pub mentions: Vec<Mentioned>,
-    /// Names of properties and everything else that can be named from elsewhere.
+    /// Externally visible names, including property names.
     pub declared: Vec<Name>,
-    /// Names in code that was not read, which can declare all of them.
+    /// Names that omitted code could declare.
     pub lost: Vec<Name>,
 }

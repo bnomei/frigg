@@ -1,8 +1,5 @@
-//! SCIP ingest: validates records and adds them to the compact precise store.
-//!
-//! A [`ScipOverlay`] takes artifacts one at a time and reads them in pieces. The documents of a
-//! piece are checked on all threads, each under its own symbol numbers, and then join the arrays of
-//! the store in file order. So neither the file nor an object tree is in memory as a whole.
+//! SCIP validation and ingest into the precise graph. Protobuf documents decode in
+//! parallel batches and merge in input order. JSON ingest reads the entire artifact.
 
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -42,8 +39,7 @@ struct ScipDocumentJson<'a> {
     symbols: Vec<ScipSymbolRecord<'a>>,
 }
 
-/// Whether an index has a document for a file that is meant. Of a protobuf index, only one
-/// document at a time is in memory, up to the first that answers the question.
+/// Checks document paths for a match. Protobuf input is read one document at a time.
 pub(crate) fn scip_index_covers(
     encoding: ScipEncoding,
     mut payload: impl Read + Seek,
@@ -70,18 +66,16 @@ pub(crate) fn scip_index_covers(
     Ok(false)
 }
 
-/// Adds SCIP artifacts to a repository of a [`SymbolGraph`].
+/// Merges SCIP artifacts with a repository's existing precise graph.
 ///
-/// Artifacts merge with what the graph already holds. Where two describe the same symbol or
-/// occurrence, the later one wins, and within an artifact the document with the greater path does.
-/// An artifact that fails leaves no trace. Call [`ScipOverlay::finish`] to make the data visible.
+/// Later artifacts override symbol labels and occurrence roles at matching sites.
+/// The overlay holds the original graph data until [`ScipOverlay::finish`]. Call it
+/// even after a failed [`ScipOverlay::add`] to restore the accepted data.
 #[must_use = "the repository has no precise data until `finish` is called"]
 pub struct ScipOverlay<'g> {
-    /// Whether `local 3` in two files is two symbols, see [`local_symbol_file`].
+    /// Scope local symbol IDs to their defining file. See [`local_symbol_file`].
     pub(crate) separates_local_symbols: bool,
-    /// Reads a source by its path in the repository. Frigg counts columns in bytes, and an index
-    /// that counts them otherwise can only be read right with the text. Without this, its columns are
-    /// taken for bytes.
+    /// Supplies source text for column conversion. Without it, offsets are treated as bytes.
     pub(crate) read_source: Option<ReadText<'g>>,
     target: &'g mut PreciseRepository,
     paths: Interner,
@@ -97,7 +91,7 @@ pub struct ScipOverlay<'g> {
     descriptions: Vec<SymbolDescription>,
 }
 
-/// Occurrences of one document, which end at `end` and start where the previous run ends.
+/// The previous run's exclusive end is this document's start in the occurrence array.
 struct OccurrenceRun {
     path: u32,
     end: u32,
@@ -109,12 +103,11 @@ struct SymbolDescription {
     labels: SymbolLabels,
 }
 
-/// Limits for the pieces in which a file is read and decoded. Larger pieces load no faster, and
-/// smaller ones leave threads without work. In tests, even small files take several.
+/// Target protobuf batch sizes. The lower test threshold exercises multi-batch ingest.
 const MIN_PIECE_BYTES: usize = if cfg!(test) { 256 } else { 1024 * 1024 };
 const MAX_PIECE_BYTES: usize = 8 * 1024 * 1024;
 
-/// A checked document that numbers symbols and labels for itself.
+/// Document-local symbol and label IDs allow parallel validation without shared interners.
 struct DecodedDocument {
     path: String,
     symbols: DocumentSymbols,
@@ -123,13 +116,12 @@ struct DecodedDocument {
     occurrences: Vec<StoredOccurrence>,
     /// Sorted and distinct.
     relationships: Vec<StoredRelationship>,
-    /// The last of several descriptions of a symbol wins.
     descriptions: Vec<(u32, SymbolLabels)>,
     occurrences_upserted: usize,
     symbols_upserted: usize,
 }
 
-/// Lengths of the growing collections, to return to when an artifact fails.
+/// Collection lengths for rolling back a failed artifact.
 struct Checkpoint {
     paths: usize,
     symbols: (usize, usize),
@@ -163,7 +155,7 @@ impl<'g> ScipOverlay<'g> {
         }
     }
 
-    /// Adds one artifact, or returns why it was refused and keeps the data as it was.
+    /// Merges one artifact or rolls back its changes on error.
     pub fn add(
         &mut self,
         artifact_label: &str,
@@ -275,15 +267,14 @@ impl<'g> ScipOverlay<'g> {
                 enforce_document_limit(count)?;
                 let separates_local_symbols = self.separates_local_symbols;
                 let read_source = self.read_source;
-                // A piece and its decoded documents are in memory together. For a file in one
-                // piece that would be more than the whole file and the graph.
+                // Raw bytes and decoded documents coexist until the batch merges.
                 let piece_bytes = (size / 4).clamp(MIN_PIECE_BYTES, MAX_PIECE_BYTES);
                 let mut bytes = Vec::new();
                 let mut rest = documents.as_slice();
                 while let Some(first) = rest.first() {
                     let start = first.start;
                     let fitting = rest.partition_point(|item| item.end - start <= piece_bytes);
-                    // A larger document is a piece of its own.
+                    // A document larger than the target occupies a batch by itself.
                     let (piece, later) = rest.split_at(fitting.max(1));
                     rest = later;
                     let end = piece.last().map_or(start, |last| last.end);
@@ -323,7 +314,7 @@ impl<'g> ScipOverlay<'g> {
         Ok(summary)
     }
 
-    /// Adds a document under the numbers of the overlay.
+    /// Remaps document-local IDs to overlay IDs.
     fn add_document(
         &mut self,
         document: DecodedDocument,
@@ -384,7 +375,7 @@ impl<'g> ScipOverlay<'g> {
         Ok(())
     }
 
-    /// Applies the symbol information of a complete artifact in path order; the last write wins.
+    /// Within an artifact, labels from the lexicographically last document path win.
     fn apply_descriptions(&mut self) {
         let paths = &self.paths;
         self.descriptions.sort_by(|left, right| {
@@ -400,8 +391,7 @@ impl<'g> ScipOverlay<'g> {
         }
     }
 
-    /// Sorts what was added and makes it visible in the graph. Each list goes as soon as its sorted
-    /// copy exists, because the indexes at the end take as much memory again.
+    /// Publishes the merged repository and rebuilds its lookup indexes.
     pub fn finish(self) {
         drop(self.descriptions);
         let (paths, path_ranks) = self.paths.into_sorted_table();
@@ -418,7 +408,7 @@ impl<'g> ScipOverlay<'g> {
             runs.push((path_ranks[run.path as usize], start..run.end as usize));
             start = run.end as usize;
         }
-        // Frigg writes files in path order. Keep the array in place in that case.
+        // Path-ordered input avoids a second occurrence array.
         let mut occurrences = self.occurrences;
         if !runs.is_sorted_by_key(|(path, _)| *path) {
             // Stable, so runs of the same path stay in the order they were added.
@@ -491,14 +481,12 @@ impl<'g> ScipOverlay<'g> {
 }
 
 impl DecodedDocument {
-    /// Changes the columns to bytes. Within a line they keep their order and stay different, also
-    /// behind the end of the line, so the occurrences stay sorted and distinct.
+    /// Converts to byte offsets without clamping columns beyond the line to its end.
     fn count_columns_in_bytes(&mut self, source: &str, unit: ColumnUnit) {
         if source.is_ascii() {
             return;
         }
-        // For each character that takes more bytes than units, by line: the column behind it, and how
-        // many more bytes than units there are up to there.
+        // Record only columns where the cumulative byte adjustment changes.
         let lines = source.split('\n').map(|line| {
             let (mut column, mut more) = (0, 0);
             let mut steps = Vec::new();
@@ -601,7 +589,7 @@ impl DecodedDocument {
         relationships.sort_unstable();
         relationships.dedup();
 
-        // Of several descriptions in one document, the greatest is applied last and wins.
+        // Within a document the lexicographically last (display name, kind) wins per symbol.
         descriptions.sort_unstable_by_key(|(symbol, item)| {
             (
                 *symbol,
@@ -623,7 +611,7 @@ impl DecodedDocument {
     }
 }
 
-/// Drops all but the last of neighbors that differ only in their roles.
+/// Adjacent duplicates replace rather than combine role flags.
 fn keep_last_of_each_site(occurrences: &mut Vec<StoredOccurrence>) {
     occurrences.dedup_by(|later, kept| {
         let same = later.is_same_site(kept);
@@ -717,7 +705,6 @@ fn normalize_scip_kind_name(raw: &str) -> String {
     output
 }
 
-/// Checks an occurrence and returns its symbol, zero-based range, and roles.
 fn checked_occurrence<'r>(
     artifact_label: &str,
     path: &str,
@@ -744,7 +731,7 @@ fn checked_occurrence<'r>(
     Ok((symbol, range, roles))
 }
 
-/// Checks a range and returns start line, start column, end line, and end column.
+/// Expands single-line ranges to two zero-based (line, column) pairs.
 fn checked_range(
     artifact_label: &str,
     path: &str,
@@ -886,7 +873,6 @@ fn enforce_limit(
     ))
 }
 
-/// Builds a structured SCIP invalid-input error without source coordinates.
 fn invalid_input(
     artifact_label: &str,
     code: ScipInvalidInputCode,
@@ -903,7 +889,6 @@ fn invalid_input(
     }
 }
 
-/// Builds a structured SCIP resource-budget exceeded error with limit/actual values.
 fn resource_budget_exceeded(
     artifact_label: &str,
     code: ScipResourceBudgetCode,
@@ -922,7 +907,6 @@ fn resource_budget_exceeded(
     }
 }
 
-/// Fails when an artifact takes longer than the configured budget.
 fn enforce_elapsed_budget(
     artifact_label: &str,
     started_at: Instant,

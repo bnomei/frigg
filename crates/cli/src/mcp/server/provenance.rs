@@ -1,7 +1,5 @@
-//! Workload attribution helpers retained for MCP responses.
-//!
-//! Derives workload attribution fields retained on MCP tool responses for tracing without
-//! mutating repository state.
+//! Normalizes MCP workload and outcome metadata. The recording hooks do not persist calls
+//! or change tool results.
 
 use super::*;
 use crate::domain::{

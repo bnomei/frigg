@@ -1,4 +1,4 @@
-//! Names of a project, and hashes that stay the same from run to run.
+//! Python identifier normalization and stable hashes for incremental lookup.
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -7,13 +7,12 @@ use frigg_scip::{Key, stored};
 use icu_normalizer::ComposingNormalizerBorrowed;
 
 stored! {
-    /// A name of the code. Equal texts have equal names in every file and every run.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub(crate) struct Name {
         text: frigg_scip::Name,
-        /// It starts with `_`, so an import with a star leaves it out.
+        /// Leading underscore excludes the name from implicit star exports.
         pub is_hidden: bool,
-        /// It starts with `__`, as the names do that Python itself gives a meaning.
+        /// Double-underscore prefix, including Python special names.
         pub is_special: bool,
     }
 }
@@ -27,7 +26,7 @@ impl Name {
         }
     }
 
-    /// Stands for what has no name. No code can write it.
+    /// Empty spelling cannot collide with a valid Python identifier.
     pub(crate) fn none() -> Self {
         Self::of("")
     }
@@ -37,8 +36,7 @@ impl Name {
     }
 }
 
-/// The name that Python reads. It takes letters for the same that only look different, such as `ﬁ`
-/// for `fi`.
+/// Python compares identifiers in Unicode NFKC form.
 pub(crate) fn normalized(text: Cow<'_, str>) -> Cow<'_, str> {
     if text.is_ascii() {
         return text;
@@ -47,7 +45,7 @@ pub(crate) fn normalized(text: Cow<'_, str>) -> Cow<'_, str> {
     Cow::Owned(nfkc.normalize(&text).into_owned())
 }
 
-/// Mixes values into 64 bits. They tell types and definitions apart, also between runs.
+/// Stable 64-bit hash for type and definition identities across runs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mixer(u64);
 
@@ -73,7 +71,6 @@ impl Mixer {
     }
 }
 
-/// Everything that is hashed goes through the mixer.
 impl Hasher for Mixer {
     fn write(&mut self, bytes: &[u8]) {
         for byte in bytes {
@@ -96,7 +93,7 @@ fn number_of(value: &impl Hash) -> u64 {
     Mixer::finish(mixer)
 }
 
-/// A number for something that has a symbol. It changes when the symbol does.
+/// Cross-run identity derived from the symbol key.
 pub(crate) fn hash_key(key: Key) -> u64 {
     number_of(&key)
 }

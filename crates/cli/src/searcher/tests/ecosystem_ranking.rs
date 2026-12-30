@@ -1,4 +1,4 @@
-//! Ecosystem-specific hybrid-ranking regressions for real-world repository layouts and entrypoint witness recovery.
+//! Hybrid witness ranking across language ecosystems and monorepo layouts.
 
 use super::*;
 

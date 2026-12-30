@@ -1,12 +1,12 @@
-//! Names as numbers.
+//! Compact Go identifiers with export status and predeclared names encoded alongside the hash.
 
 use frigg_scip::{Mixer, stored};
 
 stored! {
-    /// A name by its hash. The text is only kept where something is declared.
+    /// Only declarations retain the original spelling.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
     pub struct Name {
-        /// The upper 58 bits are the hash, and the others a [`Word`]. A project keeps millions.
+        /// A 58-bit hash and a six-bit [`Word`].
         number: u64,
     }
 }
@@ -16,11 +16,10 @@ const _: () = assert!(WORDS.len() <= 1 << WORD_BITS);
 
 macro_rules! words {
     ($($(#[$meta:meta])* $word:ident = $text:literal,)+) => {
-        /// What the text of a name tells.
+        /// Lexical classification retained without the full spelling.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Word {
             Plain,
-            /// Other packages can use it.
             Exported,
             $($(#[$meta])* $word,)+
         }
@@ -41,7 +40,7 @@ words! {
     Blank = "_",
     /// The method of the type `error`.
     ErrorMethod = "Error",
-    /// The first one that Go declares by itself, as all after it.
+    /// `is_predeclared` relies on all remaining variants being predeclared.
     Any = "any",
     Bool = "bool",
     Byte = "byte",
@@ -107,14 +106,14 @@ impl Name {
     }
 
     pub(crate) fn word(self) -> Word {
-        // The number can come from a forged state.
+        // Untrusted saved state can contain an invalid word index.
         WORDS
             .get((self.number & ((1 << WORD_BITS) - 1)) as usize)
             .copied()
             .unwrap_or(Word::Plain)
     }
 
-    /// Whether nothing can refer to it.
+    /// Missing identifiers and `_` cannot bind references.
     pub(crate) fn is_blank(self) -> bool {
         matches!(self.word(), Word::Missing | Word::Blank)
     }

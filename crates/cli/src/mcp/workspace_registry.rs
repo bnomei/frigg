@@ -1,10 +1,7 @@
 //! Process-wide workspace catalog keyed by canonical repository root.
 //!
-//! Separates the public path-derived `repository_id` from the `runtime_repository_id` that owns
-//! durable SQLite rows. Existing indexes, including loaded portable caches, supply the runtime
-//! partition, so several workspaces can have the same one. It only addresses rows inside a
-//! workspace's own database; leases, tasks, caches and results use the public id. Per-session
-//! adoption refcounts let those resources outlive a session.
+//! Leases, tasks, caches, and results use the path-derived public id. A copied index can share
+//! its SQLite partition id with another checkout, so that id is local to the database.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -43,9 +40,7 @@ struct ActiveSessions {
 }
 
 impl WorkspaceRegistry {
-    /// Seeds startup roots while preferring an existing database's sole durable partition.
-    ///
-    /// The configured id is used only when storage has no readable repository row.
+    /// Seeds startup roots with the sole stored partition id, falling back to the configured id.
     pub(crate) fn from_startup_repositories<I>(repositories: I) -> Self
     where
         I: IntoIterator<Item = (String, String, String)>,
@@ -98,7 +93,7 @@ impl WorkspaceRegistry {
             })
     }
 
-    /// Lookup by stable public `repository_id` (alias of `workspace_by_any_repository_id`).
+    /// Accepts a public id or an unambiguous storage alias.
     pub(crate) fn workspace_by_repository_id(
         &self,
         repository_id: &str,
@@ -106,7 +101,7 @@ impl WorkspaceRegistry {
         self.workspace_by_any_repository_id(repository_id)
     }
 
-    /// Lookup by stable or runtime repository id used across watch/index tasks.
+    /// Resolves repository ids used by watch and index tasks.
     pub(crate) fn workspace_by_any_repository_id(
         &self,
         repository_id: &str,
@@ -115,7 +110,7 @@ impl WorkspaceRegistry {
             .map(|index| self.workspaces[index].clone())
     }
 
-    /// Finds a workspace by its public id, or by a stored id that only one workspace has.
+    /// Public ids take precedence over stored ids, even when a copied index contains the same id.
     fn workspace_index(&self, repository_id: &str) -> Option<usize> {
         if let Some(index) = self
             .workspaces

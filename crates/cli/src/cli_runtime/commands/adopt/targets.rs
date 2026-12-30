@@ -1,7 +1,4 @@
 //! Adopt target selection from explicit flags, `--all`, or detected project client markers.
-//!
-//! Selects adopt destinations from explicit flags, `--all`, or detected agent client markers in the
-//! workspace.
 
 use std::path::Path;
 
@@ -18,7 +15,7 @@ pub(crate) const NON_HOOK_V1_TARGETS: [AdoptTarget; 6] = [
 
 pub(crate) const DEFAULT_TARGETS: [AdoptTarget; 2] = [AdoptTarget::AgentsMd, AdoptTarget::ClaudeMd];
 
-/// Resolves the adopt target set from `--all`, explicit `--target` flags, or repository markers.
+/// `--all` excludes the hook unless it is explicitly requested.
 pub(crate) fn select_targets(
     root: &Path,
     requested_targets: &[AdoptTarget],
@@ -50,11 +47,7 @@ pub(crate) fn detect_known_project_client_markers(root: &Path) -> Vec<AdoptTarge
         }
     }
 
-    // `.claude/` on its own is a weak signal. It shows up for local settings, slash commands, and
-    // for the hook `frigg adopt --target hook` installs — so Frigg can create the very directory
-    // that changes its own later detection. Before the directory counted, such a repo matched
-    // nothing and fell through to DEFAULT_TARGETS, which includes the cross-agent AGENTS.md.
-    // Recognizing Claude must not silently stop managing that file.
+    // Installing a hook creates `.claude/`. That marker alone must not drop the default AGENTS.md.
     let claude_inferred_from_directory_only =
         targets == [AdoptTarget::ClaudeMd] && !root.join(AdoptTarget::ClaudeMd.path()).exists();
     if claude_inferred_from_directory_only {
@@ -73,9 +66,6 @@ fn target_marker_exists(root: &Path, target: AdoptTarget) -> bool {
         AdoptTarget::Cursor => {
             root.join(".cursor/rules").is_dir() || root.join(target.path()).exists()
         }
-        // A repo can be set up for Claude without a CLAUDE.md: `.claude/` holds settings, skills,
-        // and commands. Keying detection on the doc file alone missed those repos entirely, the
-        // same way keying Cursor on its rule file alone would miss `.cursor/rules`.
         AdoptTarget::ClaudeMd => root.join(".claude").is_dir() || root.join(target.path()).exists(),
         _ => root.join(target.path()).exists(),
     }
@@ -132,7 +122,6 @@ mod tests {
         fs::remove_dir_all(root).expect("remove temp root");
     }
 
-    /// A repo can be Claude-configured through `.claude/` alone, with no CLAUDE.md.
     #[test]
     fn adopt_detects_claude_directory_without_claude_md() {
         let root = temp_dir("adopt-detect-claude-dir");
@@ -151,8 +140,6 @@ mod tests {
         fs::remove_dir_all(root).expect("remove temp root");
     }
 
-    /// Frigg's own `--target hook` creates `.claude/`. That must not change what a later bare
-    /// `frigg adopt` manages in the same repo.
     #[test]
     fn frigg_created_claude_dir_does_not_narrow_the_default_target_set() {
         let root = temp_dir("adopt-claude-dir-feedback");
@@ -173,7 +160,6 @@ mod tests {
         fs::remove_dir_all(root).expect("remove temp root");
     }
 
-    /// A real CLAUDE.md is a deliberate choice, so it does not pull in AGENTS.md.
     #[test]
     fn claude_md_file_alone_stays_a_claude_only_target_set() {
         let root = temp_dir("adopt-claude-md-only");

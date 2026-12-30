@@ -11,7 +11,7 @@ pub(crate) type RuleFn<Ctx> = fn(&Ctx) -> Option<PolicyEffect>;
 pub(crate) struct PredicateLeaf<Ctx: 'static> {
     pub id: &'static str,
     pub eval: PredicateFn<Ctx>,
-    /// Whether the question alone decides the leaf, so that it answers the same for every candidate.
+    /// True only when the query alone determines the result for every candidate and round.
     pub of_question: bool,
 }
 
@@ -99,7 +99,7 @@ impl<Ctx: 'static> ScoreRuleSet<Ctx> {
     }
 }
 
-/// The leaves that a trace names for a predicate that matches.
+/// Traces name matching `all` and `any` leaves, not absent exclusions.
 fn matched_predicate_ids<Ctx: 'static>(ctx: &Ctx, predicate: &Predicate<Ctx>) -> Vec<&'static str> {
     predicate
         .all
@@ -116,14 +116,13 @@ pub(crate) fn predicate_matches<Ctx: 'static>(ctx: &Ctx, predicate: &Predicate<C
         && !predicate.none.iter().any(|leaf| (leaf.eval)(ctx))
 }
 
-/// The rules that at least one candidate of a question can meet, in declared order.
+/// Candidate-independent pruning preserves the declaration order of surviving rules.
 pub(crate) struct QuestionRules<Ctx: 'static> {
     rules: Vec<&'static ScoreRule<Ctx>>,
 }
 
 impl<Ctx: 'static> QuestionRules<Ctx> {
-    /// `ctx` holds the facts of any candidate of the question, because this reads only the leaves
-    /// that the question decides.
+    /// Any candidate can supply `ctx`: pruning evaluates only query-dependent leaves.
     pub(crate) fn new(ctx: &Ctx, rule_sets: &[ScoreRuleSet<Ctx>]) -> Self {
         let holds = |leaf: &PredicateLeaf<Ctx>| leaf.of_question && (leaf.eval)(ctx);
         let fails = |leaf: &PredicateLeaf<Ctx>| leaf.of_question && !(leaf.eval)(ctx);

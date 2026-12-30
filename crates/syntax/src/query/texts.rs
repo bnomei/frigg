@@ -1,8 +1,5 @@
-//! The texts that a source must contain for a query to match.
-//!
-//! `((identifier) @i (#eq? @i "spawn"))` refuses an identifier with another text. So a source
-//! without `spawn` has no match, and it need not be parsed to know that. This holds only for a
-//! capture that every match has: a predicate accepts a match without a node to look at.
+//! Rejects sources missing required query literals before parsing. Only mandatory captures
+//! are safe to filter: a text predicate can succeed when its capture is absent.
 
 use memchr::memmem::Finder;
 use regex_syntax::ParserBuilder;
@@ -14,14 +11,13 @@ use super::{Condition, Predicate};
 /// Texts of which a source must contain at least one.
 type AnyOf = Box<[Finder<'static>]>;
 
-/// What each pattern needs, all of it.
+/// Each pattern requires at least one literal from every group.
 #[derive(Debug)]
 pub(super) struct NeededTexts(Box<[Box<[AnyOf]>]>);
 
 impl NeededTexts {
     pub(super) fn new(patterns: &Patterns, predicates: &[Box<[Predicate]>]) -> Self {
         let needs = predicates.iter().enumerate().map(|(pattern, predicates)| {
-            // Only these refuse a node because a text is missing.
             let positive = predicates.iter().filter(|p| p.is_positive && p.for_all);
             positive
                 .filter(|predicate| is_always_captured(patterns, pattern, predicate.capture))
@@ -46,11 +42,8 @@ fn finder(text: &[u8]) -> Finder<'static> {
     Finder::new(text).into_owned()
 }
 
-/// Whether a search returns nothing for a pattern before a node has this capture.
-///
-/// Follows all ways through the steps that do not match a step with the capture. None of them may
-/// come to the end, or to a step from which the match is certain: [`super::Query::captures`] then
-/// returns the nodes that it has.
+/// Every path must reach this capture before it ends or becomes certain to match.
+/// [`super::Query::captures`] can emit earlier captures at either point.
 fn is_always_captured(patterns: &Patterns, pattern: usize, capture: u16) -> bool {
     let starts = patterns.starts.iter();
     let mut pending: Vec<usize> = starts
@@ -113,8 +106,7 @@ fn add_needs_of_regex(hir: &Hir, needs: &mut Vec<Vec<Box<[u8]>>>) {
             .iter()
             .for_each(|part| add_needs_of_regex(part, needs)),
         HirKind::Alternation(branches) => {
-            // One list of each branch, the one with the longest texts, because few sources have
-            // these.
+            // Prefer the group with the longest minimum literal in each branch.
             let best = branches.iter().map(|branch| {
                 let mut needs = Vec::new();
                 add_needs_of_regex(branch, &mut needs);

@@ -1,7 +1,4 @@
-//! Search helper caches that are not query-answer caches.
-//!
-//! Caches expensive search helper state such as corpora slices; distinct from MCP query-answer
-//! response caches.
+//! Reuses compiled safe regexes across requests without caching query results.
 
 use super::*;
 use crate::mcp::server_cache::COMPILED_PATTERN_BYTES;

@@ -1,4 +1,4 @@
-//! Fields and methods of types, and which types implement which interfaces.
+//! Go member promotion, method sets and interface matching across embedding paths.
 
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -12,26 +12,23 @@ use crate::project::{self, Answer, Kind, Package, Picked, Question, TypeName};
 use crate::resolver::{Resolver, Target};
 use crate::types::{Form, Owner, Ty, Tys};
 
-/// What it costs to look at a type that another one embeds.
+/// Work charged per visited embedding.
 const LEVEL_WORK: usize = 30;
 
-/// What it costs to keep that something implements something else, in all places that have it.
+/// Work charged for retaining an implementation pair across indexes.
 const PAIR_WORK: usize = 30;
 
-/// How many embedded types a type can have for somebody to look into them, and how far away they can
-/// be. Many files can have to do with the same types, and each of them looks again. In large
-/// projects a type has up to 25, not more than 9 levels away.
+/// Bound breadth and depth because each file repeats the embedding search.
 const MAX_EMBEDDED: usize = 200;
 const MAX_LEVELS: usize = 50;
 
-/// How many interfaces of the project a type can be listed for. In large ones that are up to 40.
 const MAX_INTERFACES: usize = 200;
 
-/// The same for a method. Kubernetes has one for 271, of a generic type that many others embed.
+/// A promoted method can satisfy interfaces through many embedding types.
 const MAX_FOR_METHOD: usize = 1_000;
 
 impl Package {
-    /// What something that the package declares is to the project.
+    /// Standard library declarations use external targets, never project definitions.
     pub(crate) fn target(self, target: Target) -> Target {
         match (self.is_std, target) {
             (false, target) => target,
@@ -41,7 +38,6 @@ impl Package {
     }
 }
 
-/// What `x.name` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Found {
     Member {
@@ -50,61 +46,52 @@ pub(crate) enum Found {
         generic: Option<Owner>,
         is_method: bool,
     },
-    /// Something that is not part of the repository.
     Outside,
-    /// It could be anything with this name.
+    /// Ambiguous or incomplete lookup, distinct from a known absence.
     Unclear,
     Missing,
 }
 
-/// A method that can be called for a type.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SetMethod {
     target: Target,
     ty: Ty,
 }
 
-/// A name with the package that it belongs to if it is not exported. Two packages can use the same
-/// name for different things then.
+/// Unexported names include their declaring package in member identity.
 pub(crate) type MemberName = (Name, Option<Key>);
 
 fn member_name(name: Name, package: Package) -> MemberName {
     (name, (!name.is_exported()).then_some(package.key))
 }
 
-/// The methods that are declared for a type.
 #[derive(Debug)]
 pub(crate) struct OwnMethods {
-    /// Without one for a name that is not clear.
+    /// Ambiguous names retain a slot to prevent promotion from a deeper level.
     all: Vec<(MemberName, Option<SetMethod>)>,
-    /// Whether there can be no others.
     is_whole: bool,
 }
 
-/// The methods of a type or interface.
 #[derive(Debug, Default)]
 pub(crate) struct MethodSet {
     methods: FxHashMap<MemberName, SetMethod>,
-    /// Whether there can be others.
+    /// Additional methods may be unknown.
     is_open: bool,
 }
 
-/// A type at some distance from a value, and whether there are several ways to it. Then none of its
-/// fields and methods can be used without saying which way.
+/// The flag marks multiple shortest embedding paths, which prevent unqualified promotion.
 type Embedded = (Ty, bool);
 
-/// What is known about one level of embedded fields.
 #[derive(Default)]
 struct Level {
     found: Vec<Found>,
     next: Vec<Embedded>,
     has_outside: bool,
     has_unknown: bool,
-    /// Whether another build has a method with the name.
     is_elsewhere: bool,
 }
 
-/// Puts the same types of a level together, and leaves out those that are closer.
+/// Merge equal-depth paths, excluding types already seen at shallower depths.
 fn once(level: Vec<Embedded>, seen: &mut FxHashSet<Ty>) -> Vec<Embedded> {
     let mut numbers = FxHashMap::<Ty, usize>::default();
     let mut all = Vec::<Embedded>::with_capacity(level.len());
@@ -122,18 +109,16 @@ fn once(level: Vec<Embedded>, seen: &mut FxHashSet<Ty>) -> Vec<Embedded> {
     all
 }
 
-/// What a type needs to implement an interface.
 #[derive(Debug, Default)]
 pub(crate) struct Needed {
-    /// Nothing if this is no interface.
     interface: Option<Key>,
     is_std: bool,
     owner: Option<Owner>,
-    /// Sorted by their names. Empty if there can be others, too.
+    /// Sorted by name. Incomplete method sets contribute no requirements.
     methods: Vec<(MemberName, SetMethod)>,
 }
 
-/// The interfaces that a type implements, and its methods with those of the interfaces.
+/// Implemented interfaces and pairs of concrete and required method keys.
 #[derive(Debug, Default)]
 pub(crate) struct Implements {
     pub interfaces: Vec<Key>,
@@ -141,9 +126,9 @@ pub(crate) struct Implements {
 }
 
 impl Resolver<'_, '_> {
-    /// The type behind names: what a declaration has on its right side.
+    /// Follows named types, substituting type arguments at each declaration.
     pub(crate) fn underlying(&mut self, mut ty: Ty) -> Ty {
-        // Every step goes to another declaration, unless the code does not compile.
+        // Invalid declarations can form cycles.
         for _ in 0..50 {
             ty = match self.form(ty) {
                 Form::Foreign(..) => return self.outside(ty),
@@ -172,8 +157,7 @@ impl Resolver<'_, '_> {
             || matches!(self.form(under), Form::Interface(..))
     }
 
-    /// The type that decides what can be done with a value. For a type parameter that is the one
-    /// that all types of its constraint are made of.
+    /// Type parameters use the shared underlying type of their constraint, if known.
     pub(crate) fn core(&mut self, ty: Ty) -> Ty {
         match self.form(ty) {
             Form::Param(owner, number) => self.nested(Ty::UNKNOWN, |this| {
@@ -185,7 +169,7 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// The only kind of type that a constraint allows, and whether others can be made of it.
+    /// Common constraint type and whether `~` permits derived types.
     pub(crate) fn core_of_constraint(&mut self, constraint: Ty) -> Option<(bool, Ty)> {
         self.nested(None, |this| {
             let under = this.underlying(constraint);
@@ -223,18 +207,16 @@ impl Resolver<'_, '_> {
         })
     }
 
-    /// The package and name of a type.
     fn name_of(&self, key: Key) -> Option<(Package, Name)> {
         let declared = self.declared(key)?;
         Some((declared.package, declared.name))
     }
 
-    /// Whether code of this package can use a name of another one.
     fn is_visible(&self, name: Name, package: Package) -> bool {
         package == self.env.package || name.is_exported()
     }
 
-    /// Finds the field or method with the fewest embedded fields on the way.
+    /// Breadth-first lookup requires a unique member at the shallowest matching depth.
     pub(crate) fn member(&mut self, ty: Ty, name: Name) -> Found {
         if name.is_blank() {
             return Found::Missing;
@@ -258,9 +240,8 @@ impl Resolver<'_, '_> {
                     here.found.fill(Found::Unclear);
                     here.next.iter_mut().for_each(|next| next.1 = true);
                 }
-                // What a type has itself is certain, whatever else is in it.
+                // Unknown embeddings cannot hide a direct member or supply an unexported name.
                 if here.found.is_empty() {
-                    // Names that are not exported cannot come from there.
                     has_outside |= here.has_outside && name.is_exported();
                     has_unknown |= here.has_unknown;
                 }
@@ -269,8 +250,7 @@ impl Resolver<'_, '_> {
                 next.append(&mut here.next);
             }
             match found[..] {
-                // Something that nobody can look at could have the name, too, as close to the value
-                // or closer.
+                // An unknown embedding at this depth or closer may compete for the name.
                 [_, ..] if has_outside || has_unknown => return Found::Unclear,
                 [found] => return found,
                 [_, ..] => return Found::Unclear,
@@ -312,7 +292,7 @@ impl Resolver<'_, '_> {
                 }
                 _ => {}
             },
-            // Arguments can bring types of the repository into its members.
+            // Type arguments may introduce project members into an external type.
             Form::Foreign(..) => match self.types.has_own(ty) {
                 true => level.has_unknown = true,
                 false => level.has_outside = true,
@@ -342,8 +322,7 @@ impl Resolver<'_, '_> {
                 }
                 let count = level.found.len();
                 self.members_behind(ty, name, level, depth);
-                // It is not certain that there is no method with this name. So it can be a field, but
-                // not one of an embedded type.
+                // An unknown method can shadow promoted fields but not a direct field.
                 if method == Some(Picked::Unread) && level.found.len() == count {
                     level.found.push(Found::Unclear);
                 }
@@ -370,7 +349,7 @@ impl Resolver<'_, '_> {
 
     fn members_behind(&mut self, ty: Ty, name: Name, level: &mut Level, depth: u32) {
         let mut under = self.underlying(ty);
-        // The fields behind `type P *T` can be used, but not the methods.
+        // A defined pointer type inherits access to fields, not methods.
         if let Form::Pointer(inner) = self.form(under) {
             under = self.underlying(inner);
         }
@@ -442,8 +421,7 @@ impl Resolver<'_, '_> {
             level.has_unknown = true;
             return;
         }
-        // Several embedded interfaces can have the same method. It is one method then, and the type
-        // checker of Go takes the first declaration for it.
+        // Go merges identical embedded methods and selects the first declaration.
         let mut is_first = true;
         for element in elements.iter() {
             let [(false, ty)] = element[..] else { continue };
@@ -462,7 +440,7 @@ impl Resolver<'_, '_> {
                 });
                 return;
             }
-            // Something that nobody can look at can have declared it before.
+            // An unknown earlier embedding may supply the same method.
             is_first &= !(inner.has_unknown || inner.has_outside && name.is_exported());
         }
     }
@@ -478,18 +456,18 @@ impl Resolver<'_, '_> {
 
     // Method sets
 
-    /// The methods that can certainly be called through a pointer to a type.
+    /// Methods known to be callable through a pointer to the type.
     fn method_set(&mut self, ty: Ty) -> MethodSet {
         let mut set = MethodSet::default();
         let mut level = vec![(ty, false)];
         let mut seen = FxHashSet::default();
-        // Names of fields and methods that hide others further away.
+        // Both fields and methods hide deeper methods of the same name.
         let mut hidden = FxHashSet::<MemberName>::default();
         let (mut has_outside, mut has_unknown) = (false, false);
         let mut levels = 0;
         while !level.is_empty() {
             let mut next = Vec::new();
-            // Without a method for a name that several have at the same distance.
+            // Equal-depth duplicates prevent promotion.
             let mut here = FxHashMap::<MemberName, Option<SetMethod>>::default();
             if levels > MAX_LEVELS || seen.len() + level.len() > MAX_EMBEDDED {
                 self.is_cut = true;
@@ -559,8 +537,7 @@ impl Resolver<'_, '_> {
                 }
             }
             for (name, method) in here {
-                // Something that nobody can look at can have the name at the same distance, but
-                // names that are not exported cannot come from outside.
+                // Only exported names can collide with an unknown external embedding.
                 let is_certain = levels == 0 || !has_unknown && !(has_outside && name.1.is_none());
                 if hidden.insert(name)
                     && is_certain
@@ -578,9 +555,8 @@ impl Resolver<'_, '_> {
         set
     }
 
-    /// The methods that are declared for a type, or `None` if these are not known.
+    /// Cache direct methods across repeated visits from embedding types.
     fn own_methods(&mut self, key: Key) -> Option<Rc<OwnMethods>> {
-        // Many types can embed the same one.
         if let Some(all) = self.own_methods.get(&key) {
             return all.clone();
         }
@@ -608,7 +584,7 @@ impl Resolver<'_, '_> {
             let value = self.found_value(method);
             let own = SetMethod {
                 target: package.target(Target::Key(method.key)),
-                // A method with type parameters implements nothing.
+                // Generic methods cannot satisfy an interface requirement.
                 ty: if value.generic.is_some() {
                     Ty::UNKNOWN
                 } else {
@@ -620,7 +596,6 @@ impl Resolver<'_, '_> {
         Some(OwnMethods { all, is_whole })
     }
 
-    /// Adds the methods that a type needs for an interface.
     fn interface_methods(&mut self, interface: Ty, set: &mut MethodSet, depth: u32) {
         let under = self.underlying(interface);
         if under == Ty::ERROR {
@@ -646,7 +621,7 @@ impl Resolver<'_, '_> {
         set.is_open |= !info.is_whole;
         let (count, package, params) = (info.methods.len(), info.package, info.params);
         let elements = self.unions(number);
-        // Whoever asks for them goes through them again.
+        // Account for the caller's subsequent traversal of these methods.
         if !self.spend(count * 8 + elements.len()) {
             set.is_open = true;
             return;
@@ -670,14 +645,13 @@ impl Resolver<'_, '_> {
                     let ty = self.replace(ty, params, args);
                     self.interface_methods(ty, set, depth + 1);
                 }
-                // Only a constraint has other elements.
+                // Type terms require more than a method-set check.
                 _ => set.is_open = true,
             }
         }
     }
 
-    /// The interfaces of the project that a type implements, and the methods it does that with. For
-    /// an interface only those that it embeds count.
+    /// For interface declarations, report only explicitly embedded interfaces.
     pub(crate) fn implements(&mut self, found: project::Found) -> Rc<Implements> {
         if let Some(all) = self.implemented.get(&found.key) {
             return all.clone();
@@ -699,7 +673,7 @@ impl Resolver<'_, '_> {
                 if let [(false, ty)] = element[..]
                     && let Form::Named(key, _) = self.form(ty)
                     && self.types.is_own(ty)
-                    // The other ones are types that a constraint lists.
+                    // Other elements are type terms, not embedded interfaces.
                     && key != found.key
                     && self.is_interface(ty)
                 {
@@ -715,8 +689,7 @@ impl Resolver<'_, '_> {
         self.implemented_with(&set, None)
     }
 
-    /// The interfaces of the project that a type with these methods implements. If `own` is there,
-    /// only what its methods do is of interest.
+    /// `own` restricts reported method pairs to the requested declarations.
     fn implemented_with(&mut self, set: &MethodSet, own: Option<&FxHashSet<Key>>) -> Implements {
         let mut all = Implements::default();
         let names = set.methods.keys().map(|(name, _)| *name).collect();
@@ -730,7 +703,7 @@ impl Resolver<'_, '_> {
             if let Some(own) = own {
                 pairs.retain(|(method, _)| matches!(method, Target::Key(key) if own.contains(key)));
             }
-            // Who asks for some of the methods keeps only what is new.
+            // Filtered searches charge separately for newly retained pairs.
             let work = if own.is_some() { 1 } else { PAIR_WORK };
             let is_full = all.interfaces.len() == MAX_INTERFACES;
             this.is_cut |= is_full;
@@ -750,9 +723,8 @@ impl Resolver<'_, '_> {
         all
     }
 
-    /// Goes through the interfaces that a type with methods of these names could implement, until
-    /// `look` breaks it off. Otherwise that says whether it can be so. Then those come, too, that only
-    /// embed the interface.
+    /// `Continue(true)` expands the search to interfaces that embed this candidate
+    /// without adding methods. `Break` stops the search.
     fn each_interface(
         &mut self,
         mut names: Vec<Name>,
@@ -769,7 +741,7 @@ impl Resolver<'_, '_> {
         };
         for name in names {
             add(self, &mut waiting, Question::ByMethod(name));
-            // Go declares the interface with this one by itself.
+            // The predeclared `error` interface has no indexed source declaration.
             if name.word() == Word::ErrorMethod {
                 add(self, &mut waiting, Question::ByEmbedded(Name::of("error")));
             }
@@ -795,8 +767,7 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// The names of all methods that are certain to be in a method set, and others. That is much
-    /// less work than the set. `None` if there are too many types in this one.
+    /// Cheap superset of method names for candidate filtering. Returns `None` on overflow.
     fn possible_methods(&mut self, ty: Ty) -> Option<FxHashSet<MemberName>> {
         let mut names = FxHashSet::default();
         let mut seen = FxHashSet::default();
@@ -841,9 +812,8 @@ impl Resolver<'_, '_> {
         Some(names)
     }
 
-    /// Whether the methods `own` could be for others than those that are `settled`, because they are
-    /// known or impossible, in a type that can have methods with these names. So not every type
-    /// that embeds the same one needs a method set.
+    /// Avoid computing a full method set when every possible pair is already known
+    /// or incompatible. Generic matches may still depend on the embedder.
     fn can_add(
         &mut self,
         names: &FxHashSet<MemberName>,
@@ -869,7 +839,7 @@ impl Resolver<'_, '_> {
                 if one == target || settled.contains(&(one, target)) {
                     continue;
                 }
-                // With type parameters it depends on the type that embeds this one.
+                // Generic compatibility can depend on the embedding type.
                 if needed.owner.is_some() || this.matches(other.ty, own.ty, None, &mut [], 0) {
                     can_add = true;
                     return ControlFlow::Break(());
@@ -894,8 +864,7 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// The methods of interfaces that these methods of a type are for, in the type itself and in
-    /// those that embed it.
+    /// Includes methods that satisfy an interface only when promoted into another type.
     pub(crate) fn method_implements(
         &mut self,
         package: Package,
@@ -915,10 +884,9 @@ impl Resolver<'_, '_> {
         if waiting.is_empty() {
             return pairs;
         }
-        // Where the current level ends, and how many there are before it.
+        // Track breadth-first layer boundaries for the depth limit.
         let (mut end, mut levels) = (waiting.len(), 0);
-        // Most methods are not for any interface. That is quickly found out, and the embedders need
-        // no look then.
+        // Skip the reverse embedding search if no interface requires these names.
         let methods = methods.iter().copied();
         let required = methods.filter(|(name, _)| self.ask(Question::Required(*name)).is_some());
         let mut keys = required.map(|(_, key)| key).collect::<FxHashSet<_>>();
@@ -964,7 +932,7 @@ impl Resolver<'_, '_> {
                     self.is_cut = true;
                     break;
                 };
-                // With type parameters, every embedder can be for other interfaces.
+                // Each embedder can instantiate generic methods differently.
                 if found.is_generic || self.can_add(&names, &own, &mut settled) {
                     let set = self.method_set(embedder);
                     for pair in self.implemented_with(&set, Some(&keys)).methods {
@@ -973,7 +941,6 @@ impl Resolver<'_, '_> {
                         }
                         let count = counts.entry(pair.0).or_default();
                         if *count == MAX_FOR_METHOD {
-                            // Nobody has to look for more of this one.
                             keys.remove(&pair.0);
                             self.is_cut = true;
                             continue;
@@ -1001,7 +968,6 @@ impl Resolver<'_, '_> {
         pairs
     }
 
-    /// What a type needs to implement something with this name.
     fn needed(&mut self, name: TypeName) -> Rc<Needed> {
         if let Some(needed) = self.needed.get(&name) {
             return needed.clone();
@@ -1030,9 +996,9 @@ impl Resolver<'_, '_> {
         needed
     }
 
-    /// Compares a method set with an interface. Returns the pairs of methods if it has all.
+    /// Pairs implementing and required methods only for complete matches.
     fn has_needed(&mut self, needed: &Needed, set: &MethodSet) -> Option<Vec<(Target, Target)>> {
-        // The names decide most cases, and they are much cheaper to compare.
+        // Reject missing names before comparing signatures.
         let _ = self.spend(needed.methods.len() / 8);
         let has = |(name, _): &(MemberName, SetMethod)| set.methods.contains_key(name);
         if needed.methods.is_empty() || !needed.methods.iter().all(has) {
@@ -1060,8 +1026,7 @@ impl Resolver<'_, '_> {
         Some(pairs)
     }
 
-    /// Whether a type can certainly stand for a type parameter. Only constraints that nearly every
-    /// type fulfils are looked at.
+    /// Proves only `any`, empty interfaces and `comparable` constraints.
     fn allows(&mut self, owner: Owner, number: u32, ty: Ty) -> bool {
         let constraint = self.constraint(owner, number);
         let constraint = self.underlying(constraint);
@@ -1074,7 +1039,6 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// Whether `==` can certainly compare two values of a type.
     fn is_comparable(&mut self, ty: Ty) -> bool {
         self.nested(false, |this| {
             let under = this.underlying(ty);
@@ -1097,8 +1061,8 @@ impl Resolver<'_, '_> {
         })
     }
 
-    /// Whether two types are certainly identical. The type parameters of `owner` in the first one
-    /// can stand for any type, but always for the same.
+    /// Checks type identity under a consistent substitution for `owner`'s parameters
+    /// in the first type.
     pub(crate) fn matches(
         &mut self,
         one: Ty,
@@ -1122,7 +1086,7 @@ impl Resolver<'_, '_> {
                 None => false,
             };
         }
-        // Without parameters and literals there is only one way to say it.
+        // Interned IDs suffice when no parameters or structural literals need comparison.
         if one == other && !self.types.has_params(one) {
             return self.types.is_certain(one);
         }
@@ -1183,7 +1147,7 @@ impl Resolver<'_, '_> {
                 if !is_same || !self.spend(4 * count(one)) {
                     return false;
                 }
-                // A tag belongs to the type, but nobody knows what it says.
+                // Struct tags affect identity, but only their presence was retained.
                 let shape = |this: &Self, number: u32| {
                     let info = this.struct_info(number);
                     let fields = info.fields.iter().map(|field| {
@@ -1224,7 +1188,7 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// What a channel, slice, map or the like consists of: the key and the element.
+    /// Key and element types for indexing or iteration.
     pub(crate) fn parts(&mut self, ty: Ty) -> Option<(Ty, Ty)> {
         let core = self.core(ty);
         let core = match self.form(core) {

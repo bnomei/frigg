@@ -1,7 +1,5 @@
-//! The names that a Goose file declares, and where each can be seen.
-//!
-//! One pass over the syntax tree collects them, so that looking up a name does not read the
-//! statements around it again. A file can mention a name thousands of times.
+//! Goose lexical scopes indexed by byte offset. Precomputed visibility changes let
+//! repeated name lookups skip surrounding statements.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -10,7 +8,7 @@ use std::rc::Rc;
 
 use frigg_syntax::Node;
 
-/// What tells the type of a variable or parameter.
+/// Syntax available for inferring a variable or parameter type.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TypeSource<'a> {
     Written(Node<'a>),
@@ -23,8 +21,7 @@ pub(super) enum TypeSource<'a> {
     Unknown,
 }
 
-/// A list that many mentions have in common. Only a list and its clones are equal, so comparing
-/// takes the same time for every length.
+/// Shared lists compare and hash by allocation identity in constant time, not by contents.
 #[derive(Debug)]
 pub(super) struct Shared<T>(Rc<[T]>);
 
@@ -62,7 +59,7 @@ impl<T> Hash for Shared<T> {
     }
 }
 
-/// Names, and the ranges in which each has a meaning. Outer scopes come before inner ones.
+/// Visibility ranges per name, with outer scopes recorded before inner scopes.
 struct Declared<'a, T>(HashMap<&'a str, Vec<(Range<usize>, T)>>);
 
 impl<'a, T: Clone> Declared<'a, T> {
@@ -73,7 +70,7 @@ impl<'a, T: Clone> Declared<'a, T> {
         }
     }
 
-    /// The ranges of a name are apart or inside each other, and an inner one hides the outer.
+    /// Ranges must be disjoint or nested. Inner bindings shadow outer ones.
     fn visible(self) -> Visible<'a, T> {
         let changes = |mut ranges: Vec<(Range<usize>, T)>| {
             ranges.sort_by_key(|(range, _)| range.start);
@@ -96,7 +93,7 @@ impl<'a, T: Clone> Declared<'a, T> {
     }
 }
 
-/// Ends the ranges in `open` that do not go beyond `offset`.
+/// Restores each shadowed binding at the exclusive end of its inner scope.
 fn close<T: Clone>(
     open: &mut Vec<(usize, T)>,
     offset: usize,
@@ -107,7 +104,7 @@ fn close<T: Clone>(
     }
 }
 
-/// Names, and what each means from an offset to the next one.
+/// Sorted binding changes per name, including transitions to no visible binding.
 struct Visible<'a, T>(HashMap<&'a str, Vec<(usize, Option<T>)>>);
 
 impl<T: Clone> Visible<'_, T> {
@@ -122,9 +119,8 @@ pub(super) struct Scopes<'a> {
     /// Parameters, variables and type parameters.
     locals: Visible<'a, TypeSource<'a>>,
     type_parameters: Visible<'a, ()>,
-    /// Functions inside functions.
+    /// Nested overloads grouped by declaring block.
     functions: Visible<'a, Shared<usize>>,
-    /// Variables outside of functions.
     globals: HashMap<&'a str, TypeSource<'a>>,
     /// Name and target of `namespace g = image;`
     aliases: HashMap<&'a str, &'a str>,
@@ -244,8 +240,7 @@ impl<'a> Scopes<'a> {
         scopes
     }
 
-    /// The parameter, variable or type parameter inside a function that `name` means at `offset`.
-    /// The last one hides the others, and a variable is only seen after its declaration.
+    /// Returns the innermost binding. Variables become visible only after their declaration.
     pub(super) fn local(&self, name: &str, offset: usize) -> Option<TypeSource<'a>> {
         self.locals.at(name, offset)
     }
@@ -254,18 +249,17 @@ impl<'a> Scopes<'a> {
         self.type_parameters.at(name, offset).is_some()
     }
 
-    /// Starts of the functions with this name in the innermost block around `offset` that declares
-    /// any, in ascending order.
+    /// Sorted declaration offsets in the innermost block that defines a function of this name.
     pub(super) fn functions(&self, name: &str, offset: usize) -> Option<Shared<usize>> {
         self.functions.at(name, offset)
     }
 
-    /// The first variable outside of functions that this file declares with the name.
+    /// First file-level variable of this name.
     pub(super) fn global(&self, name: &str) -> Option<TypeSource<'a>> {
         self.globals.get(name).copied()
     }
 
-    /// The namespace of the declaration around `offset`.
+    /// An explicit declaration namespace overrides the file namespace within its span.
     pub(super) fn namespace_at(&self, offset: usize) -> &'a str {
         let next = self
             .written_namespaces
@@ -281,7 +275,6 @@ impl<'a> Scopes<'a> {
     }
 }
 
-/// The children of the child that has the field `list`.
 pub(super) fn parts<'a>(
     declaration: Node<'a>,
     list: &str,

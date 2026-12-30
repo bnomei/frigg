@@ -1,4 +1,4 @@
-//! Streaming SCIP writer for indexers that live inside Frigg.
+//! Streaming SCIP writer for built-in indexers.
 //!
 //! Create a [`ScipWriter`], write one [`ScipDocument`] per source file, then call
 //! [`ScipWriter::finish`]. Only the document being written is held in memory.
@@ -36,9 +36,8 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 //!
-//! The writer does not check records. Frigg refuses to load an index that has an empty symbol, an
-//! absolute or parent-relative path, a range that ends before it starts, or a relationship without
-//! a flag.
+//! The writer does not validate records. Ingest requires nonempty symbols, repository-relative
+//! paths without parent escapes, ordered range endpoints and at least one flag per relationship.
 
 use std::io;
 
@@ -60,7 +59,7 @@ pub struct ScipMetadata<'a> {
     pub project_root: &'a str,
 }
 
-/// Everything an index says about one source file.
+/// Occurrences and symbol definitions for one project-relative source file.
 #[derive(Debug, Clone, Copy)]
 pub struct ScipDocument<'a> {
     /// Language name, such as `rust`.
@@ -92,7 +91,7 @@ pub struct ScipRange {
 }
 
 impl ScipRange {
-    /// A range within a single line.
+    /// `end_column` is the exclusive byte offset on `line`.
     pub const fn on_line(line: u32, start_column: u32, end_column: u32) -> Self {
         Self {
             start_line: line,
@@ -108,7 +107,7 @@ impl ScipRange {
 pub struct ScipSymbol<'a> {
     /// Symbol string in SCIP syntax, the same one that its occurrences use.
     pub symbol: &'a str,
-    /// Name to show to people, such as `main`.
+    /// Human-readable name without the SCIP descriptor, such as `main`.
     pub display_name: &'a str,
     pub kind: ScipSymbolKind,
     pub relationships: &'a [ScipRelationship<'a>],
@@ -169,8 +168,7 @@ impl<W: io::Write> ScipWriter<W> {
     }
 }
 
-/// Appends a document as an index holds it. Documents need nothing around them, so an index can be
-/// put together from parts that were encoded elsewhere.
+/// Includes the index field tag so independently encoded documents can be concatenated.
 pub(crate) fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
     put_message(out, field::index::DOCUMENTS, |out| {
         put_text(out, field::document::RELATIVE_PATH, document.relative_path);
@@ -191,8 +189,7 @@ pub(crate) fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
     });
 }
 
-/// Uses the `range` list because every SCIP consumer reads it; the newer typed ranges are larger
-/// and older consumers ignore them.
+/// The packed `range` list also works with consumers that ignore typed ranges.
 fn put_occurrence(out: &mut Vec<u8>, occurrence: &ScipOccurrence<'_>) {
     let range = occurrence.range;
     put_message(out, field::occurrence::RANGE, |out| {

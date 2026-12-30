@@ -1,26 +1,22 @@
-//! Structural queries over a [`Tree`](frigg_blade_syntax::Tree) of a Blade template.
-//!
-//! Accepts the part of the documented Tree-sitter query syntax that Blade callers can use: nested
-//! node patterns, sibling groups, alternations, quantifiers, anchors, captures, wildcards, and the
-//! `#eq?`, `#match?` and `#any-of?` predicates with their negations. Everything else is an error
-//! that names the unsupported part, so a caller never mistakes it for "no matches".
+//! Structural queries over a Blade [`Tree`](frigg_blade_syntax::Tree) using a subset of
+//! Tree-sitter syntax: nested patterns, sibling groups, alternations, quantifiers, anchors,
+//! captures, wildcards, and `#eq?`, `#match?`, `#any-of?` and their negations.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use frigg_blade_syntax::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
 use regex::Regex;
 
-/// Bounds the work of one query on one template. Patterns with several unrelated siblings can match
-/// in as many ways as there are combinations of siblings.
+/// Per-pattern work budget for combinatorial matches among unanchored siblings.
 const MAX_STEPS: usize = 5_000_000;
 
-/// Bounds how deep matching can recurse, whatever the template.
+/// Limits recursion by query size rather than template length.
 const MAX_PARTS: usize = 200;
 
 /// Captured nodes of one match, as (capture index, node index).
 pub(crate) type Captures = Vec<(usize, usize)>;
 
-/// A parsed query.
+/// Reusable patterns and capture names shared across template matches.
 #[derive(Debug)]
 pub(crate) struct Query {
     patterns: Vec<TopLevel>,
@@ -36,7 +32,7 @@ struct TopLevel {
 #[derive(Debug, Default)]
 struct Siblings {
     items: Vec<Item>,
-    /// A trailing `.`: nothing named may follow the last item.
+    /// A trailing `.` forbids subsequent named siblings.
     ends_anchored: bool,
 }
 
@@ -48,7 +44,7 @@ impl Siblings {
 
 #[derive(Debug)]
 struct Item {
-    /// A leading `.`: nothing named may stand between the previous item and this one.
+    /// A leading `.` forbids intervening named siblings.
     anchored: bool,
     shape: Shape,
     quantifier: Quantifier,
@@ -80,9 +76,8 @@ enum Shape {
         kind: Kind,
         children: Siblings,
     },
-    /// Consecutive siblings in parentheses. A capture on the group names its first node.
+    /// A capture on a parenthesized sibling group names its first node.
     Group(Siblings),
-    /// One of several items.
     Either(Vec<Item>),
 }
 
@@ -94,7 +89,6 @@ enum Kind {
     Any,
 }
 
-/// One round of a repetition.
 struct Repeated {
     start: usize,
     after: usize,
@@ -116,7 +110,7 @@ enum Test {
 }
 
 impl Query {
-    /// Parses a query, or says what is wrong with it and where.
+    /// Rejects empty, malformed or unsupported queries rather than treating them as no matches.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let mut parser = Parser {
             text,
@@ -161,8 +155,8 @@ impl Query {
         &self.captures
     }
 
-    /// Every distinct way the query matches, in document order of the matched nodes. A quantifier
-    /// takes as much as it can, so a match whose captures all belong to a larger one is left out.
+    /// Returns distinct captures per pattern, dropping subsumed matches for greedy quantifiers.
+    /// Exceeding the work budget returns an error rather than partial results.
     pub(crate) fn matches(&self, tree: &Tree, source: &str) -> Result<Vec<Captures>, String> {
         let mut found = Vec::new();
         for pattern in &self.patterns {
@@ -196,7 +190,7 @@ impl Query {
     }
 }
 
-/// Leaves out every match whose captures are a proper part of another match.
+/// Removes strict subsequences, preserving capture order within each match.
 fn largest(found: &BTreeSet<Captures>) -> Vec<Captures> {
     let longest = found.iter().map(Vec::len).max();
     let mut with_capture = HashMap::<(usize, usize), Vec<&Captures>>::new();
@@ -205,7 +199,6 @@ fn largest(found: &BTreeSet<Captures>) -> Vec<Captures> {
             with_capture.entry(capture).or_default().push(captures);
         }
     }
-    // Captures are in pattern order, so a part has them in the same order as the whole.
     let is_part_of = |part: &Captures, whole: &Captures| {
         let mut rest = whole.iter();
         part.len() < whole.len()
@@ -216,7 +209,7 @@ fn largest(found: &BTreeSet<Captures>) -> Vec<Captures> {
     found
         .iter()
         .filter(|captures| {
-            // A larger match has all of these captures, so the rarest one leads to it soonest.
+            // The rarest capture gives the shortest complete list of possible supersets.
             let rarest = captures.iter().map(|capture| &with_capture[capture]);
             Some(captures.len()) == longest
                 || rarest
@@ -235,7 +228,6 @@ struct Window {
 }
 
 impl Window {
-    /// The end of the siblings, so the window has no limit.
     const OPEN: usize = usize::MAX;
 
     fn after(from: usize) -> Self {
@@ -246,7 +238,7 @@ impl Window {
     }
 }
 
-/// What to do once an item matched and the next one may start in the given window.
+/// Continuation with the allowed start window for the next sibling pattern.
 type Next<'n, 'a> = &'n mut dyn FnMut(&mut Run<'a>, Window, &mut Captures);
 
 struct Run<'a> {
@@ -316,8 +308,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Calls `next` for every way one item matches. A quantifier takes as much as it can: `next`
-    /// gets a shorter repetition only together with a window that rules out the longer one.
+    /// Shorter repetitions are valid only if the next item precludes a longer match.
     fn item(
         &mut self,
         item: &'a Item,
@@ -385,7 +376,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The longest repetition that begins with `round`. Rounds follow each other without a gap.
+    /// Extends a contiguous repetition iteratively, without one stack frame per sibling.
     fn repetition(&mut self, item: &'a Item, siblings: &[usize], round: Repeated) -> Vec<Repeated> {
         let mut run = vec![round];
         while let Some(last) = run.last()
@@ -397,8 +388,7 @@ impl<'a> Run<'a> {
         run
     }
 
-    /// One round of a repetition for every place where the item can end when it starts at `at`.
-    /// Matches that end at the same place share a round, which has the captures of all of them.
+    /// Merges captures for alternatives that consume the same sibling range.
     fn rounds(&mut self, item: &'a Item, siblings: &[usize], at: usize) -> Vec<Repeated> {
         let mut rounds = Vec::<Repeated>::new();
         let mut ending_at = HashMap::new();
@@ -427,7 +417,7 @@ impl<'a> Run<'a> {
         rounds
     }
 
-    /// Calls `done` with the position after the item for every way it matches exactly at `at`.
+    /// Reports the exclusive end of each match starting exactly at `at`.
     fn shape(
         &mut self,
         item: &'a Item,
@@ -942,7 +932,6 @@ mod tests {
         }
     }
 
-    /// Matching must not recurse once per sibling, and must stop when a query explodes.
     #[test]
     fn long_templates_neither_overflow_the_stack_nor_run_forever() {
         let source = "<b>x</b>".repeat(20_000);

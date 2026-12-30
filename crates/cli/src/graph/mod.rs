@@ -1,6 +1,5 @@
-//! Symbol and relation graph facilities used to power navigation-style retrieval. The graph
-//! combines heuristic repository analysis with precise SCIP ingest so MCP tools and search flows
-//! can ask structure-aware questions through one reusable substrate.
+//! Symbol navigation over heuristic relations and repository-scoped SCIP occurrences.
+//! Heuristic nodes use stable extraction ids; precise lookups use SCIP symbol strings.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -34,7 +33,7 @@ pub struct SymbolNode {
 }
 
 impl SymbolNode {
-    /// Builds a heuristic graph node from registration inputs (path and line are 1-based source coords).
+    /// `line` is the one-based declaration line in `path`.
     pub fn new(
         symbol_id: impl Into<String>,
         repository_id: impl Into<String>,
@@ -54,7 +53,7 @@ impl SymbolNode {
     }
 }
 
-/// Heuristic relation edge label used by the symbol graph substrate.
+/// Directed relation inferred from source or file structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RelationKind {
     DefinedIn,
@@ -118,7 +117,7 @@ impl HeuristicConfidence {
         }
     }
 
-    /// Default confidence for a heuristic relation kind (calls/implements high; defined-in low).
+    /// Semantic references outrank containment and file membership.
     pub fn from_relation(relation: RelationKind) -> Self {
         match relation {
             RelationKind::Calls
@@ -145,7 +144,7 @@ impl std::fmt::Display for HeuristicConfidence {
     }
 }
 
-/// Heuristic relation suggestion with source, target, and confidence metadata.
+/// Ranked evidence for a potential reference, not a confirmed SCIP occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeuristicRelationHint {
     pub source_symbol: SymbolNode,
@@ -157,7 +156,7 @@ pub struct HeuristicRelationHint {
 /// SCIP symbol-role bitmask value marking a definition occurrence.
 pub const SCIP_SYMBOL_ROLE_DEFINITION: u32 = 0x1;
 
-/// Precise SCIP relationship kind stored in the symbol graph substrate.
+/// A single SCIP relationship flag. One wire record may yield several kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PreciseRelationshipKind {
     Definition,
@@ -184,7 +183,7 @@ impl std::fmt::Display for PreciseRelationshipKind {
     }
 }
 
-/// Inclusive source range for a precise SCIP occurrence.
+/// One-based SCIP coordinates. Cursor matching accepts the end position as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PreciseRange {
     pub start_line: usize,
@@ -194,7 +193,7 @@ pub struct PreciseRange {
 }
 
 impl PreciseRange {
-    /// Whether a name can be there. Files are defined as well, at an empty range or over all lines.
+    /// Excludes empty and multiline ranges commonly used for file definitions.
     pub(crate) fn is_name(&self) -> bool {
         self.start_line == self.end_line && self.start_column < self.end_column
     }
@@ -220,12 +219,11 @@ pub struct PreciseOccurrenceRecord {
 }
 
 impl PreciseOccurrenceRecord {
-    /// Whether SCIP roles mark this occurrence as a definition site.
     pub fn is_definition(&self) -> bool {
         (self.symbol_roles & SCIP_SYMBOL_ROLE_DEFINITION) != 0
     }
 
-    /// Whether `line`/`column` fall inside this occurrence range (column optional = any column on line).
+    /// Without a column, any line in the inclusive line range matches.
     pub fn contains_location(&self, line: usize, column: Option<usize>) -> bool {
         if line < self.range.start_line || line > self.range.end_line {
             return false;
@@ -252,12 +250,12 @@ pub struct PreciseRelationshipRecord {
     pub kind: PreciseRelationshipKind,
 }
 
-/// Whether SCIP numbers this symbol per document, so that `local 3` in two files is two symbols.
+/// SCIP local numbers are unique only within a document.
 pub(crate) fn is_local_symbol(symbol: &str) -> bool {
     symbol.starts_with("local ")
 }
 
-/// File of a local symbol in navigation data, where `local 3` of a file is `local <file>:local 3`.
+/// Extracts the path from a file-qualified local id such as `local src/lib.rs:local 3`.
 pub(crate) fn local_symbol_file(symbol: &str) -> Option<&str> {
     let (file, _) = symbol.strip_prefix("local ")?.rsplit_once(":local ")?;
     Some(file)
@@ -435,7 +433,7 @@ impl std::fmt::Display for ScipResourceBudgetDiagnostic {
     }
 }
 
-/// Failure modes for SCIP ingest bounded by input validation and resource budgets.
+/// Distinguishes I/O failures from malformed input and exhausted ingest budgets.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ScipIngestError {
     #[error("{diagnostic}")]
@@ -453,13 +451,11 @@ pub enum ScipIngestError {
     },
 }
 
-/// Result alias for SCIP ingest operations bounded by validation and budgets.
 pub type ScipIngestResult<T> = Result<T, ScipIngestError>;
 
-/// File format of a SCIP artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScipEncoding {
-    /// Frigg's JSON form, which spells the SCIP field names.
+    /// Frigg's JSON representation using SCIP field names.
     Json,
     /// The protobuf form that SCIP indexers write.
     Protobuf,
@@ -475,21 +471,18 @@ pub enum SymbolGraphError {
     UnknownToSymbol(String),
 }
 
-/// Result alias for symbol graph operations.
 pub type SymbolGraphResult<T> = Result<T, SymbolGraphError>;
 
-/// Repository-scoped symbol relation graph that can absorb precise SCIP data while still serving
-/// as the shared navigation substrate for heuristic and fallback workflows.
+/// Heuristic and precise navigation data with independent lifetimes.
 #[derive(Debug, Clone, Default)]
 pub struct SymbolGraph {
     heuristic: HeuristicGraph,
-    /// SCIP data by repository, in parts that other graphs can share. No symbol and no file is in
-    /// more than one part of a repository.
+    /// Shared parts must have disjoint files and symbols within each repository.
     precise: BTreeMap<String, Vec<Arc<PreciseRepository>>>,
 }
 
 impl SymbolGraph {
-    /// Starts adding SCIP artifacts to a repository.
+    /// Call [`ScipOverlay::finish`] to publish the repository's precise data.
     pub fn scip_overlay(&mut self, repository_id: &str) -> ScipOverlay<'_> {
         let parts = self.precise.entry(repository_id.to_owned()).or_default();
         if parts.is_empty() {
@@ -498,8 +491,7 @@ impl SymbolGraph {
         ScipOverlay::new(Arc::make_mut(&mut parts[0]))
     }
 
-    /// A graph with the SCIP data of others, which it shares with them. No two of them may know the
-    /// same file.
+    /// Shares disjoint SCIP parts without copying records or including heuristic nodes.
     pub(crate) fn sharing_precise_data<'g>(graphs: impl IntoIterator<Item = &'g Self>) -> Self {
         let mut shared = Self::default();
         for (repository_id, parts) in graphs.into_iter().flat_map(|graph| &graph.precise) {
@@ -509,9 +501,8 @@ impl SymbolGraph {
         shared
     }
 
-    /// Replaces documents of an index that Frigg makes itself, see
-    /// [`PreciseRepository::with_documents_of`]. Both graphs have nothing but one part of the
-    /// repository.
+    /// Incremental update for Frigg-generated indexes. Both inputs must contain a single
+    /// part for this repository. `None` requires a complete reload.
     pub(crate) fn with_documents_of(
         mut self,
         repository_id: &str,

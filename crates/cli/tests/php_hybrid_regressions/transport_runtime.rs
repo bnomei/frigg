@@ -1,4 +1,4 @@
-//! Integration regressions for PHP transport/runtime hybrid queries that surface README, builder docs, and server witnesses.
+//! PHP transport queries spanning runtime symbols, graph edges, examples, and setup docs.
 
 use super::*;
 

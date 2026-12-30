@@ -19,8 +19,7 @@ use super::shared::{
 };
 use super::{PathQualityFacts, PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
 
-/// Facts that depend only on a candidate's path and the query. One query compares the same few
-/// hundred paths thousands of times, and classifying a path is the expensive part.
+/// Path classification, overlap, and quality shared by all anchors on a path for one query.
 pub(crate) struct SelectionPathFacts {
     pub(crate) shared_path: SharedPathFacts,
     workspace_segments: Vec<String>,
@@ -67,15 +66,13 @@ impl SelectionPathFacts {
         }
     }
 
-    /// Outermost directory of the path's workspace subtree. Two paths have some subtree affinity
-    /// exactly when this is the same.
+    /// A shared outermost workspace segment establishes subtree affinity.
     pub(crate) fn workspace(&self) -> Option<&str> {
         self.workspace_segments.first().map(String::as_str)
     }
 }
 
-/// Path facts of one query, each computed once. Selection and the guardrails after it look at the
-/// same few hundred paths.
+/// Per-query path cache shared by selection and post-selection guardrails.
 #[derive(Default)]
 pub(crate) struct QueryPathFacts {
     stored: StoredPathFacts,
@@ -103,7 +100,7 @@ impl QueryPathFacts {
         self.get(path, intent, query_context).quality_multiplier
     }
 
-    /// All calls of one query pass the same intent and context.
+    /// The key is just the path; callers must reuse the same intent and query context.
     pub(crate) fn get(
         &self,
         path: &str,
@@ -144,8 +141,7 @@ pub(crate) struct SelectionStaticFeatures {
     pub(crate) is_typescript_runtime_module_index: bool,
 }
 
-/// One candidate with everything about it that does not depend on earlier picks. Greedy selection
-/// scores a candidate again after most picks, so only the coverage state is left to vary there.
+/// Candidate features that stay fixed across greedy selection rounds.
 pub(crate) struct SelectionCandidate<'a> {
     pub(crate) evidence: &'a HybridRankedEvidence,
     pub(crate) path_facts: Rc<SelectionPathFacts>,
@@ -261,8 +257,7 @@ impl SelectionState {
         state
     }
 
-    /// What earlier picks mean for this candidate, from what is known since its last update. Its score
-    /// depends on nothing else that varies.
+    /// Only a change in coverage can invalidate this candidate's selection score.
     pub(crate) fn coverage_of(
         &self,
         candidate: &SelectionCandidate<'_>,
@@ -566,13 +561,12 @@ impl SelectionFacts {
         facts
     }
 
-    /// Brings the facts of `candidate` up to date after a pick. Only its coverage can change.
     pub(crate) fn set_coverage(
         &mut self,
         candidate: &SelectionCandidate<'_>,
         coverage: SelectionCoverageSnapshot,
     ) {
-        // Without `..`, a new coverage field does not compile until it is handled here.
+        // Destructure exhaustively so new coverage fields cannot silently miss a refresh.
         let SelectionCoverageSnapshot {
             seen_count,
             runtime_seen,

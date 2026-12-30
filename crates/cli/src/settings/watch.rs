@@ -1,7 +1,4 @@
-//! Watch and index freshness policy for long-lived MCP runtimes.
-//!
-//! Resolves watch enablement against transport defaults and exposes debounce, retry, and
-//! concurrency knobs that the supervisor uses to schedule manifest-fast and semantic-followup work.
+//! Transport defaults and scheduling limits for watch-driven index refreshes.
 
 use std::str::FromStr;
 
@@ -11,13 +8,9 @@ use crate::domain::{FriggError, FriggResult};
 
 use super::RuntimeTransportKind;
 
-/// Default debounce interval before watch-triggered index refresh runs.
 pub const DEFAULT_WATCH_DEBOUNCE_MS: u64 = 2_000;
-/// Default retry interval after a watch-driven index refresh failure.
 pub const DEFAULT_WATCH_RETRY_MS: u64 = 5_000;
-/// Default manifest-fast refreshes allowed to run concurrently.
 pub const DEFAULT_WATCH_MANIFEST_FAST_CONCURRENCY: usize = 1;
-/// Default semantic-followup refreshes allowed to run concurrently.
 pub const DEFAULT_WATCH_SEMANTIC_FOLLOWUP_CONCURRENCY: usize = 1;
 
 fn default_manifest_fast_concurrency() -> usize {
@@ -71,7 +64,7 @@ impl FromStr for WatchMode {
     }
 }
 
-/// Freshness policy for background watch-driven index after manifest changes.
+/// Independent manifest-fast and semantic-followup budgets for watched repositories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchConfig {
     /// Enablement relative to transport defaults (`auto`/`on`/`off`).
@@ -138,7 +131,7 @@ impl WatchConfig {
         watch
     }
 
-    /// Resolves whether watch should run for the given transport and mode.
+    /// Explicit `auto` enables stdio and loopback HTTP, unlike the stdio default of `off`.
     pub fn enabled_for_transport(&self, transport: RuntimeTransportKind) -> bool {
         match self.mode {
             WatchMode::On => true,

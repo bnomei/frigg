@@ -1,6 +1,6 @@
 #![allow(clippy::panic, clippy::type_complexity)]
 
-//! Unit tests for embedding provider transports, retry policy, OpenAI/Google request shaping, and vector-dimension validation.
+//! Provider request formats, retries, diagnostic redaction and vector validation.
 
 use super::*;
 #[cfg(feature = "local-embeddings")]

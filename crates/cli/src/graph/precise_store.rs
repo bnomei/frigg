@@ -1,8 +1,5 @@
-//! Compact storage for the precise SCIP data of one repository.
-//!
-//! Records refer to paths, symbols, and labels by number. Numbers follow string order, so sorting
-//! and comparing numbers gives the order that callers see. Most occurrences take 8 bytes plus
-//! 4 bytes in the symbol index, and lookups are binary searches.
+//! Compact per-repository SCIP storage. Path and symbol ids preserve lexical order so
+//! binary searches and merges can compare ids without reconstructing strings.
 
 use std::collections::HashSet;
 
@@ -13,8 +10,7 @@ use super::string_table::{Interner, StringTable, TableFull};
 use super::symbol_table::SymbolTable;
 use super::*;
 
-/// One occurrence. Lines and columns count from zero as in SCIP, and the field order is the order
-/// of occurrences within a file.
+/// Field order defines the sort order within a file. Coordinates remain zero-based until lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct StoredOccurrence {
     pub start_line: u32,
@@ -32,9 +28,8 @@ impl StoredOccurrence {
     }
 }
 
-/// Keep a symbol number and a place. A place is usually a short name on one line, with just
-/// the definition and read flags. The high bit distinguishes an index into `wide` for everything
-/// else, including multiline ranges, long lines and roles we do not know.
+/// Single-line names with read and definition bits usually fit inline. A set high bit
+/// instead indexes `wide` for larger ranges or other roles.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PackedOccurrence {
     pub symbol: u32,
@@ -105,7 +100,6 @@ impl PackedOccurrence {
     }
 }
 
-/// One relationship, in the order of the relationship list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct StoredRelationship {
     pub from: u32,
@@ -113,14 +107,13 @@ pub(super) struct StoredRelationship {
     pub kind: PreciseRelationshipKind,
 }
 
-/// Label numbers of a symbol that has symbol information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SymbolLabels {
     pub display_name: u32,
     pub kind: u32,
 }
 
-/// Lists of consecutive array positions, one list per number.
+/// Groups consecutive array positions by owner using exclusive end offsets.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Partition {
     ends: Vec<u32>,
@@ -141,13 +134,11 @@ impl Partition {
         start as usize..self.ends[id] as usize
     }
 
-    /// The list that contains `position`.
     fn owner(&self, position: u32) -> u32 {
         self.ends.partition_point(|end| *end <= position) as u32
     }
 }
 
-/// Precise data of one repository, ready to query.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreciseRepository {
     pub paths: StringTable,
@@ -173,14 +164,13 @@ pub(super) struct PreciseRepository {
     pub symbols_by_name: Vec<(u32, u32)>,
 }
 
-/// The same for names that differ only in ASCII case (FNV-1a over the lowercase bytes).
+/// FNV-1a over ASCII-folded bytes groups case-insensitive candidates.
 fn name_hash(name: &str) -> u32 {
     name.bytes().fold(0x811c_9dc5, |hash, byte| {
         (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
     })
 }
 
-/// The last identifier in the text of a symbol.
 pub(super) fn symbol_tail(symbol: &str) -> &str {
     precise_navigation_identifier(symbol).unwrap_or(symbol)
 }
@@ -201,7 +191,7 @@ impl PreciseRepository {
             + size_of_val(self.symbols_by_name.as_slice())
     }
 
-    /// Whether there is the same symbol information about a symbol in both.
+    /// Compare labels and outgoing relationships by text because ids are table-local.
     fn describes_alike(&self, symbol: u32, other: &Self) -> bool {
         let name = self.symbols.text(symbol);
         let labels = |data: &Self, symbol: u32| {
@@ -219,16 +209,12 @@ impl PreciseRepository {
             && related(self) == related(other)
     }
 
-    /// Replaces the documents of the files in `outdated`, or adds documents of new files. Together
-    /// with these, `newer` has no other files. A file in `outdated` that it does not have is gone.
+    /// `newer` must contain only new and replacement documents. Omitted `outdated` paths
+    /// are deletions. Each document must define every symbol it describes.
     ///
-    /// The result answers like data that was loaded from all current documents, for a fraction of the
-    /// time and memory. The arrays keep their order without sorting, and the largest one changes in
-    /// place. Strings that nothing uses any more stay.
-    ///
-    /// This relies on documents that define every symbol that they describe. Returns `None` if
-    /// everything has to be loaded again: for a symbol that other files define too, only their
-    /// documents tell what remains of its description.
+    /// Merges occurrences in place and retains unused strings. `None` requests a reload,
+    /// notably when a changed symbol also has definitions in untouched documents whose
+    /// contributions cannot be reconstructed from the merged description.
     pub(super) fn with_documents_of(
         mut self,
         newer: &Self,
@@ -259,7 +245,7 @@ impl PreciseRepository {
             return None;
         }
 
-        // The indexes are made again at the end, and take no memory until then.
+        // Release secondary indexes before allocating the merge tables.
         self.symbol_index = Vec::new();
         self.relationships_by_target = Vec::new();
         self.symbols_by_name = Vec::new();
@@ -270,7 +256,7 @@ impl PreciseRepository {
             newer_of_path[*path as usize] = Some(newer.occurrences_by_path.range(number));
         }
 
-        // First the occurrences that stay move to the start, one file after the other.
+        // Compact retained occurrences in path order before reserving space for replacements.
         let mut wide = Vec::new();
         let mut own_of_path = vec![0..0; self.paths.len()];
         let mut end = 0;
@@ -291,7 +277,7 @@ impl PreciseRepository {
             self.occurrences.copy_within(range, start);
             own_of_path[*path as usize] = start..end;
         }
-        // Then, from the last file on, they move to where they belong, which leaves room for others.
+        // Fill from the end to avoid overwriting retained occurrences still waiting to move.
         self.occurrences.truncate(end);
         self.occurrences.reserve_exact(newer.occurrences.len());
         self.occurrences.extend_from_slice(&newer.occurrences);
@@ -402,8 +388,7 @@ impl PreciseRepository {
         self.symbols_by_name = symbols_by_name;
     }
 
-    /// Every symbol whose display name or tail equals `name` apart from ASCII case. A few others
-    /// can be among them, because only hashes are compared.
+    /// Candidates by case-insensitive display name or tail. Verify names after hash lookup.
     pub(super) fn symbols_maybe_named(&self, name: &str) -> impl Iterator<Item = u32> {
         let hash = name_hash(name);
         let start = self
@@ -415,8 +400,8 @@ impl PreciseRepository {
             .map(|(_, symbol)| *symbol)
     }
 
-    /// The symbol, or `None` without symbol information. Local symbols do not need any, and one
-    /// without a name is called `local 3`, as in its file.
+    /// Only file-qualified locals can lack metadata. Their fallback display name is the
+    /// document-local id, such as `local 3`.
     pub(super) fn symbol_record(
         &self,
         repository_id: &str,
@@ -462,8 +447,8 @@ impl PreciseRepository {
         })
     }
 
-    /// Tells whether the file of an occurrence is that of a symbol, or uses it directly or over one
-    /// other file. A file uses another one if it refers to something that is defined there.
+    /// Accepts the first definition file and files that reference it through at most one
+    /// intermediate file. Any symbol defined in a file can establish a link to it.
     pub(super) fn files_near(&self, symbol: &str) -> impl FnMut(u32) -> bool {
         let in_file = |file| self.occurrences_by_path.range(file);
         let defined_in = move |file| {
@@ -482,7 +467,7 @@ impl PreciseRepository {
         if let Some(own) = own.next() {
             let own = self.occurrences_by_path.owner(*own);
             users[own as usize] = true;
-            // A symbol can have many definitions in one file, and all of them have the same places.
+            // Repeated definitions share one occurrence list.
             let mut defined = defined_in(own).collect::<Vec<_>>();
             defined.sort_unstable();
             defined.dedup();

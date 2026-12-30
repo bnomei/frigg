@@ -10,11 +10,9 @@ pub const TOOL_SURFACE_PROFILE_ENV: &str = "FRIGG_MCP_TOOL_SURFACE_PROFILE";
 /// Registered MCP tool subset exposed by the running server process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToolSurfaceProfile {
-    /// Default product surface: Futura primary loop + in-file `explore` (no playbook tools).
+    /// Includes `explore` but excludes playbook tools even when compiled in.
     Core,
-    /// Product core plus optional playbook tools when compiled with `--features playbook`.
-    ///
-    /// Without the playbook feature, core and extended expose the same public tool names.
+    /// Adds playbook tools to core only when built with `--features playbook`.
     Extended,
 }
 
@@ -38,11 +36,6 @@ pub struct ToolSurfaceManifest {
     pub tool_names: Vec<String>,
 }
 
-/// Tools registered only on the extended profile.
-///
-/// `explore` is **core** (agent product). Playbook tools are **dev/trace tooling**:
-/// compile-time opt-in (`--features playbook`) and extended-profile only — not on
-/// default cargo features, and not on `core` even when the feature is compiled in.
 #[cfg(feature = "playbook")]
 const EXTENDED_ONLY_TOOL_NAMES: &[&str] = &[
     "playbook_compose_citations",
@@ -52,7 +45,7 @@ const EXTENDED_ONLY_TOOL_NAMES: &[&str] = &[
 #[cfg(not(feature = "playbook"))]
 const EXTENDED_ONLY_TOOL_NAMES: &[&str] = &[];
 
-/// Resolves the active tool-surface profile from `FRIGG_MCP_TOOL_SURFACE_PROFILE`.
+/// Reads `FRIGG_MCP_TOOL_SURFACE_PROFILE`, defaulting to `extended` for missing or unknown values.
 pub fn active_runtime_tool_surface_profile() -> ToolSurfaceProfile {
     runtime_tool_surface_profile_from_env(std::env::var(TOOL_SURFACE_PROFILE_ENV).ok())
 }

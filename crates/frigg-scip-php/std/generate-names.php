@@ -1,8 +1,6 @@
 <?php
-// Writes `names.txt`: the public methods of Laravel and Carbon, one name on each line. Run it as
-// `php generate-names.php PROJECT > names.txt`.
-//
-// PROJECT has a `vendor` directory with `laravel/framework`.
+// Extract sorted public names and @method entries from Laravel and Carbon under PROJECT/vendor.
+// Usage: php generate-names.php PROJECT > names.txt
 
 $names = [];
 foreach (['laravel/framework/src', 'nesbot/carbon/src'] as $package) {

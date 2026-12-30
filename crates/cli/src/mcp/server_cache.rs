@@ -1,6 +1,4 @@
-//! Runtime cache contracts and shared cache value types for the MCP server.
-//!
-//! The hot-path caches here are process-wide but explicitly budgeted.
+//! MCP cache budgets, freshness keys, session handles, and file snapshots.
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
@@ -25,16 +23,13 @@ use crate::mcp::types::{
 use crate::searcher::HYBRID_GRAPH_CACHE_MAX_BYTES;
 use crate::workspace_file;
 
-/// Compiling a pattern again takes about two milliseconds.
 pub(crate) const COMPILED_PATTERN_CACHE_MAX_BYTES: usize = 1024 * 1024;
-/// What a compiled pattern takes on average in a busy server. `Regex` does not tell its size.
+/// Estimated cost per entry because `Regex` does not expose its heap size.
 pub(crate) const COMPILED_PATTERN_BYTES: usize = 64 * 1024;
 
 /// Byte-bounded cache that evicts the least recently used entry first.
 ///
-/// The newest entry always stays, even when it exceeds the budget alone: dropping it would make
-/// every request rebuild the most expensive value. Peak size is therefore the larger of the budget
-/// and the biggest single entry.
+/// An oversized entry can remain alone to avoid rebuilding it on every request.
 #[derive(Debug)]
 pub(crate) struct ByteLruCache<K, V> {
     entries: BTreeMap<K, ByteLruEntry<V>>,
@@ -95,7 +90,6 @@ impl<K: Ord + Clone, V: Clone> ByteLruCache<K, V> {
         }
     }
 
-    /// Takes the value of one key out of the cache.
     pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
@@ -104,7 +98,6 @@ impl<K: Ord + Clone, V: Clone> ByteLruCache<K, V> {
         self.entries.remove(key).map(|entry| entry.value)
     }
 
-    /// Keeps only the entries that satisfy `keep`.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         self.entries.retain(|key, entry| keep(key, &entry.value));
     }
@@ -201,7 +194,7 @@ pub(crate) struct RuntimeCacheBudget {
 }
 
 impl RuntimeCacheBudget {
-    /// Constructs an optional entry and/or byte ceiling (`None` means that nothing limits it).
+    /// `None` leaves that dimension unbounded.
     pub(crate) const fn new(max_entries: Option<usize>, max_bytes: Option<usize>) -> Self {
         Self {
             max_entries,
@@ -249,7 +242,6 @@ pub(crate) struct RuntimeCacheTelemetry {
 }
 
 impl RuntimeCacheTelemetry {
-    /// Accumulates one instrumented cache event against the matching counter.
     pub(crate) fn record(&mut self, event: RuntimeCacheEvent, count: usize) {
         match event {
             RuntimeCacheEvent::Hit => self.hits += count,
@@ -382,8 +374,7 @@ pub(crate) struct RepositoryFreshnessCacheScope {
 pub(crate) struct RepositoryResponseCacheFreshness {
     /// Set when answers can be cached.
     pub(crate) scopes: Option<Vec<RepositoryFreshnessCacheScope>>,
-    /// What continuations are bound to, also when answers cannot be cached: for each repository the
-    /// snapshot if it has the current files, and otherwise a signature of these files.
+    /// Continuations bind to a current snapshot or a live file signature even for uncached answers.
     pub(crate) file_versions: Vec<String>,
     pub(crate) basis: Value,
 }
@@ -453,10 +444,7 @@ pub(crate) struct CachedHeuristicReferences {
     pub(crate) source_bytes_loaded: u64,
 }
 
-/// Revision of the raw source bytes observed while issuing a proof handle.
-///
-/// This is deliberately session-memory-only: it proves an observed file revision without
-/// retaining another copy of the source body.
+/// Identifies the exact bytes seen at handle issuance without retaining the file body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResultHandleSourceRevision {
     pub(crate) blake3: blake3::Hash,
@@ -502,7 +490,7 @@ impl Deref for ResultHandleMatchAnchor {
 #[derive(Debug, Clone)]
 pub(crate) struct SessionResultHandleEntry {
     pub(crate) generated_at: Instant,
-    #[allow(dead_code)] // consumed by stale-proof recovery in the following task.
+    #[allow(dead_code)]
     pub(crate) origin_tool: &'static str,
     pub(crate) matches: BTreeMap<String, ResultHandleMatchAnchor>,
 }
@@ -513,12 +501,11 @@ pub(crate) struct SessionResultHandleCache {
     pub(crate) entries: BTreeMap<String, SessionResultHandleEntry>,
     pub(crate) insertion_order: VecDeque<String>,
     pub(crate) next_id: u64,
-    /// A separate metadata-only family which shares the same session lifetime/invalidation fanout.
+    /// Continuations share the session lifetime and receive the same invalidation events.
     pub(crate) continuations: SessionContinuationCache,
 }
 
-/// Metadata-only binding for one opaque continuation. This deliberately owns no rows, source
-/// text, or result bodies: handlers recompute their deterministic result set after validation.
+/// Request identity, snapshots, and offset for replay. Handlers recompute rows after validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContinuationBinding {
     pub(crate) tool: &'static str,
@@ -531,26 +518,23 @@ pub(crate) struct ContinuationBinding {
 
 /// Expiring continuation state for a single MCP session.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // constructed by continuation hooks consumed by subsequent surface tasks.
+#[allow(dead_code)]
 pub(crate) struct SessionContinuationEntry {
     pub(crate) generated_at: Instant,
     pub(crate) binding: ContinuationBinding,
 }
 
-/// Bounded, session-local continuation cache. Tokens are opaque ids; their binding is never sent
-/// to clients and never contains result rows or source content.
+/// Session clients receive opaque tokens, not the cached bindings.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)] // retained in the session cache for subsequent surface handlers.
+#[allow(dead_code)]
 pub(crate) struct SessionContinuationCache {
     pub(crate) entries: BTreeMap<String, SessionContinuationEntry>,
     pub(crate) insertion_order: VecDeque<String>,
     pub(crate) next_id: u64,
 }
 
-/// File snapshot used by both `read_file` and `explore`.
-///
-/// Raw bytes are preserved for exact full-file reads, while a single normalized text buffer plus
-/// per-line ranges supports bounded line windows without allocating one `String` per line.
+/// `read_file` and `explore` share raw bytes for revision checks and a normalized buffer
+/// with line ranges for bounded reads.
 #[derive(Debug, Clone)]
 pub(crate) struct FileContentSnapshot {
     raw_bytes: Arc<[u8]>,

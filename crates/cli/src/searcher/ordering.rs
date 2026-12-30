@@ -1,7 +1,5 @@
-//! Deterministic ordering for lexical matches and search diagnostics.
-//!
-//! Provides stable sort keys and bounded match retention heaps so repeated hybrid runs and test
-//! fixtures observe identical candidate ordering.
+//! Deterministic lexical and diagnostic ordering. Bounded retention must return the same
+//! repository, path, line, column, and excerpt prefix as a full sort.
 
 use crate::domain::model::TextMatch;
 use std::cmp::Ordering;

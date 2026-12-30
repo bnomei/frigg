@@ -1,5 +1,4 @@
-//! Frigg binary entrypoint: builds the tokio runtime, initializes tracing, and hands off to CLI
-//! dispatch for serve, utility commands, and HTTP runtime startup.
+//! Frigg process startup, tracing, and final error reporting.
 
 use frigg::settings::RuntimeTransportKind;
 use std::error::Error;
@@ -119,7 +118,7 @@ fn init_tracing(default_filter: &str, allow_env_override: bool) {
     } else {
         EnvFilter::new(default_filter)
     };
-    // Side effect: MCP stdio transport requires stdout for protocol frames only.
+    // MCP over stdio reserves stdout for protocol frames.
     let _ = fmt()
         .with_env_filter(filter)
         .with_target(false)

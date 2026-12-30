@@ -1,19 +1,15 @@
-//! Which Goose files can belong to one program.
-//!
-//! An import only loads a file. Every declaration of a program is visible in all of its files, so
-//! a file also sees what another file imports. Programs are not listed anywhere: any file can be
-//! compiled, and a repository often has hundreds of tests that declare the same names.
+//! Goose program visibility from the repository import graph. Any file can be an entry
+//! point, and its transitive imports share declarations even across sibling files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-/// The Goose files of a repository and what they import from each other.
+/// Per-file imports and their resolved targets within the repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct GooseImports {
     pub(crate) by_file: BTreeMap<PathBuf, Vec<GooseImport>>,
-    /// What each file leads to, in the order of `by_file`. More entries follow for imports that can
-    /// mean files of several packages. Files with the same import share one, as there can be
-    /// thousands of both.
+    /// File nodes follow `by_file` order. Shared nodes for ambiguous package imports
+    /// avoid duplicating every candidate edge for every importer.
     pub(crate) leads_to: Vec<Vec<usize>>,
 }
 
@@ -29,7 +25,7 @@ pub(crate) struct GooseImport {
 pub(crate) enum ImportedFrom {
     /// The directory of the importing file, as in `import .a;`.
     Beside,
-    /// `import lib from "../lib";` also tells where `import lib.a;` finds `a.goose`.
+    /// `import lib from "../lib";` also sets the root for `import lib.a;` (`a.goose`).
     Directory(String),
     /// The directory of the program or package, then packages, then the standard library.
     Program,
@@ -62,13 +58,13 @@ pub(crate) fn goose_imports(source: &str) -> Vec<GooseImport> {
 }
 
 impl GooseImports {
-    /// Finds the imported files. The imports of every file must be known by now.
+    /// Rebuilds the graph after all repository files and imports are in `by_file`.
     pub(crate) fn resolve(&mut self) {
         let files = self.files();
         let position = |path: PathBuf| files.binary_search(&path.as_path()).ok();
         let mut leads_to = vec![Vec::new(); files.len()];
         let mut packages: BTreeMap<&str, Package<'_>> = BTreeMap::new();
-        // Only the repository of a compiler has a standard library.
+        // Only consider standard library roots containing an indexed `std.goose`.
         let mut standard_library = Package {
             directories: files
                 .iter()
@@ -91,7 +87,7 @@ impl GooseImports {
                         package.directories.insert(directory);
                         found
                     }
-                    // The directory of the program is one of those around the file.
+                    // Prefer the closest matching ancestor before package and library lookup.
                     ImportedFrom::Program => path
                         .ancestors()
                         .skip(1)
@@ -127,14 +123,14 @@ impl GooseImports {
         self.by_file.keys().map(PathBuf::as_path).collect()
     }
 
-    /// The file at `path` and the files it imports, directly or not.
+    /// Includes `path` and its transitive imports.
     pub(super) fn imported_by(&self, path: &Path) -> HashSet<&Path> {
         let files = self.files();
         let start = files.binary_search(&path).ok();
         paths(&files, reach(&self.leads_to, start))
     }
 
-    /// The files of all programs that the file at `path` belongs to.
+    /// Includes transitive imports of every possible entry point that loads `path`.
     pub(super) fn sharing_program_with(&self, path: &Path) -> HashSet<&Path> {
         let files = self.files();
         let mut importers = vec![Vec::new(); self.leads_to.len()];
@@ -148,7 +144,7 @@ impl GooseImports {
     }
 }
 
-/// The directories that files give a package, and the imports that look for a file in them.
+/// Candidate package directories and the modules requested from them.
 #[derive(Default)]
 struct Package<'a> {
     directories: BTreeSet<PathBuf>,
@@ -161,7 +157,7 @@ impl<'a> Package<'a> {
         imports.push(import);
     }
 
-    /// Goes through the files of a directory or the wanted ones, whichever are fewer.
+    /// Iterates the smaller of the directory's file set and the requested module set.
     fn find_modules(&self, files: &[&Path], leads_to: &mut [Vec<usize>]) {
         for directory in &self.directories {
             let first = files.partition_point(|file| *file < directory.as_path());
@@ -196,7 +192,6 @@ fn paths<'a>(files: &[&'a Path], reached: Vec<usize>) -> HashSet<&'a Path> {
         .collect()
 }
 
-/// The nodes in `starts` and all that can be reached from them.
 fn reach(edges: &[Vec<usize>], starts: impl IntoIterator<Item = usize>) -> Vec<usize> {
     let mut is_reached = vec![false; edges.len()];
     let mut reached = Vec::new();
@@ -210,7 +205,7 @@ fn reach(edges: &[Vec<usize>], starts: impl IntoIterator<Item = usize>) -> Vec<u
     reached
 }
 
-/// `relative`, seen from the directory of the file at `importer`.
+/// Resolves relative imports lexically, without filesystem access.
 fn joined(importer: &Path, relative: &str) -> PathBuf {
     let mut path = importer.parent().unwrap_or(importer).to_path_buf();
     for component in Path::new(relative).components() {

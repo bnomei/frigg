@@ -1,9 +1,8 @@
-"""Generate the SCIP files for the `precise` phase with pinned indexers.
+"""Generate SCIP artifacts for the `precise` phase with pinned indexers.
 
-Frigg takes hybrid-search relations only from artifacts up to 8 MiB in total, and up to 0.11.0 only
-from artifacts up to 2 MiB each, while navigation reads larger ones. The indexers write one big
-file, so most corpora are split into parts that every version accepts for both. frp keeps its 13 MB
-original, to cover an artifact that only navigation reads.
+Hybrid search reads at most 8 MiB of artifacts in total. Frigg through 0.11.0
+also limits each artifact to 2 MiB. Split on document boundaries for those
+builds, except for frp, whose oversized index tests navigation-only ingestion.
 """
 
 import collections
@@ -16,13 +15,12 @@ import subprocess
 
 PART_BYTES = 1_900_000
 RUST_ANALYZER = "2026-12-21"
-# Later releases write only typed ranges, which Frigg up to 0.11.0 rejects, so there would be no
-# base answers to compare with.
+# Frigg through 0.11.0 rejects the typed-only ranges emitted by later scip-go releases.
 SCIP_GO = "v0.2.7"
 GO = "go1.27.5"
 NODE_PACKAGES = ("@sourcegraph/scip-typescript@0.6.2", "@sourcegraph/scip-python@0.6.8")
 
-# corpus -> (command, where document paths are relative to, split into parts)
+# Corpus -> (indexer command, document path base, split into parts).
 INDEXERS = {
     "sharkdp/bat": (["rust-analyzer", "scip", ".", "--output", "{out}"], "", True),
     "fatedier/frp": (["scip-go", "--output", "{out}"], "", False),
@@ -43,7 +41,7 @@ INDEXERS = {
 
 
 def install(tools: pathlib.Path) -> None:
-    """Download the indexers. Linux x86-64 only, like the orbs."""
+    """Install Linux x86-64 indexers, replacing the tools directory when pins change."""
     versions = tools / "versions.json"
     wanted = json.dumps([RUST_ANALYZER, SCIP_GO, GO, *NODE_PACKAGES])
     if not versions.is_file() or versions.read_text() != wanted:
@@ -68,9 +66,9 @@ def install(tools: pathlib.Path) -> None:
 
 
 def generate(slug: str, root: pathlib.Path, home: pathlib.Path) -> list[pathlib.Path]:
+    """Replace a corpus's SCIP artifacts, isolating indexer build output in a working copy."""
     command, base, split_up = INDEXERS[slug]
     tools, work, out = home / "scip-tools", home / "scip-work", home / "scip" / root.name
-    # Indexers leave build output behind, so they run in a copy and the pinned clone stays clean.
     copy = work / root.name
     shutil.rmtree(copy, ignore_errors=True)
     shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(".frigg"))
@@ -78,7 +76,6 @@ def generate(slug: str, root: pathlib.Path, home: pathlib.Path) -> list[pathlib.
     empty.write_text("[]")
     raw = work / f"{root.name}.scip"
     path = [tools, tools / "go/bin", tools / "node_modules/.bin", os.environ["PATH"]]
-    # The indexers print hundreds of lines even when they succeed.
     with open(work / f"{root.name}.log", "w") as log:
         subprocess.run(
             [part.format(out=raw, empty=empty) for part in command],
@@ -99,10 +96,10 @@ def generate(slug: str, root: pathlib.Path, home: pathlib.Path) -> list[pathlib.
 
 
 def split(data: bytes, base: str, limit: int) -> list[bytes]:
-    """Cut an index into several, each with the metadata and whole documents.
+    """Split a SCIP index into parts with repeated metadata and whole documents.
 
-    scip-go 0.2.7 also describes generated files in Go's build cache. Frigg rejects a whole index for
-    one document outside the repository, so those are left out, as later scip-go releases do.
+    Exclude paths into the Go build cache emitted by scip-go 0.2.7. One
+    document outside the repository invalidates the entire index for Frigg.
     """
     metadata, documents, external = b"", [], b""
     for number, value, raw in _fields(data):
@@ -124,9 +121,9 @@ def split(data: bytes, base: str, limit: int) -> list[bytes]:
 
 
 def names(files: list[pathlib.Path]) -> dict[str, dict[int, list[tuple[int, int]]]]:
-    """Return per file and line, counted from 0, the columns where each name starts and ends.
+    """Map paths and zero-based lines to half-open SCIP name ranges.
 
-    A range over several lines is no name: rust-analyzer writes one over each whole file.
+    Skip multiline ranges such as the whole-file occurrence from rust-analyzer.
     """
     found = {}
     for file in files:

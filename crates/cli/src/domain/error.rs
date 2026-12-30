@@ -1,13 +1,9 @@
-//! Shared error vocabulary for CLI, storage, indexing, and MCP boundaries.
-//!
-//! Centralizes `FriggError` variants and the `FriggResult` alias so every layer maps failures into
-//! consistent CLI exits and MCP error codes without duplicating transport-specific wrappers.
+//! Storage and indexing failures reported through the CLI and MCP.
 
 use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// Result alias used across Frigg crates.
 pub type FriggResult<T> = Result<T, FriggError>;
 
 /// Top-level failure modes surfaced to callers and MCP error envelopes.
@@ -25,7 +21,6 @@ pub enum FriggError {
     #[error("access denied: {0}")]
     AccessDenied(String),
 
-    /// Underlying filesystem or IO failure mapped into the domain error surface.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 

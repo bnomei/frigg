@@ -1,4 +1,4 @@
-//! Regression tests for hybrid path-witness recall that supplements manifest candidates with hidden workflow files.
+//! Hybrid recall supplements manifest candidates with hidden workflows and root configuration.
 
 use super::*;
 

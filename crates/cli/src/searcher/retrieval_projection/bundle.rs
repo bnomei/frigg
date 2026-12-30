@@ -39,18 +39,18 @@ use super::{
     normalize_path_relation_projection_records,
 };
 
-/// What follows from the paths of files.
+/// Path-only projection inputs for full and incremental snapshot builds.
 pub(crate) struct PathRows {
-    /// Those of all files.
+    /// All current witnesses, even when only some sources need new relations.
     path_witness: Vec<StoredPathWitnessProjection>,
     relations: Vec<PathRelationProjection>,
-    /// Rows to store, if the list of files is another one than before.
+    /// Absent when stored path families can be reused unchanged.
     families: Option<PathFamilies>,
 }
 
 struct PathFamilies {
-    /// New and removed files if the rows of the others are stored already, or none. `path_witness` and
-    /// `entrypoint_surface` have only the rows of new files then.
+    /// Added and removed paths for a partial update. Only additions contribute new
+    /// `path_witness` and `entrypoint_surface` rows in that case.
     changed_paths: BTreeSet<String>,
     path_witness: Vec<PathWitnessProjection>,
     test_subject: Vec<TestSubjectProjection>,
@@ -59,7 +59,7 @@ struct PathFamilies {
 }
 
 impl PathRows {
-    /// Builds everything that follows from the list of all files.
+    /// Rebuild every path family from the full manifest.
     pub(crate) fn of_all_files(paths: &[String]) -> Self {
         let new_path_witness = build_path_witness_projection_records_from_paths(paths);
         let path_witness = decode_path_witness_projection_records(&new_path_witness);
@@ -74,8 +74,7 @@ impl PathRows {
         changed.into_path_rows(Sources::All)
     }
 
-    /// Builds only the relations from `sources`. `path_witness` are the stored rows of all files, and
-    /// `test_subjects` those of the sources that are tests.
+    /// Rebuild outgoing relations for `sources` using all stored witnesses and the relevant test links.
     pub(crate) fn of_known_files(
         path_witness: Vec<PathWitnessProjection>,
         test_subjects: &[TestSubjectProjection],
@@ -95,22 +94,20 @@ impl PathRows {
     }
 }
 
-/// What follows from the paths of files after some were added or removed.
+/// Path-family updates and affected relation sources after additions or removals.
 pub(crate) struct ChangedPathRows {
-    /// New and removed files.
     changed_paths: BTreeSet<String>,
-    /// Files with other relations than before.
+    /// Includes existing files whose outgoing links may change.
     pub(crate) sources: BTreeSet<String>,
-    /// Rows of all files.
+    /// Full set of current witnesses for resolving targets.
     path_witness: Vec<StoredPathWitnessProjection>,
     test_links: Vec<StoredTestSubjectProjection>,
-    /// Rows of new files.
     new_path_witness: Vec<PathWitnessProjection>,
     entrypoint_surface: Vec<EntrypointSurfaceProjection>,
 }
 
 impl ChangedPathRows {
-    /// `path_witness` and `test_subjects` are the stored rows of the files that there were before.
+    /// `path_witness` and `test_subjects` must describe the previous path set.
     pub(crate) fn new(
         path_witness: Vec<PathWitnessProjection>,
         test_subjects: &[TestSubjectProjection],
@@ -154,8 +151,7 @@ impl ChangedPathRows {
         }
     }
 
-    /// Builds the relations from `sources`, which have at least all files with other relations than
-    /// before.
+    /// `sources` must include every path whose outgoing relations may have changed.
     pub(crate) fn into_path_rows(mut self, sources: Sources<'_>) -> PathRows {
         let files = refs(&self.path_witness);
         self.test_links
@@ -178,7 +174,7 @@ fn refs(rows: &[StoredPathWitnessProjection]) -> Vec<&StoredPathWitnessProjectio
     rows.iter().collect()
 }
 
-/// Finds the files that each test is probably about, in the order that the links are stored in.
+/// Infer test-to-subject links in storage order.
 pub(crate) fn test_links_in_order(
     path_witness: &[&StoredPathWitnessProjection],
 ) -> Vec<StoredTestSubjectProjection> {
@@ -189,7 +185,7 @@ pub(crate) fn test_links_in_order(
     links
 }
 
-/// Adds the files that do not have the same rows on both sides. The rows of a file stand together.
+/// Compare per-file row groups. Each file's rows must be contiguous on both sides.
 pub(crate) fn add_groups_that_differ<R: PartialEq>(
     sides: [&[R]; 2],
     file: impl Fn(&R) -> &String,
@@ -207,21 +203,17 @@ pub(crate) fn add_groups_that_differ<R: PartialEq>(
     files.extend(differ.map(|(file, _)| file.clone()));
 }
 
-/// What the relations between files are built from.
+/// Path and symbol inputs for full or source-scoped relation rebuilds.
 pub(crate) struct RelationInputs {
-    /// Files whose relations are built, if not those of all files.
+    /// `None` rebuilds all sources.
     pub(crate) sources: Option<BTreeSet<String>>,
     pub(crate) path_rows: PathRows,
-    /// PHP and Blade files that were not read, among them all that declare a name to which a source
-    /// refers.
+    /// Reused PHP and Blade facts must cover referenced declarations outside the read set.
     pub(crate) linked: Vec<LinkedSource>,
 }
 
-/// Reads `to_read` and does something else at the same time, such as building the rows that follow
-/// from paths.
-///
-/// The facts of parsed files go to `on_parsed` a batch at a time, so they can be stored for other
-/// requests and the next run meanwhile.
+/// Overlap source parsing with independent work such as path projection. Stream fresh facts
+/// to `on_parsed` for storage before the entire read completes.
 pub(crate) fn read_files<T: Send>(
     workspace_root: &Path,
     to_read: &[String],
@@ -229,8 +221,7 @@ pub(crate) fn read_files<T: Send>(
     on_parsed: impl FnMut(Vec<(SourceFactsRecord, LinkNames)>),
     meanwhile: impl FnOnce() -> T + Send,
 ) -> (ReadSources, T) {
-    // Neither of the two runs on a thread of the pool. They give it one piece of work after the
-    // other, and it takes those of other requests in between.
+    // Keep blocking coordinators outside the worker pool so other requests can make progress.
     std::thread::scope(|scope| {
         let other = scope.spawn(meanwhile);
         let read = read_sources(workspace_root, to_read, known, on_parsed);
@@ -241,11 +232,8 @@ pub(crate) fn read_files<T: Send>(
     })
 }
 
-/// Builds the projections of a snapshot from the files that were read.
-///
-/// `read_paths` names them if they are not all files. Rows that replace only those of some files have
-/// no head: the search terms and anchors of these files, what follows from the paths of new ones, and
-/// the relations from some sources.
+/// Assemble a snapshot bundle. Only complete families receive versioned heads; partial
+/// replacements are scoped by `read_paths`, changed paths, or relation sources.
 pub(crate) fn build_retrieval_projection_bundle(
     repository_id: &str,
     workspace_root: &Path,
@@ -337,7 +325,7 @@ pub(crate) fn build_retrieval_projection_bundle(
 
     if let Some((mut rows, sources)) = path_relations {
         if let Some(sources) = &sources {
-            // SCIP files relate all files.
+            // Repository-wide SCIP contributions must respect the incremental source set.
             rows.retain(|relation| sources.contains(&relation.src_path));
         }
         normalize_path_relation_projection_records(&mut rows);

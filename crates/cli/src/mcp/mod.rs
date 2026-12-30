@@ -1,20 +1,14 @@
-//! MCP delivery layer that packages Frigg's retrieval and indexing capabilities as a stable tool
-//! surface for agents. This is where runtime state, schemas, and transport-facing orchestration
-//! meet the lower-level search and storage subsystems.
+//! MCP server, wire contracts, and tool profiles shared by stdio and streamable HTTP.
 
-/// Advanced-consumer MCP extensions that build on the stable runtime surface.
 pub mod advanced;
 mod explorer;
 mod guidance;
-/// Local opt-in routing stats — process-local counters, no cloud telemetry.
 pub mod routing_stats;
 mod server;
 mod server_cache;
 mod server_state;
 mod skill;
-/// Stable MCP tool names, schemas, and handler wiring shared by stdio and HTTP transports.
 pub mod tool_surface;
-/// Wire contracts for Frigg's public MCP tool surface.
 pub mod types;
 pub(crate) mod workspace_registry;
 
@@ -35,5 +29,5 @@ pub(crate) use server::{
 pub(crate) use server_cache::ByteLruCache;
 pub use server_state::{RuntimeTaskGuard, RuntimeTaskRegistry};
 pub(crate) use server_state::{string_vec_map_bytes, symbol_vec_bytes};
-/// The files of the `frigg-first-code-search` skill, which the server and `frigg adopt` hand out.
+/// Embedded `frigg-first-code-search` files shared by the server and `frigg adopt`.
 pub use skill::FILES as SKILL_FILES;

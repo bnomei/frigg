@@ -1,4 +1,4 @@
-//! Finds out what the names in expressions mean, and which types the expressions have.
+//! Resolves Nim expression references and infers types from arguments and expected results.
 
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use crate::types::{
     Basic, Decl, Id, MAX_PARTS, Meaning, Nominal, Part, RoutineDecl, Signature, Ty,
 };
 
-/// Macros of the standard library that leave the names in their code what they are.
+/// Standard library macros assumed to preserve argument bindings.
 const PLAIN_MACROS: &[&str] = &[
     "%*",
     "capture",
@@ -30,13 +30,12 @@ const PLAIN_MACROS: &[&str] = &[
     "require",
 ];
 
-/// What the module `unittest` and packages that take its place call the parts of a test.
+/// Test block names shared by `unittest` and compatible packages.
 const TEST_WORDS: &[&str] = &["suite", "test", "setup", "teardown"];
 
-/// More routines with the same name are not compared with what a parameter wants.
+/// Cap deferred overload signatures when passing a routine as a value.
 const MAX_ROUTINES: usize = 16;
 
-/// An argument of a call.
 struct Given<'t> {
     node: Node<'t>,
     /// `name = value`, or `name: value` for a field.
@@ -45,30 +44,28 @@ struct Given<'t> {
     is_block: bool,
     ty: Ty,
     is_read: bool,
-    /// Whether it is only a value, as in `getAst(template(value))`, so that nothing can make a name
-    /// of its code.
+    /// Value-only arguments, e.g. in `getAst(template(value))`, cannot introduce names.
     is_value: bool,
-    /// Whether a template makes a name of it for others.
+    /// A template declares this argument as a name.
     is_declared: bool,
-    /// Whether it does not see all of these names.
+    /// Some injected names are out of scope for this argument.
     is_blind: bool,
 }
 
-/// What a call names.
 struct Callee<'t, 'p> {
-    /// Where the name is. Some operators are words, which are no names.
+    /// Absent for keyword operators without an identifier.
     node: Option<Node<'t>>,
     candidates: Candidates<'p>,
     /// The types in `name[types](...)`.
     explicit: Vec<Ty>,
-    /// Whether the first argument is written before the name.
+    /// Dot syntax supplies the first argument.
     has_receiver: bool,
 }
 
-/// What a name means where it is not called.
+/// Resolution of a name in value position.
 enum Pick<'p> {
     One(DeclRef<'p>),
-    /// A value of one of these types.
+    /// Candidate types pending an expected type.
     Choice(Vec<Ty>),
     Unclear,
 }
@@ -88,7 +85,6 @@ impl<'t> Given<'t> {
         }
     }
 
-    /// An argument that was looked at already.
     fn read(node: Node<'t>, ty: Ty) -> Self {
         Self {
             ty,
@@ -97,7 +93,6 @@ impl<'t> Given<'t> {
         }
     }
 
-    /// Whether a template can declare it.
     fn is_name(&self) -> bool {
         self.node.is_name() && !self.is_value
     }
@@ -107,7 +102,7 @@ fn is_name_like(node: Node<'_>) -> bool {
     node.is_name() || node.k() == Kind::Operator
 }
 
-/// Whether an argument follows the name of a call without parentheses.
+/// Command-style call without parentheses.
 fn is_bare(node: Node<'_>) -> bool {
     let list = node.parent().filter(|parent| parent.k() == Kind::Arguments);
     list.and_then(|list| list.children().next())
@@ -129,8 +124,8 @@ fn boolean() -> Ty {
 }
 
 impl<'p> Engine<'_, 'p> {
-    /// Goes through an expression or a statement and returns the type of its value. A value that
-    /// several enumerations have is not linked yet; [`value`](Self::value) does that.
+    /// Infer the expression type, deferring ambiguous enum values and overloads
+    /// until the expected type is available.
     pub(crate) fn expr(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let is_loop = std::mem::take(&mut self.is_loop);
         self.was_iterator = false;
@@ -140,7 +135,7 @@ impl<'p> Engine<'_, 'p> {
         ty.filter(Ty::is_small).unwrap_or(Ty::Unknown)
     }
 
-    /// Like [`expr`](Self::expr), where nothing else can say what is meant.
+    /// Finalize deferred references with the available type context.
     pub(crate) fn value(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let ty = self.expr(node, expected);
         self.settle(node, ty, expected)
@@ -231,7 +226,7 @@ impl<'p> Engine<'_, 'p> {
             Kind::Bind => self.mentions_only(node),
             Kind::Mixin => {
                 self.mentions_only(node);
-                // They are looked up again where the template or generic routine is used.
+                // Instantiation can change the binding.
                 let names = node.parts().flat_map(list).filter(|name| name.is_name());
                 let names = names.map(|name| self.name_in(name)).collect::<Vec<_>>();
                 self.hide(&names);
@@ -257,7 +252,7 @@ impl<'p> Engine<'_, 'p> {
                 return right.map_or(Ty::Unknown, |right| self.value(right, UNKNOWN));
             }
             Kind::Concept => {}
-            // What is in there is not what it looks like.
+            // Do not infer bindings from parser recovery nodes.
             Kind::Error => return Ty::Unknown,
             _ => {
                 if let Some(ty) = self.literal(node) {
@@ -266,7 +261,7 @@ impl<'p> Engine<'_, 'p> {
                 if let Some(kind) = as_routine(node) {
                     return self.routine(node, kind);
                 }
-                // It can have a type, such as `12'big`, which a routine of the project reads.
+                // User-defined literals such as `12'big` can reference a routine.
                 self.inside(node);
                 return Ty::Unknown;
             }
@@ -274,7 +269,6 @@ impl<'p> Engine<'_, 'p> {
         Ty::Void
     }
 
-    /// What the name in a node is, which takes as long as the name is.
     pub(crate) fn name_in(&self, node: Node<'_>) -> Name {
         let _ = self.budget().spend(node.byte_range().len() / 16);
         name_of(node.text(self.text))
@@ -310,7 +304,6 @@ impl<'p> Engine<'_, 'p> {
         );
     }
 
-    /// Says about a name that it could be one of the candidates.
     fn mention_open(&mut self, node: Node<'_>, candidates: &Candidates<'p>) {
         let is_ours = |(_, decl): &(u32, DeclRef<'p>)| !decl.is_library;
         self.mention(
@@ -324,7 +317,7 @@ impl<'p> Engine<'_, 'p> {
         );
     }
 
-    /// Links a name that stands for everything that it can mean, if that is only one thing.
+    /// Link an overload set only when it has a unique target.
     pub(crate) fn mention_any(&mut self, node: Node<'_>, candidates: &Candidates<'p>) {
         match (&candidates.implicit, candidates.all.as_slice()) {
             (Some((_, mention)), _) => self.mention(node, *mention),
@@ -350,7 +343,6 @@ impl<'p> Engine<'_, 'p> {
         self.meaning(node, name, &candidates, expected)
     }
 
-    /// Links a name that is not called, and returns its type.
     fn meaning(
         &mut self,
         node: Node<'_>,
@@ -405,7 +397,7 @@ impl<'p> Engine<'_, 'p> {
         {
             return Pick::One(decl.clone());
         }
-        // Something further outside that needs no arguments can be meant too.
+        // A zero-argument overload in an outer scope may also match.
         if candidates.is_behind || all.iter().any(|(_, decl)| !decl.is_overloadable()) {
             return Pick::Unclear;
         }
@@ -420,7 +412,7 @@ impl<'p> Engine<'_, 'p> {
                 .iter()
                 .map(|(_, decl)| decl)
                 .filter(|decl| is_value(decl));
-            // Those of pure enumerations are used only if nothing else has the name.
+            // Pure enum values are a last resort for unqualified names.
             let has_plain = values.clone().any(|decl| !is_pure(decl));
             let values = values
                 .filter(|decl| !has_plain || !is_pure(decl))
@@ -445,7 +437,7 @@ impl<'p> Engine<'_, 'p> {
         if let [only] = routines.as_slice() {
             return Pick::One((*only).clone());
         }
-        // Without arguments a template is called, and everything else is a value.
+        // Bare templates and macros can be implicit calls rather than routine values.
         if let Selection::One(chosen, true) = self.select(candidates, &[], &[], false)
             && let Some(routine) = chosen.decl.routine()
             && matches!(routine.kind, RoutineKind::Template | RoutineKind::Macro)
@@ -462,7 +454,7 @@ impl<'p> Engine<'_, 'p> {
                 _ => Pick::Unclear,
             };
         }
-        // The parameter that this is for can still tell.
+        // The receiving parameter may disambiguate the overload later.
         let types = routines
             .iter()
             .take(MAX_ROUTINES)
@@ -488,7 +480,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// The type of a routine as a value.
     fn signature(&self, routine: &RoutineDecl) -> Ty {
         let count = routine.parameters.len();
         if count > MAX_PARTS || !self.budget().spend(4 * count) {
@@ -505,7 +496,7 @@ impl<'p> Engine<'_, 'p> {
         }))
     }
 
-    /// Links the name of a value that several enumerations have, now that the type is known.
+    /// Use the expected type to disambiguate a deferred reference.
     fn settle(&mut self, node: Node<'_>, given: Ty, expected: &Ty) -> Ty {
         let Ty::Choice(_) = &given else {
             return given;
@@ -537,7 +528,7 @@ impl<'p> Engine<'_, 'p> {
             return Vec::new();
         };
         let mut parts = list.parts().collect::<Vec<_>>();
-        // In `call a, b do:` the block belongs to the first call, but the tree says the second.
+        // In `call a, b do:` the grammar attaches the block to `b`, not `call`.
         let is_command = list.children().next().is_some_and(|first| first.is_named());
         if is_command
             && let Some(last) = parts.last().copied().filter(|last| last.k() == Kind::Call)
@@ -599,7 +590,6 @@ impl<'p> Engine<'_, 'p> {
         self.call_with(function, given, expected, is_loop)
     }
 
-    /// Reads a call of anything that can stand before the arguments.
     fn call_with(
         &mut self,
         function: Node<'_>,
@@ -635,8 +625,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Reads the call in `getAst(template(value))`. It only makes code, so the template declares
-    /// nothing here, and its arguments are values of the macro.
+    /// `getAst(template(value))` builds syntax without injecting declarations into this scope.
     fn written_call(&mut self, node: Node<'_>) -> Ty {
         let Some(function) = node.field("function").filter(|_| node.k() == Kind::Call) else {
             return self.value(node, UNKNOWN);
@@ -649,7 +638,7 @@ impl<'p> Engine<'_, 'p> {
         self.call_with(function, given, UNKNOWN, false)
     }
 
-    /// Reads `last-1`, which the grammar takes for `last(-1)`, and `last-1 == b` for `last(-1 == b)`.
+    /// Recover subtraction when the grammar parses `last-1 == b` as `last(-1 == b)`.
     fn difference(&mut self, value: Node<'_>, list: Node<'_>) -> Ty {
         let mut parts = list.parts();
         let mut left = parts.next();
@@ -691,7 +680,6 @@ impl<'p> Engine<'_, 'p> {
         ty
     }
 
-    /// Whether a name stands for a value, and not for a routine or type.
     fn is_value(&mut self, node: Node<'_>) -> bool {
         let candidates = self.candidates(self.name_in(node), false);
         let first = candidates.all.first();
@@ -718,7 +706,7 @@ impl<'p> Engine<'_, 'p> {
         self.dot_call(dot, explicit, Some(given), expected, is_loop)
     }
 
-    /// Finds the types in an expression without saying anything about its names.
+    /// Infer types without emitting references.
     fn quietly<T>(&mut self, inner: impl FnOnce(&mut Self) -> T) -> T {
         let around = std::mem::replace(&mut self.is_silent, true);
         let result = self.scoped(inner);
@@ -741,7 +729,7 @@ impl<'p> Engine<'_, 'p> {
         if let ("await", [argument]) = (node.text(self.text), given.as_slice())
             && candidates.all.iter().all(|(_, decl)| decl.is_library)
         {
-            // Several modules have one, and all do the same.
+            // Standard library `await` variants all unwrap the future's first type argument.
             self.mention(node, Mention::Outside);
             let ty = self.value(argument.node, UNKNOWN);
             return match self.expanded(ty.plain()) {
@@ -758,7 +746,6 @@ impl<'p> Engine<'_, 'p> {
         self.invoke(callee, given, expected, is_loop)
     }
 
-    /// Calls something of which only the type is known.
     fn call_value(&mut self, ty: &Ty, given: Vec<Given<'_>>) -> Ty {
         let signature = match self.expanded(ty.plain()) {
             Ty::Routine(signature) => Some(signature),
@@ -779,7 +766,6 @@ impl<'p> Engine<'_, 'p> {
         signature.map_or(Ty::Unknown, |signature| signature.result.clone())
     }
 
-    /// Reads an argument of which nothing special is known.
     fn read_plain(&mut self, given: &Given<'_>, expected: &Ty) -> Ty {
         let expected = expected.plain().clone();
         match given.is_block {
@@ -788,10 +774,8 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Goes through a block of code after a call. What it declares for the module stays.
-    ///
-    /// A template can put it where the call is. If that is not known, `can_be_open` says so: then
-    /// the names in it can hide others in the code after it.
+    /// Preserve module declarations from a trailing block. If a template could
+    /// inline it at the call site, local declarations may shadow later references.
     fn block_code(
         &mut self,
         node: Node<'_>,
@@ -804,7 +788,7 @@ impl<'p> Engine<'_, 'p> {
         for (name, ty, mention) in names {
             self.bind(name, Binding::Implicit(ty, mention));
         }
-        // What the code declares itself is in a scope of its own, because only that can be open.
+        // Only block declarations, not injected names, can escape this scope.
         self.open_scope();
         let ty = self.value(node, expected);
         let declared = self.close_scope();
@@ -813,7 +797,7 @@ impl<'p> Engine<'_, 'p> {
             self.hide(&declared);
         }
         let found = std::mem::replace(&mut self.found_items, around);
-        // Every block around binds them again.
+        // Rebind module declarations through each enclosing block.
         if !self.budget().spend(16 * found.len()) {
             return ty;
         }
@@ -824,10 +808,9 @@ impl<'p> Engine<'_, 'p> {
         ty
     }
 
-    /// From here on these names can mean something that is not known.
+    /// Leave later references open rather than linking to possibly shadowed names.
     fn hide(&mut self, names: &[Name]) {
         for name in names {
-            // They lie apart in memory.
             if !self.budget().spend(8) {
                 return;
             }
@@ -842,7 +825,6 @@ impl<'p> Engine<'_, 'p> {
             .for_each(|node| self.mention(node, mention));
     }
 
-    /// Finds out what a call means, and goes through its arguments.
     fn invoke(
         &mut self,
         callee: Callee<'_, 'p>,
@@ -916,8 +898,7 @@ impl<'p> Engine<'_, 'p> {
                     kind: Basic::Proc | Basic::Iterator,
                     ..
                 } => true,
-                // A macro can use the name for something else, and if it is no routine after all
-                // then the call means one that is further outside.
+                // Macro expansion may leave an outer routine as the callable binding.
                 _ => {
                     let is_other = |(_, decl): &(u32, DeclRef<'p>)| decl.routine().is_some();
                     self.is_unclear(&ty)
@@ -959,7 +940,7 @@ impl<'p> Engine<'_, 'p> {
             && let [code] = given.as_slice()
             && code.is_block
         {
-            // The tests after it see what it declares.
+            // `setup` declarations remain visible in subsequent tests.
             self.mention_callee(node, Mention::Outside);
             return self.value(code.node, UNKNOWN);
         }
@@ -1011,8 +992,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Reads the arguments whose types are needed to choose a routine, and chooses it. Also returns
-    /// what it compared.
+    /// Defer untyped arguments until overload selection determines their context.
     fn arrange(
         &mut self,
         candidates: &Candidates<'p>,
@@ -1029,9 +1009,8 @@ impl<'p> Engine<'_, 'p> {
         });
         let mut arguments = arguments.by_ref().collect::<Vec<_>>();
         let routines = candidates.all.iter().filter_map(|(_, decl)| decl.routine());
-        // How many can take so many arguments, how many of them take each one as it is written, and
-        // the last one with its places. The arguments can be calls too, down to any depth, so it
-        // does not keep the places for all.
+        // Count untyped matches per argument. Keep just one parameter mapping
+        // to bound memory across nested calls.
         let (mut taking, mut untyped, mut last) = (0, vec![0; arguments.len()], None);
         for routine in routines {
             if !self.budget().spend(cost(routine, &arguments)) {
@@ -1057,7 +1036,7 @@ impl<'p> Engine<'_, 'p> {
             if untyped[number] > 0 && untyped[number] == taking {
                 continue;
             }
-            // With one candidate the parameter says what is expected.
+            // A unique candidate supplies the expected parameter type.
             let expected = only.as_ref().map_or(Ty::Unknown, |(routine, places)| {
                 let ty = &routine.parameters[places[number]].ty;
                 wanted(ty).plain().with(&[], self.budget())
@@ -1083,7 +1062,7 @@ impl<'p> Engine<'_, 'p> {
         (selection, arguments)
     }
 
-    /// Remembers the arguments that a macro could make names of, which code after it can use.
+    /// Track possible macro-generated names for later references.
     fn find_words(
         &mut self,
         candidates: &Candidates<'p>,
@@ -1092,7 +1071,6 @@ impl<'p> Engine<'_, 'p> {
     ) {
         let kind = |decl: &DeclRef<'p>| decl.routine().map(|routine| routine.kind);
         let could_declare = match selection {
-            // What a template declares is known.
             Selection::One(chosen, true) => kind(&chosen.decl) == Some(RoutineKind::Macro),
             _ => {
                 given.iter().any(|given| given.is_block)
@@ -1113,7 +1091,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// The type of an argument that is read only when more is known about its parameters.
     fn outline_of(&self, node: Node<'_>) -> Option<Ty> {
         let count = match node.k() {
             Kind::Infix => {
@@ -1133,9 +1110,8 @@ impl<'p> Engine<'_, 'p> {
         })))
     }
 
-    /// Reads arguments when it is not known what is called, but maybe that it is one of several.
     fn read_unclear(&mut self, all: &[Chosen<'p>], given: Vec<Given<'_>>, is_test: bool) -> Ty {
-        // An unknown macro could be meant if there is code after the call.
+        // A trailing block may belong to an unknown macro.
         let is_macro = !is_test && all.is_empty() && given.iter().any(|given| given.is_block);
         self.macros += u32::from(is_macro);
         let hidden = self.hidden(&given);
@@ -1158,7 +1134,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Reads the arguments of a routine, and returns the type of the result.
     fn read_arguments(
         &mut self,
         node: Option<Node<'_>>,
@@ -1179,7 +1154,7 @@ impl<'p> Engine<'_, 'p> {
         let is_meta = matches!(routine.kind, RoutineKind::Template | RoutineKind::Macro);
         if is_certain {
             if is_meta && self.has_template(given) {
-                // It can use the template that it gets for all other arguments.
+                // A supplied template may turn any other argument into a binding.
                 let names = given.iter_mut().filter(|given| given.is_name());
                 names.for_each(|given| self.hide_given(given));
             }
@@ -1204,7 +1179,7 @@ impl<'p> Engine<'_, 'p> {
                 continue;
             }
             let found = if word == "defined" {
-                // The name of something that the command line defines.
+                // `defined` tests compiler symbols, not source declarations.
                 let names = node
                     .descendants()
                     .filter(|part| part.k() == Kind::Identifier);
@@ -1233,7 +1208,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Some templates declare what an argument says, for the code around their call.
+    /// Bind arguments declared by the selected template in the appropriate scope.
     fn declare_names(
         &mut self,
         chosen: &Chosen<'p>,
@@ -1260,7 +1235,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Whether one of the arguments is a template that declares something.
     fn has_template(&mut self, given: &[Given<'_>]) -> bool {
         let count = given.iter().filter(|given| given.is_name()).count();
         given.iter().any(|given| {
@@ -1285,14 +1259,13 @@ impl<'p> Engine<'_, 'p> {
         })
     }
 
-    /// The names that a template makes of arguments, if there is an argument that does not see all.
+    /// Collect injected names only if some argument has restricted visibility.
     fn hidden(&self, given: &[Given<'_>]) -> Vec<Name> {
         let is_needed = given.iter().any(|given| given.is_blind);
         let declared = given.iter().filter(|given| is_needed && given.is_declared);
         declared.map(|given| self.name_in(given.node)).collect()
     }
 
-    /// Those that this one may not see. They can mean something else in it.
     fn hidden_from(&self, given: &Given<'_>, hidden: &[Name]) -> Vec<(Name, Ty, Mention)> {
         match given.is_blind && self.budget().spend(8 * hidden.len()) {
             true => hidden
@@ -1315,7 +1288,6 @@ impl<'p> Engine<'_, 'p> {
         let candidates = self.candidates(self.name_in(given.node), true);
         let is_known = !candidates.all.is_empty() || candidates.implicit.is_some();
         if !given.is_read && !is_known && !candidates.is_open {
-            // Whatever uses the name after this means it.
             self.declare_given(given, false);
             return;
         }
@@ -1324,7 +1296,6 @@ impl<'p> Engine<'_, 'p> {
         self.hide(&[self.name_in(given.node)]);
     }
 
-    /// Hides what the code of a template declares around its call.
     fn hide_injected(&mut self, decl: &Decl) {
         if let Some(routine) = decl.routine().filter(|_| !decl.is_library) {
             self.is_cut |= routine.is_vast;
@@ -1332,7 +1303,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Hides whatever could be declared around a call if it is not clear what is called.
     fn hide_all(&mut self, candidates: &Candidates<'p>, given: &mut [Given<'_>]) {
         let mut declares_arguments = false;
         for (_, decl) in &candidates.all {
@@ -1346,8 +1316,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Declares what every routine declares that an unclear call could mean, and hides what only
-    /// some of them do.
+    /// Bind only arguments declared by all candidates. Keep other possible injections open.
     fn declare_all(
         &mut self,
         candidates: &Candidates<'p>,
@@ -1355,8 +1324,7 @@ impl<'p> Engine<'_, 'p> {
         given: &mut [Given<'_>],
     ) {
         self.hide_all(candidates, &mut []);
-        // Whether each argument is declared by all, whether only for the code that they get, and
-        // whether one of them does something with it.
+        // Per argument: declared by all, restricted to the body by any, possibly declared by any.
         let found = given.iter().map(|given| (!given.is_read, false, false));
         let mut found = found.collect::<Vec<_>>();
         let mut routines = candidates.all.iter().filter_map(|(_, decl)| decl.routine());
@@ -1391,7 +1359,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Reads code that a template or macro gets as it is, for which `names` are declared too.
+    /// Resolve untyped code in the presence of macro or template bindings.
     fn read_untyped(
         &mut self,
         node: Node<'_>,
@@ -1403,7 +1371,7 @@ impl<'p> Engine<'_, 'p> {
     ) -> Ty {
         if routine.kind == RoutineKind::Macro {
             if word == "quote" {
-                // Everything is meant for another place, except for what has backticks.
+                // Only backtick interpolations in `quote` resolve in this scope.
                 for name in node.descendants().filter(|part| part.k() == Kind::Quoted) {
                     if name.parts().count() == 1 {
                         self.value(name, UNKNOWN);
@@ -1412,7 +1380,7 @@ impl<'p> Engine<'_, 'p> {
                 return Ty::Unknown;
             }
             if matches!(word, "with" | "dup") {
-                // The calls in it can be more of them.
+                // `with` and `dup` calls can nest.
                 let ty = self.budget().deeper(|| self.with_receiver(node, given));
                 self.is_cut |= ty.is_none();
                 return ty.unwrap_or(Ty::Unknown);
@@ -1437,7 +1405,7 @@ impl<'p> Engine<'_, 'p> {
         });
         names.extend(injected);
         if node.is_name() && !decl.is_library {
-            // The template can call it, and then a value with the same name is not meant.
+            // A template may call this name instead of using the same-named value.
             let all = self.candidates(self.name_in(node), true).all;
             let is_routine = |(_, decl): &(u32, DeclRef<'p>)| decl.routine().is_some();
             if all.iter().any(is_routine) && !all.iter().all(is_routine) {
@@ -1453,7 +1421,7 @@ impl<'p> Engine<'_, 'p> {
         ty
     }
 
-    /// Reads the calls in `with value: call(argument)`, which get the value as their first argument.
+    /// `with value: call(argument)` supplies `value` as the first argument.
     fn with_receiver(&mut self, node: Node<'_>, given: &[Given<'_>]) -> Ty {
         let Some(first) = given.first().filter(|first| first.is_read) else {
             return Ty::Unknown;
@@ -1484,7 +1452,7 @@ impl<'p> Engine<'_, 'p> {
                 call.part(Kind::Arguments)
                     .filter(|_| call.k() == Kind::Call),
             );
-            // In `dup` the sign `_` can say where the value goes.
+            // `dup` can specify the receiver position with `_`.
             let has_place = own.iter().any(|given| given.node.k() == Kind::Blank);
             let mut all = Vec::new();
             all.extend((!has_place).then(|| Given::read(value, ty.clone())));
@@ -1494,7 +1462,6 @@ impl<'p> Engine<'_, 'p> {
         ty
     }
 
-    /// The results of routines whose declaration does not say it.
     fn known_result(&mut self, word: &str, given: &[Given<'_>], expected: &Ty) -> Ty {
         let first = given.first().map_or(UNKNOWN, |given| &given.ty);
         let named = match first {
@@ -1578,8 +1545,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Whether a variable is still one after it was converted to a type. It is if that changes
-    /// nothing in memory.
+    /// Only representation-preserving conversions retain assignability.
     fn is_still_variable(&self, value: &Ty, ty: &Ty) -> bool {
         let Ty::Var(value) = value else {
             return false;
@@ -1589,7 +1555,6 @@ impl<'p> Engine<'_, 'p> {
         value == ty || is_object(&value) && is_object(&ty)
     }
 
-    /// Links the name of a field that belongs to a value of this type, and returns its type.
     fn field_name(&mut self, node: Node<'_>, ty: &Ty) -> Ty {
         if !node.is_name() {
             self.value(node, UNKNOWN);
@@ -1618,7 +1583,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Says about a name that it belongs to something that is not known.
     fn mention_member(&mut self, node: Node<'_>, name: Name) {
         let is_member = matches!(self.ask(Question::IsMember(name)), Some(Answer::Yes));
         self.mention(
@@ -1734,7 +1698,7 @@ impl<'p> Engine<'_, 'p> {
                 ))
         {
             let FieldRef { id, ty, .. } = field;
-            // A routine is meant if the field is none or not there, but nobody knows whether it is.
+            // A conditional or possibly non-callable field may yield to a routine.
             let is_known = given.is_none() || self.expanded(ty.plain()) != Ty::Unknown;
             let is_clear = is_known && !field.is_maybe
                 || self
@@ -1764,7 +1728,7 @@ impl<'p> Engine<'_, 'p> {
             .all(|(_, decl)| matches!(decl.meaning, Meaning::Type(Nominal::Basic(_))));
         let is_conversion = is_conversion && !candidates.all.is_empty();
         if !matches!(ty, Ty::Typedesc(_)) && !is_conversion && self.is_unclear(&ty) {
-            // Nothing from outside has a member that the project declares.
+            // External types cannot own repository-defined fields.
             let is_outside = self.expanded(ty.plain()) == Ty::Outside;
             let is_member =
                 !is_outside && matches!(self.ask(Question::IsMember(name)), Some(Answer::Yes));
@@ -1793,7 +1757,6 @@ impl<'p> Engine<'_, 'p> {
         self.invoke(callee, all, expected, is_loop)
     }
 
-    /// The module that is meant before a dot.
     fn module_of(&mut self, node: Node<'_>) -> Option<Option<crate::project::ModuleAnswer>> {
         if !node.is_name() {
             return None;
@@ -1801,7 +1764,7 @@ impl<'p> Engine<'_, 'p> {
         let name = self.name_in(node);
         let module = self.module(name)?;
         let candidates = self.candidates(name, false);
-        // The own name of a module comes after everything that it declares.
+        // A module's declarations shadow its own name.
         let is_own = module.is_some_and(|module| module.reach == Reach::Own);
         let is_hidden = candidates.implicit.is_some()
             || candidates
@@ -1827,7 +1790,7 @@ impl<'p> Engine<'_, 'p> {
             if field.as_ref().is_some_and(|field| field.is_maybe)
                 && !self.candidates(setter, true).all.is_empty()
             {
-                // The routine is meant if the field is not there.
+                // Missing fields permit routine lookup.
                 self.mention(name, Mention::Open);
                 self.value(right, UNKNOWN);
                 return;
@@ -1852,7 +1815,6 @@ impl<'p> Engine<'_, 'p> {
         self.value(right, expected.plain());
     }
 
-    /// Whether it is `a .. b`, or one of the signs that start like it.
     fn is_slice(&self, node: Node<'_>) -> bool {
         let sign = node.field("operator").filter(|_| node.k() == Kind::Infix);
         sign.is_some_and(|sign| sign.text(self.text).starts_with(".."))
@@ -1891,7 +1853,7 @@ impl<'p> Engine<'_, 'p> {
         }
         let is_var = matches!(ty, Ty::Var(_));
         let plain = self.expanded(ty.plain());
-        // The first type of `array` and `Table` is that of the index.
+        // `array` and `Table` use the first type argument for the index.
         let expected = match &plain {
             Ty::Basic {
                 kind: Basic::Array,
@@ -1920,7 +1882,7 @@ impl<'p> Engine<'_, 'p> {
             Ty::Ref(inner) | Ty::Ptr(inner) if parts.is_empty() => {
                 return (**inner).clone().var();
             }
-            // An object that has no name, only the reference to it.
+            // The reference, not the underlying object, has a name.
             Ty::Named { .. } if parts.is_empty() && self.object(&plain).1 => return Ty::Unknown,
             Ty::Basic { kind, arguments } => match kind {
                 Basic::Seq | Basic::Array | Basic::OpenArray | Basic::Unchecked => {
@@ -1951,7 +1913,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// `value{index}`, which is what a routine of the name `{}` makes of it.
+    /// `value{index}` dispatches to the `{}` operator.
     fn curly_index(&mut self, node: Node<'_>) -> Ty {
         let mut given = Vec::new();
         for part in node.parts() {
@@ -2038,7 +2000,7 @@ impl<'p> Engine<'_, 'p> {
                 };
             }
             "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                // Values of enumerations get their type from the other side.
+                // The opposite operand can disambiguate an enum value.
                 let first = self.expr(left, UNKNOWN);
                 let expected = match &first {
                     Ty::Choice(_) => UNKNOWN,
@@ -2131,7 +2093,7 @@ impl<'p> Engine<'_, 'p> {
                 let ty = self.value(operand, UNKNOWN);
                 return ty.plain().clone();
             }
-            // Only this makes a `seq` of an array.
+            // `@[...]` is a sequence literal.
             "@" if operand.k() == Kind::Array => {
                 self.mention(sign, Mention::Outside);
                 let ty = self.value(operand, expected);
@@ -2219,7 +2181,6 @@ impl<'p> Engine<'_, 'p> {
         Ty::Tuple(parts.into())
     }
 
-    /// The type of the first part that shows one.
     fn elements(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let mut found = Ty::Unknown;
         for part in node.parts() {
@@ -2252,7 +2213,7 @@ impl<'p> Engine<'_, 'p> {
                 _ => Some(part),
             };
             let ty = value.map_or(Ty::Unknown, |value| self.value(value, expected));
-            // `{'a'..'z'}` has the values between them.
+            // Set ranges contribute their element type, not the range type.
             let ty = match node.k() == Kind::CurlySet && self.is_slice(part) {
                 true => ty.arguments().first().cloned().unwrap_or(Ty::Unknown),
                 false => ty,
@@ -2284,7 +2245,7 @@ impl<'p> Engine<'_, 'p> {
         let expected = self.part_expected(expected);
         let ty = self.elements(node, &expected);
         let ty = if ty == Ty::Unknown { expected } else { ty };
-        // `[A: 1, B: 2]` has an index that is no number.
+        // `[A: 1, B: 2]` may have a nonnumeric index type.
         let has_index = node
             .parts()
             .next()
@@ -2313,7 +2274,6 @@ impl<'p> Engine<'_, 'p> {
 
     // ---- loops ----
 
-    /// What a loop with `count` variables gets from an expression.
     pub(crate) fn element(&mut self, node: Node<'_>, count: usize) -> Ty {
         self.is_loop = true;
         let ty = self.expr(node, UNKNOWN);
@@ -2325,8 +2285,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// What the iterators `items` and `pairs` give for a value. Nobody can change that, also if
-    /// the value is a variable.
+    /// Built-in `items` and `pairs` yield immutable elements even for mutable containers.
     fn element_of(&mut self, ty: &Ty, count: usize) -> Ty {
         let plain = self.expanded(ty.plain());
         let element = match &plain {
@@ -2388,12 +2347,10 @@ impl<'p> Engine<'_, 'p> {
     }
 }
 
-/// The type of the numbers from 0 to the length of an array.
 pub(crate) fn numbers() -> Ty {
     Ty::of(Basic::Range, vec![Ty::basic(Basic::Int)])
 }
 
-/// The type that a declaration stands for.
 fn type_from(decl: &Decl, arguments: Vec<Ty>) -> Ty {
     match &decl.meaning {
         Meaning::Type(Nominal::Basic(basic)) => basic_type(*basic, arguments),

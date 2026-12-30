@@ -1,4 +1,4 @@
-//! Puts the files of a project together: which module sees which names, and what they mean.
+//! Indexes Nim modules, symbol visibility and types for cross-file resolution.
 
 use std::sync::Arc;
 
@@ -14,45 +14,43 @@ use crate::library::PLACE;
 use crate::modules::{Found, Modules, Place};
 use crate::types::{Basic, Decl, Id, Meaning, Member, Nominal, Ty};
 
-/// Stands for all modules that are not part of the project.
+/// Shared sentinel for modules outside the project.
 const OUTSIDE: u32 = u32::MAX;
 
 stored! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// What a file declares. Only the file itself asks.
+        /// The requesting file's own declarations.
         File(Name),
-        /// What a file sees under a name, without what it declares itself.
+        /// Visible declarations excluding the file's own.
         Names { file: Name, name: Name },
-        /// What a module shows others under a name.
+        /// Qualified lookup with caller-specific visibility.
         Exported { module: Name, reach: Reach, name: Name },
-        /// The module that a file imports under a name.
+        /// Module lookup by local name or alias.
         Module { file: Name, name: Name },
-        /// The module that the path in an `import` leads to.
+        /// Module lookup by import path.
         Import { file: Name, path: Name },
-        /// The type with this key.
         Type(Key),
-        /// A field or value that belongs to a type.
+        /// Field or enum value of a specific type.
         Member { of: Key, name: Name },
-        /// Whether any type has something with this name.
+        /// Member lookup across all types.
         IsMember(Name),
-        /// The converters that a file can use without a name.
+        /// Implicit conversions available to the file.
         Converters(Name),
-        /// All routines of the repository with this name.
+        /// Repository overloads, excluding the standard library.
         Routines(Name),
-        /// Whether anything else in the repository has the name of a declaration. For routines
-        /// this is only about those that a part of some code sees.
+        /// Potential competing bindings. Routine queries check local routines only.
         HasOther { of: Key, name: Name, is_routine: bool },
     }
 
-    /// What `module.name` can lead to.
+    /// Visibility for `module.name`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Reach {
-        /// What the module exports, also from others.
+        /// Public declarations, including re-exports.
         Exported,
-        /// What it does not export too, after `import module {.all.}`.
+        /// `import module {.all.}` includes private declarations.
         All,
-        /// In the module itself: only what it declares, exported or not.
+        /// The module's own declarations, regardless of visibility.
         Own,
     }
 }
@@ -62,7 +60,7 @@ written! {
     pub enum Answer<'p> {
         File(FileAnswer<'p>),
         Names(NamesAnswer<'p>),
-        /// `None` stands for a module that is not part of the project.
+        /// `None` denotes a module outside the project.
         Module(Option<ModuleAnswer>),
         Type(&'p Decl),
         Member(&'p Member),
@@ -72,29 +70,28 @@ written! {
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct FileAnswer<'p> {
         pub module: Key,
-        /// The path of the module that the file is part of.
+        /// Enclosing module path, which may differ from an included file's path.
         pub home: Name,
-        /// Those of other modules that share files with it, so that it sees their private fields.
+        /// Modules sharing files grant access to private fields.
         pub friends: &'p [Name],
         /// One for each declared name, in the order of [`Item::names`].
         pub keys: &'p [Key],
-        /// One for each item, and then one for each value of an enumeration.
+        /// Item declarations followed by enum values.
         pub decls: &'p [Decl],
-        /// Whether there is a file that nobody can read. It could declare anything.
+        /// Unreadable files may introduce arbitrary names.
         pub is_incomplete: bool,
     }
 
     #[derive(Debug, Clone)]
     pub(crate) struct NamesAnswer<'p> {
         pub decls: Arc<[&'p Decl]>,
-        /// Whether a module that is not part of the project could have the name too.
+        /// External modules or the candidate limit prevent exhaustive lookup.
         pub is_open: bool,
-        /// Whether anything in the project has the name, or could have it because nobody can read a
-        /// file.
+        /// The project declares this name or contains unreadable files.
         pub exists: bool,
         /// Whether the standard library declares the name.
         pub is_common: bool,
-        /// What can be seen only if a `when` says so.
+        /// Declarations visible only under a `when` condition.
         pub maybe: Arc<[Id]>,
     }
 
@@ -107,11 +104,10 @@ written! {
     }
 }
 
-/// A name can have this many declarations that a file sees in others. With more it stays open, or
-/// many small files that all use it would take very long. In large projects it is 200.
+/// Leave a name open rather than repeatedly scanning oversized candidate sets.
 const MAX_SAME: usize = 2_000;
 
-/// Which names of a module can be seen.
+/// Name filter for an import or re-export.
 #[derive(Debug, Clone, PartialEq)]
 enum Access {
     All,
@@ -136,7 +132,6 @@ impl Access {
         }
     }
 
-    /// How many names it compares.
     fn size(&self) -> usize {
         match self {
             Self::All => 0,
@@ -144,7 +139,6 @@ impl Access {
         }
     }
 
-    /// What one or the other allows.
     fn or(&self, other: &Self) -> Self {
         let both = |one: &FxHashSet<Name>, other: &FxHashSet<Name>| one | other;
         match (self, other) {
@@ -157,7 +151,6 @@ impl Access {
         }
     }
 
-    /// What both allow.
     fn and(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::All, access) | (access, Self::All) => access.clone(),
@@ -170,11 +163,11 @@ impl Access {
     }
 }
 
-/// Modules with the names that can be seen of them, sorted.
+/// Visibility filters sorted by module ID for binary search.
 #[derive(Debug, Clone, Default)]
 struct Visible {
     all: Vec<(u32, Access)>,
-    /// Those of which less can be seen if no `when` adds anything, with what that is.
+    /// Unconditional access for modules whose visibility depends on `when`.
     certain: Vec<(u32, Option<Access>)>,
 }
 
@@ -186,7 +179,7 @@ impl Visible {
         place.ok().map(|place| &self.all[place].1)
     }
 
-    /// What can be seen of a module if no `when` adds anything, if that is less.
+    /// `Some(None)` means the entire module is conditional.
     fn reduced(&self, module: u32) -> Option<Option<&Access>> {
         let place = self
             .certain
@@ -194,14 +187,12 @@ impl Visible {
         place.ok().map(|place| self.certain[place].1.as_ref())
     }
 
-    /// Whether a name of a module can be seen only if a `when` says so.
     fn is_maybe(&self, module: u32, name: Name) -> bool {
         let certain = self.reduced(module);
         certain.is_some_and(|access| !access.is_some_and(|access| access.allows(name)))
     }
 }
 
-/// What a module sees of another one because of an `import`, or shows of it because of an `export`.
 #[derive(Debug, Clone)]
 struct Shown {
     target: u32,
@@ -229,28 +220,26 @@ impl Shown {
 struct File {
     path: Box<str>,
     key: Key,
-    /// The file that is a module and includes this one, or the file itself.
+    /// Root module file, or this file if indexed independently.
     root: u32,
-    /// The file that includes this part of a module, and the number of the `include`.
+    /// Including file and `include` statement index.
     included_by: Option<(u32, u32)>,
-    /// Whether the module has it only if a `when` says so.
+    /// Conditional inclusion via `when`.
     is_maybe: bool,
     is_library: bool,
-    /// Whether anything uses what it declares.
     is_used: bool,
     is_known: bool,
     facts: Facts,
     imports: Vec<Found>,
     includes: Vec<Found>,
-    /// What each path in an `import` or `include` leads to.
+    /// Resolved `import` and `include` paths.
     targets: FxHashMap<Name, Found>,
     keys: Vec<Key>,
     decls: Vec<Decl>,
-    /// For a module: what it sees of others.
     visible: Visible,
-    /// Modules that show it everything.
+    /// Modules granting access to private declarations.
     private: Vec<u32>,
-    /// The paths of modules that share files with it.
+    /// Modules sharing an included file.
     friends: Vec<Name>,
 }
 
@@ -258,28 +247,23 @@ struct File {
 pub struct Project {
     files: Vec<File>,
     paths: FxHashMap<Name, u32>,
-    /// For the names of modules: files and the numbers of declarations.
+    /// (Module, name) to (file, declaration index) pairs.
     by_module: FxHashMap<(u32, Name), Vec<(u32, u32)>>,
-    /// The modules that declare a name.
     by_name: FxHashMap<Name, Vec<u32>>,
     by_key: FxHashMap<Key, (u32, u32)>,
     members: FxHashMap<(Key, Name), Member>,
-    /// What each module shows others.
     exported: Vec<Visible>,
-    /// Names of anything in the repository, and names of members also in the library.
+    /// Repository names plus standard library member names.
     names: FxHashSet<Name>,
     member_names: FxHashSet<Name>,
-    /// Names that only a part of some code sees, and whether they can be those of routines.
+    /// Local names paired with a flag for possible routines.
     local_names: FxHashSet<(Name, bool)>,
-    /// Names of anything that the parts of the library that are used declare.
+    /// Names declared in reachable library modules.
     common_names: FxHashSet<Name>,
-    /// The modules that declare converters.
     converters: Vec<(u32, (u32, u32))>,
-    /// Whether nobody knows what some file of the repository declares.
     is_incomplete: bool,
 }
 
-/// Adds up what can be seen of modules.
 #[derive(Default)]
 struct Collected {
     all: FxHashMap<u32, Access>,
@@ -287,11 +271,9 @@ struct Collected {
 }
 
 impl Collected {
-    /// Returns whether something new can be seen. What depends on a `when` has to come after
-    /// everything else.
+    /// Add unconditional access first: the first conditional update snapshots it.
+    /// Returns true when visibility expands.
     fn add(&mut self, module: u32, access: &Access, is_maybe: bool, budget: &Budget) -> bool {
-        // What is kept of it takes the memory of several steps, and joining it with what is known
-        // makes that again.
         let known = self.all.get(&module);
         if !budget.spend(80 + 4 * (access.size() + known.map_or(0, Access::size))) {
             return false;
@@ -321,8 +303,7 @@ impl Collected {
     }
 }
 
-/// Whether two items are the same thing: its declaration and its code, or what two alternatives of
-/// a `when` declare.
+/// Match a forward declaration to its body or declarations in mutually exclusive branches.
 fn is_same(earlier: &Item, later: &Item) -> bool {
     match (&earlier.what, &later.what) {
         (What::Routine(one), What::Routine(other)) => {
@@ -356,7 +337,6 @@ fn suffix(what: &What) -> Suffix {
     }
 }
 
-/// Gives every name in the file a symbol.
 fn keys(facts: &Facts, module: Key, symbols: &mut Symbols, budget: &Budget) -> Vec<Key> {
     let mut keys = Vec::new();
     let mut earlier: FxHashMap<Name, Vec<(&Item, Key)>> = FxHashMap::default();
@@ -374,7 +354,6 @@ fn keys(facts: &Facts, module: Key, symbols: &mut Symbols, budget: &Budget) -> V
             Some((_, key)) => *key,
             None => symbols.add(module, suffix(&item.what), &item.name.text),
         };
-        // Nothing else can be the same as something later.
         let is_open = match &item.what {
             What::Routine(routine) => !routine.has_body,
             _ => false,
@@ -382,7 +361,7 @@ fn keys(facts: &Facts, module: Key, symbols: &mut Symbols, budget: &Budget) -> V
         if is_open || !item.branches.is_empty() {
             known.push((item, own));
         }
-        // Tuples with their numbers. The same one can be there for several names.
+        // Several field names can refer to the same tuple.
         let mut tuples: Vec<(&[TupleField], usize)> = Vec::new();
         let mut seen: FxHashMap<*const TupleField, usize> = FxHashMap::default();
         item.names(&mut |declared, name| {
@@ -419,19 +398,18 @@ fn keys(facts: &Facts, module: Key, symbols: &mut Symbols, budget: &Budget) -> V
     keys
 }
 
-/// The place of a name in memory tells names of the same item apart.
+/// Transient identity for distinct names within a single item.
 pub(crate) fn address(name: &Ident) -> usize {
     std::ptr::from_ref(name) as usize
 }
 
 impl File {
-    /// What the module can call itself.
     fn name(&self) -> Name {
         let name = self.path.rsplit('/').next().unwrap_or_default();
         name_of(name.rsplit_once('.').map_or(name, |(name, _)| name))
     }
 
-    /// The declarations without any types, which are needed to look types up.
+    /// Index names before resolving types so declarations can refer to one another.
     fn outlines(&self, home: Name, budget: &Budget) -> Vec<Decl> {
         let mut keys = self.keys.iter();
         let mut decls = Vec::new();
@@ -479,7 +457,7 @@ impl File {
                 }
             });
         }
-        // What all alternatives declare in the same way is there for certain.
+        // Equivalent declarations in all `when` branches are unconditional.
         let mut found: FxHashMap<Id, Vec<&Item>> = FxHashMap::default();
         if decls.iter().any(|decl| decl.is_maybe) {
             let items = self.facts.items.iter();
@@ -526,7 +504,6 @@ impl File {
     }
 }
 
-/// Whether others can use all of these declarations of the same thing in the same way.
 fn are_alike(items: &[&Item]) -> bool {
     let defaults = |item: &Item| match &item.what {
         What::Routine(routine) => {
@@ -588,7 +565,7 @@ impl Project {
         project
     }
 
-    /// Several declarations of the same thing say only what all of them say.
+    /// Merge alternate declarations conservatively.
     fn join_alternatives(&mut self, number: usize, budget: &Budget) {
         let decls = &mut self.files[number].decls;
         let mut first = FxHashMap::default();
@@ -610,7 +587,7 @@ impl Project {
         }
     }
 
-    /// Finds out what the paths in `import` and `include` mean. Returns the module `system`.
+    /// Resolve import and include paths and identify the implicit `system` module.
     fn find_imports(&mut self, budget: &Budget) -> Option<u32> {
         let modules = Modules::new(self.files.iter().map(|file| Place {
             path: &file.path,
@@ -649,8 +626,7 @@ impl Project {
         system
     }
 
-    /// A file that exactly one other includes and nobody imports is part of its module. All others
-    /// are modules of their own.
+    /// A file joins its sole includer's module only if no other file imports it.
     fn find_roots(&mut self) {
         let mut included_by: FxHashMap<u32, Option<(u32, u32)>> = FxHashMap::default();
         for (number, file) in (0..).zip(&self.files) {
@@ -673,7 +649,7 @@ impl Project {
         for number in 0..self.files.len() as u32 {
             let mut path = Vec::new();
             let mut at = number;
-            // Files can include each other. Then the first one is the module.
+            // The first file in an include cycle becomes its root.
             while !std::mem::replace(&mut is_found[at as usize], true) {
                 path.push(at);
                 let Some(Some(include)) = included_by.get(&at) else {
@@ -696,7 +672,6 @@ impl Project {
         }
     }
 
-    /// Finds the parts of the library that the repository needs.
     fn mark_used(&mut self, system: Option<u32>) {
         let mut waiting = system.into_iter().collect::<Vec<_>>();
         let used = (0..).zip(&self.files).filter(|(_, file)| file.is_used);
@@ -781,12 +756,11 @@ impl Project {
         }
     }
 
-    /// Goes through the statements `export` to find what modules show others.
     fn find_visible(&mut self, system: Option<u32>, budget: &Budget) {
         let count = self.files.len();
         let used = (0..count as u32).filter(|number| self.files[*number as usize].is_used);
         let used = used.collect::<Vec<_>>();
-        // What modules hand on, and the names that they hand on alone.
+        // Track whole-module and individual-name re-exports separately.
         let mut handed: Vec<Vec<Shown>> = vec![Vec::new(); count];
         let mut single: Vec<Vec<(Name, bool)>> = vec![Vec::new(); count];
         let mut imports: Vec<Vec<Shown>> = vec![Vec::new(); count];
@@ -808,7 +782,6 @@ impl Project {
                     ..Shown::new(target, access, file.is_maybe || import.is_maybe)
                 });
             }
-            // The modules that the file knows under a name, and whether only a `when` says so.
             let mut named: FxHashMap<Name, FxHashMap<Found, bool>> = FxHashMap::default();
             for (import, found) in file.facts.imports.iter().zip(&file.imports) {
                 let modules = named.entry(import.name).or_default();
@@ -841,7 +814,7 @@ impl Project {
         if !self.share_files(&used, &mut imports, &mut handed, budget) {
             return;
         }
-        // A name that is handed on alone can come from a module that hands it on alone too.
+        // Individual names may pass through several re-exporting modules.
         loop {
             self.exported = (0..count as u32)
                 .map(|number| Self::closure(number, &handed, budget))
@@ -863,7 +836,7 @@ impl Project {
                             continue;
                         }
                         let exported = &self.exported[shown.target as usize];
-                        // Whatever is there for certain was added before.
+                        // Unconditional visibility was recorded in the first pass.
                         if is_maybe && !shown.is_maybe && exported.certain.is_empty() {
                             continue;
                         }
@@ -915,9 +888,8 @@ impl Project {
         }
     }
 
-    /// A file that several modules include, or that is a module too, cannot be a part of all of
-    /// them. Instead each of them sees everything in it, and it could see what is in each of them.
-    /// Returns whether the budget was enough.
+    /// Shared includes stay separate. Each including module sees the whole file,
+    /// while names from individual includers are only potentially visible inside it.
     fn share_files(
         &mut self,
         used: &[u32],
@@ -964,7 +936,6 @@ impl Project {
                     };
                     friends.push((*module, Name::of(&self.files[target as usize].path)));
                     for shown in [&own].into_iter().chain(&imports[target as usize]) {
-                        // It is kept several times, for both modules.
                         if !budget.spend(200 + 4 * shown.access.size()) {
                             return false;
                         }
@@ -986,7 +957,6 @@ impl Project {
         true
     }
 
-    /// The modules from which a module sees a name.
     fn sources(&self, visible: &Visible, name: Name) -> Vec<u32> {
         let visible = visible.all.iter();
         let visible = visible.filter(|(_, access)| access.allows(name));
@@ -1004,11 +974,9 @@ impl Project {
         modules
     }
 
-    /// Everything that somebody sees who imports a module.
     fn closure(number: u32, handed: &[Vec<Shown>], budget: &Budget) -> Visible {
         let mut found = Collected::default();
         let mut waiting = vec![(number, Access::All)];
-        // One for each module, because the same one can be there very often.
         let mut later = Collected::default();
         for is_maybe in [false, true] {
             while let Some((module, access)) = waiting.pop() {
@@ -1031,7 +999,6 @@ impl Project {
         found.sorted()
     }
 
-    /// Finds out which types the declarations have.
     fn resolve_types(&mut self, budget: &Budget) {
         for number in 0..self.files.len() {
             if !self.files[number].is_used {
@@ -1047,7 +1014,7 @@ impl Project {
             {
                 let mut engine = Engine::outline(&world, Name::of(&file.path), "");
                 let mut keys = file.keys.iter();
-                // How often a type is declared, and how many of the declarations have a member.
+                // Count declarations per type and appearances per member.
                 let mut counts: FxHashMap<(Id, Option<Name>), u32> = FxHashMap::default();
                 for item in &file.facts.items {
                     item.names(&mut |_, name| {
@@ -1079,8 +1046,7 @@ impl Project {
                         .members
                         .entry((key, name))
                         .or_insert_with(|| member.clone());
-                    // Alternatives of a `when` can have a field with different types, and it can be
-                    // missing in one of them.
+                    // `when` branches may omit a field or disagree on its type.
                     if known.ty != member.ty {
                         known.ty = Ty::Unknown;
                     }
@@ -1095,8 +1061,8 @@ impl Project {
         }
     }
 
-    /// A template also declares what those declare that it uses. Which one of several with the same
-    /// name that is does not matter, because it only leaves names open.
+    /// Include possible injections from every matching template. These names
+    /// prevent definite links rather than introducing definite targets.
     fn declare_through(&mut self, budget: &Budget) {
         type Place = (usize, usize);
         type User<'f> = (Place, &'f [(Name, bool)]);
@@ -1134,7 +1100,7 @@ impl Project {
                 }
                 let [own, root] = [user.0, place.0].map(|file| self.files[file].root);
                 let visible = &self.files[own as usize].visible;
-                // If the template sees nothing with the name then the code around its call has it.
+                // Unbound names may resolve at the call site.
                 let is_used = own == root
                     || visible.access(root).is_some()
                     || !self.by_module.contains_key(&(own, name))
@@ -1156,8 +1122,7 @@ impl Project {
         }
     }
 
-    /// Finds the types of values and results that only their code shows. A module comes after those
-    /// that it imports.
+    /// Infer initializer and return types in dependency order, imports first.
     fn infer_values(&mut self, budget: &Budget) {
         let mut order = Vec::new();
         let mut is_seen = vec![false; self.files.len()];
@@ -1199,7 +1164,6 @@ impl Project {
                 project: self,
                 budget,
             };
-            // The type of a declaration, or of one of its parameters.
             let mut found = Vec::new();
             {
                 let mut engine = Engine::outline(&world, Name::of(&file.path), "");
@@ -1235,7 +1199,7 @@ impl Project {
         Some((number, &self.files[number as usize]))
     }
 
-    /// Declarations with a name in modules, as far as they can be seen, after those in `own`.
+    /// Append visible declarations after `own`, tracking conditional candidates separately.
     fn names<'p>(
         &'p self,
         name: Name,
@@ -1253,7 +1217,6 @@ impl Project {
             decls.extend(decl);
             maybe.extend(decl.filter(|_| file.is_maybe).map(|decl| decl.id));
         }
-        // Returns whether there is room for more.
         let mut add = |module: u32| {
             let is_maybe = visible.is_maybe(module, name);
             for (file, position) in self.by_module.get(&(module, name)).into_iter().flatten() {
@@ -1271,7 +1234,7 @@ impl Project {
             }
             true
         };
-        // They lie apart in memory.
+        // Intersect declaring and visible modules by scanning the smaller set.
         let modules = self.by_name.get(&name).map_or(&[][..], Vec::as_slice);
         if modules.len() <= visible.all.len() {
             for module in modules {
@@ -1433,7 +1396,6 @@ impl Project {
                     let mut decls = places.filter_map(|(file, position)| {
                         self.files[*file as usize].decls.get(*position as usize)
                     });
-                    // They lie apart in memory.
                     decls
                         .any(|decl| !budget.spend(8) || !decl.is_library && decl.id != Id::Key(*of))
                 };
@@ -1473,7 +1435,6 @@ impl Project {
                 let mut decls = Vec::new();
                 for module in self.by_name.get(name).into_iter().flatten() {
                     let places = self.by_module.get(&(*module, *name))?;
-                    // They lie apart in memory.
                     if !budget.spend(8 * places.len()) {
                         return None;
                     }
@@ -1494,13 +1455,13 @@ impl Project {
     }
 }
 
-/// What answers the questions of an [`Engine`].
+/// Project queries shared by indexing and per-file resolution.
 pub(crate) trait World<'p> {
     fn ask(&self, question: Question) -> Option<Answer<'p>>;
     fn budget(&self) -> &Budget;
 }
 
-/// The project while it is put together.
+/// Direct queries during index construction, before a file view exists.
 struct Direct<'p> {
     project: &'p Project,
     budget: &'p Budget,

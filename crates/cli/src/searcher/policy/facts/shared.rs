@@ -1,5 +1,4 @@
-//! Shared intent, query, path, and selection-coverage facts. Single source of truth for flags
-//! that predicates and rules must agree on across retrieval-policy stages.
+//! Shared intent, query overlap, path classification, and incremental selection coverage.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -490,7 +489,7 @@ impl SharedPathFacts {
             .zip(right)
             .take_while(|(left, right)| left == right);
         let shared = shared.count();
-        // The segment behind the last shared slash counts when it ends at the same place in both.
+        // A shared prefix counts only through the last complete segment in both paths.
         let ends = |path: &[u8]| path.get(shared).is_none_or(|byte| *byte == b'/');
         let slashes = left[..shared].iter().filter(|byte| **byte == b'/');
         slashes.count() + usize::from(ends(left) && ends(right))
@@ -500,8 +499,7 @@ impl SharedPathFacts {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SelectionCoverageSnapshot {
     pub(crate) seen_count: usize,
-    /// 1 once any runtime file is selected. Rules only ask whether there is one, and a count would
-    /// make every candidate look changed after each runtime pick.
+    /// Saturates at one: later runtime picks must not invalidate scores on presence alone.
     pub(crate) runtime_seen: usize,
     pub(crate) seen_ci_workflows: usize,
     pub(crate) seen_example_support: usize,
@@ -577,8 +575,7 @@ impl SelectionCoverageState {
         }
     }
 
-    /// Brings the coverage of a candidate up to date. Anchors are only ever added, so just the new
-    /// ones are compared with its path.
+    /// Runtime anchors are append-only, so only newly selected anchors need comparison.
     pub(crate) fn update(
         &self,
         known: CandidateCoverage,

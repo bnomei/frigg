@@ -1,4 +1,4 @@
-//! Regression tests for Roc hybrid ranking that surfaces app manifests and platform entrypoints over fixture noise.
+//! Roc platform entrypoints and examples compete with host crates and temporary files.
 
 use super::*;
 

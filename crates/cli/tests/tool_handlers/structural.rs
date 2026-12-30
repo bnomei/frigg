@@ -1,4 +1,4 @@
-//! Integration tests for `search_structural` tree-sitter queries, anchor selection, and deterministic match replay.
+//! Tree-sitter anchor selection and deterministic replay of `search_structural` matches.
 
 use super::*;
 use frigg::mcp::types::{StructuralAnchorSelection, StructuralResultMode};

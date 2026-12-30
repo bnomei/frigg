@@ -1,24 +1,8 @@
 #![allow(clippy::panic)]
 
-//! # frigg-futura-bench
-//!
-//! Evaluation harness that exercises **shipped** Frigg MCP server code
-//! (`FriggMcpServer` tool handlers) — not a reimplementation.
-//!
-//! Surfaces:
-//! - **dogfood** — this Frigg repository (override with `FUTURA_BENCH_DOGFOOD_ROOT`)
-//! - **synth** — `tests/fixtures/futura_synth/`
-//! - **lang** — `tests/fixtures/futura_lang/{php,ts,python}/`
-//!
-//! Run:
-//! ```text
-//! cargo test -p frigg --test futura_bench -- --nocapture
-//! ```
-//!
-//! Machine-readable summary:
-//! - JSON lines prefixed with `FUTURA_BENCH` on stdout
-//! - Final summary object after `FUTURA_BENCH_SUMMARY`
-//! - Optional write path via env `FUTURA_BENCH_OUT`
+//! Exercise MCP handlers against dogfood, synthetic, and language fixtures (`futura-bench` feature).
+//! Stdout uses `FUTURA_BENCH` for scenarios and `FUTURA_BENCH_SUMMARY` for the final report.
+//! `FUTURA_BENCH_OUT` optionally saves the summary to disk.
 
 #[path = "futura_bench/dogfood.rs"]
 mod dogfood;
@@ -33,7 +17,6 @@ mod synth;
 
 use std::sync::Mutex;
 
-/// Primary CI entrypoint for `frigg-futura-bench`.
 #[tokio::test(flavor = "multi_thread")]
 async fn frigg_futura_bench() {
     let report = Mutex::new(harness::BenchReport::default());

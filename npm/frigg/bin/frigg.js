@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// npm distribution shim: downloads the platform release binary into a local cache and forwards argv.
+// Run the native Frigg release with the npm caller's arguments and stdio.
+// Verify the archive on download; cache hits reuse the binary by version and
+// target. Use a separate FRIGG_NPM_CACHE for a different release repository.
 "use strict";
 
 const childProcess = require("child_process");

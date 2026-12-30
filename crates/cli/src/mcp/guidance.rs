@@ -23,20 +23,18 @@ pub(crate) const SHELL_REPLACEMENT_MAP_RESOURCE_URI: &str =
     "frigg://policy/shell-replacement-map.json";
 /// Machine schema for skill-composed multi-claim review packets (not a callable MCP tool).
 pub(crate) const EVIDENCE_PACKET_RESOURCE_URI: &str = "frigg://policy/evidence-packet.json";
-/// Curated embedding-model scoreboard (peer to support-matrix; not live quality metrics).
+/// Embedding model defaults and provider requirements, not live quality metrics.
 pub(crate) const SEMANTIC_MODELS_RESOURCE_URI: &str = "frigg://policy/semantic-models.json";
 pub(crate) const SHELL_GUIDANCE_RESOURCE_URI: &str = "frigg://guidance/shell-vs-frigg.md";
 pub(crate) const ROUTING_STATS_RESOURCE_URI: &str =
     crate::mcp::routing_stats::ROUTING_STATS_RESOURCE_URI;
 pub(crate) const ROUTING_GUIDE_PROMPT_NAME: &str = "frigg-routing-guide";
 
-/// Native output width of the default local MiniLM alias (parity with
-/// `embeddings::local_model::DEFAULT_LOCAL_MODEL_ALIAS.dimensions` when local-embeddings is on).
+/// Matches the local MiniLM alias even in builds without `local-embeddings`.
 const LOCAL_DEFAULT_NATIVE_DIMENSIONS: usize = 384;
-/// Dimensions Frigg requests/stores for OpenAI default model (matches projection; no pad).
+/// The default OpenAI model needs no padding to reach the stored width.
 const OPENAI_DEFAULT_NATIVE_DIMENSIONS: usize = DEFAULT_VECTOR_DIMENSIONS;
-/// Dimensions Frigg requests for Google default model via `output_dimensionality`
-/// (index/query paths pass `Some(DEFAULT_VECTOR_DIMENSIONS)` — not API catalog default 3072 / MRL 768).
+/// Indexing and querying set Google's `output_dimensionality` rather than using its default.
 const GOOGLE_DEFAULT_NATIVE_DIMENSIONS: usize = DEFAULT_VECTOR_DIMENSIONS;
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,11 +93,6 @@ fn support_matrix_json() -> String {
     .expect("support matrix JSON should serialize")
 }
 
-/// Curated embedding model catalog (EXP-scoreboard B).
-///
-/// Static rows: defaults and contract facts, not a live CI leaderboard. Product was validated
-/// hands-on across multi-repo playbooks; this resource does not retain published rank scores.
-/// Semantic retrieval remains optional acceleration (see support-matrix), never the grounding layer.
 fn semantic_models_json() -> String {
     serde_json::to_string_pretty(&json!({
         "schema_id": "frigg.policy.semantic_models.v1",
@@ -339,9 +332,6 @@ fn semantic_models_json() -> String {
     .expect("semantic models JSON should serialize")
 }
 
-/// JSON Schema-shaped policy resource for agent-assembled evidence packets (EXP-evidence-packet A+D).
-///
-/// Composition stays in the skill; this resource is machine documentation only — not an MCP tool.
 fn evidence_packet_json() -> String {
     serde_json::to_string_pretty(&json!({
         "schema_id": "frigg.policy.evidence_packet.v1",

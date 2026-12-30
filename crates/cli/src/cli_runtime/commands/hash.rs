@@ -1,7 +1,4 @@
-//! Read-only cache fingerprint command for CI/install workflows.
-//!
-//! Emits a read-only cache fingerprint for CI and install workflows to detect stale embedding or
-//! model artifacts.
+//! Cache fingerprint for CI workflows, independent of workspace state.
 
 use std::env;
 use std::fs::OpenOptions;
@@ -12,7 +9,7 @@ use frigg::searcher::stable_cache_fingerprint_hex;
 
 const HASH_OUTPUT_KEY: &str = "frigg-hash";
 
-/// Prints the stable Frigg cache fingerprint for CI workflows and optional `GITHUB_OUTPUT` export.
+/// Print one machine-readable line and append it to `GITHUB_OUTPUT` when set.
 pub(crate) fn run_hash_command() -> io::Result<()> {
     let github_output = env::var_os("GITHUB_OUTPUT");
     run_hash_command_with_output(github_output.as_deref().map(Path::new), io::stdout())

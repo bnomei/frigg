@@ -1,6 +1,4 @@
-//! Internal semantic row writes, audits, and head bookkeeping.
-//!
-//! Keeps chunk rows, embedding rows, and semantic heads consistent during replace and advance; internal helpers stay below the public semantic-store API.
+//! Semantic chunk, embedding and head operations on the caller's SQLite connection.
 
 use crate::domain::{FriggError, FriggResult};
 use rusqlite::{Connection, OptionalExtension, Transaction};

@@ -1,7 +1,4 @@
-//! One view of syntax trees and queries for structural search and syntax inspection.
-//!
-//! Frigg parses and queries Blade templates itself; Tree-sitter does it for every other language.
-//! Callers see the same nodes, spans and captures either way.
+//! Shared syntax nodes, spans and captures for the Blade and Tree-sitter query engines.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -33,8 +30,7 @@ pub(super) enum SyntaxQuery {
     Blade(blade_query::Query),
 }
 
-/// A structural query for any number of files. Compiling it often takes longer than searching a
-/// file, so every grammar compiles it once.
+/// Caches compiled queries by grammar across files, with a separate entry for Blade.
 pub struct StructuralQuery {
     text: String,
     /// Compiled queries by Tree-sitter grammar, `None` for Blade.
@@ -51,8 +47,7 @@ impl StructuralQuery {
         }
     }
 
-    /// Lets the query end early once `stop` is true. A search can then miss matches without an
-    /// error, so the caller has to look at `stop` after it.
+    /// Cancellation can return partial results without an error. Check `stop` after searching.
     pub fn stop_with(self, stop: Arc<AtomicBool>) -> Self {
         Self { stop, ..self }
     }
@@ -89,8 +84,7 @@ impl StructuralQuery {
     }
 }
 
-/// A captured node and the name that the query gives it, as numbers for [`SyntaxTree::node`] and
-/// [`SyntaxQuery::capture_name`]. A broad query captures millions of nodes.
+/// Node and name indices are local to the syntax tree and compiled query, respectively.
 #[derive(Clone, Copy)]
 pub(super) struct Captured {
     pub(super) name: u32,
@@ -208,7 +202,7 @@ impl<'t> SyntaxNode<'t> {
 }
 
 impl SyntaxQuery {
-    /// Whether the source can have a match. If not, then nobody has to parse it.
+    /// A negative result rules out a match before parsing; a positive result is inconclusive.
     pub(super) fn can_match(&self, source: &str) -> bool {
         match self {
             Self::TreeSitter(query) => query.can_match(source.as_bytes()),
@@ -223,7 +217,6 @@ impl SyntaxQuery {
         }
     }
 
-    /// Calls `visit` with the captured nodes of every match.
     pub(super) fn visit_matches(
         &self,
         tree: &SyntaxTree,
@@ -262,7 +255,6 @@ impl SyntaxQuery {
         Ok(())
     }
 
-    /// Calls `visit` with every captured node on its own.
     pub(super) fn visit_captures(
         &self,
         tree: &SyntaxTree,

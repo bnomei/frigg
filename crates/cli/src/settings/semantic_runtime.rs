@@ -1,31 +1,18 @@
-//! Semantic runtime configuration, credential validation, and provider defaults.
-//!
-//! Validates provider credentials and model aliases at startup so semantic indexing and recall
-//! fail fast with MCP-friendly diagnostics instead of deferring errors to the first embed call.
+//! Embedding provider defaults and local checks for configuration and credentials.
 
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Default OpenAI embedding model when semantic runtime omits an explicit model.
 pub const DEFAULT_OPENAI_EMBEDDING_MODEL: &str = "text-embedding-3-small";
-/// Default Google embedding model when semantic runtime omits an explicit model.
 pub const DEFAULT_GOOGLE_EMBEDDING_MODEL: &str = "gemini-embedding-001";
-/// Default local embedding model when semantic runtime omits an explicit model.
 pub const DEFAULT_LOCAL_EMBEDDING_MODEL: &str = "all-MiniLM-L6-v2";
-/// Protocol-default model string for OpenAI-compatible endpoints when unset.
-///
-/// Operators should set `--semantic-runtime-model` / `FRIGG_SEMANTIC_RUNTIME_MODEL` to the
-/// backend's actual model id; this default only matches common OpenAI-protocol proxies.
+/// Compatible endpoints serving another model require an explicit model ID.
 pub const DEFAULT_OPENAI_COMPAT_EMBEDDING_MODEL: &str = DEFAULT_OPENAI_EMBEDDING_MODEL;
-/// Environment variable holding the OpenAI API key for semantic runtime startup.
 pub const OPENAI_API_KEY_ENV_VAR: &str = "OPENAI_API_KEY";
-/// Environment variable holding the Gemini API key for semantic runtime startup.
 pub const GEMINI_API_KEY_ENV_VAR: &str = "GEMINI_API_KEY";
-/// Environment variable holding the API key for `openai_compat` (Bearer token).
-///
-/// Local OpenAI-protocol servers often accept any non-empty value.
+/// Preferred bearer token for `openai_compat`; an unset variable allows `OPENAI_API_KEY`.
 pub const OPENAI_COMPAT_API_KEY_ENV_VAR: &str = "FRIGG_OPENAI_COMPAT_API_KEY";
 /// Environment variable for the full embeddings POST URL used by `openai_compat`.
 pub const OPENAI_COMPAT_ENDPOINT_ENV_VAR: &str = "FRIGG_SEMANTIC_RUNTIME_OPENAI_COMPAT_ENDPOINT";
@@ -37,10 +24,7 @@ pub const SEMANTIC_RUNTIME_INVALID_PARAMS_CODE: &str = "invalid_params";
 #[serde(rename_all = "snake_case")]
 pub enum SemanticRuntimeProvider {
     OpenAi,
-    /// OpenAI-compatible HTTP embeddings (Azure-compatible, vLLM, LM Studio, gateways).
-    ///
-    /// Same wire protocol as [`Self::OpenAi`], but requires an explicit endpoint and uses a
-    /// distinct provider identity for storage partitions and credentials.
+    /// OpenAI wire format with an explicit endpoint and separate storage partition.
     OpenAiCompat,
     Google,
     Local,
@@ -57,10 +41,7 @@ impl SemanticRuntimeProvider {
         }
     }
 
-    /// Process env var that must hold a non-empty API key when this provider is enabled.
-    ///
-    /// Local embeddings do not need a key. `openai_compat` prefers its dedicated var but may
-    /// fall back to `OPENAI_API_KEY` via [`SemanticRuntimeCredentials::api_key_for`].
+    /// Preferred credential variable, or `None` for local embeddings.
     pub fn api_key_env_var(self) -> Option<&'static str> {
         match self {
             Self::OpenAi => Some(OPENAI_API_KEY_ENV_VAR),
@@ -108,7 +89,7 @@ impl FromStr for SemanticRuntimeProvider {
     }
 }
 
-/// Controls whether semantic indexing and recall participate in the runtime contract.
+/// Provider selection and failure policy for semantic indexing and recall.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SemanticRuntimeConfig {
     /// When false, semantic channels stay idle and startup skips credential checks.
@@ -147,8 +128,7 @@ impl SemanticRuntimeCredentials {
         }
     }
 
-    /// Credential for `provider`. `OpenAiCompat` uses its dedicated key, then falls back to
-    /// `OPENAI_API_KEY` for shared OpenAI-compatible gateways.
+    /// `OpenAiCompat` falls back to `OPENAI_API_KEY` only if its key is absent, not blank.
     pub fn api_key_for(&self, provider: SemanticRuntimeProvider) -> Option<&str> {
         match provider {
             SemanticRuntimeProvider::OpenAi => self.openai_api_key.as_deref(),
@@ -293,7 +273,7 @@ impl SemanticRuntimeConfig {
         Ok(())
     }
 
-    /// Validates config shape plus process credentials so serve/index fail before the first embed.
+    /// Check configuration and nonblank credentials without contacting the provider.
     pub fn validate_startup(
         &self,
         credentials: &SemanticRuntimeCredentials,

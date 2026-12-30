@@ -1,10 +1,5 @@
-//! `search_batch` multi-probe merge tool.
-//!
-//! Runs 2..=8 typed probes (text / symbol / hybrid) **concurrently**, merges and
-//! dedupes by path:line:column, and returns probe summaries plus batch recovery.
-//! Per-probe match caps bound total index work (`PER_PROBE_MATCH_CAP * n`).
-//! Shared-scope multi-query fusion and early-exit saturation are not implemented
-//! (still concurrent independent probes).
+//! `search_batch` runs independent text, symbol, and hybrid probes concurrently. Reciprocal-rank
+//! fusion combines evidence at matching repository, path, line, and column coordinates.
 
 use super::*;
 use crate::mcp::server_cache::ContinuationBinding;
@@ -23,9 +18,8 @@ use std::hash::{Hash, Hasher};
 
 const MIN_PROBES: usize = 2;
 const MAX_PROBES: usize = 8;
-/// Cap per-probe work so a batch cannot explode index cost.
+/// Bounds rows entering the merge, not the number of files a probe scans.
 const PER_PROBE_MATCH_CAP: usize = 40;
-/// Implicit total work budget: per-probe cap × probe count (≤ `MAX_PROBES`).
 const _TOTAL_MATCH_BUDGET: usize = PER_PROBE_MATCH_CAP * MAX_PROBES;
 const SEARCH_BATCH_MERGE_ALGORITHM_VERSION: &str = "rrf-v1";
 /// Version every continuation binds so a future coordinate-key change cannot reuse an old page.
@@ -121,10 +115,8 @@ impl FriggMcpServer {
             .any(|summary| !summary.completeness.complete);
         let exact_merged_total = (!child_incomplete).then_some(total_merged);
         let truncated = child_truncated || merge_page_omitted;
-        // A capped or diagnostic child makes coverage incomplete, but it does not make the
-        // already merged rows unstable. Continue that known, snapshot-bound merged page rather
-        // than forcing callers to lose rows solely because the underlying query was bounded.
-        // The symbols that an index run is still to store would move the rows of later pages.
+        // Capped probes can still yield stable pages. Pending index writes can reorder rows,
+        // so their merged results cannot safely continue.
         let lacks = |reason| {
             let mut summaries = probe_summaries.iter();
             summaries.any(|summary| summary.completeness.incomplete_reasons.contains(&reason))
@@ -213,10 +205,7 @@ impl FriggMcpServer {
             }
             for summary in &mut response.probe_summary {
                 if summary.hits != 0 {
-                    // Successful child responses are rebound into one aggregate batch handle below.
-                    // Their child proof/target actions address private child handles and must not be
-                    // copied into the public probe summary. The aggregate recovery is built from the
-                    // final top-level row after rebinding.
+                    // Child actions refer to discarded handles. Only the batch handle is public.
                     summary.set_next_actions(Vec::new());
                 }
             }
@@ -301,8 +290,7 @@ impl FriggMcpServer {
         .await
     }
 
-    /// Build one continuation identity across every effective child scope. We recompute child
-    /// rows on each page, so the token retains only this identity and the merged offset.
+    /// Binds every probe scope and the merged offset so pages can be recomputed without storing rows.
     fn search_batch_continuation_context(
         &self,
         params: &SearchBatchParams,
@@ -381,8 +369,7 @@ impl FriggMcpServer {
         format!("batch-v2:{:016x}", hasher.finish())
     }
 
-    /// Continuation rejection must offer the exact producer request, never a stale cursor or
-    /// batch match id. A fresh execution is the only safe way to rebuild its merged ordering.
+    /// Offers the original probes without a stale cursor or match id to rebuild the merged order.
     fn search_batch_continuation_error(
         &self,
         params: &SearchBatchParams,
@@ -407,8 +394,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// Run probes concurrently (binary join tree) so multi-probe batches improve
-    /// wall-clock vs sequential MCP fan-out. Order of `probe_summary` matches request order.
+    /// Preserves request order in probe summaries regardless of completion order.
     async fn search_batch_run_probes_concurrent(
         &self,
         probes: &[SearchBatchProbe],
@@ -468,8 +454,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Run one batch probe. Nested search tools mint session handles that the batch response does
-    /// not return — drop them immediately so they cannot thrash the session handle budget.
+    /// Releases private probe handles promptly to avoid evicting client-visible session handles.
     async fn search_batch_run_probe(
         &self,
         probe: &SearchBatchProbe,
@@ -714,8 +699,7 @@ fn merge_batch_rows(
 ) -> Vec<SearchBatchMatch> {
     let mut merged = Vec::new();
     let mut dedupe_index = std::collections::HashMap::new();
-    // Outcomes are returned in request order. Retain that order independently of
-    // probe ids: ids are caller-chosen labels, not a ranking signal.
+    // Caller-chosen probe ids are labels, not ranking signals.
     let probe_request_order: std::collections::HashMap<String, usize> = probe_outcomes
         .iter()
         .enumerate()
@@ -741,8 +725,7 @@ fn merge_batch_rows(
                         existing.evidence.push(evidence);
                     }
                 }
-                // The first row is the earliest request-order contributor. It owns the
-                // representative, while later contributors only fill absent optional fields.
+                // The earliest contributor represents the row; later probes only fill gaps.
                 if existing.excerpt.is_none() {
                     existing.excerpt = row.excerpt.take();
                 }

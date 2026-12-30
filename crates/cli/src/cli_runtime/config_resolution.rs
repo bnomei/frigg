@@ -1,8 +1,4 @@
-//! CLI-to-config resolution for serve startup and per-command operating profiles.
-//!
-//! Maps CLI flags and workspace roots into `FriggConfig` profiles for serve, watch, lexical, and
-//! semantic runtime contracts. Portable cache commands use the ordinary single-workspace utility
-//! profile; archive contents, not semantic CLI flags, determine which semantic state is moved.
+//! Resolve workspace and transport defaults before applying command-specific CLI flags.
 
 use std::error::Error;
 use std::io;
@@ -14,7 +10,7 @@ use frigg::settings::{
 
 use crate::{Cli, Command};
 
-/// Builds base `FriggConfig` from CLI flags and optional watch defaults for utility commands.
+/// Required roots default to `.`; optional roots can stay empty until workspace adoption.
 pub(crate) fn resolve_base_config(
     cli: &Cli,
     workspace_roots_required: bool,
@@ -25,8 +21,7 @@ pub(crate) fn resolve_base_config(
     } else {
         FriggConfig::from_optional_workspace_roots(cli.workspace_roots.clone())?
     };
-    // The index stores each file under the root it was given, and later runs compare those paths as
-    // text. The server always uses the canonical root, so every command has to do the same.
+    // Stored paths are compared as text, so commands must use the same canonical root as serve.
     for root in &mut config.workspace_roots {
         *root = root.canonicalize()?;
     }
@@ -44,7 +39,7 @@ pub(crate) fn resolve_base_config(
     Ok(config)
 }
 
-/// Resolves the operating profile for one utility subcommand, including index semantic settings.
+/// Only `index` applies semantic flags here. `cache` transfers the archive's semantic state.
 pub(crate) fn resolve_command_config(
     cli: &Cli,
     command: Command,
@@ -70,7 +65,7 @@ pub(crate) fn resolve_command_config(
     }
 }
 
-/// Resolves serve-time configuration, including semantic runtime flags and serving validation.
+/// Validate serve settings without requiring a workspace at startup.
 pub(crate) fn resolve_startup_config(
     cli: &Cli,
     transport_kind: RuntimeTransportKind,
@@ -81,7 +76,7 @@ pub(crate) fn resolve_startup_config(
     Ok(config)
 }
 
-/// Maps CLI semantic-runtime flags into the normalized runtime contract used by index and serve.
+/// Default to the local provider only when semantic search is enabled.
 pub(crate) fn resolve_semantic_runtime_config(cli: &Cli) -> SemanticRuntimeConfig {
     let enabled = cli.semantic_runtime_enabled.unwrap_or(false);
     SemanticRuntimeConfig {

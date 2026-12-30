@@ -1,5 +1,4 @@
-//! In-file exploration helpers backing the `explore` tool: bounded line windows, literal/regex
-//! matching, and lossy UTF-8 normalization over shared runtime file-content snapshots.
+//! `explore` line windows, match coordinates, and lossy UTF-8 decoding.
 
 use std::borrow::Cow;
 use std::io;
@@ -8,14 +7,11 @@ use regex::Regex;
 
 use crate::mcp::types::{ExploreAnchor, ExploreCursor, ExploreLineWindow};
 
-/// Default context lines above/below an explore zoom anchor.
 pub(crate) const DEFAULT_CONTEXT_LINES: usize = 3;
-/// Hard cap on explore context lines accepted from tool params.
 pub(crate) const MAX_CONTEXT_LINES: usize = 32;
 /// Default page size for explore probe/refine match rows.
 pub(crate) const DEFAULT_MAX_MATCHES: usize = 8;
 
-/// Explore window failure: I/O error or a line_start outside the file's total line count.
 #[derive(Debug)]
 pub(crate) enum LossyLineSliceError {
     Io(io::Error),
@@ -49,7 +45,7 @@ pub(crate) enum ExploreMatcher {
 }
 
 impl ExploreMatcher {
-    /// Byte spans `(start, end)` of all non-overlapping matches on one line.
+    /// Non-overlapping, zero-based byte ranges with exclusive ends on one decoded line.
     pub(crate) fn find_spans(&self, line: &str) -> Vec<(usize, usize)> {
         match self {
             Self::Literal(query) => line
@@ -71,7 +67,7 @@ pub(crate) struct ExploreScopeRequest {
     pub end_line: Option<usize>,
 }
 
-/// One in-scope explore match with excerpt and anchor metadata.
+/// A match with 1-based byte columns and an exclusive end column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExploreSpanMatch {
     pub start_line: usize,
@@ -82,7 +78,7 @@ pub(crate) struct ExploreSpanMatch {
     pub anchor: ExploreAnchor,
 }
 
-/// Aggregate result from scanning one file scope through the explorer helpers.
+/// One page of matches and totals for the scan starting at the supplied cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExploreScanResult {
     pub total_lines: usize,
@@ -97,7 +93,7 @@ pub(crate) struct ExploreScanResult {
     pub lossy_utf8: bool,
 }
 
-/// Validates 1-based inclusive explore anchors (lines/columns must be non-zero and ordered).
+/// Checks that 1-based anchor positions are ordered, without reading the file.
 pub(crate) fn validate_anchor(anchor: &ExploreAnchor) -> Result<(), &'static str> {
     if anchor.start_line == 0 || anchor.end_line == 0 {
         return Err("anchor line positions must be greater than zero");
@@ -150,7 +146,7 @@ pub(crate) fn normalize_lossy_line_bytes(raw_line: &[u8]) -> (String, bool) {
     (normalized.into_owned(), had_lossy_utf8)
 }
 
-/// True when `(line, column)` is strictly before a resume cursor (same line: column-before).
+/// The match at the cursor belongs to the next page.
 pub(crate) fn position_is_before_cursor(
     line: usize,
     column: usize,

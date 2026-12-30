@@ -1,7 +1,6 @@
-//! What names are linked to. The code says it itself: `// run = Base#run().` behind a line means that
-//! the first `run` in it refers to that symbol, wherever its file is. Several symbols have a `&`
-//! between them, `?` is a name that stays open, `-` is one from outside of the project, and `nothing`
-//! says that there is no link at all.
+//! Inline expectations for TypeScript links. `// run = Base#run().` checks the first `run`
+//! on that line. ` & ` joins targets, `?` means open, `-` means outside the project and
+//! `nothing` expects no occurrence.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +15,7 @@ fn texts(files: &[(&str, &str)]) -> Texts {
         .collect()
 }
 
-/// The symbols of a name by its place, without what is the same for all.
+/// Normalize symbols by removing shared prefixes and file paths.
 fn said(run: &Run, path: &str, line: usize, column: usize) -> BTreeSet<String> {
     let document = &run.documents[path];
     let here = document.occurrences.iter().filter(|one| {
@@ -221,7 +220,7 @@ own.y; which.y; // y = which.y.
 which.y; // which = which., y = which.y.
 ",
         ),
-        // It depends on the kind of the file that imports.
+        // Node export conditions depend on the importing file's module format.
         ("b/tsconfig.json", node),
         ("b/package.json", manifest),
         ("b/one.ts", one),
@@ -230,7 +229,7 @@ which.y; // which = which., y = which.y.
             "b/use.ts",
             "import { which } from 'self'; // which = ?\nwhich.x; // x = ?\n",
         ),
-        // A file with a suffix comes first, and which one is not known here.
+        // A platform suffix can take precedence over the unsuffixed file.
         ("c/tsconfig.json", suffixes),
         ("c/one.ts", one),
         ("c/one.ios.ts", one),
@@ -242,7 +241,7 @@ import { which } from './one'; // which = ?
 import { which as other } from './two'; // which = which.
 ",
         ),
-        // The second base has a name that nobody looks for, and it could have other paths.
+        // The unindexed second base could override the first base's `paths`.
         (
             "d/tsconfig.json",
             r#"{ "extends": ["./tsconfig.base.json", "./strict.json"] }"#,
@@ -258,7 +257,7 @@ import { which as other } from './two'; // which = which.
         ("d/one.ts", one),
         ("d/two.ts", one),
         ("d/use.ts", "import { which } from 'lib'; // which = ?\n"),
-        // The same for a base in a package that is not here. It could also have conditions.
+        // An unavailable package base may override both paths and export conditions.
         (
             "e/tsconfig.json",
             r#"{ "extends": ["../d/tsconfig.base.json", "settings/tsconfig.json"] }"#,
@@ -352,7 +351,7 @@ interface Remove { type: 'remove'; payload: { n: 2 } }
 declare function dispatch(action: Add | Remove): void;
 dispatch({ type: 'add', payload: { n: 1 } }); // type = Add#type., payload = Add#payload., n = Add#payload.n.
 "),
-        // Nothing says where the member comes from.
+        // Assigning `Menu.Item` does not provide a declared JSX member target.
         ("menu.tsx", "export function Item() { return <a /> }\nexport function Menu() { return <a /> }\nMenu.Item = Item;\n"),
         ("b.tsx", "import { Menu } from './menu';\nexport const one = <Menu.Item />; // Menu = Menu()., Item = ?\n"),
     ]);
@@ -670,7 +669,7 @@ key([narrow], see).a; // a = Wide#a.
             r#"{ "compilerOptions": { "strict": true } }"#,
         ),
         ("strict/a.ts", &format!("export {{}};\n{code}{strict}")),
-        // Everything can be missing, so nobody has to say it.
+        // Loose mode permits nullable inputs without explicit null types.
         (
             "loose/tsconfig.json",
             r#"{ "compilerOptions": { "strict": false } }"#,
@@ -794,8 +793,8 @@ other.n; // n = Fixed#n.
     )]);
 }
 
-/// Several arguments for one type parameter have to fit one type. What functions take decides if
-/// they do not fit one of their own, and `readonly` counts only if they do.
+/// Prefer a common argument type before using callback inputs to infer a shared `T`.
+/// `readonly` affects the choice between compatible candidates.
 #[test]
 fn arguments_agree_on_one_type() {
     links(&[
@@ -829,7 +828,7 @@ pick(size, one).count; // count = Size#count.
     ]);
 }
 
-/// Names that no type declares are only said to be from outside if they cannot mean the project.
+/// Missing members count as outside only when no project declaration can supply them.
 #[test]
 fn what_could_be_a_member_of_the_project_stays_open() {
     links(&[(
@@ -858,7 +857,6 @@ put({ name: 1 }); // name = local 4
     )]);
 }
 
-/// Names from outside are certain, so nothing may be called that if the project could declare it.
 #[test]
 fn what_leads_into_the_project_is_not_from_outside() {
     links(&[
@@ -909,7 +907,7 @@ other.format; // other = -, format = -
 ",
         ),
     ]);
-    // A test that only a package has does not say that a type is another one.
+    // An external predicate alone cannot establish a project type.
     links(&[(
         "a.ts",
         "\
@@ -924,7 +922,7 @@ function use(tool: Tool & Own, other: (Tool & Own) | null) {
     )]);
 }
 
-/// Whether `T` is something that a type gives or that it takes depends on all types in it.
+/// Generic variance depends on input and output positions across mutually recursive types.
 #[test]
 fn generic_types_can_lead_to_each_other() {
     let mut code = "interface Item { id: number }\n".to_owned();
@@ -942,7 +940,7 @@ open(node).id; // id = Item#id.
     links(&[("a.ts", &code)]);
 }
 
-/// Types that are compared often do not have to be taken apart for it.
+/// Repeated overload checks should not repeatedly expand the large union.
 #[test]
 fn many_values_of_large_types_are_no_problem() {
     let texts = (0..400).map(|at| format!("'{at}'")).collect::<Vec<_>>();
@@ -1005,7 +1003,7 @@ export function f(some, key: string) {
 }
 ",
         ),
-        // `Kind` can have texts in it or not, and that decides what `kind` is.
+        // The missing `Kind` constraint affects literal inference for `kind`.
         (
             "c.ts",
             "\
@@ -1014,7 +1012,7 @@ declare function make<T extends Kind>(kind: T): T extends 'one' ? { same: 1 } : 
 make('one').same; // make = make()., same = ?
 ",
         ),
-        // `Kind` tells which of the two it is, and `Settings` can say more about `more`.
+        // Missing `Kind` prevents discrimination; `Settings` may add members to `more`.
         (
             "d.ts",
             "\
@@ -1029,7 +1027,7 @@ start({ more: { known: 1, other: 2 } }); // known = More#known. & local 7, other
 start({ go: () => ({ to: 1 }) }); // to = ? & local 10
 ",
         ),
-        // Nobody knows what a name is that broken code could declare.
+        // Malformed code may hide declarations that would shadow these names.
         (
             "b.ts",
             "\
@@ -1044,7 +1042,7 @@ function twice() {
 }
 ",
         ),
-        // One of two packages with the same name is meant, and nothing says which one.
+        // Two workspace packages have the same name.
         ("package.json", r#"{ "name": "root", "workspaces": ["*"] }"#),
         ("one/package.json", r#"{ "name": "twice", "main": "a.ts" }"#),
         ("one/a.ts", "export const same = 1;\n"),
@@ -1084,7 +1082,7 @@ import { outer, later, early } from './add'; // outer = outer()., later = ?, ear
 whole.item.id; whole.area; whole.mak; // item = Own#item., id = Item#id., area = ?, mak = ?
 window.half; window.title; // half = ?, title = -
 "),
-        // The text goes on up to the next one, so it contains `area`.
+        // The unterminated template literal may hide a declaration of `area`.
         (
             "text.ts",
             "\
@@ -1119,7 +1117,7 @@ import { Item } from '~/lib'; // Item = ?
 import { other } from 'other'; // other = ?
 ",
         ),
-        // It can have the name that others use.
+        // The incomplete manifest may declare the imported package name.
         ("packages/half/package.json", r#"{ "name": "@acme/ha "#),
         ("package.json", r#"{ "workspaces": ["packages/*"] }"#),
         ("packages/app/package.json", r#"{ "name": "app" }"#),
@@ -1137,7 +1135,7 @@ import { whole } from '@acme/whole'; // whole = whole.
         ),
         ("packages/whole/a.ts", "export const whole = 1;\n"),
     ]);
-    // Nuxt writes the settings of its projects when it starts. No package is called `@/lib`.
+    // Nuxt generates configuration at startup. `@/lib` is an alias, not a package name.
     links(&[
         LIB,
         (
@@ -1301,7 +1299,7 @@ fn an_edit_resolves_only_what_it_changes() {
     assert_eq!((member.summary.read, member.summary.resolved), (1, 2));
 }
 
-/// What a small file asks for can be more than any machine has. It has to end, and to say so.
+/// Exponential generic expansion must stop at the budget and report the file unfinished.
 #[test]
 fn a_file_that_asks_for_too_much_is_left_open() {
     let mut code = "interface A0<T> { x: T }\n".to_owned();
@@ -1369,7 +1367,7 @@ fn additions_count_where_the_settings_include_them() {
             "declare const own: Own, other: Window; // Own = global/Own#, Window = -\n\
              own.tool; // tool = global/Own#tool.\nother.tool; // tool = ?\nexport {};\n",
         ),
-        // The same for a module that is not in the repository.
+        // Augmentation scope also applies to external modules.
         (
             "tools/b.ts",
             "import { Request } from 'express'; // Request = express/Request#\n\
@@ -1381,7 +1379,7 @@ fn additions_count_where_the_settings_include_them() {
             "import { Request } from 'express'; // Request = -\n\
              declare const request: Request; // Request = -\nrequest.tool; // tool = ?\n",
         ),
-        // Who imports the file with the block sees it as well, also through others.
+        // Transitive imports also bring augmentations into scope.
         ("web/tsconfig.json", "{}"),
         (
             "web/a.ts",
@@ -1391,7 +1389,7 @@ fn additions_count_where_the_settings_include_them() {
     ]);
 }
 
-/// TypeScript checks a file with the settings around it, also what it imports from elsewhere.
+/// Apply the consuming project's settings even to types imported from elsewhere.
 #[test]
 fn a_file_sees_one_set_of_globals() {
     links(&[
@@ -1411,7 +1409,7 @@ fn a_file_sees_one_set_of_globals() {
              main.window.tool; // tool = ?\n\
              window.app; // app = Window#app.\n",
         ),
-        // `types` can name files. What a damaged project somewhere else says does not matter.
+        // `types` can name files. Unrelated malformed projects must not affect this one.
         ("half/tsconfig.json", r#"{ "include": ["#),
         (
             "web/tsconfig.json",
@@ -1430,7 +1428,7 @@ fn a_file_sees_one_set_of_globals() {
     ]);
 }
 
-/// The names that are open in a file, and where they are.
+/// Include the source spelling when the open name differs from the matched text.
 fn open_names(run: &Run, path: &str, text: &str) -> Vec<String> {
     let document = &run.documents[path];
     let mut names = document.occurrences.iter().map(|one| {
@@ -1481,13 +1479,13 @@ export class Item {}
         ),
     ];
     let cases: &[(&str, &str, &[&str])] = &[
-        // Only the first place counts, and nothing is said about names that nobody declares.
+        // Report only the first occurrence of each project name.
         (
             "a.js",
             "import { total } from './cart';\ntotal(); total.unheard();\n",
             &["total"],
         ),
-        // The compiler of Vue accepts both ways to write a name.
+        // Vue accepts kebab-case tags for PascalCase components.
         (
             "a.vue",
             "<user-card @click=\"clear\" />",
@@ -1504,7 +1502,7 @@ export class Item {}
             ],
         ),
         ("a.mdx", "<user-card />", &[]),
-        // Comments, texts and names that are no words count too.
+        // Consumer scans include comments, strings and non-identifier property names.
         (
             "a.svelte",
             "<!-- “total” --> {t('clear')}",
@@ -1515,7 +1513,7 @@ export class Item {}
             "all['aria-label'] = all[404];",
             &["404", "aria-label"],
         ),
-        // Others can know something by another name.
+        // Include the original declaration behind an export alias.
         (
             "a.cjs",
             "const { sum } = require('./cart');",
@@ -1533,7 +1531,7 @@ export class Item {}
             "import own from './shop/config.js';",
             &["default at ./shop/config.js"],
         ),
-        // Nobody knows here where these lead, but most likely the file is called like that.
+        // Unresolved module specifiers can still match a default export by basename.
         (
             "d.js",
             "import go from '@/any/start';",
@@ -1542,7 +1540,7 @@ export class Item {}
         ("e.js", "import go from '#start';", &["begin at #start"]),
         ("f.js", "import go from 'start';", &["begin at start"]),
         ("g.js", "go('start');", &[]),
-        // Only templates of Angular count, not every page.
+        // Only HTML referenced as an Angular template is scanned.
         (
             "shop/list.html",
             "<p (click)=\"pick()\">total</p>",
@@ -1558,17 +1556,17 @@ export class Item {}
     for (path, text, expected) in cases {
         assert_eq!(open_names(&run, path, text), *expected, "{path}");
     }
-    // The files of the project say the same without them.
+    // Consumer scans must not change TypeScript documents.
     let alone = check::run(&TypeScript, &texts(&project), None);
     for (path, document) in &alone.documents {
         assert_eq!(&run.documents[path], document);
     }
-    // When nothing names a template any more, it is one like all others.
+    // Removing the last template reference turns the file back into ordinary HTML.
     let mut changed = all.clone();
     changed.insert("shop/list.ts".into(), "export let pick = 1;\n".into());
     let next = check::run(&TypeScript, &changed, Some(&run));
     assert!(next.documents["shop/list.html"].occurrences.is_empty());
-    // What is new in the project only matters to the files that have such a name.
+    // Only consumers mentioning the new declaration require another scan.
     let mut changed = all.clone();
     changed.insert("new.ts".into(), "export const unheard = 1;\n".into());
     let next = check::run(&TypeScript, &changed, Some(&run));
@@ -1576,7 +1574,7 @@ export class Item {}
     assert_eq!(next.summary.resolved, 2);
 }
 
-/// Code of Angular and Vue can also stand in texts of TypeScript.
+/// Inline Angular and Vue templates in TypeScript strings.
 #[test]
 fn templates_can_use_every_name() {
     links(&[(
@@ -1599,7 +1597,7 @@ export const parts = { host: ['text'] }; // text = nothing
     )]);
 }
 
-/// A few letters can stand for any number of names, and each of many files can have them.
+/// Excessive alias expansion should invalidate only consumers that mention the alias.
 #[test]
 fn a_name_for_too_much_leaves_the_file_open() {
     let mut names = String::from("export let shown = 1;\n");

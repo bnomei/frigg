@@ -1,5 +1,5 @@
-//! The memory that a parser takes for a file, and what it keeps after it. This is a test of its own because it counts the allocations of
-//! the whole process.
+//! Peak and retained parser memory. Measurements run serially in a separate test binary
+//! because the allocation counters are process-wide.
 #![allow(clippy::unwrap_used, unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -13,18 +13,18 @@ struct Counting;
 static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
 static MOST_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-// SAFETY: `System` does all the work.
+// SAFETY: All pointers and layouts pass unchanged to `System`. The counters use only atomics.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let held = HELD_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
         MOST_BYTES.fetch_max(held + layout.size(), Ordering::Relaxed);
-        // SAFETY: The caller keeps the contract of `alloc`.
+        // SAFETY: The caller supplies a valid nonzero layout.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         HELD_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: The caller keeps the contract of `dealloc`.
+        // SAFETY: The caller returns a live allocation with its original layout.
         unsafe { System.dealloc(memory, layout) }
     }
 }
@@ -32,13 +32,12 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// Lets one test at a time measure.
 fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
     ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The most bytes that `work` takes, and what it leaves.
+/// Peak and retained bytes above the pre-test baseline.
 fn bytes_of(work: impl FnOnce()) -> (usize, usize) {
     let before = HELD_BYTES.load(Ordering::Relaxed);
     MOST_BYTES.store(before, Ordering::Relaxed);
@@ -82,8 +81,7 @@ fn a_parser_takes_little_memory_and_keeps_less() {
     }
 }
 
-/// Nothing closes these blocks, and many of the lines can go on in several ways. So many paths lead
-/// from the end of the file to its start, and each has nearly all trees.
+/// Unclosed blocks create many paths sharing nearly all their trees.
 #[test]
 fn many_ways_to_read_a_file_take_little_memory() {
     let _alone = alone();
@@ -94,8 +92,7 @@ fn many_ways_to_read_a_file_take_little_memory() {
     assert!(most < 50 << 20, "{most} bytes");
 }
 
-/// Each of these parses needs more than all together may take in a debug build. So they have to go on
-/// one after the other, and each has to end with a tree.
+/// Each parse exceeds the shared debug budget. Contention must delay parses, not abort them.
 #[test]
 #[cfg(debug_assertions)]
 fn parses_at_the_same_time_share_their_memory() {

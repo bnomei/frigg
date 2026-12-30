@@ -1,4 +1,5 @@
-//! Says for every name in a file what it defines or refers to.
+//! Emit TypeScript definitions, references and implementation links, distinguishing
+//! unresolved project names from external symbols.
 
 use std::ops::Range;
 
@@ -19,9 +20,9 @@ use crate::project::Space;
 use crate::syntax::words;
 use crate::types::{Data, Ty};
 
-/// Names that can mean more things than this are left open.
+/// Leave references open rather than emitting a truncated target set.
 const MAX_TARGETS: usize = 32;
-/// So many declarations are looked at to find out what a name means.
+/// Bound declaration traversal per reference.
 const MAX_STEPS: usize = 1_000;
 
 pub(crate) fn resolve(
@@ -70,11 +71,11 @@ struct Resolver<'r, 'v, 'p, 'w> {
     path: &'v str,
     text: &'v str,
     out: &'r mut Writer<'w, TypeScript>,
-    /// Numbers of declarations that only this file knows.
+    /// File-local symbol numbers keyed by the first declaration in each group.
     locals: FxHashMap<At, u32>,
 }
 
-/// What is known about a member that a name could mean.
+/// Possible targets of a contextual property reference.
 enum Members {
     Found(SmallVec<[At; 4]>),
     Outside,
@@ -196,8 +197,7 @@ impl Resolver<'_, '_, '_, '_> {
 
     // Definitions.
 
-    /// The symbol of a declaration. `None` if it is in another file, which does not say what its
-    /// symbol is.
+    /// Only declarations in this file may fall back to file-local symbol numbers.
     fn target(&mut self, at: At) -> Option<Target> {
         if let Some(key) = self.checker.key(at) {
             return Some(Target::Symbol(key));
@@ -236,7 +236,7 @@ impl Resolver<'_, '_, '_, '_> {
             name = "default";
         }
         let kind = match some(decl.value).map(|value| self.checker.expr_node(at.to(value))) {
-            // `const f = () => {}` is a function for everybody who calls it.
+            // Classify `const f = () => {}` as a function for callers.
             Some(Expr::Declared(value))
                 if decl.kind == DeclKind::Variable
                     && self.checker.decl(at.to(*value)).kind == DeclKind::Function =>
@@ -254,7 +254,7 @@ impl Resolver<'_, '_, '_, '_> {
         self.out.define(span, target, definition);
     }
 
-    /// The symbol of a type that the project declares, without `undefined` and `null`.
+    /// Project symbol of the non-nullish part of a type.
     fn key_of_type(&mut self, ty: Ty) -> Option<Key> {
         let mut ty = ty;
         if let Data::Union(_) = self.checker.types.data(ty) {
@@ -269,7 +269,7 @@ impl Resolver<'_, '_, '_, '_> {
         self.checker.key(at).filter(|_| is_certain)
     }
 
-    /// Everything that a class, an interface or a member of them extends or implements.
+    /// Collect inheritance and implementation targets for types and their members.
     fn implements(&mut self, at: At) -> Vec<Key> {
         let decl = self.checker.decl(at);
         let (class, member) = match decl.kind {
@@ -325,8 +325,8 @@ impl Resolver<'_, '_, '_, '_> {
         keys
     }
 
-    /// The name of a property in an object. It is the one of the type that is expected there, if
-    /// that has one.
+    /// Match object keys to contextual members. JSX attributes reference props
+    /// rather than introducing local declarations.
     fn object_key(&mut self, span: Range<usize>, at: At) {
         let decl = self.checker.decl(at);
         match self.member_beside(at) {
@@ -357,8 +357,7 @@ impl Resolver<'_, '_, '_, '_> {
         }
     }
 
-    /// What the type that is expected for an object says about one of its properties. `None` if
-    /// nothing is expected.
+    /// Resolve the property in the expected object type, or `None` without a usable context.
     fn expected_member(&mut self, at: At) -> Option<Members> {
         let (object, context_at) = self.object_around(at)?;
         let context = match self.checker.is_decided_here(context_at) {
@@ -368,15 +367,14 @@ impl Resolver<'_, '_, '_, '_> {
         self.member_in(context, context_at, at)
     }
 
-    /// What `Settings` says about a property of an object that is passed for `T & Settings`. The
-    /// property is one of `T` as well.
+    /// For an argument of type `T & Settings`, link a property to `Settings` as well as `T`.
     fn member_beside(&mut self, at: At) -> Option<Members> {
         let (_, context_at) = self.object_around(at)?;
         if !self.checker.is_decided_here(context_at) {
             return None;
         }
         let (context, is_unsure) = self.checker.beside(context_at)?;
-        // `Settings` can be several types, and all of them count.
+        // The non-generic side may itself have multiple contributing types.
         let name = self.checker.decl(at).name;
         match self.checker.property(context, name) {
             Lookup::Found(member) if member.is_open => Some(Members::Unknown),
@@ -385,7 +383,7 @@ impl Resolver<'_, '_, '_, '_> {
         }
     }
 
-    /// The object that a property is in, and what it is expected to be.
+    /// Enclosing object and source of its contextual type.
     fn object_around(&self, at: At) -> Option<(At, At)> {
         let object = self.checker.parent(at)?;
         let decl = self.checker.decl(object);
@@ -400,7 +398,7 @@ impl Resolver<'_, '_, '_, '_> {
         if self.checker.is_cut() {
             return Some(Members::Unknown);
         }
-        // An object is not meant as a function or a list, which have a `name` or `values` too.
+        // Do not link object keys to incidental built-ins like function `name` or array `values`.
         let is_own = match &found {
             Lookup::Found(member) => {
                 let mut decls = member.decls.iter();
@@ -409,7 +407,7 @@ impl Resolver<'_, '_, '_, '_> {
             _ => true,
         };
         Some(match found {
-            // Every key is allowed, and none is declared.
+            // `any` and `unknown` impose no named property requirements.
             _ if matches!(context, Ty::ANY | Ty::TOP)
                 && !self.checker.is_result_for_unknown(context_at) =>
             {
@@ -439,8 +437,7 @@ impl Resolver<'_, '_, '_, '_> {
 
     // References.
 
-    /// A name about which nothing is known. If the project declares nothing with it, it means
-    /// something from outside.
+    /// Classify an unresolved name as outside only if no doubt or project declaration remains.
     fn unknown(&mut self, span: Range<usize>, name: Name) {
         match self.checker.doubt.get() != Doubt::None || self.checker.is_declared(name) {
             true => self.out.open(span),
@@ -452,7 +449,7 @@ impl Resolver<'_, '_, '_, '_> {
         self.checker.is_unsure(Name::of(&self.text[span.clone()]))
     }
 
-    /// Something from outside, if everything was looked at that could say something else.
+    /// A budget cutoff leaves even an apparently external name open.
     fn outside(&mut self, span: Range<usize>) {
         match self.checker.is_cut() {
             true => self.out.open(span),
@@ -471,7 +468,7 @@ impl Resolver<'_, '_, '_, '_> {
 
     fn module(&mut self, span: Range<usize>, space: Space) {
         match space.is_library {
-            // A block that nobody can read may add to it, and then the name leads there.
+            // Unparsed code may augment this library module.
             true if self.is_unsure(&span) => self.out.open(span),
             true => self.outside(span),
             false if self.checker.is_cut() => self.out.open(span),
@@ -490,16 +487,16 @@ impl Resolver<'_, '_, '_, '_> {
         });
         let fitting = fitting.collect::<Vec<_>>();
         if fitting.is_empty() && !decls.is_empty() {
-            // `x: y` where `y` is only a value is no code that works.
+            // A value-only binding cannot resolve a type reference such as `x: y`.
             return self.out.open(span);
         }
         if fitting.iter().all(|at| self.checker.is_library(*at)) && self.is_unsure(&span) {
-            // The project may go on with it where nobody can read.
+            // A parse gap may hide a project augmentation of this library symbol.
             return self.out.open(span);
         }
         if fitting.iter().all(|at| self.checker.is_library(*at)) {
-            // `String` is one thing for TypeScript, so `String(1)` also leads to what the project
-            // adds with `interface String`.
+            // Merged symbols span meanings: `String(1)` can also refer to a project
+            // augmentation of `interface String`.
             return self.decls(span, &decls);
         }
         self.decls(span, &fitting);
@@ -522,13 +519,13 @@ impl Resolver<'_, '_, '_, '_> {
             if self.checker.is_library(at) {
                 continue;
             }
-            // Names in objects belong to the type that is expected for the object.
+            // Object keys can refer to properties of the contextual type.
             match self.expected_member(at) {
                 Some(Members::Found(expected)) if !expected.contains(&at) => {
                     waiting.extend(expected);
                     continue;
                 }
-                // The type can be one that nobody could read.
+                // Unparsed code may declare the contextual member.
                 Some(Members::Unknown) if self.checker.is_unsure(self.checker.decl(at).name) => {
                     return self.out.open(span);
                 }
@@ -551,9 +548,8 @@ impl Resolver<'_, '_, '_, '_> {
         }
     }
 
-    /// `ty.name`.
     fn member(&mut self, span: Range<usize>, ty: Ty, name: Name) {
-        // Members of modules and namespaces can be types and modules too.
+        // A namespace or module member can itself denote a type or module.
         let ty = self.checker.expand(ty);
         let meant = match *self.checker.types.data(ty) {
             Data::Module(space) => Some(self.checker.export(space, name)),
@@ -570,7 +566,7 @@ impl Resolver<'_, '_, '_, '_> {
             Lookup::Found(member) => {
                 let decls = member.decls.iter().map(|(at, _)| *at);
                 let decls = decls.collect::<SmallVec<[At; 4]>>();
-                // Nobody declares what a dictionary has. It could be any member with that name, such
+                // An index signature supplies no declaration for an individual key,
                 // as in `(filter as Record<string, unknown>).catch`.
                 let is_unsure = member.is_open || decls.is_empty();
                 match is_unsure && decls.iter().all(|at| self.checker.is_library(*at)) {
@@ -601,7 +597,7 @@ impl Resolver<'_, '_, '_, '_> {
         }
     }
 
-    /// The constructor of a class whose name was mentioned already.
+    /// Record a constructor reference alongside the class reference.
     fn constructor(&mut self, span: Range<usize>, class: At) {
         let class = self.checker.type_of(class);
         if let Data::Value(sym) = *self.checker.types.data(class) {

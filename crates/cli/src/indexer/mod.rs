@@ -1,6 +1,5 @@
-//! Indexing and artifact construction for repository snapshots. The indexer turns a workspace
-//! into manifests, symbol inventories, semantic chunks, and retrieval projections that the
-//! search, graph, and MCP layers can reuse instead of rescanning the filesystem on every request.
+//! Builds repository manifests, symbol inventories, retrieval projections and semantic chunks
+//! for search and navigation.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -86,8 +85,7 @@ const SEMANTIC_EMBEDDING_BATCH_SIZE: usize = 24;
 const SEMANTIC_CHUNK_MAX_LINES: usize = 64;
 const SEMANTIC_CHUNK_MAX_CHARS: usize = 2_400;
 
-/// At this many differences a branch switch is likely. The index keeps the previous snapshot,
-/// and both indexing and search look for work they can reuse from a kept branch.
+/// Treat large deltas as potential branch switches and retain the previous snapshot for reuse.
 pub(crate) const MANY_CHANGED_FILES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,8 +98,7 @@ pub struct FileDigest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Lighter-weight file identity used when content hashing is unnecessary but freshness decisions
-/// still need size and mtime context.
+/// Metadata for freshness checks. Matching size and mtime do not prove identical content.
 pub struct FileMetadataDigest {
     pub path: PathBuf,
     pub size_bytes: u64,
@@ -109,8 +106,7 @@ pub struct FileMetadataDigest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-/// Summary used by benchmarks to compare semantic chunking behavior without exposing internal
-/// chunk record details.
+/// Source chunk sizes before adding the embedding header.
 pub struct SemanticChunkBenchmarkSummary {
     pub chunk_count: usize,
     pub total_content_bytes: usize,
@@ -118,8 +114,7 @@ pub struct SemanticChunkBenchmarkSummary {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-/// File-level delta between two manifest snapshots, reused by index planning and retention
-/// logic.
+/// Path-ordered changes between manifests, including metadata-only edits.
 pub struct ManifestDiff {
     pub added: Vec<FileDigest>,
     pub modified: Vec<FileDigest>,
@@ -127,13 +122,11 @@ pub struct ManifestDiff {
 }
 
 #[derive(Debug, Clone, Default)]
-/// Manifest construction options that shape how the indexer walks repository contents before any
-/// downstream search or semantic work happens.
+/// Workspace walker that applies ignore rules before collecting metadata or hashing files.
 pub struct ManifestBuilder {
     pub follow_symlinks: bool,
 }
 
-/// Benchmark helper: chunk one in-memory source buffer and return size summary only.
 #[doc(hidden)]
 pub fn benchmark_build_file_semantic_chunks(
     repository_id: &str,
@@ -151,7 +144,6 @@ pub fn benchmark_build_file_semantic_chunks(
     ))
 }
 
-/// Benchmark helper: chunk a full manifest under a workspace root and return size summary only.
 #[doc(hidden)]
 pub fn benchmark_build_semantic_chunk_candidates(
     repository_id: &str,
@@ -204,8 +196,7 @@ impl ManifestDiagnosticKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// One manifest-build warning carried forward into planning and reporting instead of being dropped
-/// as a transient log line.
+/// A missing path means the failure cannot be scoped to a single file.
 pub struct ManifestBuildDiagnostic {
     pub path: Option<PathBuf>,
     pub kind: ManifestDiagnosticKind,
@@ -213,8 +204,6 @@ pub struct ManifestBuildDiagnostic {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-/// Manifest-build result that preserves both discovered entries and the warnings attached to the
-/// walk.
 pub struct ManifestBuildOutput {
     pub entries: Vec<FileDigest>,
     /// Unix time in nanoseconds. Each entry has the hash that its file had at this time or later.
@@ -223,16 +212,14 @@ pub struct ManifestBuildOutput {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-/// Metadata-only variant of manifest output used when callers need freshness facts without content
-/// hashing cost.
+/// Walk results for freshness checks that do not read file contents.
 pub struct ManifestMetadataBuildOutput {
     pub entries: Vec<FileMetadataDigest>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Repository manifest snapshot as exposed to callers that want both the logical repository id and
-/// the concrete file set behind a snapshot id.
+/// Stored snapshot with its repository partition and ordered file digests.
 pub struct RepositoryManifest {
     pub repository_id: String,
     pub snapshot_id: String,

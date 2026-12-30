@@ -111,7 +111,7 @@ impl Grammar {
         Ok(reader.grammar)
     }
 
-    /// Fails when an array does not have the length that the counts ask for.
+    /// Checks array lengths against the grammar's declared counts.
     fn check(&self) -> Result<()> {
         let symbols = self.symbol_count + self.alias_count;
         let fielded_productions = match self.field_count {
@@ -338,8 +338,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// `{ value, [index] = value, ... }` with C's rules: a value without an index follows the one
-    /// before it, and an entry that is not listed is zero.
+    /// C array initializers resume sequentially after `[index] = value` and zero-fill gaps.
     fn list<T: Clone + Default>(
         &mut self,
         dimensions: &[Option<usize>],
@@ -559,7 +558,7 @@ impl<'a> Reader<'a> {
                     self.tokens.next()?;
                 }
             }
-            // Each names the array or function of its field, which was read by that name.
+            // Validate references against the generated names used to parse each definition.
             "parse_table" => self.pointer(&["&", "ts_parse_table", "0", "0"])?,
             "small_parse_table" => self.pointer(&["ts_small_parse_table"])?,
             "small_parse_table_map" => self.pointer(&["ts_small_parse_table_map"])?,

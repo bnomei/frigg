@@ -1,7 +1,5 @@
-//! Canonical cardinality and paging truth for bounded MCP result collections.
-//!
-//! `ResultCompleteness` deliberately separates an exact total from pagination. A missing total
-//! is never a lower bound: it means coverage could not prove the cardinality.
+//! Coverage and pagination for bounded MCP results. A page can have an exact total even
+//! when truncated; an absent total means the full count is unknown.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -101,7 +99,7 @@ pub struct ResultCompleteness {
 }
 
 impl ResultCompleteness {
-    /// Builds the envelope only when its public truth statements agree.
+    /// Rejects inconsistent counts, coverage flags, omission reasons, or continuations.
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         unit: ResultUnit,
@@ -155,10 +153,7 @@ impl ResultCompleteness {
         })
     }
 
-    /// A page that exhausts an exact row collection.
-    ///
-    /// `returned` is page-local while `total` is cardinality for the normalized request, so a
-    /// final continuation page may be complete even when it contains only the remaining suffix.
+    /// Marks the final page complete. `returned` counts this page; `total` spans all pages.
     pub fn complete(
         unit: ResultUnit,
         returned: usize,
@@ -213,7 +208,7 @@ pub struct ContinuationValidationError {
 }
 
 impl ContinuationValidationError {
-    /// Continuation token no longer matches the repository snapshot (stale proof handle).
+    /// The continuation no longer matches the repository snapshot.
     pub fn stale() -> Self {
         Self {
             kind: ContinuationErrorKind::Stale,
@@ -224,8 +219,7 @@ impl ContinuationValidationError {
         }
     }
 
-    /// Continuation token does not bind this tool, request shape, repository scope, session, or server
-    /// process.
+    /// The continuation belongs to another tool, request, repository scope, session, or server.
     pub fn scope_mismatch() -> Self {
         Self {
             kind: ContinuationErrorKind::ScopeMismatch,

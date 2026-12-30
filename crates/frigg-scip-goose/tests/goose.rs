@@ -1,11 +1,7 @@
-//! What names in Goose code are linked to.
-//!
-//! The code of the tests says it itself. After a name, `‹=x›` marks a declaration and calls it `x`,
-//! and `‹x›` a name that refers to it. `‹x+y›` refers to two, `‹?›` is open, and `‹!›` comes from
-//! outside of the project. After an import, `‹@a.goose›` is the file that it loads.
-//!
-//! With `GOOSE_PROGRAMS=<directory>` the programs are also written there, without the marks, so
-//! that the compiler can check that the code is right.
+//! Goose link fixtures: `‹=x›` labels a definition, `‹x›` references it and `‹x+y›`
+//! references both targets. `‹?›` marks an open name, `‹!›` an external name and
+//! `‹@a.goose›` an import target. Set `GOOSE_PROGRAMS` to a directory to export
+//! unmarked programs for compiler checks.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +9,6 @@ use frigg_scip::Document;
 use frigg_scip::check::{self, Run, Texts, run};
 use frigg_scip_goose::Goose;
 
-/// Line and column, and what a mark says about the name there.
 struct Mark {
     path: String,
     line: u32,
@@ -29,7 +24,6 @@ fn texts(files: &[(&str, &str)]) -> Texts {
         .collect()
 }
 
-/// Takes the marks out of the code.
 fn read(files: &[(&str, &str)]) -> (Texts, Vec<Mark>) {
     let mut texts = Texts::new();
     let mut marks = Vec::new();
@@ -61,7 +55,6 @@ fn read(files: &[(&str, &str)]) -> (Texts, Vec<Mark>) {
     (texts, marks)
 }
 
-/// The symbols at a place, and whether they are declared there.
 fn at(document: &Document, line: u32, column: u32) -> Vec<(&str, bool)> {
     let all = document.occurrences.iter().filter(|occurrence| {
         (occurrence.place.start_line, occurrence.place.start_column) == (line, column)
@@ -73,7 +66,7 @@ fn at(document: &Document, line: u32, column: u32) -> Vec<(&str, bool)> {
     all.collect()
 }
 
-/// Numbers of local symbols mean something else in every file.
+/// Local symbol numbers are unique only within a file.
 fn everywhere(path: &str, symbol: &str) -> String {
     if symbol.starts_with("local ") {
         format!("{path} {symbol}")
@@ -171,7 +164,6 @@ fn area‹=area›(c‹=c›: Circle‹Circle›) -> f64 { c‹c›.r‹r› * c
 let PI‹=PI› = 3.0;
 ",
         ),
-        // This one imports nothing.
         (
             "parts/report.goose",
             "fn report‹=report›(x: f64) { print(x, unit‹unit›()); }\n",
@@ -199,8 +191,7 @@ fn a_name_that_differs_between_programs_is_open() {
     ]);
 }
 
-/// Without an entry point, others can load more files than the code says. With one, the compiler
-/// would refuse this, but nothing says that the name is from outside of the repository.
+/// A repository declaration remains possible even when no visible import supplies it.
 #[test]
 fn what_the_repository_has_elsewhere_is_open() {
     let elsewhere = ("elsewhere.goose", "fn helper() {}\n");
@@ -212,7 +203,7 @@ fn what_the_repository_has_elsewhere_is_open() {
         elsewhere,
         ("part.goose", "fn run() { helper‹?›(); nobody‹!›(); }\n"),
         ("main.goose", "import part;\nfn main() { run(); }\n"),
-        // A part of something else that has the same file does not change that.
+        // A partial program sharing `part.goose` does not override the complete program.
         ("other.goose", "import .part;\nimport .gone;\n"),
     ]);
 }
@@ -231,7 +222,7 @@ fn an_import_without_its_file_can_mean_the_others_with_the_name() {
         ),
         shared,
     ]);
-    // Both of them load the same file, but have a function of their own.
+    // Both import alternatives share `put`, but each declares its own `size`.
     check(&[
         (
             "app/main.goose",
@@ -323,7 +314,7 @@ fn length‹=length›(c: Clip&) -> i64 { c.samples‹samples› }
     ]);
 }
 
-/// The compiler does not look into a generic function that nobody calls.
+/// The compiler skips unused generics.
 #[test]
 fn a_name_without_its_namespace_is_open() {
     check(&[
@@ -599,8 +590,7 @@ fn last‹=last›(n‹=n›: i64) { let width‹=width› = n‹n›; edge‹ed
     ]);
 }
 
-/// The parser reads the second function as a part of the first one. From there on, the variables of
-/// the first one mean nothing.
+/// The parser nests the second function in the first; their locals must stay separate.
 #[test]
 fn a_function_in_broken_code_has_its_own_variables() {
     check(&[(
@@ -626,7 +616,7 @@ fn wide(row: Row&, end: i64) {
     )]);
 }
 
-/// The same, where the parser takes `fn` for a name.
+/// Recovery misclassifies `fn` as an identifier.
 #[test]
 fn a_function_after_one_that_ends_too_early_has_its_own_variables() {
     check(&[(
@@ -646,7 +636,7 @@ fn high(cell: Cell&, start: i64, text: const u8[:], end: i64) {}
     )]);
 }
 
-/// `inclusive` seems to be a part of the type that `row` returns, and `inner` to have no body.
+/// Recovery treats `inclusive` as part of `row`'s return type and drops `inner`'s body.
 #[test]
 fn names_after_a_function_that_the_parser_did_not_see_are_open() {
     check(&[
@@ -673,7 +663,7 @@ fn outer(first‹=first›: i64) {
     ]);
 }
 
-/// Colons are missing. The language has functions with the names `copy` and `free` too.
+/// Missing colons make field names look like the built-ins `copy` and `free`.
 #[test]
 fn names_next_to_something_that_is_missing_are_open() {
     check(&[(
@@ -692,7 +682,7 @@ fn clear() -> Text { return Text { free‹?› 'b' }; }
     )]);
 }
 
-/// The language has a function `take` too. It is meant only if that of the project does not fit.
+/// A malformed project overload cannot justify falling back to built-in `take`.
 #[test]
 fn calls_do_not_choose_by_parameters_that_are_broken() {
     check(&[
@@ -709,7 +699,7 @@ fn edge‹=edge›(n: i64) { take‹?›(1, 2, 3); }
     ]);
 }
 
-/// A brace too many puts the function for circles into another one.
+/// A misplaced brace hides the `Circle` overload inside another function.
 #[test]
 fn a_function_for_a_variant_can_be_lost() {
     check(&[
@@ -731,7 +721,7 @@ fn ::draw(shape: Shape.Circle) {}
     ]);
 }
 
-/// The parser puts `size` of the namespace into the function before it, which has no end.
+/// A missing brace makes the namespace's `size` look local to the preceding function.
 #[test]
 fn a_function_that_seems_to_be_in_another_one_still_hides_others() {
     check(&[
@@ -759,7 +749,7 @@ fn limit‹=limit›() -> i64 { size‹?›(1) }
     ]);
 }
 
-/// `Tree` seems to have no `Node`, but that does not make the other one the only one.
+/// A damaged `Tree.Node` does not make `List.Node` unique.
 #[test]
 fn members_of_a_broken_type_are_not_ruled_out() {
     check(&[(
@@ -779,8 +769,7 @@ fn last(list: List‹list›&) -> i64 {
     )]);
 }
 
-/// The parser takes `var` for a name, and the body of the first loop for a part of the head of the
-/// second one.
+/// Recovery treats `var` as a name and consumes one loop's body in the next loop's header.
 #[test]
 fn a_variable_in_broken_code_can_hide_those_before_it() {
     check(&[(
@@ -823,7 +812,6 @@ fn find(row‹=row›: Row&, width‹=width›: i64) -> i64 {
     )]);
 }
 
-/// A default value sees neither the other parameters nor the variables around the function.
 #[test]
 fn defaults_cannot_use_what_hides_a_global() {
     check(&[(
@@ -840,7 +828,6 @@ fn main() {
     )]);
 }
 
-/// Everything outside of the broken function is as before.
 #[test]
 fn a_mistake_in_a_function_does_not_reach_others() {
     check(&[
@@ -858,9 +845,8 @@ fn last(n‹=other›: i64) { edge‹edge›(n‹other›); }
     ]);
 }
 
-// --- What every language has to keep to ---
+// --- Incremental indexing and limits ---
 
-/// Files that learn from each other whatever they can.
 const PARTS: &[(&str, &[&[&str]])] = &[
     (
         "app/main.goose",
@@ -938,7 +924,6 @@ const PARTS: &[(&str, &[&[&str]])] = &[
     ),
 ];
 
-/// The first variant of everything.
 fn project() -> Texts {
     let parts = PARTS.iter().map(|(path, parts)| {
         let text = parts.iter().map(|part| part[0]).collect::<String>();
@@ -968,7 +953,7 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&Goose, &project(), 200);
 }
 
-/// Every file is a program that also has all files after it, so there are far too many to compare.
+/// Overlapping import chains force quadratic program membership.
 #[test]
 fn a_project_that_is_too_large_has_no_links() {
     let files = (0..3_000).map(|number| {
@@ -983,7 +968,7 @@ fn a_project_that_is_too_large_has_no_links() {
     assert_eq!(run.summary.unfinished, 3_001);
 }
 
-/// At every level, a name depends on the type of what is inside.
+/// Outer links depend on types from deeper levels.
 #[test]
 fn code_that_is_nested_too_deep_stays_open() {
     let declarations = "struct Node { next: Node& }
@@ -1005,21 +990,17 @@ fn main() { run(Node {}); }
     let around = |before: &str, inside: &str, after: &str, depth: usize| {
         format!("{}{inside}{}", before.repeat(depth), after.repeat(depth))
     };
-    // Expressions, also those in arguments and indexes.
     nested(&|depth| around("(", "start", ".next)", depth) + ";");
     nested(&|depth| around("wrap(", "start", ").next", depth) + ";");
     nested(&|depth| around("[", "start", "][0].next", depth) + ";");
     nested(&|depth| around("start.wrap().next.next; -(", "start", ")", depth) + ";");
-    // Blocks of several kinds.
     nested(&|depth| around("{ ", "start", " }.next", depth) + ";");
     nested(&|depth| around("if true { ", "start", ".next } else { start }.next", depth) + ";");
     nested(&|depth| around("match 1 { _ => ", "start", " }.next", depth) + ";");
     nested(&|depth| around("for start in [start] {\n", "start.next;", "\n}", depth));
     nested(&|depth| around("wrap(start) { x => x;\n", "start.next;", "\n};", depth));
-    // Types.
     nested(&|depth| format!("let x:\n{}; x.item;", around("Box<", "Node", ">", depth)));
     nested(&|depth| around("(", "start", " as Node&).next", depth) + ";");
-    // Functions inside of each other.
     nested(&|depth| {
         around(
             "fn inner(start: Node&) -> Node& {\n",
@@ -1030,7 +1011,7 @@ fn main() { run(Node {}); }
     });
 }
 
-/// A long chain is not nested for the reader, and must not take the time of its square.
+/// Flat chains must fit the work budget despite the depth of the parse tree.
 #[test]
 fn long_chains_are_linked() {
     let conditions = "if start.next == start { 1 } else ".repeat(2_000);

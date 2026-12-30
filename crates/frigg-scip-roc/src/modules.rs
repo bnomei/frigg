@@ -1,33 +1,28 @@
-//! Which file an `import` means.
-//!
-//! The path of an import begins in the directory of its file, in the directory of the package, or
-//! with a shorthand. The last two depend on the package that the file belongs to, and nothing in
-//! the file says which that is: it is the one whose main file leads to it over other imports.
+//! Resolves Roc imports relative to the file, package root or a package shorthand.
+//! Package ownership follows imports from each entry point; a file can have several owners.
 
 use frigg_scip::Budget;
 use rustc_hash::FxHashMap;
 
 use crate::facts::{Facts, HeaderKind, Import, Item, Root};
 
-/// A file that is a part of more packages than this could be a part of any.
+/// Above this limit, package-dependent imports stay unresolved.
 const MAX_OWNERS: usize = 64;
 
-/// What a path leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
     File(u32),
-    /// Something that is not in the repository.
+    /// Known external package, distinct from an unresolved path.
     Outside,
     Unknown,
 }
 
-/// The files by their paths, and what each declares.
 pub(crate) struct Modules<'a> {
     files: Vec<(&'a str, Option<&'a Facts>)>,
     numbers: FxHashMap<&'a str, u32>,
-    /// Whether a file is the main one of a package, a platform or an app.
+    /// Entry points for packages, platforms and apps.
     is_main: Vec<bool>,
-    /// The main files of the packages that a file belongs to.
+    /// Package entry points per file.
     owners: Vec<Vec<u32>>,
     budget: &'a Budget,
 }
@@ -36,7 +31,7 @@ fn directory(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(directory, _)| directory)
 }
 
-/// Whether this is the main file of a package. An app can do without a header.
+/// A headerless file declaring `main!` is also an app entry point.
 fn is_main(facts: Option<&Facts>) -> bool {
     let Some(facts) = facts else {
         return false;
@@ -50,7 +45,7 @@ fn is_main(facts: Option<&Facts>) -> bool {
     }
 }
 
-/// Goes from a directory to another place. `None` is outside of the repository.
+/// Rejects paths that climb above the repository root.
 fn joined(from: &str, path: &str) -> Option<String> {
     let mut parts: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
     for part in path.split('/') {
@@ -84,7 +79,6 @@ impl<'a> Modules<'a> {
         self.files[file as usize].1
     }
 
-    /// Goes over the imports from every main file to all others.
     fn find_owners(&mut self) {
         let mut seen = vec![u32::MAX; self.files.len()];
         for main in 0..self.files.len() as u32 {
@@ -149,8 +143,7 @@ impl<'a> Modules<'a> {
         )
     }
 
-    /// The file that an import means if its own file is a part of the package of `main`. Imports
-    /// from other packages are not looked for.
+    /// Resolves within one candidate package, excluding cross-package imports.
     fn import_from(&self, file: u32, main: u32, import: &Import) -> Place {
         let mut path = String::new();
         let from = match &import.root {
@@ -176,7 +169,7 @@ impl<'a> Modules<'a> {
         self.at(directory(self.files[from as usize].0), &path)
     }
 
-    /// The main file of a package that a header names.
+    /// Resolve a package shorthand relative to the declaring header.
     pub(crate) fn package(&self, main: u32, shorthand: &str) -> Place {
         let header = self.facts(main).and_then(|facts| facts.header.as_ref());
         let packages = header.map_or(&[][..], |header| &header.packages);
@@ -212,7 +205,6 @@ impl<'a> Modules<'a> {
         platforms.next().filter(|_| platforms.next().is_none())
     }
 
-    /// The module that a package shows others under a name.
     pub(crate) fn exposed(&self, main: u32, name: &str) -> Place {
         let Some(facts) = self.facts(main) else {
             return Place::Unknown;
@@ -238,7 +230,7 @@ impl<'a> Modules<'a> {
         }
     }
 
-    /// The file that an import means. All packages that its file belongs to have to agree.
+    /// Package-dependent imports resolve only when all owners agree.
     pub(crate) fn import(&self, file: u32, import: &Import) -> Place {
         if matches!(import.root, Root::Up(_)) {
             return self.import_from(file, file, import);
@@ -261,16 +253,16 @@ impl<'a> Modules<'a> {
         }
     }
 
-    /// For every file, whether all code that it can get values from is in the repository.
+    /// A file is closed only when all its dependencies are known within the repository.
     pub(crate) fn closed(&self) -> Vec<bool> {
         let count = self.files.len();
-        // A package is closed if all its packages are. They could depend on each other.
+        // Propagate uncertainty through reverse dependencies, including cycles.
         let mut is_open = vec![false; count];
         let mut users: Vec<Vec<u32>> = vec![Vec::new(); count];
         let mut waiting = Vec::new();
         for (file, owners) in self.owners.iter().enumerate() {
             if self.facts(file as u32).is_none_or(|facts| facts.is_cut) {
-                // It could be the main file of a package itself.
+                // An unreadable file may itself be an entry point.
                 for owner in owners.iter().chain([&(file as u32)]) {
                     if !std::mem::replace(&mut is_open[*owner as usize], true) {
                         waiting.push(*owner);
@@ -281,7 +273,7 @@ impl<'a> Modules<'a> {
         for (file, owners) in self.owners.iter().enumerate() {
             let imports = self.facts(file as u32).map(|facts| &facts.imports);
             let mut imports = imports.into_iter().flatten();
-            // Nobody knows what an import has that leads nowhere.
+            // An unresolved import may introduce arbitrary names.
             if imports.any(|import| self.import(file as u32, import) == Place::Unknown) {
                 for owner in owners {
                     if !std::mem::replace(&mut is_open[*owner as usize], true) {

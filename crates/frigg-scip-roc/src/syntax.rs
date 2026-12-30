@@ -1,4 +1,4 @@
-//! Parse trees of the Roc grammar, with node kinds as numbers.
+//! Roc syntax-tree access by numeric grammar kind.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -144,7 +144,6 @@ node_kinds! {
     Wildcard = "wildcard_pattern",
 }
 
-/// The kinds by the number that a node has for its kind.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -158,7 +157,6 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Copy {
     fn k(self) -> Kind;
     fn text(self, source: &str) -> &str;
@@ -169,7 +167,6 @@ pub(crate) trait NodeExt<'t>: Copy {
     fn field(self, name: &str) -> Option<Node<'t>>;
     /// All children in a field, without punctuation and comments.
     fn fields(self, name: &'static str) -> impl Iterator<Item = Node<'t>>;
-    /// Whether it describes a type.
     fn is_type(self) -> bool;
 }
 
@@ -228,7 +225,7 @@ pub(crate) fn parse(text: &str) -> Option<Tree> {
     (!tree.parser_gave_up()).then_some(tree)
 }
 
-/// The words in some code, with where they begin. A word can start with `$` and end with `!`.
+/// Words and byte offsets, including optional leading `$` and trailing `!`.
 pub(crate) fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
     let bytes = text.as_bytes();

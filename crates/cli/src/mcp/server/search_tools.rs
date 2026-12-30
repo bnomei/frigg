@@ -1,7 +1,4 @@
-//! Search-oriented MCP tools: text, hybrid, symbol, structural, syntax inspection, and document outlines.
-//!
-//! Routes search MCP tools through shared runtime caches, repository scoping, and freshness
-//! metadata assembly.
+//! MCP search handlers and shared context-efficiency measurements for tool results.
 
 use super::presentation::MAX_ROW_LINE_BYTES;
 use super::*;

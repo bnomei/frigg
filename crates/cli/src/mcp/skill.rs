@@ -1,5 +1,4 @@
-//! The `frigg-first-code-search` skill, which `skills/list` and `resources/read` serve from the
-//! binary. An agent gets the instructions of the server it talks to, without a copy of its own.
+//! Serves the bundled `frigg-first-code-search` skill through `skills/list` and `resources/read`.
 
 use std::sync::LazyLock;
 
@@ -16,9 +15,8 @@ macro_rules! skill_files {
     };
 }
 
-/// Path and text of each file. `assets/skill` is a copy of `skills/frigg-first-code-search`,
-/// because a published crate holds only its own directory. Its plugin, hook and host files are not
-/// here: only `frigg adopt` installs them.
+/// Skill paths and text copied into `assets/skill` for crate packaging. Host configuration,
+/// plugins, and hooks are installed separately by `frigg adopt`.
 pub const FILES: &[(&str, &str)] = skill_files![
     "SKILL.md",
     "references/discovery-and-evidence.md",
@@ -48,8 +46,7 @@ static SKILL: LazyLock<Skill> = LazyLock::new(|| {
     )
 });
 
-/// Reads frontmatter whose values are quoted strings on one line, which mean the same in YAML and
-/// JSON. Clients refuse a skill whose frontmatter they read differently.
+/// Expects `name` then `description`, with one JSON-quoted string per line for YAML compatibility.
 fn frontmatter(skill_md: &str) -> SkillFrontmatter {
     let mut fields = skill_md
         .lines()
@@ -72,7 +69,7 @@ pub(crate) fn skill() -> &'static Skill {
     &SKILL
 }
 
-/// Returns a file of the skill, or `None` when `uri` names none.
+/// Resolves only exact resource URIs from the embedded file list.
 pub(crate) fn read_skill_file(uri: &str) -> Option<ReadResourceResult> {
     let path = uri.strip_prefix(ROOT_URI)?;
     let (_, text) = FILES.iter().find(|(file, _)| *file == path)?;

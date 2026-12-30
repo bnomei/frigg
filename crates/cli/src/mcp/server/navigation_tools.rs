@@ -1,7 +1,4 @@
-//! Navigation MCP tools: references, definitions, declarations, implementations, and call hierarchy.
-//!
-//! Exposes definition, declaration, reference, implementation, and call-hierarchy tools under
-//! shared navigation caches and budgets.
+//! MCP navigation tools and impact bundles share target resolution, caches, and resource budgets.
 
 use super::*;
 use crate::domain::WorkloadFallbackReason;

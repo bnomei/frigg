@@ -1,7 +1,4 @@
-//! Index-health and repository-response freshness assembly for workspace status reporting.
-//!
-//! Builds index-health and freshness fields that gate response-cache reuse and workspace status
-//! reporting.
+//! Workspace index health and repository freshness checks for response caching and pagination.
 
 use super::*;
 use crate::manifest_validation::with_file_checks_of_request;
@@ -251,7 +248,7 @@ impl FriggMcpServer {
         }
 
         let storage = Storage::new(&workspace.db_path);
-        // The index of an older Frigg counts as missing, because the next index run replaces it.
+        // Treat older schemas as missing because indexing replaces them.
         let is_outdated = || {
             let version = storage.schema_version().map_err(|err| err.to_string())?;
             Ok::<_, String>(version < crate::storage::latest_storage_schema_version())
@@ -269,7 +266,7 @@ impl FriggMcpServer {
                 |_| false,
             )
         });
-        // Such an index can take the place of the current one between two reads.
+        // An older database may have replaced the checked file between reads.
         if status.is_err() && is_outdated()? {
             return Ok(missing);
         }
@@ -430,7 +427,7 @@ impl FriggMcpServer {
         }
 
         scopes.sort();
-        // Without the version of one repository, an edit there would go unnoticed.
+        // Partial version sets would miss edits in an unversioned repository.
         let mut file_versions = file_versions
             .into_iter()
             .collect::<Option<Vec<_>>>()

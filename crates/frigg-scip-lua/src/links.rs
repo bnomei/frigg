@@ -1,6 +1,5 @@
-//! What the names of a file mean.
-//!
-//! [`links`] works from the facts of the project alone, and [`write`] adds the places.
+//! Lua SCIP occurrences. [`links`] resolves project facts by ID; [`write`] attaches
+//! current source spans, including file-local declarations and references.
 
 use frigg_scip::{Definition, Key, SymbolKind, Target as To, Writer, written};
 use rustc_hash::FxHashSet;
@@ -15,7 +14,7 @@ use crate::syntax::Span;
 use crate::value::{Kind, Val, Vals};
 
 written! {
-    /// A place in the code, by the number of the fact.
+    /// File-local fact ID, independent of byte offsets.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Spot {
         Expr(u32),
@@ -29,7 +28,6 @@ written! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Link {
         Key(Key),
-        /// The project does not declare it.
         Outside,
         Open,
     }
@@ -41,20 +39,19 @@ written! {
     pub(crate) struct Declared {
         key: Key,
         kind: DeclaredKind,
-        /// The function of a parent that a function replaces, or the parents of a class.
+        /// Overridden method or parent classes.
         implements: Vec<Key>,
         of_type: Option<Key>,
     }
 
-    /// The names of a file that other files can have a say in.
+    /// Position-independent links that depend on project-wide evaluation.
     #[derive(Debug)]
     pub struct Links {
         module: Key,
         spots: Vec<(Spot, Link)>,
         declared: Vec<(Spot, Declared)>,
-        /// The symbols of variables that a table hands on.
+        /// Shared locals exported through table fields.
         shared: Vec<(u32, Key)>,
-        /// The classes of variables.
         classes: Vec<(u32, Key)>,
     }
 }
@@ -64,8 +61,7 @@ struct Linker<'p> {
     out: Links,
 }
 
-/// Finds out what the names of a file mean. Also returns the steps that are left of `work`. If
-/// there are none, the links can be incomplete.
+/// Returns links and remaining work. Zero remaining work signals potentially partial links.
 pub(crate) fn links(project: &Project, file: u32, work: usize) -> Option<(Links, usize)> {
     let mut linker = Linker {
         eval: Eval::new(project, file, work),
@@ -81,7 +77,6 @@ pub(crate) fn links(project: &Project, file: u32, work: usize) -> Option<(Links,
     Some((linker.out, linker.eval.work()))
 }
 
-/// The class of a value, if it is certain.
 fn class_of(project: &Project, value: Vals) -> Option<Key> {
     match value.single()?.kind() {
         Kind::Class(name) => project.keys.get(Target::Class(name)),
@@ -138,8 +133,7 @@ impl Linker<'_> {
             let locals = facts.locals.iter().map(|local| local.name);
             let locals = locals.collect::<FxHashSet<_>>();
             for (id, name) in (0..).zip(&facts.open) {
-                // Not every word in a text that could not be read is a name, so it says nothing about
-                // those that the project does not declare.
+                // Recovery can mistake arbitrary words for names. Keep only plausible targets.
                 if locals.contains(name)
                     || !project.world.is_complete
                     || project.declared[*name as usize]
@@ -198,7 +192,7 @@ impl Linker<'_> {
         let project = self.eval.project;
         let link = match meaning {
             Meaning::Outside => Link::Outside,
-            // Nothing in the project has the name.
+            // Only a complete project can rule out a local declaration by name.
             Meaning::Open if project.world.is_complete && !project.declared[name as usize] => {
                 Link::Outside
             }
@@ -268,8 +262,8 @@ impl Linker<'_> {
     }
 }
 
-/// Writes down what is known about a file. `facts` and `places` come from its text. Without links,
-/// all names are open that other files can have a say in.
+/// Combines links with spans from the same lowering pass as `facts`. Without project
+/// links, names that require cross-file resolution remain open.
 pub(crate) fn write(
     path: &str,
     text: &str,
@@ -287,7 +281,7 @@ pub(crate) fn write(
         Spot::Alias(id) => places.aliases.get(id as usize),
         Spot::Open(id) => places.open.get(id as usize),
     };
-    // What has no name in the text has no place.
+    // A default span denotes a synthetic name, not an occurrence at byte zero.
     let place = |spot: Spot| span(spot).filter(|span| **span != Span::default()).copied();
 
     if let Some(links) = links {
@@ -336,7 +330,7 @@ pub(crate) fn write(
     for (span, id, is_definition) in &places.locals {
         let local = facts.locals[*id as usize];
         if local.kind == LocalKind::Receiver {
-            // `self` is declared nowhere in the text.
+            // Implicit `self` has no declaration span.
             out.outside(range(*span));
             continue;
         }
@@ -362,7 +356,7 @@ pub(crate) fn write(
         out.define(range(*span), target, definition);
     }
     for (span, id, is_definition) in &places.labels {
-        // Labels have numbers after those of the variables.
+        // Offset label IDs to avoid collisions with local variables.
         let target = To::Local(facts.locals.len() as u32 + id);
         match is_definition {
             true => {

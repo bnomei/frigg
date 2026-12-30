@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Emit the unprefixed version shared by release archives and npm. A v-tag
+# takes precedence over the Cargo package version.
 set -euo pipefail
 
 PACKAGE_NAME="${PACKAGE_NAME:-frigg}"

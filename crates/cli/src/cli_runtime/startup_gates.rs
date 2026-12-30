@@ -1,5 +1,4 @@
-//! Startup gates that block serve and semantic index until storage and embedding credentials
-//! satisfy the resolved runtime contract.
+//! Storage readiness for `serve` and embedding checks for `serve` and `index`.
 
 use std::io;
 
@@ -111,7 +110,7 @@ pub(crate) fn run_strict_startup_storage_readiness_gate_with_output(
             return Err(reported_io_error(err_message));
         }
         let storage = Storage::new(&db_path);
-        // This empties the index of an older Frigg. The watcher then finds no snapshot and fills it.
+        // Initialization resets older schemas. An active watcher rebuilds the missing snapshot.
         if let Err(err) = storage
             .initialize()
             .and_then(|()| storage.verify_runtime_readiness())
@@ -173,7 +172,7 @@ pub(crate) fn run_semantic_runtime_startup_gate_with_output(
     )
 }
 
-/// Like [`run_semantic_runtime_startup_gate_with_output`], but routes local-model prep messages to stderr.
+/// Send model preparation messages to stderr to keep MCP stdio frames intact.
 pub(crate) fn run_semantic_runtime_startup_gate_with_stderr_prepare_output(
     config: &FriggConfig,
     output: &CliOutput,
@@ -188,8 +187,7 @@ pub(crate) fn run_semantic_runtime_startup_gate_with_stderr_prepare_output(
     )
 }
 
-/// Downloads damaged files of the local model again. Only `frigg index` does this; elsewhere the
-/// model fails to load with an error that names the file and this command.
+/// `frigg index` retries downloads for damaged local model files before the startup check.
 pub(crate) fn repair_local_semantic_model(
     config: &FriggConfig,
     output: &CliOutput,

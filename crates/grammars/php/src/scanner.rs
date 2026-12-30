@@ -1,8 +1,8 @@
 //! The external scanner of the PHP grammar, translated from the `scanner.h` named in `UPSTREAM`, and
 //! changed so that heredocs and nowdocs end where they do in PHP.
 //!
-//! It reads the text of strings around variables and escapes, heredocs and nowdocs up to their
-//! closing word, and the semicolon that `?>` stands for.
+//! Splits strings at variables and escapes, tracks closing labels and recognizes `?>`
+//! as an implicit semicolon.
 
 use frigg_syntax_tables::{ExternalScanner, Lexer, SERIALIZATION_BUFFER_SIZE};
 
@@ -22,7 +22,7 @@ const LAST_NEW_LINE: u16 = 12;
 /// Valid only while the parser recovers from an error, when it allows every token.
 const SENTINEL_ERROR: u16 = 13;
 
-/// The closing words of the heredocs that are open here, innermost last.
+/// Open heredoc and nowdoc labels, innermost last.
 #[derive(Default)]
 struct Scanner {
     words: Vec<Vec<i32>>,
@@ -43,8 +43,8 @@ impl ExternalScanner for Scanner {
         }
     }
 
-    /// The number of words, and for each a byte that is always 0, its length and its characters. A
-    /// state that does not fit is saved as none at all.
+    /// Label count followed by a zero byte, length and characters per label. Return no
+    /// state rather than a partial stack if the encoded size reaches the buffer limit.
     fn serialize(&mut self, buffer: &mut [u8]) -> usize {
         buffer[0] = self.words.len() as u8;
         let mut size = 1;
@@ -116,7 +116,7 @@ fn sees(lexer: &Lexer<'_>, byte: u8) -> bool {
     lexer.lookahead() == i32::from(byte)
 }
 
-/// PHP indents the closing word of a heredoc with nothing else.
+/// Only spaces and tabs may indent a heredoc closing label.
 fn is_indentation(c: i32) -> bool {
     matches!(c, 0x09 | 0x20)
 }
@@ -252,10 +252,8 @@ impl Scanner {
         true
     }
 
-    /// A line break in a heredoc or nowdoc. The last one also stands for the blank lines after it.
-    ///
-    /// PHP ends the text at the first line that starts with the closing word, whatever follows,
-    /// unless a longer name starts with it.
+    /// Look past blank lines and indentation for the closing label. A longer identifier
+    /// sharing its prefix does not terminate the heredoc or nowdoc.
     fn line_break(&self, lexer: &mut Lexer<'_>, in_nowdoc: bool) -> Option<u16> {
         while is_line_break(lexer.lookahead()) {
             lexer.advance(false);
@@ -297,7 +295,6 @@ fn nowdoc_text(lexer: &mut Lexer<'_>) -> bool {
 fn string_text(lexer: &mut Lexer<'_>, mut after_variable: bool, kind: Kind) -> bool {
     let mut has_text = kind == Kind::Heredoc && indentation(lexer);
     loop {
-        // The text ends before the character here, unless the arm goes on.
         let c = ascii(lexer.lookahead());
         let may_end = matches!(
             c,

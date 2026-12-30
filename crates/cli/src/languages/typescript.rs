@@ -1,7 +1,5 @@
-//! TypeScript and TSX language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! TypeScript and TSX outline symbols. Only simple module-scope bindings contribute
+//! variable symbols: function and class expressions take precedence over `const`.
 
 use std::path::Path;
 
@@ -32,7 +30,6 @@ pub(crate) fn is_tsx_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("tsx"))
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "internal_module" | "module" => {

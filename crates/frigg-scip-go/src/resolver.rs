@@ -1,7 +1,5 @@
-//! Works out what the names of one file mean.
-//!
-//! Work is counted, and when none is left, names stay open. The same goes for code that is nested
-//! too deeply: whatever depends on it is [`Ty::UNKNOWN`] and not something else.
+//! Per-file Go name resolution and lazy type evaluation across package boundaries.
+//! Exhausted work or recursion budgets leave dependent names open and types unknown.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -24,42 +22,34 @@ use crate::project::{
 use crate::scope::{Entity, Scope};
 use crate::types::{Form, Owner, Ty, Types, Tys};
 
-/// With more type parameters than this, nobody finds out their types. Go has a test with 11.
 const MAX_TYPE_PARAMS: usize = 100;
 
-/// How much a type parameter counts whenever something about its function is looked at.
+/// Per-parameter lookup cost for generic declarations.
 const NAME_WORK: usize = 5;
 
-/// How much a new type counts. It limits the memory of all types together.
+/// Per-type cost bounds memory used by interned types.
 const TYPE_WORK: usize = 20;
 
-/// How much a question counts that can be asked for many names and types. It limits the memory of
-/// all that is kept.
+/// Charge retained query-answer pairs against the file's memory budget.
 const KEPT: usize = 30;
 
-/// How many methods a file asks for one by one, which is precise about what it depends on. After that
-/// it asks for the names of all methods of a type first, because a file could look for any name in
-/// any type.
+/// Track precise method dependencies up to this count. Beyond it, prefilter by type's
+/// method list to bound the number of distinct negative lookups.
 const SINGLE_METHODS: usize = 100_000;
 
-/// What a name leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Key(Key),
-    /// Something that only this file knows.
     Local(u32),
-    /// Something that the project does not declare.
     Outside,
-    /// The same, as far as the standard library is known.
+    /// Known standard library symbol.
     Std(Key),
-    /// A package that is not in the repository, by its path.
+    /// External package identified by its import path.
     Foreign(Text),
-    /// What such a package calls like the name at this place.
+    /// Member of an external package, using the identifier at the reference site.
     InForeign(Text),
-    /// The code does not settle it.
     Open,
-    /// The code does not settle it, but it is a field or method. So it only is open if anything in
-    /// the project has one with this name.
+    /// Open only if the project has a field or method of this name.
     Member,
 }
 
@@ -75,19 +65,16 @@ pub(crate) struct Definition {
     pub at: u32,
     pub target: Target,
     pub kind: SymbolKind,
-    /// The type of a value.
     pub ty: Option<Ty>,
 }
 
-/// What an expression stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValueKind {
     Value,
     Type,
-    /// Something of a package that nobody can look at. It is a value, or the type in `ty`.
+    /// An unavailable package member may be either a value or a type.
     Foreign,
     Package(Imported),
-    /// A function that Go declares by itself.
     Builtin(Word),
 }
 
@@ -95,9 +82,9 @@ pub(crate) enum ValueKind {
 pub(crate) struct Value {
     pub kind: ValueKind,
     pub ty: Ty,
-    /// Set for a generic type or function whose type parameters have no types yet.
+    /// Generic declaration awaiting instantiation.
     pub generic: Option<Owner>,
-    /// The types that are written for the first of them.
+    /// Explicit type arguments bound to the leading parameters.
     pub given: Tys,
 }
 
@@ -125,13 +112,12 @@ impl Value {
     }
 }
 
-/// The type parameters of a declaration.
 #[derive(Debug)]
 pub(crate) struct OwnerInfo<'a> {
     pub params: Tys,
-    /// The constraints, as far as somebody asked for them.
+    /// Constraints resolved on demand.
     constraints: Vec<Option<Ty>>,
-    /// Where they are written, if not in this file.
+    /// Source declaration and expressions for deferred constraint evaluation.
     source: Option<(Declared<'a>, Vec<&'a Expr>)>,
 }
 
@@ -145,24 +131,23 @@ pub(crate) struct FieldInfo<'a> {
     expr: &'a Expr,
 }
 
-/// A struct type. Its type parameters are those of the declaration around it.
+/// Struct literals inherit the enclosing declaration's type parameters.
 #[derive(Debug)]
 pub(crate) struct StructInfo<'a> {
     pub fields: Vec<FieldInfo<'a>>,
-    /// The numbers of the fields, sorted by their names.
+    /// Field indices sorted by name.
     by_name: Vec<u32>,
-    /// The numbers of the embedded ones.
     pub embedded: Rc<[usize]>,
-    /// Whether it can have no other fields.
+    /// False when parsing may have missed fields.
     pub is_whole: bool,
     pub params: Tys,
-    /// The package in which its fields can be used without an exported name.
+    /// Only this package can access unexported fields.
     pub package: Package,
     source: Option<Declared<'a>>,
 }
 
 impl StructInfo<'_> {
-    /// The numbers of the fields with a name. Only in code that does not compile there are several.
+    /// Two matching indices suffice to detect ambiguity in invalid structs.
     pub(crate) fn with_name(&self, name: Name) -> SmallVec<[usize; 2]> {
         let name_of = |number: &u32| self.fields[*number as usize].name;
         let start = self
@@ -170,7 +155,6 @@ impl StructInfo<'_> {
             .partition_point(|number| name_of(number) < name);
         let numbers = self.by_name[start..].iter();
         let numbers = numbers.take_while(|number| name_of(number) == name);
-        // Two are enough to know that it is not certain.
         numbers.take(2).map(|number| *number as usize).collect()
     }
 }
@@ -183,7 +167,7 @@ pub(crate) struct MethodInfo<'a> {
     signature: &'a Signature,
 }
 
-/// One part of a constraint. All of them have to hold, and for each one of its types.
+/// One union of `(is_tilde, type)` terms. A constraint intersects its unions.
 pub(crate) type Element = SmallVec<[(bool, Ty); 1]>;
 
 #[derive(Debug)]
@@ -192,7 +176,7 @@ pub(crate) struct InterfaceInfo<'a> {
     pub params: Tys,
     elements: Option<Rc<[Element]>>,
     element_exprs: &'a [Expr],
-    /// Whether there can be no other methods and elements.
+    /// False when parsing may have missed methods or constraint terms.
     pub is_whole: bool,
     pub package: Package,
     source: Option<Declared<'a>>,
@@ -204,23 +188,21 @@ pub(crate) struct LocalType {
     pub params: Tys,
 }
 
-/// Where code is that is looked at.
+/// Lexical environment of the declaration being evaluated, possibly in another file.
 pub(crate) struct Env<'a> {
     pub file: Text,
     pub package: Package,
-    /// The declaration around it, and the struct and interface types in that.
     pub decl: Option<Key>,
     pub literals: &'a [Members],
-    /// Its type parameters.
     pub params: Tys,
     pub scope: Scope,
-    /// Whether what is found becomes a link. Only for the file itself.
+    /// Suppress links while evaluating declarations from other files.
     pub is_recording: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Known {
-    /// Somebody further up asks for it.
+    /// In progress on the current resolution stack.
     Asked,
     Done(Ty),
 }
@@ -231,10 +213,9 @@ pub(crate) struct Resolver<'a, 'p> {
     view: &'a View<'p>,
     pub budget: &'a Budget,
     pub own: &'a FileInfo,
-    /// What only the file declares, or nothing if it does so twice.
+    /// File-exclusive declarations; `None` marks duplicates.
     own_names: FxHashMap<Name, Option<Found>>,
     pub types: Types,
-    /// Types of names in packages.
     known: FxHashMap<Key, Known>,
     const_types: FxHashMap<*const Expr, Ty>,
     right_sides: FxHashMap<Key, Known>,
@@ -242,45 +223,42 @@ pub(crate) struct Resolver<'a, 'p> {
     owner_of: FxHashMap<Key, Option<Owner>>,
     structs: Vec<StructInfo<'a>>,
     interfaces: Vec<InterfaceInfo<'a>>,
-    /// Struct or interface types by their place in a declaration.
+    /// Literal IDs keyed by enclosing declaration and source ordinal.
     literals: FxHashMap<(Key, u32), u32>,
     pub local_types: Vec<LocalType>,
     pub own_methods: FxHashMap<Key, Option<Rc<OwnMethods>>>,
     pub needed: FxHashMap<TypeName, Rc<Needed>>,
     pub implemented: FxHashMap<Key, Rc<Implements>>,
-    /// How many steps this used itself, without those for answers.
+    /// Resolver work excluding the project's own query evaluation.
     pub spent: Cell<usize>,
-    /// How many it can use at most to find out what the names of the file mean.
+    /// Local ceiling for the name resolution phase.
     pub limit: usize,
-    /// How many steps have to be left of the budget. Below that, everything stops as without steps.
+    /// Budget set aside for later phases.
     pub reserve: u64,
-    /// How many are left to find out what the methods of the file do in types that embed theirs. A
-    /// type that is embedded everywhere must not use up all that the file can do.
+    /// Separate allowance for reverse embedding searches so widely embedded types cannot
+    /// consume the entire file budget.
     pub embedder_steps: usize,
-    /// Whether these steps were not enough.
+    /// Truncation prevents reuse as a complete document.
     pub is_cut: bool,
-    /// How many methods it asked for.
     methods: Cell<usize>,
-    /// Whether everything can be used that tests of its package declare.
+    /// Implementation searches also see test-only declarations.
     pub sees_tests: bool,
     pub env: Env<'a>,
     pub links: Vec<Link>,
     pub definitions: Vec<Definition>,
     next_local: u32,
-    /// Fields and methods that only this file knows.
+    /// Function-local members absent from the project index.
     pub local_members: rustc_hash::FxHashSet<Name>,
-    /// The labels of the current function, and the jumps to them.
     pub labels: FxHashMap<Name, Target>,
     pub jumps: Vec<Ident>,
 }
 
-/// Something that is built with nothing special.
+/// Hash of the empty header and filename constraints used by bundled packages.
 pub(crate) fn usual_constraint() -> Text {
     Text::of("\n ")
 }
 
 impl<'a, 'p> Resolver<'a, 'p> {
-    /// `path` and `file` are those of the file, and `own` is what the project says about it.
     pub(crate) fn new(view: &'a View<'p>, path: &str, file: &'a File, own: &'a FileInfo) -> Self {
         let mut own_names = FxHashMap::default();
         for (decl, info) in own.decls(file) {
@@ -300,7 +278,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
                 entry.and_modify(|found| *found = None).or_insert(found);
             }
         }
-        // Nothing can refer to it.
+        // Go forbids references to `init` functions.
         own_names.remove(&Name::of("init"));
         for name in &own.shared {
             own_names.remove(name);
@@ -350,12 +328,11 @@ impl<'a, 'p> Resolver<'a, 'p> {
 
     // Limits
 
-    /// Whether nothing is left for this part of the work. What was found out since can be incomplete.
+    /// Results are unreliable once the phase reaches its reserve or exhausts the budget.
     pub(crate) fn is_over(&self) -> bool {
         self.budget.is_spent() || self.budget.left() < self.reserve
     }
 
-    /// Counts steps. Returns `false` if none are left.
     pub(crate) fn spend(&self, steps: usize) -> bool {
         let spent = self.spent.get().saturating_add(steps);
         self.spent.set(spent);
@@ -367,8 +344,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.budget.spend(steps) && !self.is_over()
     }
 
-    /// Runs what can lead to itself again, unless that happened too often. Names that it would have
-    /// looked at then have no link, and [`crate::document`] marks them as open.
+    /// Falls back at the recursion limit. `document` marks skipped identifiers open.
     pub(crate) fn nested<T>(&mut self, fallback: T, run: impl FnOnce(&mut Self) -> T) -> T {
         let budget = self.budget;
         budget.deeper(|| run(self)).unwrap_or(fallback)
@@ -396,14 +372,12 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// What a name means in a package.
     pub(crate) fn in_package(&self, package: Package, name: Name) -> Option<Picked> {
         if package.key == self.own.package.key
             && let Some(found) = self.own_names.get(&name)
         {
             return Some(found.map_or(Picked::Unclear, Picked::One));
         }
-        // The question is kept with its answer.
         if !self.spend(KEPT) {
             return None;
         }
@@ -443,7 +417,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// The names of all methods of a type, and whether there can be no others.
+    /// Sorted method names and whether the list is complete.
     pub(crate) fn method_names(&self, package: Package, ty: Name) -> Option<(&'a [Name], bool)> {
         let package = package.key;
         match self.ask(Question::MethodNames { package, ty })? {
@@ -471,7 +445,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
 
     pub(crate) fn link(&mut self, ident: Ident, target: Target) {
         if self.env.is_recording && !ident.name.is_blank() {
-            // At a limit, `target` can come from an answer that is not complete.
+            // A truncated lookup cannot justify a link.
             let is_over = self.spent.get() > self.limit || self.budget.is_spent();
             let target = if is_over { Target::Open } else { target };
             self.links.push(Link {
@@ -482,7 +456,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// Defines something in this file, which others can use or not.
     pub(crate) fn define(
         &mut self,
         ident: Ident,
@@ -500,7 +473,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// Defines a name that only this file can use.
     pub(crate) fn define_local(
         &mut self,
         ident: Ident,
@@ -516,7 +488,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         target
     }
 
-    /// Declares a variable or constant in the current block.
     pub(crate) fn declare_local(&mut self, ident: Ident, kind: SymbolKind, ty: Ty) {
         let target = self.define_local(ident, kind, Some(ty));
         let entity = Entity::Value { target, ty };
@@ -529,7 +500,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.types.form(ty)
     }
 
-    /// The type with a form. `is_own` tells whether it is a type of the repository.
     pub(crate) fn make_own(&mut self, form: Form, is_own: bool) -> Ty {
         let count = self.types.len();
         let ty = self.types.add(form, is_own);
@@ -539,7 +509,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         ty
     }
 
-    /// The type with a form that is made of other types.
     pub(crate) fn make(&mut self, form: Form) -> Ty {
         let is_own = matches!(
             form,
@@ -553,7 +522,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.types.add_list(types)
     }
 
-    /// Replaces type parameters in a type.
     pub(crate) fn replace(&mut self, ty: Ty, from: Tys, to: Tys) -> Ty {
         if from == to || !self.types.has_params(ty) {
             return ty;
@@ -570,7 +538,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         let count = self.types.len();
         let types = self.types.list(list).iter();
         let size = types.map(|ty| self.types.size(*ty)).sum::<usize>();
-        // For every type parameter it looks for the type.
+        // Each substitution scans the parameter list.
         let params = self.types.list(from).len();
         if !self.spend(2 + size * (1 + params / 8) / 4) {
             return list;
@@ -580,7 +548,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         new
     }
 
-    /// Runs with the code of a declaration of the project, which can be in another file.
+    /// Switches to a declaration's scope without recording links in the requesting file.
     fn in_decl<T>(
         &mut self,
         declared: Declared<'a>,
@@ -605,8 +573,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         })
     }
 
-    /// Declares the type parameters of the current declaration. Methods have those of their type,
-    /// under names of their own.
+    /// Method receivers can rename the enclosing type's parameters.
     pub(crate) fn bind_type_params(&mut self, data: &'a DeclData) {
         let own = match data {
             DeclData::Function {
@@ -664,7 +631,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         &self.owners[owner.0 as usize]
     }
 
-    /// The type parameters that a declaration of the project has itself.
     pub(crate) fn owner_of(&mut self, found: Found) -> Option<Owner> {
         found.is_generic.then(|| self.owner_of_key(found.key))?
     }
@@ -686,7 +652,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         owner
     }
 
-    /// The type parameters of a type that is known to be a named one.
     pub(crate) fn params_of(&mut self, key: Key) -> Tys {
         let owner = self.owner_of_key(key);
         owner.map_or(Tys::NONE, |owner| self.owner(owner).params)
@@ -705,12 +670,11 @@ impl<'a, 'p> Resolver<'a, 'p> {
         owner
     }
 
-    /// Adds the type parameters of a type in a function. Their constraints come later.
+    /// Local type parameters enter scope before their constraints resolve.
     pub(crate) fn add_local_owner(&mut self, count: usize) -> Owner {
         self.add_owner(count, None)
     }
 
-    /// Links the constraints that are written in this file.
     pub(crate) fn constraints(&mut self, owner: Owner, params: &'a [Params]) {
         let mut number = 0;
         for group in params {
@@ -722,7 +686,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// The constraint of a type parameter as an interface.
     pub(crate) fn constraint(&mut self, owner: Owner, number: u32) -> Ty {
         let info = &self.owners[owner.0 as usize];
         let at = number as usize;
@@ -739,7 +702,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         ty
     }
 
-    /// A constraint as it is written. `~int | string` stands for an interface with that alone.
+    /// A bare type term or union denotes an implicit single-element interface.
     pub(crate) fn constraint_type(&mut self, expr: &'a Expr) -> Ty {
         let inner = expr.inner();
         let is_union = matches!(inner.first, First::Unary { .. })
@@ -756,12 +719,11 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.add_interface(Vec::new(), vec![element])
     }
 
-    /// The types between `|`.
     fn union(&mut self, expr: &'a Expr) -> Element {
         let is_part = |after: &&After| !matches!(after, After::Binary { .. });
         let count = expr.after.iter().take_while(is_part).count();
         let mut element = Element::new();
-        // Without what comes after it, the first part is a type like the others.
+        // The first type is the expression prefix before the first union operator.
         let first = match &expr.first {
             First::Unary {
                 operator: Unary::Tilde,
@@ -802,14 +764,13 @@ impl<'a, 'p> Resolver<'a, 'p> {
         &self.interfaces[number as usize]
     }
 
-    /// The number that a literal of the current declaration already has, and its keys.
+    /// Locates previously indexed literal members by declaration and ordinal.
     fn known_literal(&self, literal: Option<u32>) -> (Option<(Key, u32)>, Option<&'a Members>) {
         let members = literal.and_then(|number| self.env.literals.get(number as usize));
         let place = self.env.decl.zip(literal);
         (place.filter(|_| !self.env.is_recording), members)
     }
 
-    /// The type of `struct { … }`. The names in it are defined where the file itself has it.
     pub(crate) fn struct_type(&mut self, ty: &'a Struct) -> Ty {
         let params = self.env.params;
         let (place, members) = self.known_literal(ty.literal);
@@ -823,7 +784,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         let mut keys = members.map(|members| members.keys.iter());
         let mut infos = Vec::with_capacity(count);
         for fields in &ty.fields {
-            // Types of other files are only looked at when somebody wants to know.
+            // Defer field types from other files until lookup.
             let own = self.env.is_recording.then(|| self.ty(&fields.ty));
             for name in &fields.names {
                 let key = keys
@@ -873,7 +834,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.make(Form::Struct(number, params))
     }
 
-    /// The current declaration, to look at the rest of it later.
     fn source(&self) -> Option<Declared<'a>> {
         match self.env.is_recording {
             true => None,
@@ -881,7 +841,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// The type of a field, for a struct with these types for its parameters.
     pub(crate) fn field_type(&mut self, number: u32, at: usize, args: Tys) -> Ty {
         let info = &self.structs[number as usize];
         let (field, params) = (info.fields[at], info.params);
@@ -988,13 +947,13 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.replace(ty, params, args)
     }
 
-    /// The embedded interfaces and the types that an interface lists, still with its parameters.
+    /// Embedded interfaces and type terms before parameter substitution.
     pub(crate) fn unions(&mut self, number: u32) -> Rc<[Element]> {
         let info = &mut self.interfaces[number as usize];
         if let Some(elements) = &info.elements {
             return elements.clone();
         }
-        // It can embed itself in code that does not compile.
+        // Invalid interfaces may embed themselves.
         info.elements = Some([Element::from_slice(&[(false, Ty::UNKNOWN)])].into());
         let (exprs, source) = (info.element_exprs, info.source);
         let unknown = Rc::from([Element::from_slice(&[(false, Ty::UNKNOWN)])]);
@@ -1009,7 +968,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         elements
     }
 
-    /// The type of a function. With `declares` the names of its parameters can be used from now on.
+    /// `declares` makes parameter and result names visible to the function body.
     pub(crate) fn signature(&mut self, signature: &'a Signature, declares: bool) -> Ty {
         let mut names = Vec::new();
         let mut list = |this: &mut Self, params: &'a [Params], is_variadic: bool| {
@@ -1048,7 +1007,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
 
     // Declarations
 
-    /// What a name of a package stands for.
     pub(crate) fn found_value(&mut self, found: Found) -> Value {
         let generic = self.owner_of(found);
         Value {
@@ -1062,12 +1020,11 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// The type of a variable, constant or function, or the type that a name declares.
     pub(crate) fn type_of(&mut self, found: Found) -> Ty {
         let Found { key, kind, .. } = found;
         match self.known.get(&key) {
             Some(Known::Done(ty)) => return *ty,
-            // Its type depends on itself.
+            // Recursive dependency on a type still being resolved.
             Some(Known::Asked) => return Ty::UNKNOWN,
             None => {}
         }
@@ -1104,7 +1061,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         })
     }
 
-    /// The type of the value of a constant, which many others can repeat.
+    /// Repeated constant declarations share an initializer and its cached type.
     pub(crate) fn const_type(&mut self, value: &'a Expr) -> Ty {
         if let Some(ty) = self.const_types.get(&std::ptr::from_ref(value)) {
             return *ty;
@@ -1114,7 +1071,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         ty
     }
 
-    /// The type of one of the names in front of `=`.
     fn value_type(&mut self, values: &'a [Expr], at: usize, count: usize) -> Ty {
         if let ([value], 2..) = (values, count) {
             let types = self.several(value, count);
@@ -1126,7 +1082,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         }
     }
 
-    /// What the declaration of a type has on its right side.
     pub(crate) fn right_side(&mut self, key: Key) -> Ty {
         match self.right_sides.get(&key) {
             Some(Known::Done(ty)) => return *ty,
@@ -1139,7 +1094,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
         ty
     }
 
-    /// The value of a whole number that is constant, for the length of an array.
+    /// Evaluates integer constants for array lengths, including `iota`.
     pub(crate) fn number(&mut self, expr: &'a Expr, iota: Option<u32>) -> Option<u64> {
         use crate::ast::Binary;
         self.nested(None, |this| {
@@ -1202,8 +1157,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
 
     // Names
 
-    /// What a name without anything in front of it means here. `is_base` says that a `.` follows,
-    /// because only then it can be a package.
+    /// Only a selector base can resolve to an imported package.
     pub(crate) fn name(&mut self, ident: Ident, is_base: bool) -> Value {
         let name = ident.name;
         if name.is_blank() || !self.spend(1) {
@@ -1260,13 +1214,13 @@ impl<'a, 'p> Resolver<'a, 'p> {
                 in_dots = Some(Picked::Unclear);
             }
             if dots.has_unknown {
-                // It is most likely one of these names, but it could also be of another file.
+                // A missing dot import may still refer to project code.
                 is_elsewhere |= dots.has_missing;
                 other = Ty::OUTSIDE;
             }
         }
         if let Some(mut picked) = in_dots {
-            // What the package declares comes first.
+            // Unread package declarations can shadow dot imports.
             if in_package == Some(Picked::Unread) {
                 picked = Picked::Unclear;
             }
@@ -1316,7 +1270,6 @@ impl<'a, 'p> Resolver<'a, 'p> {
         self.found_value(found)
     }
 
-    /// What `package.name` means.
     pub(crate) fn name_in(&mut self, imported: Imported, ident: Ident) -> Value {
         let name = ident.name;
         let (path, is_own) = match imported {
@@ -1338,7 +1291,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
                         self.link(ident, Target::Outside);
                         Value::of(Ty::OUTSIDE)
                     }
-                    // The package should have it. It can be generated, or a mistake.
+                    // A missing package member may be generated or misspelled.
                     None => {
                         self.link(ident, Target::Outside);
                         Value::UNKNOWN

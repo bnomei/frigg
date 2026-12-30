@@ -1,4 +1,4 @@
-//! Which open places most likely mean the only symbol that has their name.
+//! Filters tentative PHP links when an open name matches a single project symbol.
 
 use std::sync::LazyLock;
 
@@ -10,8 +10,7 @@ use crate::LIBRARY;
 /// Methods of Laravel and Carbon, see `std/generate-names.php`.
 const OF_PACKAGES: &str = include_str!("../std/names.txt");
 
-/// Methods that objects from outside of a project have. `->json()` hardly means the only class of
-/// the project with such a method.
+/// Common external methods such as `->json()` weaken a unique same-name project match.
 static COMMON: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
     let declared = LIBRARY.iter().flat_map(|(_, text)| {
         let functions = text.split("function ").skip(1);
@@ -20,7 +19,7 @@ static COMMON: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
     OF_PACKAGES.lines().chain(declared).collect()
 });
 
-/// Whether a place is written like what the symbol is, and with the same letters.
+/// Requires matching spelling and syntax compatible with the candidate symbol kind.
 pub(crate) fn is_likely(guess: &Guess<'_>) -> bool {
     let name = guess.written.strip_prefix('$');
     let is_variable = name.is_some();
@@ -33,7 +32,7 @@ pub(crate) fn is_likely(guess: &Guess<'_>) -> bool {
     let is_called = guess.after.trim_start().starts_with('(');
     let is_function = guess.symbol.ends_with("().");
     match guess.symbol.rsplit_once('#') {
-        // A class.
+        // A trailing `#` identifies a class rather than a member.
         Some((_, "")) => !is_member && !is_variable,
         Some(_) if is_function => {
             is_member && is_called && !is_variable && !COMMON.contains(guess.name)
@@ -41,7 +40,7 @@ pub(crate) fn is_likely(guess: &Guess<'_>) -> bool {
         Some((_, member)) if member.trim_start_matches('`').starts_with('$') => {
             is_member && !is_called && is_variable == is_static
         }
-        // A constant or a case.
+        // Non-call static access can denote a constant or enum case.
         Some(_) => is_static && !is_called && !is_variable,
         None => is_function && !is_member && is_called && !is_variable,
     }

@@ -1,7 +1,5 @@
-//! Parse trees of the Python grammar, with node kinds as numbers.
-//!
-//! The grammar names its nodes with strings. Looking a string up for every node is slow, so the
-//! kinds that matter here get an enum value once.
+//! Python syntax tree access. A cached lookup maps numeric grammar symbols to node kinds
+//! without comparing strings at each visit.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -138,7 +136,6 @@ node_kinds! {
     Yield = "yield",
 }
 
-/// The kinds by the number that a node has for its kind.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -153,7 +150,6 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Sized {
     fn k(self) -> Kind;
     fn field(self, field: &str) -> Option<Node<'t>>;

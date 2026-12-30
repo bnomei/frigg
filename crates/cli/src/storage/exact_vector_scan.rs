@@ -1,12 +1,8 @@
 //! Exact cosine nearest-neighbour scan over the embeddings in `semantic_chunk_embedding`.
 //!
-//! Reads every vector of one repository/provider/model partition in insertion order, keeps the
-//! closest `limit` rows in a bounded heap, and holds only a few rows in memory at a time.
-//!
-//! Distances are reproducible to the bit, because ranking compares them and callers derive scores
-//! from them. Each row's three sums run in `f32` in dimension order, and the final division runs in
-//! `f64`. Eight rows are summed side by side, so the compiler can vectorize across rows without
-//! changing the order of additions inside any row.
+//! A bounded heap retains the nearest rows in one repository/provider/model partition.
+//! Vectorizing across rows preserves the `f32` summation order within each vector.
+//! Square roots and division use `f64` before rounding the distance to `f32`.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -18,9 +14,7 @@ use crate::domain::{FriggError, FriggResult};
 
 const LANES: usize = 8;
 
-/// Rows per block in the tie rule: at the cut-off, equal distances are kept from the earliest block
-/// first and, inside a block, from the latest row first. Frigg 0.11 and earlier returned ties in
-/// this order for a freshly built index.
+/// At the cutoff, equal distances favor earlier blocks, then later rows within each block.
 const TIE_BLOCK_ROWS: usize = 1_024;
 
 #[derive(Debug, Clone, Copy)]
@@ -53,8 +47,7 @@ impl PartialEq for Rank {
 
 impl Eq for Rank {}
 
-/// Up to [`LANES`] vectors, one per lane. All of them are readable up to `width`, the longest one's
-/// length.
+/// Each active lane is zero-padded to the longest vector in this batch.
 struct RowBatch {
     values: Vec<[f32; DEFAULT_VECTOR_DIMENSIONS]>,
     chunk_ids: [String; LANES],
@@ -83,7 +76,6 @@ impl RowBatch {
                 blob.len()
             )));
         }
-        // Rows in one batch can differ in length. Shorter ones are zero-padded to the longest.
         let lane = self.rows;
         let length = components.len();
         for earlier in &mut self.values[..lane] {
@@ -146,7 +138,7 @@ pub(super) fn nearest_chunks(
         ))
     };
 
-    // Rowid order reads the table front to back. Any index would visit it in chunk-id order.
+    // Scan order determines which tied rows survive the cutoff.
     let mut statement = conn
         .prepare(
             r#"

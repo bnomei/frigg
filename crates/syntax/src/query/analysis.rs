@@ -1,5 +1,5 @@
-//! Finds out from the parse table which patterns no tree can match, and which steps cannot fail
-//! once a match has come to them (`ts_query__analyze_patterns`).
+//! Parse-table analysis of impossible patterns and guaranteed query steps
+//! (`ts_query__analyze_patterns`).
 
 use std::cmp::Ordering;
 use std::sync::atomic::{self, AtomicBool};
@@ -18,7 +18,7 @@ const MAX_PREDECESSOR_COUNT: usize = 256;
 const MAX_STATE_DEPTH: usize = 8;
 const MAX_ITERATION_COUNT: usize = 256;
 
-/// A nonterminal that the analysis is inside of.
+/// An open nonterminal in a candidate parse.
 #[derive(Clone, Copy, Default)]
 struct Frame {
     parse_state: StateId,
@@ -53,7 +53,7 @@ struct Nonterminal {
     places: Vec<Place>,
 }
 
-/// What [`Analysis::run`] found out about the children of one node.
+/// Search paths and reachable query steps for one node's children.
 #[derive(Default)]
 struct Analysis {
     ways: Vec<Way>,
@@ -351,8 +351,8 @@ impl Way {
         frames.iter().any(|frame| frame.symbol == symbol)
     }
 
-    /// Orders the ways so that those that came the least far are first. This is the order of C,
-    /// which is not a total order: a way with fewer frames than the other is always greater.
+    /// Preserve C's non-total ordering: a shorter left path always compares greater,
+    /// but a longer left path still compares its common frames first.
     fn compare(&self, other: &Self) -> Ordering {
         if self.depth < other.depth {
             return Ordering::Greater;
@@ -413,7 +413,6 @@ fn insert_sorted(items: &mut Vec<u16>, item: u16) {
 }
 
 impl Analysis {
-    /// Follows `ways` through the grammar until each one ended.
     fn run(&mut self, patterns: &Patterns, nonterminals: &[Nonterminal], stop: &AtomicBool) {
         let mut recursion_limit = 0;
         let mut final_step_count = 0;
@@ -442,7 +441,7 @@ impl Analysis {
                     self.did_abort = true;
                     return;
                 }
-                // Those that came the least far go first.
+                // Defer paths that have advanced beyond the next batch.
                 if let Some(last) = self.next_ways.last() {
                     match way.compare(last) {
                         Ordering::Less => {}

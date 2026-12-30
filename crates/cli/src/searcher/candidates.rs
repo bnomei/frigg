@@ -1,7 +1,4 @@
-//! Candidate file discovery for lexical and hybrid search.
-//!
-//! Walks repository trees (or manifest digests) to build the candidate universe that downstream
-//! lexical scans, path-witness recall, and retrieval projections consume.
+//! Repository walks, ordered candidate lists, and shared metadata checks for lexical and hybrid search.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -26,10 +23,7 @@ use super::{
     SearchTextQuery,
 };
 
-/// The files of `supplement` that `listed` does not have yet, each once.
-///
-/// A repository has many files and a supplement only a few, so only listed files with the path of
-/// such a file are kept for the comparison.
+/// Deduplicate supplements against the listing with storage proportional to the supplement.
 pub(super) fn unlisted_candidate_files(
     listed: &[Arc<SearchCandidateFile>],
     supplement: Vec<(String, PathBuf)>,
@@ -54,13 +48,13 @@ pub(super) fn candidate_files(files: Vec<(String, PathBuf)>) -> SearchCandidateF
     FilePiecesStore::of_process().list(files)
 }
 
-/// The files of a repository in the order of an answer.
+/// Repository candidates sorted for deterministic result ordering.
 pub(super) struct ListedFiles {
     pub(super) files: SearchCandidateFiles,
     visible: OnceLock<SearchCandidateFiles>,
-    /// Where each file is in the list that this one was made from.
+    /// Original digest indices for matching sorted paths to live file states.
     places: Vec<u32>,
-    /// When the last look at all files began, and whether it found all of them inside the root.
+    /// Start time and result of the last bulk containment check.
     last_look: Mutex<Option<(Moment, bool)>>,
 }
 
@@ -101,9 +95,8 @@ impl ListedFiles {
         }))
     }
 
-    /// Share a link and metadata check only if it started after this search began. A request that
-    /// arrives mid-check must see any edits made before it arrived, so it waits for the next check.
-    /// A list with links still needs the individual path checks and diagnostics.
+    /// Reuse a containment check only if it began strictly after this request started.
+    /// An earlier check could miss a symlink replacement. Links require per-path diagnostics.
     pub(super) fn are_inside_root(&self, since: Moment, look: impl FnOnce(Moment) -> bool) -> bool {
         // The check calls Rayon under the lock. A worker must never wait for that same lock.
         if rayon::current_thread_index().is_some() {
@@ -125,8 +118,7 @@ impl ListedFiles {
         }
     }
 
-    /// Notes the state in which `live`, a list of the same files, found each of them. Returns `false` if
-    /// it does not know them.
+    /// Confirm filter freshness from the same live listing, or return false if states are absent.
     pub(super) fn confirm(&self, live: &LiveFiles) -> bool {
         let Some(states) = &live.states else {
             return false;
@@ -141,7 +133,7 @@ impl ListedFiles {
         true
     }
 
-    /// Whether a list made from `files` would be this one.
+    /// Check path identity at the original digest positions before reusing the sorted listing.
     pub(super) fn is_of(&self, files: &[FileMetadataDigest]) -> bool {
         let places = self.places.iter().map(|place| files.get(*place as usize));
         let mut both = self.files.iter().zip(places);
@@ -152,7 +144,7 @@ impl ListedFiles {
     }
 }
 
-/// Drops the files that `keep` refuses. A list that keeps all of them stays shared.
+/// Preserve the shared allocation when every candidate passes.
 pub(super) fn retain_candidate_files(
     files: &mut SearchCandidateFiles,
     keep: impl Fn(&SearchCandidateFile) -> bool,
@@ -164,7 +156,6 @@ pub(super) fn retain_candidate_files(
     }
 }
 
-/// Drops the files that the filters or the path scope of a question leave out.
 pub(super) fn retain_wanted_files(
     files: &mut SearchCandidateFiles,
     query: &SearchTextQuery,
@@ -324,7 +315,6 @@ pub(super) fn search_root_scoped_runtime_config_candidates_for_repository(
 }
 
 pub(super) fn normalize_repository_relative_path(root: &Path, path: &Path) -> String {
-    // Every search does this for every file, and nearly all of them only need the root cut off.
     if let (Some(root), Some(path)) = (root.to_str(), path.to_str())
         && !root.is_empty()
         && let Some(relative) = path.strip_prefix(root)

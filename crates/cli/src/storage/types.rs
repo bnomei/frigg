@@ -1,7 +1,4 @@
-//! Storage record types for manifests, semantic chunks, and retrieval projections.
-//!
-//! Serde-stable record shapes exchanged between indexing, storage replace paths, and searcher
-//! projection loads; no runtime policy lives here.
+//! Manifest, semantic and projection records shared by indexing, storage and search.
 
 use std::collections::BTreeSet;
 
@@ -187,7 +184,7 @@ pub struct PathAnchorSketchProjection {
     pub score_hint: usize,
 }
 
-/// Encoded extraction results of one source file and the content they were made from.
+/// Encoded extraction results keyed by path, file content and extractor version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceFactsRecord {
     pub path: String,
@@ -195,31 +192,25 @@ pub(crate) struct SourceFactsRecord {
     pub facts: Vec<u8>,
 }
 
-/// Names that link a PHP or Blade file to others, as short hashes that ignore case.
-///
-/// They tell which files an edit can affect. Two names with the same hash only make an index run look
-/// at a file for nothing.
+/// Case-insensitive PHP and Blade name hashes for dependency invalidation.
+/// Collisions can expand the set of files to recheck, not exclude affected files.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LinkNames {
-    /// Names that other files can refer to.
     pub declared: Vec<u32>,
-    /// Names that the file refers to.
     pub used: Vec<u32>,
 }
 
 /// Atomic bundle of retrieval projection families written per manifest snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RetrievalProjectionBundle {
-    /// Names the SCIP files the rows were built from. Empty without any.
+    /// Identity of the input SCIP artifacts, empty when none were used.
     pub scip_key: String,
-    /// Files that changed after the file list of the snapshot was made and before they were read, so
-    /// their rows are of another text.
+    /// Files that changed between manifest capture and projection extraction.
     pub outdated_paths: Vec<String>,
-    /// Files whose relations are in `path_relations`, if these have no head because they are not those
-    /// of all files.
+    /// Source paths to replace when `path_relations` has no full-family head.
     pub relation_sources: BTreeSet<String>,
-    /// New and removed files, if `path_witness` and `entrypoint_surface` have no head because they are
-    /// only those of new files. `test_subject` has none then either without one for `path_relations`.
+    /// Added and removed paths for incremental witness and entrypoint updates.
+    /// Removed paths invalidate existing rows without supplying replacements.
     pub changed_paths: BTreeSet<String>,
     pub heads: Vec<RetrievalProjectionHeadRecord>,
     pub path_witness: Vec<PathWitnessProjection>,

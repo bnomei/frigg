@@ -1,8 +1,6 @@
-//! Finds the crates of a repository from its Cargo manifests.
-//!
-//! Follows the Cargo book: target discovery, inheritance from the workspace, path dependencies with
-//! renames and patches, and which features a build of the whole workspace turns on. Nothing is
-//! downloaded and Cargo does not run, so dependencies outside the repository are only known by name.
+//! Cargo target discovery, workspace inheritance and feature activation from manifests.
+//! Models local paths, renames and patches using Cargo Book rules without running Cargo
+//! or fetching dependencies. External crates are known only by name.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -18,7 +16,7 @@ pub(crate) enum TargetKind {
     Test,
     Bench,
     Build,
-    /// A file that belongs to no other target, such as an input of a compile-fail test.
+    /// Standalone file outside discovered targets, e.g. a compile-fail test input.
     Loose,
 }
 
@@ -36,13 +34,11 @@ impl TargetKind {
     }
 }
 
-/// A crate that Cargo would build.
 #[derive(Debug, Clone)]
 pub(crate) struct Target {
     pub kind: TargetKind,
-    /// Name of the crate in code.
+    /// Rust identifier, not necessarily the package name.
     pub name: String,
-    /// Path of the root file.
     pub root: String,
     pub package: usize,
 }
@@ -50,17 +46,17 @@ pub(crate) struct Target {
 #[derive(Debug, Default)]
 pub(crate) struct Package {
     pub name: String,
-    /// Directory of the manifest, empty for the root of the repository.
+    /// Empty for a manifest at the repository root.
     pub directory: String,
     pub edition: u16,
     pub flags: Flags,
-    /// Names that code can use for other crates.
+    /// Keyed by the crate name visible to Rust code.
     pub dependencies: BTreeMap<String, Dependency>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dependency {
-    /// The library of another package of the repository.
+    /// Library of another repository package.
     Package(usize),
     External,
 }
@@ -76,20 +72,17 @@ struct Manifest {
     table: Table,
 }
 
-/// A dependency in the manifest of a package.
 struct Edge {
     from: usize,
-    /// Its key in the manifest.
+    /// Manifest key, which may be a rename.
     key: String,
-    /// The package that it means, if that is in the repository.
+    /// Local package index, absent for external dependencies.
     to: Option<usize>,
-    /// What the manifests ask of that package.
     features: Vec<String>,
     is_optional: bool,
 }
 
-/// Reads the workspace. `files` are all paths of the repository that matter, sorted, and `read`
-/// returns the text of one of them.
+/// Discover targets from sorted repository paths. Only manifests require text reads.
 pub(crate) fn read_workspace<T: AsRef<str>>(
     files: &[String],
     read: impl Fn(&str) -> Option<T>,
@@ -167,7 +160,7 @@ pub(crate) fn read_workspace<T: AsRef<str>>(
             let field = |name| table.and_then(|table| table.get(name));
             let package_name = field("package").and_then(Value::as_text);
             let path = field("path").and_then(Value::as_text);
-            // Every member can inherit the same long entry.
+            // Charge inherited lists per member, not just once at the workspace root.
             let listed = [table, own_table]
                 .into_iter()
                 .flatten()
@@ -203,7 +196,7 @@ pub(crate) fn read_workspace<T: AsRef<str>>(
                 is_optional: written("optional").any(|value| *value == Value::Bool(true)),
             });
             let dependency = to.map_or(Dependency::External, Dependency::Package);
-            // The same key can be an ordinary and a development dependency.
+            // Prefer a local package if regular and development dependency keys overlap.
             if dependency != Dependency::External || !package.dependencies.contains_key(&ident) {
                 package.dependencies.insert(ident, dependency);
             }
@@ -234,7 +227,7 @@ fn dependency_entries(table: &Table) -> impl Iterator<Item = (&str, &Value)> {
         .flat_map(|section| section.iter().map(|(key, value)| (key.as_str(), value)))
 }
 
-/// Paths of the packages that a workspace puts in the place of others, by their names.
+/// Workspace `[patch]` paths keyed by package name.
 fn patched_paths(root: &Table) -> HashMap<&str, &str> {
     let mut paths = HashMap::new();
     let sources = root.get("patch").and_then(Value::as_table);
@@ -250,22 +243,20 @@ fn patched_paths(root: &Table) -> HashMap<&str, &str> {
     paths
 }
 
-/// Something that features turn on: a feature of a package, or one of its dependencies by the key
-/// in the manifest.
+/// Feature and dependency switches are distinct even when their names match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Switch<'a> {
     Feature(usize, &'a str),
     Dependency(usize, &'a str),
 }
 
-/// What the manifests say about features. The rules are those of the Cargo book. Where it says
-/// nothing, Cargo itself was asked.
+/// Cargo feature graph, including optional dependencies and weak feature edges.
 struct Features<'a> {
     members: &'a [&'a Manifest],
     edges: &'a [Edge],
-    /// Dependencies by the package that has them and their key.
+    /// One key can occur in multiple dependency tables.
     by_key: HashMap<(usize, &'a str), Vec<&'a Edge>>,
-    /// Dependencies that a list of features names as `dep:key`. They are no features of their own.
+    /// Explicit `dep:key` references suppress the implicit feature of that name.
     hidden: HashSet<(usize, &'a str)>,
     work: &'a Work,
 }
@@ -293,7 +284,6 @@ impl<'a> Features<'a> {
         features
     }
 
-    /// The features that a package lists.
     fn of_package(
         &self,
         package: usize,
@@ -312,18 +302,17 @@ impl<'a> Features<'a> {
         same.map_or(&[], Vec::as_slice)
     }
 
-    /// Whether an optional dependency is also a feature that no list mentions.
+    /// Optional dependencies expose an implicit feature unless hidden by `dep:key`.
     fn is_implicit(&self, package: usize, key: &'a str) -> bool {
         let mut edges = self.edges(package, key).iter();
         edges.any(|edge| edge.is_optional) && !self.hidden.contains(&(package, key))
     }
 
-    /// Calls `add` with everything that one switch turns on directly. That can depend on a second
-    /// one, as in `key?/feature`.
+    /// Report direct activations and any prerequisite, e.g. `key` for `key?/feature`.
     fn follow(&self, switch: Switch<'a>, mut add: impl FnMut(Switch<'a>, Option<Switch<'a>>)) {
         let mut add = |found: Switch<'a>, condition| {
             let (Switch::Feature(_, name) | Switch::Dependency(_, name)) = found;
-            // A list can name the same feature of very many packages.
+            // Charge each activation edge, including repeated long feature names.
             if self.work.spend(8 + name.len() / 8) {
                 add(found, condition);
             }
@@ -359,7 +348,7 @@ impl<'a> Features<'a> {
             let dependency = Switch::Dependency(package, key);
             if weak.is_none() {
                 add(dependency, None);
-                // `gif/fast` also turns on a feature with the name `gif`.
+                // A strong `gif/fast` edge can also activate the local `gif` feature.
                 let edges = self.edges(package, key);
                 if self.is_implicit(package, key)
                     || self.list(package, key).is_some()
@@ -374,13 +363,13 @@ impl<'a> Features<'a> {
         }
     }
 
-    /// Turns on the default features of every package, and what they and the dependents ask for.
+    /// Seed workspace-wide activation with every package's defaults and required dependencies.
     fn turn_on(&self, packages: &mut [Package]) {
         let defaults = (0..packages.len()).map(|package| Switch::Feature(package, "default"));
         let needed = self.edges.iter().filter(|edge| !edge.is_optional);
         let needed = needed.map(|edge| Switch::Dependency(edge.from, &edge.key));
         let mut waiting = defaults.chain(needed).collect::<Vec<_>>();
-        // Packages can ask each other in circles, and for the same feature in many ways.
+        // Process each switch once, including cyclic activation chains.
         let mut is_on = HashSet::new();
         let mut on_condition = HashMap::<_, Vec<_>>::new();
         while let Some(switch) = waiting.pop() {
@@ -400,7 +389,7 @@ impl<'a> Features<'a> {
         }
     }
 
-    /// Collects the features that are not turned on, and what each of them turns on.
+    /// Propagate transitive activation masks back to disabled features for `cfg` lookup.
     fn add_others(&self, packages: &mut [Package]) {
         let mut turned_on_by = HashMap::<_, Vec<_>>::new();
         let mut waiting = Vec::new();
@@ -424,7 +413,7 @@ impl<'a> Features<'a> {
                 });
             }
         }
-        // Every feature gets new bits a few times at most.
+        // Monotone bit unions converge even for cyclic feature dependencies.
         while let Some((package, name)) = waiting.pop() {
             let own = packages[package].flags.other_features.get(name).copied();
             let own = own.unwrap_or_default();
@@ -533,7 +522,7 @@ fn add_targets(
     );
 }
 
-/// A package or target name as code writes it.
+/// Cargo names use hyphens where Rust identifiers use underscores.
 fn ident(name: &str) -> String {
     name.replace('-', "_")
 }
@@ -542,7 +531,7 @@ pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Directory of a path, empty for the root.
+/// The repository root has an empty directory name.
 pub(crate) fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
@@ -551,8 +540,8 @@ fn ancestors(directory: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(directory), |at| (!at.is_empty()).then(|| parent(at)))
 }
 
-/// Joins a path to a directory and removes `.` and `..`. A path that leaves the repository starts
-/// with `..` or `/`, so that it is not taken for one inside.
+/// Normalize paths lexically. Retain leading `..` or `/` so out-of-repository paths
+/// cannot match repository-relative source names.
 pub(crate) fn join(directory: &str, path: &str) -> String {
     let is_absolute = path.starts_with(['/', '\\']);
     let directory = if is_absolute { "/" } else { directory };

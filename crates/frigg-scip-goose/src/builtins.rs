@@ -1,8 +1,8 @@
-//! What the language has itself (§12 of its specification).
+//! Goose built-ins and their result types (specification §12).
 
 use crate::types::{ListKind, Type};
 
-/// Functions for arrays, as in `list.push(1)`. The project cannot declare others for these.
+/// Project overloads cannot replace these calls on array receivers.
 const OF_ARRAYS: &[&str] = &[
     "alloc_index",
     "alloc_ref",
@@ -54,7 +54,7 @@ const OTHERS: &[&str] = &[
     "thread_wait",
 ];
 
-/// Whether this is a function of the language. The project can declare one with the same name.
+/// A built-in name alone does not rule out a project overload.
 pub fn is_function(name: &str) -> bool {
     is_of_arrays(name) || OTHERS.contains(&name)
 }
@@ -63,12 +63,11 @@ pub fn is_of_arrays(name: &str) -> bool {
     OF_ARRAYS.contains(&name)
 }
 
-/// `list.len`
 pub fn is_property(name: &str) -> bool {
     matches!(name, "len" | "cap")
 }
 
-/// What a function returns, as far as it can matter.
+/// An empty list means no result types are modeled for this call.
 pub fn results(name: &str, types: &[Type], arguments: &[Type]) -> Vec<Type> {
     let written = || types.first().cloned().unwrap_or(Type::Unknown);
     let list = || arguments.first().map_or(Type::Unknown, Type::element);

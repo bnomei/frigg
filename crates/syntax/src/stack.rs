@@ -1,13 +1,8 @@
-//! The parse stack (`stack.c`).
+//! Graph-structured parse stack (`stack.c`). Versions share prefixes and merge compatible
+//! heads at the same input position, retaining links to distinct paths.
 //!
-//! An ambiguous file has several versions of the stack. They share their lower parts, and two
-//! versions that reach the same state at the same position merge into one node with two links. So
-//! the stack is a graph, and it keeps its nodes in one array.
-//!
-//! Most of a file is not ambiguous. Then there is one version, and its nodes from `Stack::mark` on
-//! follow each other in the array. A reduction takes them off the end, and needs only the first and
-//! the last of them for the totals of the new node, because each node has the totals of the whole
-//! stack below it.
+//! A single version can reduce its contiguous suffix in place. Cumulative totals at the
+//! boundaries give the contribution of the entire suffix without summing each tree.
 
 use frigg_syntax_tables::{BUILTIN_SYM_ERROR, StateId};
 
@@ -17,9 +12,8 @@ use crate::moves::Moves;
 
 const MAX_LINK_COUNT: usize = 8;
 const MAX_ITERATOR_COUNT: usize = 64;
-/// The trees that a walk copies in the time that it takes to visit a node.
+/// Charge tree copies and summary comparisons in units of stack traversal steps.
 const TREES_PER_STEP: usize = 16;
-/// The entries of a summary that it compares in this time.
 const ENTRIES_PER_STEP: usize = 8;
 
 /// The first node, which has no link.
@@ -89,8 +83,7 @@ struct Path {
 pub(crate) struct WholePath {
     /// The last node that it reached.
     node: u32,
-    /// The links that it takes at the nodes that have several. A path can pass millions of trees, and
-    /// most nodes have one link.
+    /// Store link choices only at forks; single-link chains need no path storage.
     links: Vec<u8>,
     tree_count: usize,
 }
@@ -115,19 +108,17 @@ pub(crate) struct Stack {
     nodes: Vec<StackNode>,
     links: Vec<[Link; MAX_LINK_COUNT - 1]>,
     heads: Vec<Head>,
-    /// If there is one version, then the nodes from here on follow each other, and nothing changed
-    /// the totals of the node below one of them after its creation.
+    /// With one version, nodes from here on are contiguous and their predecessors' totals
+    /// have not changed since each node was pushed.
     mark: u32,
     /// The nodes that a merge changed.
     changed: Vec<u32>,
     iterators: Vec<Path>,
     /// Empty between two calls of [`Stack::add_link`].
     merges: Vec<Merge>,
-    /// Empty arrays for trees.
+    /// Reusable empty buffers for stack walks.
     spare: Vec<Vec<NodeId>>,
-    /// Empty arrays for slices.
     spare_slices: Vec<Vec<Slice>>,
-    /// Empty arrays for summaries.
     spare_summaries: Vec<Vec<SummaryEntry>>,
     /// See [`Stack::take_steps`].
     steps: usize,
@@ -605,7 +596,7 @@ impl Stack {
         let Some(into) = self.add_or_find_link(arena, target, link) else {
             return;
         };
-        // Below two versions there can be thousands of comments, so this is no recursion.
+        // Merge iteratively: a shared suffix can contain arbitrarily many comments.
         let mut merges = std::mem::take(&mut self.merges);
         merges.push(Merge::new(target, link, into));
         while let Some(merge) = merges.last_mut() {
@@ -627,8 +618,7 @@ impl Stack {
         self.merges = merges;
     }
 
-    /// Adds a link to `target`, or returns the node below a link of `target` that the node below
-    /// `link` has to merge into.
+    /// Returns the merge destination for `link.node` if the link's predecessors can merge.
     fn add_or_find_link(&mut self, arena: &Arena, target: u32, link: Link) -> Option<u32> {
         self.steps += 1;
         if link.node == target {
@@ -732,10 +722,9 @@ impl Stack {
         self.spare_slices.push(slices);
     }
 
-    /// Pops `count` trees. Extras do not count. Each path through the graph gives a slice, and a
-    /// new version for each node that a path ends at. The slices of a version are neighbours.
+    /// Pops `count` non-extra trees, returning one slice per path. Paths ending at the same
+    /// node share a new version and occupy adjacent slices.
     pub(crate) fn pop_count(&mut self, arena: &Arena, version: usize, count: u32) -> Vec<Slice> {
-        // Most nodes have one link.
         let mut trees = self.spare_trees();
         let (mut node, mut left) = (self.heads[version].node, count);
         while left > 0 {

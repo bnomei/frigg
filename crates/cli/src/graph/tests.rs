@@ -1,4 +1,4 @@
-//! Unit tests for symbol-graph relation traversal, heuristic hints, SCIP ingest validation, and precise navigation selection.
+//! Heuristic traversal, SCIP ingest and precise navigation tests.
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
@@ -12,7 +12,6 @@ fn symbol(symbol_id: &str, display_name: &str, kind: &str, path: &str, line: usi
     SymbolNode::new(symbol_id, "repo-001", display_name, kind, path, line)
 }
 
-/// Adds one artifact in its own overlay.
 fn add(
     graph: &mut SymbolGraph,
     repository_id: &str,
@@ -439,7 +438,7 @@ fn scip_protobuf_ingest_maps_and_persists_normalized_records() {
     );
 }
 
-/// An index of 40 documents, of which one is larger than a piece in tests.
+/// One document exceeds the test batch size and must be decoded on its own.
 fn index_of_several_pieces() -> Vec<u8> {
     let metadata = ScipMetadata {
         tool_name: "frigg-test",
@@ -475,7 +474,7 @@ fn index_of_several_pieces() -> Vec<u8> {
 #[test]
 fn scip_columns_in_utf16_units_or_characters_become_bytes() {
     let source = "let size;\nlet a = \"é😀\"; größe(a);\n";
-    // How indexes number what their columns count, and where these say that `größe` and the last `a` are.
+    // Ranges for `größe` and its argument in bytes, UTF-16 units and Unicode scalars.
     for (unit, [name, argument]) in [
         (1, [(18, 25), (26, 27)]),
         (2, [(15, 20), (21, 22)]),
@@ -571,7 +570,7 @@ fn scip_protobuf_documents_of_several_pieces_share_symbols() {
 
 #[test]
 fn scip_file_that_shrinks_while_it_is_read_fails_and_leaves_no_trace() {
-    /// Bytes of a file that had `size` bytes when its size was asked for.
+    /// Reports the original length on seek but returns fewer bytes on read.
     struct Shrunk<'a> {
         bytes: Cursor<&'a [u8]>,
         size: u64,
@@ -1127,7 +1126,7 @@ fn graphs_that_share_their_scip_data_answer_like_one_graph() {
         });
         serde_json::json!({ "documents": [document] }).to_string()
     };
-    // In the order of the symbols, those of the one file are between those of the other.
+    // The two files' symbols interleave in lexical order.
     let files = [
         ("one.ts", ["pkg `a`.", "pkg `a`/z#"]),
         ("two.rs", ["pkg `a`/a#", "pkg `a`/a`/b#"]),
@@ -1187,8 +1186,7 @@ fn graphs_that_share_their_scip_data_answer_like_one_graph() {
 #[test]
 fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
     let mut graph = SymbolGraph::default();
-    // `src/b.rs` comes first in the file, but documents apply in path order, so its label wins.
-    // Its second document repeats a site of the first one with fewer roles, and still wins.
+    // Path order decides labels. For repeated sites in one path, later roles replace earlier ones.
     let first = br#"{ "documents": [
       { "relative_path": "src/b.rs",
         "occurrences": [
@@ -1231,8 +1229,7 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
         (3, 2)
     );
     assert_eq!(summary.occurrences_upserted, 4);
-    // The old path and symbol tables are now sorted, not in insertion order. Rolling back
-    // must keep even the strings stored after the lexicographically last one.
+    // Finalization sorts IDs, not string bytes. Rollback must preserve the entire original buffer.
     overlay.finish();
     let mut overlay = graph.scip_overlay("repo-001");
     overlay
@@ -1328,8 +1325,7 @@ fn precise_occurrences_keep_long_ranges_and_all_roles_across_edits() {
     }
 }
 
-/// Files change at random and are removed. Most symbols belong to one file, and some to several, as
-/// namespaces do.
+/// Randomized edits and deletions cover both file-local symbols and shared namespaces.
 #[test]
 fn replaced_documents_give_the_same_answers_as_loading_everything() {
     let id = "repo-001";
@@ -1395,7 +1391,7 @@ fn replaced_documents_give_the_same_answers_as_loading_everything() {
                 if number < 32 && below(2) == 0 {
                     continue;
                 }
-                // What files say about a namespace is nearly always the same.
+                // Occasionally vary a shared namespace's description to force a reload.
                 let is_plain = number >= 32 && below(20) > 0;
                 let title = if is_plain { 0 } else { below(6) };
                 let related = symbols[below(35) as usize].as_str();
@@ -1424,7 +1420,7 @@ fn replaced_documents_give_the_same_answers_as_loading_everything() {
         let outdated = outdated.filter(|(path, document)| files.get(*path) != Some(*document));
         let outdated = outdated.map(|(path, _)| path.clone()).collect();
         let all = load(files.values().collect());
-        // Another graph with the same data stays as it is.
+        // A graph sharing the old data must retain its original answers.
         let other = SymbolGraph::sharing_precise_data([&kept]);
         let unchanged = answers(&other);
         kept = match kept.with_documents_of(id, newer, &outdated) {

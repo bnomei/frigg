@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Downloads the library that Frigg up to 0.11.0 loads on Linux. The proving ground runs such binaries.
+# Supply ORT_DYLIB_PATH for proving-ground runs of Frigg through 0.11.0.
+# Print the cached library path on supported GNU/Linux targets, nothing elsewhere.
+# Update the archive digests with the runtime version.
 set -euo pipefail
 
 : "${TARGET:?TARGET is required}"

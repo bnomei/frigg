@@ -1,7 +1,6 @@
-//! Resolves the files that git knows in a repository: `links <root> [state] [links.tsv]`.
-//!
-//! Continues from the state file if there is one, and replaces it. The links are lines of path,
-//! place, `D` or `R`, and symbol, only for files that were resolved now.
+//! Index Git-tracked Rust sources with `links <root> [state] [links.tsv]`.
+//! The optional state file is read and replaced. The TSV is overwritten with newly
+//! resolved occurrences only: path, zero-based line and byte-column pairs, `D` or `R`, symbol.
 
 use std::fmt::Write as _;
 use std::io::Write as _;

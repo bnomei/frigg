@@ -1,4 +1,4 @@
-//! Integration tests for workspace MCP handlers (attach, prepare, current status, and repository listing).
+//! Repository visibility and index lifecycle across workspace attachment and preparation.
 
 use super::*;
 use frigg::mcp::types::{
@@ -477,8 +477,7 @@ async fn workspace_attach_reports_schema_only_storage_as_uninitialized() {
         .expect("workspace_attach should succeed for schema-only storage")
         .0;
 
-    // `workspace_attach` uses Ensure indexing: schema-only storage is promoted to Ready
-    // after attach ensures a manifest snapshot exists for the adopted repository.
+    // Ensure mode adds the manifest snapshot missing from schema-only storage.
     assert_eq!(
         response.storage.index_state,
         WorkspaceStorageIndexState::Ready

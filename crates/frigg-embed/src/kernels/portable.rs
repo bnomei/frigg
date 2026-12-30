@@ -1,11 +1,10 @@
-//! Four values at a time without naming an instruction set, for CPUs that `x86` does not cover.
+//! Four-lane fallback with no target-specific intrinsics.
 
 use super::generic::Simd;
 use super::kernels;
 
 pub(super) struct Portable;
 
-/// Applies `$operation` to each lane.
 macro_rules! each {
     ($a:ident, $b:ident, $operation:expr) => {{
         let mut result = $a;
@@ -26,12 +25,12 @@ impl Simd for Portable {
     }
     #[inline(always)]
     unsafe fn load(from: *const f32) -> [f32; 4] {
-        // SAFETY: the caller has four values there, and an array of them needs no other alignment.
+        // SAFETY: the caller provides four readable floats. `[f32; 4]` shares `f32` alignment.
         unsafe { *from.cast() }
     }
     #[inline(always)]
     unsafe fn store(to: *mut f32, value: [f32; 4]) {
-        // SAFETY: as in `load`.
+        // SAFETY: the caller provides four writable floats. `[f32; 4]` shares `f32` alignment.
         unsafe { *to.cast() = value }
     }
     #[inline(always)]

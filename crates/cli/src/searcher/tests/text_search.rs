@@ -1,4 +1,4 @@
-//! Text-search regression modules covering literal, regex, ripgrep, ordering, candidate discovery, and hybrid recall.
+//! Candidate discovery, lexical backend parity, result ordering, and hybrid recall.
 
 use super::*;
 

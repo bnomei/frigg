@@ -1,4 +1,4 @@
-//! Regression tests that literal, regex, and hybrid search modes return identical ordering across repeated runs.
+//! Repeatable literal and regex ordering with repository, path, and language filters.
 
 use super::*;
 

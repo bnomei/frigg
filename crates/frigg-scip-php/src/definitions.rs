@@ -1,4 +1,4 @@
-//! What a file declares, and what that implements.
+//! Emit SCIP definitions and implementation relationships from PHP declarations.
 
 use frigg_scip::{Definition, SymbolKind};
 
@@ -10,7 +10,6 @@ use crate::project::{Keys, Origin};
 use crate::types::class_name;
 use crate::view::{Instance, ProjectView};
 
-/// The last part of a full name.
 fn short(name: &str) -> &str {
     name.rsplit('\\').next().unwrap_or(name)
 }
@@ -26,11 +25,10 @@ fn kind(member: &Member) -> SymbolKind {
     }
 }
 
-/// What a relation to a class or a member costs. A line of classes has many for every byte, and each
-/// repeats a symbol in the index.
+/// Charge per repeated symbol: transitive relations can grow quadratically with inheritance depth.
 const RELATION: usize = 64;
 
-/// Writes all definitions of a file except for variables. `keys` belong to what is in `lowered`.
+/// Emit non-variable definitions. `keys` and `lowered` must use the same declaration order.
 pub(crate) fn define(
     view: ProjectView<'_, '_>,
     keys: &Keys,
@@ -46,7 +44,7 @@ pub(crate) fn define(
         .zip(&keys.classes);
     for ((class, places), (key, members)) in classes {
         let Some(entry) = view.class_at(*key) else {
-            // The budget is spent, so nothing is known about parents.
+            // Preserve the class definition even when the budget prevents ancestry lookup.
             if let Some(name) = places.name {
                 let name_only = Definition::new(short(&class.text), SymbolKind::Class);
                 out.define(name, *key, name_only);

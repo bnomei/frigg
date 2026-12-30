@@ -1,7 +1,4 @@
-//! Index orchestration: planning, phased execution, semantic refresh, and manifest persistence.
-//!
-//! Re-exports the index plan, execution, semantic, and store modules that turn repository changes
-//! into durable manifests, retrieval projections, and embedding chunks.
+//! Full and incremental repository indexing for manifests, retrieval projections and embeddings.
 
 mod execution;
 mod plan;

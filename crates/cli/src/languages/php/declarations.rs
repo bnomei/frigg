@@ -1,4 +1,4 @@
-//! PHP declaration relations, such as class extension, and the graph edges they resolve to.
+//! PHP `extends` and `implements` relations for graph edges and implementation lookup.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ use super::resolution::{
 };
 use super::symbol_from_node;
 
-/// One PHP declaration edge such as class extension or trait use extracted from syntax.
+/// Source declaration and target spelling before either endpoint is resolved.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpDeclarationRelation {
     pub(crate) source_kind: SymbolKind,
@@ -23,6 +23,7 @@ pub(crate) struct PhpDeclarationRelation {
     pub(crate) relation: RelationKind,
 }
 
+/// Returns sorted, distinct edges for relations with two unambiguous endpoints.
 pub(crate) fn declaration_relation_edges_for_relations(
     relative_path: &str,
     symbols: &[SymbolDefinition],
@@ -54,6 +55,7 @@ pub(crate) fn declaration_relation_edges_for_relations(
     edges
 }
 
+/// Finds declarations that resolve to the indexed class or interface, not just its name.
 pub(crate) fn heuristic_implementation_candidates_for_target(
     target_symbol: &SymbolDefinition,
     evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
@@ -115,7 +117,6 @@ pub(crate) fn heuristic_implementation_candidates_for_target(
     matches
 }
 
-/// Collects what the class, interface or enum declared by this node extends and implements.
 pub(super) fn collect_declaration_relations(
     source: &str,
     node: Node<'_>,

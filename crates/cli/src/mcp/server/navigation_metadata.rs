@@ -1,7 +1,4 @@
-//! Navigation response metadata, structural follow-up derivation, and compact selection notes.
-//!
-//! Attaches navigation follow-up hints, compact selection notes, and structural metadata to
-//! location tool responses.
+//! Navigation response metadata, structural follow-up hints, and compact target selection notes.
 
 use super::*;
 use crate::languages::{
@@ -301,8 +298,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Mode and metadata of an answer without rows, for a name that leads to several symbols or to
-    /// none of the repository.
+    /// Distinguish external, unresolved, and ambiguous targets in responses without rows.
     pub(in crate::mcp::server) fn answer_without_target(
         selection: &NavigationTargetSelection,
         summary: Option<&NavigationTargetSelectionSummary>,
@@ -378,7 +374,6 @@ impl FriggMcpServer {
         }
     }
 
-    /// Whether an answer had to do without precise data that comes shortly.
     pub(in crate::mcp::server) fn awaits_precise_data(
         metadata: Option<&crate::mcp::types::MetadataObject>,
     ) -> bool {
@@ -492,7 +487,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// The precision of an answer that lacks what Frigg's own index leaves open.
+    /// Unresolved occurrences make the result partial even with full artifact coverage.
     pub(in crate::mcp::server) fn precision_with_open_places(
         coverage_mode: PreciseCoverageMode,
         open_places: Option<usize>,

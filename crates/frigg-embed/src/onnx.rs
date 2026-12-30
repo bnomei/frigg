@@ -1,8 +1,5 @@
-//! Reads the weights out of `model.onnx`.
-//!
-//! An ONNX file is one protobuf message. Only the fields on the way to the weights are read, by the
-//! numbers that the public `onnx.proto` gives them. The operators in the file are not needed,
-//! because `encoder` implements the one model that this crate supports.
+//! Reads MiniLM weights using the protobuf field numbers from `onnx.proto`.
+//! The encoder implements the model directly, so the reader skips graph operators.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -18,7 +15,7 @@ const WEIGHT_BYTES: u64 = 9;
 /// The `data_type` of little-endian 32-bit floats.
 const FLOAT: u64 = 1;
 
-/// Where each weight lies in the file.
+/// Index of tensor shapes and byte ranges by name.
 pub(crate) struct WeightFile {
     path: PathBuf,
     weights: HashMap<String, Weight>,
@@ -57,7 +54,7 @@ impl WeightFile {
         })
     }
 
-    /// Reads one weight, which must have this shape.
+    /// Rejects tensors with the wrong shape, element type or byte count.
     pub(crate) fn read(&self, name: &str, shape: &[usize]) -> io::Result<Vec<f32>> {
         let weight = self
             .weights
@@ -74,7 +71,7 @@ impl WeightFile {
                 "the weight {name} has another shape or type"
             )));
         }
-        // Each call opens the file, so that threads can read different weights at once.
+        // Independent file offsets allow concurrent weight reads.
         let mut file = File::open(&self.path)?;
         file.seek(SeekFrom::Start(weight.offset))?;
         let mut values = Vec::with_capacity(length);
@@ -89,14 +86,13 @@ impl WeightFile {
     }
 }
 
-/// The value of a field. The content of `Bytes` follows in the file and ends at this offset.
+/// `Bytes` stores the exclusive end offset of the unread payload.
 #[derive(Clone, Copy)]
 enum Value {
     Number(u64),
     Bytes(u64),
 }
 
-/// Reads protobuf fields from a file and keeps track of its position.
 struct Reader {
     input: BufReader<File>,
     at: u64,
@@ -110,7 +106,7 @@ impl Reader {
         Ok(Self { input, at: 0, end })
     }
 
-    /// The next field before `end`. The reader then stands at the content of `Bytes`.
+    /// Leaves the cursor at the start of a `Bytes` payload, or after a number.
     fn field(&mut self, end: u64) -> io::Result<Option<(u64, Value)>> {
         if self.at >= end {
             return Ok(None);
@@ -159,7 +155,6 @@ impl Reader {
         Ok((name, weight))
     }
 
-    /// Moves to the end of a value that nobody reads.
     fn skip(&mut self, value: Value) -> io::Result<()> {
         if let Value::Bytes(end) = value {
             self.input.seek_relative((end - self.at) as i64)?;
@@ -168,7 +163,7 @@ impl Reader {
         Ok(())
     }
 
-    /// A number in 7-bit groups, the lowest one first.
+    /// Protobuf varint, least significant 7-bit group first.
     fn number(&mut self) -> io::Result<u64> {
         let mut number = 0;
         for shift in (0..64).step_by(7) {
@@ -211,7 +206,7 @@ mod tests {
         .concat()
     }
 
-    /// A model with a weight of 2 × 3 values and the fields around it that real files have.
+    /// Unrelated fields surround the 2 × 3 tensor to exercise field skipping.
     fn model() -> Vec<u8> {
         let values = [1.5_f32, -2.0, 0.0, 3.25, 1e-9, -1e9].map(f32::to_le_bytes);
         let weight = [

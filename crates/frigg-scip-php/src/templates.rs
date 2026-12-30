@@ -1,8 +1,5 @@
-//! Where Laravel finds templates and components by their names.
-//!
-//! `layouts.app` is `layouts/app.blade.php` in a directory for views. That is `resources/views`,
-//! or a directory that some code adds. `pagination::simple` is in the directory for `pagination`,
-//! which only code can say.
+//! Resolve Laravel view and component names against application, package and test registrations.
+//! Dots separate path segments; `package::view` selects a registered namespace.
 
 use std::sync::Arc;
 
@@ -19,41 +16,38 @@ use crate::syntax::{Kind, NodeExt};
 use crate::types::Ty;
 
 stored! {
-    /// What some code says about the names of templates and components.
+    /// Extracted registration. An empty target records an unresolved override, not absence.
     #[derive(Debug, PartialEq, Eq)]
     pub struct Setup {
         pub kind: SetupKind,
-        /// The namespace of views, what a tag has in front of `::`, or a whole tag without `x-`.
-        /// Directories for components have `<` and `>` around it.
+        /// View namespace, component prefix or tag without `x-`. Angle brackets distinguish
+        /// anonymous component directories from ordinary view namespaces.
         pub name: Box<str>,
         pub to: Box<str>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum SetupKind {
-        /// A directory with templates, as the way there from the directory of the file.
+        /// View directory relative to the file registering it.
         Views,
-        /// The same from the directory of the application, which `base_path()` returns.
+        /// View directory relative to `base_path()`.
         OwnViews,
-        /// The namespace of the classes for components.
         Classes,
-        /// The name in front of the names of templates for components.
+        /// View prefix used by component templates.
         Parts,
-        /// The class or the template for a component. It is empty if nobody knows it.
+        /// Blade component class or template.
         Component,
-        /// The class for a component of Livewire. It is empty if nobody knows it.
         Livewire,
-        /// The namespace of the classes for Livewire. It is empty if nobody knows it.
+        /// Configured Livewire class namespace.
         LivewireClasses,
-        /// The model for who is logged in. It is empty if nobody knows it.
+        /// Authenticated user model.
         User,
-        /// Code finds the names of factories and their models in a way that nobody knows.
+        /// A custom resolver overrides model and factory naming conventions.
         FactoryNames,
     }
 }
 
 impl Setup {
-    /// The model for who is logged in. No name says that it is not known.
     pub(crate) fn user(class: &str) -> Self {
         Self {
             kind: SetupKind::User,
@@ -62,7 +56,6 @@ impl Setup {
         }
     }
 
-    /// The namespace of the classes for Livewire. No name says that it is not known.
     pub(crate) fn livewire(namespace: &str) -> Self {
         Self {
             kind: SetupKind::LivewireClasses,
@@ -72,38 +65,29 @@ impl Setup {
     }
 }
 
-/// The file in which Laravel gives classes second names.
 pub(crate) const ALIASES: &str = "config/app.php";
 
-/// The file that says in which directories Laravel looks for templates.
 pub(crate) const VIEW_PATHS: &str = "config/view.php";
 
-/// The file that says which model is for who is logged in.
 pub(crate) const USERS: &str = "config/auth.php";
 
-/// The file that says where the classes for Livewire are.
 pub(crate) const LIVEWIRE: &str = "config/livewire.php";
 
-/// Whether a path is this file of some application.
 pub(crate) fn is_file(path: &str, name: &str) -> bool {
     let start = path.len().checked_sub(name.len());
     let end = start.and_then(|start| path.get(start..));
     end.is_some_and(|end| end.eq_ignore_ascii_case(name))
 }
 
-/// The directory where Laravel looks if nobody says something else.
 const VIEWS: &str = "resources/views";
 
-/// The longest path that a symbol has completely. With only a part of it, two files could have the
-/// same.
+/// Reject oversized symbol paths rather than truncating them into collisions.
 const MAX_PATH: usize = 200;
 
-/// What the names of a template take, in steps of the budget. Every directory for views can have a
-/// name of its own for all that is in it.
+/// Charge per generated name: overlapping view roots can give one file multiple names.
 const NAME: usize = 64;
 
-/// The directory of the tests that a file belongs to, with a `/` at the end. What they say about
-/// names is only there while they run.
+/// Scope test registrations to their enclosing test directory.
 fn of_tests(path: &str) -> Option<&str> {
     let mut ends = path.match_indices('/').map(|(end, _)| end);
     ends.find(|end| is_of_tests(&path[..=*end]))
@@ -115,27 +99,24 @@ fn is_of_tests(directory: &str) -> bool {
     name.is_some_and(|name| matches!(&*name.to_ascii_lowercase(), "test" | "tests"))
 }
 
-/// A directory with templates.
 struct Root {
     namespace: Box<str>,
-    /// The directory of the application, the package or the tests, with a `/` at the end.
+    /// Application, package or test directory, including the trailing slash.
     base: Arc<str>,
-    /// The file with the code that says it. `None` if the application has it from the start.
+    /// Registering file, or `None` for the application's implicit views directory.
     by: Option<u32>,
 }
 
-/// A file that a name can mean.
 struct Template {
     root: u32,
-    /// The lowest one in a directory comes first.
+    /// Lower ranks win within a root: Blade before plain PHP.
     rank: u8,
-    /// An application can have its own version of what a package has.
+    /// Application overrides take precedence over package views.
     is_of_package: bool,
-    /// `None` if its path is too long.
+    /// Overlong paths have no symbol key.
     key: Option<Key>,
 }
 
-/// What names of templates and components mean.
 #[derive(Default)]
 pub(crate) struct Templates {
     roots: Vec<Root>,
@@ -143,12 +124,11 @@ pub(crate) struct Templates {
     setups: FxHashMap<(SetupKind, Name), SmallVec<[Said; 1]>>,
 }
 
-/// What some code says, behind the directory of its application, package or tests.
+/// Registration scope and target.
 type Said = (Arc<str>, Box<str>);
 
 impl Templates {
-    /// `paths` are the files of the project by their numbers, and `setups` has the numbers of the
-    /// files that say it.
+    /// Registration file numbers index `paths` in project source order.
     pub(crate) fn new(
         paths: &[Box<str>],
         setups: Vec<(u32, Setup)>,
@@ -158,7 +138,7 @@ impl Templates {
     ) -> Self {
         let mut templates = Self::default();
         let mut by_directory = FxHashMap::<Name, SmallVec<[u32; 1]>>::default();
-        // The views of a package are only there with their namespace.
+        // Package views require their registered namespace.
         let mut packages = FxHashSet::default();
         let mut last: Option<(u32, Arc<str>, Arc<str>)> = None;
         for (file, Setup { kind, name, to }) in setups {
@@ -166,7 +146,7 @@ impl Templates {
             if !budget.spend(4 + (name.len() + to.len() + path.len()) / 4) {
                 break;
             }
-            // Setups of one file come one after the other.
+            // Registrations arrive grouped by source file.
             let (_, application, base) = match last.take() {
                 Some(known @ (of, ..)) if of == file => known,
                 _ => {
@@ -212,7 +192,7 @@ impl Templates {
                 Some(name) => (name, 0),
                 None => (name, 1),
             };
-            // `.` stands for `/` in a name.
+            // Dots already denote directory separators in logical view names.
             let file = name.rfind('/').map_or(0, |at| at + 1);
             if name[file..].contains('.') {
                 continue;
@@ -286,7 +266,6 @@ impl Templates {
         templates
     }
 
-    /// The template with a name for the file `from`, which has a number and a path.
     pub(crate) fn template(
         &self,
         name: Name,
@@ -301,8 +280,8 @@ impl Templates {
         let root = |file: &Template| &self.roots[file.root as usize];
         let is_own = |root: &Root| root.by == Some(number);
         let is_around = |root: &Root| from.starts_with(&*root.base);
-        // What the file says itself counts most, and then the application around it. What an
-        // application has from the start is only for itself.
+        // Prefer file-local registrations, then the enclosing application. Never export
+        // implicit application roots or test-only paths to unrelated callers.
         let has_own = files.iter().any(|file| is_own(root(file)));
         let has_around = files.iter().any(|file| is_around(root(file)));
         let fits = |root: &Root| match (has_own, has_around) {
@@ -322,7 +301,7 @@ impl Templates {
             .values()
             .filter(|file| !(is_replaced && file.is_of_package))
             .map(|file| file.key);
-        // Several directories can have one with this name, and settings decide between them.
+        // Directory order depends on runtime configuration; distinct winners remain ambiguous.
         let first = keys.next()?;
         let is_only = keys.all(|key| key == first);
         Some(match first.filter(|_| is_only) {
@@ -331,7 +310,7 @@ impl Templates {
         })
     }
 
-    /// What some code says about a name, for the file at `from`.
+    /// Registrations must agree on a nonempty target within the applicable scope.
     pub(crate) fn setup(
         &self,
         kind: SetupKind,
@@ -357,7 +336,7 @@ impl Templates {
     }
 }
 
-/// The name of the component for a class if nothing else gives it one.
+/// Derive Laravel's default component tag from a class name.
 fn component_name(class: &str) -> String {
     let around = "\\View\\Components\\";
     let class = class.trim_start_matches('\\');
@@ -389,25 +368,22 @@ pub(crate) struct SetupReader<'c> {
     pub budget: &'c Budget,
 }
 
-/// The values of the arguments of a call.
 pub(crate) fn values<'t>(arguments: Option<Node<'t>>) -> impl Iterator<Item = Node<'t>> {
     let arguments = arguments.into_iter().flat_map(NodeExt::parts);
     arguments.filter_map(|argument| argument.parts().into_iter().last())
 }
 
 impl SetupReader<'_> {
-    /// What a call of a method says. It is empty if the call has nothing to do with templates.
     pub(crate) fn read(&self, node: Node<'_>) -> Vec<Setup> {
         let name = node.field("name").filter(|name| name.k() == Kind::Name);
         let Some(name) = name.map(|name| name.text(self.source)) else {
             return Vec::new();
         };
-        // Most calls are of something else.
         if !matches!(name.len(), 9..=27) {
             return Vec::new();
         }
         let name = name.to_ascii_lowercase();
-        // Blade and Livewire have a method for components.
+        // Blade and Livewire use different signatures for `component`.
         let is_of = |name: &str| {
             let object = node.field("object").or_else(|| node.field("scope"));
             let object = object.map_or("", |object| object.text(self.source));
@@ -433,7 +409,7 @@ impl SetupReader<'_> {
             }
             "addlocation" | "prependlocation" => Some(self.views("", value(0))),
             "anonymouscomponentpath" => {
-                // Tags without a prefix find what is there too.
+                // Anonymous component paths also accept unprefixed tags.
                 let mut found = self.views("<>", value(0));
                 if value(1).is_some() {
                     let prefix = text(1).unwrap_or_default();
@@ -476,7 +452,6 @@ impl SetupReader<'_> {
         Setup::user(class.trim_start_matches('\\'))
     }
 
-    /// The directories in a value, with one namespace for all of them.
     pub(crate) fn views(&self, name: &str, value: Option<Node<'_>>) -> Vec<Setup> {
         let all = match value {
             Some(list) if list.k() == Kind::ArrayCreation => {
@@ -508,8 +483,7 @@ impl SetupReader<'_> {
         setups.collect()
     }
 
-    /// `Blade::component('panels.alert', 'alert')`. A class can stand in place of the template, and
-    /// then it can also come second, or its name says the one of the component.
+    /// `Blade::component` accepts a view or class, with the alias first or inferred for classes.
     fn component(
         &self,
         first: Option<Node<'_>>,
@@ -523,7 +497,7 @@ impl SetupReader<'_> {
             None => component_name(to.as_deref()?),
             Some(Some(class)) if class.contains('\\') => to.replace(class)?,
             Some(Some(name)) => name,
-            // It is a class that nobody knows, or another name.
+            // A dynamic alias or class argument leaves the target unresolved.
             Some(None) => to.take()?,
         };
         let name = match prefix.map(|prefix| literal(prefix, self.source)) {
@@ -540,7 +514,6 @@ impl SetupReader<'_> {
         })
     }
 
-    /// The full name of the class in `Some::class`, or in a text with `\`.
     fn class(&self, node: Node<'_>) -> Option<String> {
         if let Some(text) = literal(node, self.source) {
             return text.contains('\\').then_some(text);
@@ -556,9 +529,8 @@ impl SetupReader<'_> {
         class.filter(|_| is_class && is_named)
     }
 
-    /// The way to the directory that an expression says.
     fn directory(&self, mut node: Node<'_>) -> Option<(SetupKind, Box<str>)> {
-        // What happens to the path, beginning with the last.
+        // Unwrap the expression outside-in, then replay path operations in reverse.
         let mut steps = Vec::new();
         let own = self.path.rfind('/').map_or("", |at| &self.path[..at]);
         let (kind, start) = loop {
@@ -574,7 +546,7 @@ impl SetupReader<'_> {
                 Kind::Parenthesized => node = node.parts().pop()?,
                 Kind::Binary if node.has_token(".") => {
                     let part = literal(node.field("right")?, self.source)?;
-                    // `__DIR__.'views'` is a name next to the directory.
+                    // `__DIR__.'views'` appends to the directory name, not its contents.
                     if !part.is_empty() && !part.starts_with('/') {
                         return None;
                     }
@@ -624,7 +596,7 @@ impl SetupReader<'_> {
         for step in steps.iter().rev() {
             match step {
                 Step::Into(part) => follow(&mut path, part)?,
-                // Nobody knows what is around the repository.
+                // Reject parent traversal beyond the repository root.
                 Step::Up(levels) => path.truncate(path.len().checked_sub(*levels)?),
             }
         }
@@ -643,9 +615,7 @@ impl SetupReader<'_> {
     }
 }
 
-/// What code does with a path.
 enum Step {
     Into(String),
-    /// Goes to what is around it, as often as the number says.
     Up(usize),
 }

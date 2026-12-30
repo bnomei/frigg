@@ -8,8 +8,7 @@ use std::ops::Range;
 
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
-// These indices follow the order of `externals` in the grammar. The scanner ignores the error recovery
-// token at index 9.
+// Follow the grammar's `externals` order, skipping the recovery sentinel at index 9.
 const AUTOMATIC_SEMICOLON: usize = 0;
 const TEMPLATE_CHARS: usize = 1;
 const TERNARY_QMARK: usize = 2;
@@ -22,9 +21,7 @@ const FUNCTION_SIGNATURE_AUTOMATIC_SEMICOLON: usize = 8;
 const OPENING_PARENTHESIS: usize = 10;
 const JSX_STRING_AMPERSAND: usize = 11;
 
-// Use C's default locale for character classes. In particular, iswspace
-// includes vertical tab but excludes non-ASCII whitespace. Both iswalpha and
-// iswdigit accept only ASCII.
+// C-locale whitespace includes vertical tab but excludes non-ASCII whitespace.
 fn is_space(c: i32) -> bool {
     matches!(c, 0x09..=0x0d | 0x20)
 }
@@ -33,8 +30,7 @@ fn is_digit(c: i32) -> bool {
     matches!(c, 0x30..=0x39)
 }
 
-/// Whether a name can go on with the character. Outside of ASCII this takes too many, but only the end
-/// of `in` and `instanceof` depends on it.
+/// Treat all non-ASCII characters as identifier continuations for `in` and `instanceof`.
 fn is_name(c: i32) -> bool {
     matches!(c, 0x24 | 0x30..=0x39 | 0x41..=0x5a | 0x5c | 0x5f | 0x61..=0x7a | 0x80..)
 }
@@ -104,11 +100,10 @@ fn scan_whitespace_and_comments(lexer: &mut Lexer<'_>, scanned_comment: &mut boo
     }
 }
 
-/// The blanks and comments in front of a token that continues the statement before it. The parser asks
-/// for a semicolon again after each of the comments, and must not read all that follow each time.
+/// Cache the span of whitespace and comments across which no semicolon should be inserted.
 struct Continuation {
     span: Range<usize>,
-    /// The answer depends on whether these are allowed.
+    /// Reuse the decision only if the same context-sensitive tokens are valid.
     allowed: [bool; 3],
 }
 
@@ -281,8 +276,7 @@ fn scan_closing_comment(lexer: &mut Lexer<'_>) -> bool {
     true
 }
 
-/// Whether an HTML character reference such as `&amp;` or `&#38;` is here, as the grammar's
-/// `html_character_reference` defines it. Passes the `&` and what follows of it.
+/// Match the grammar's `html_character_reference` rule, leaving the final `;` unread.
 fn scan_character_reference(lexer: &mut Lexer<'_>) -> bool {
     fn pass(lexer: &mut Lexer<'_>, longest: usize, accepts: fn(&u8) -> bool) -> bool {
         let start = lexer.position();
@@ -339,9 +333,8 @@ fn scan_jsx_text(lexer: &mut Lexer<'_>) -> bool {
     saw_text
 }
 
-/// The scanner has no state that a token depends on.
+/// One scanner per file. The lookahead cache does not affect serialized token state.
 struct Scanner {
-    /// What the scanner read last after a statement. A scanner reads only one file.
     continuation: Option<Continuation>,
 }
 

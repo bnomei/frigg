@@ -5,8 +5,7 @@
 //! The external scanner of the Nim grammar, translated from the `scanner.c` named in `UPSTREAM`.
 //! This file stays under the Mozilla Public License 2.0, like the C file.
 //!
-//! It turns indentation into layout tokens, and reads comments, quotes in long strings and prefix
-//! operators.
+//! Handles indentation-based layout, comments, quotes in long strings and prefix operators.
 
 use std::ops::ControlFlow;
 
@@ -29,7 +28,7 @@ const UNARY_OP: u16 = 14;
 const WANT_EXPORT_MARKER: u16 = 15;
 const OF: u16 = 16;
 
-/// An indentation this deep is not one. It is also where counting stops.
+/// Indentation saturates at this sentinel for an absent indent.
 const NO_INDENT: u8 = u8::MAX;
 
 /// The indentation of the layouts around this place, innermost last.
@@ -74,7 +73,6 @@ impl ExternalScanner for Scanner {
     }
 }
 
-/// One call of the scanner.
 struct Scan<'s, 'a> {
     lexer: &'s mut Lexer<'a>,
     layouts: &'s mut Vec<u8>,
@@ -175,8 +173,7 @@ impl Scan<'_, '_> {
         self.lexer.advance(skip);
     }
 
-    /// Tries a rule. The scan ends with its token, or without one if the rule read something before it
-    /// failed.
+    /// Try another rule only if this one failed without consuming input.
     fn attempt(&mut self, rule: impl FnOnce(&mut Self) -> Option<u16>) -> ControlFlow<Option<u16>> {
         let before = self.advanced;
         let token = rule(self);
@@ -462,8 +459,7 @@ impl Scan<'_, '_> {
         if !is_operator(first) {
             return false;
         }
-        // Whether the operator is still only its first character, which can make it a token of the
-        // grammar and no operator.
+        // A lone operator character may instead be a grammar token.
         let mut alone = true;
         match u8::try_from(first) {
             Ok(b'.' | b'=' | b'-') => self.advance(false),

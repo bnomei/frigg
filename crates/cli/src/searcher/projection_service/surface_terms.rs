@@ -1,7 +1,5 @@
-//! Terms of the files of a repository, by term.
-//!
-//! Each of tens of thousands of files has a few dozen terms, and a question asks for a few of them. So
-//! each stored block keeps the files of every term, and a question looks only at those of its terms.
+//! Block-local inverted index for surface-term overlap and exact matches. Live rows override
+//! snapshot terms for changed files.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,14 +13,12 @@ use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::changed_files::ChangedFiles;
 use super::texts::Texts;
 
-/// The files of one stored block.
+/// Sorted paths and terms support binary search within one projection block.
 #[derive(Debug, Default)]
 pub(crate) struct TermBlock {
-    /// Sorted.
     paths: Texts,
-    /// Sorted.
     terms: Texts,
-    /// Where the files of each term end in `files`. They start where those of the term before it end.
+    /// Exclusive end of each term's posting list in `files`.
     term_ends: Box<[u32]>,
     files: Box<[FileWithTerm]>,
 }
@@ -55,10 +51,10 @@ impl<'a> From<&'a PathSurfaceTermProjection> for TermRow<'a> {
     }
 }
 
-/// How the terms of a file match those of a question.
+/// Surface-term evidence for one file and query.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TermMatch {
-    /// Sum of the weights of the terms that both have, up to 20.
+    /// Capped sum of matching term weights.
     pub(crate) weight: u32,
     pub(crate) is_exact: bool,
 }
@@ -152,7 +148,6 @@ impl From<Vec<TermRow<'_>>> for TermBlock {
     }
 }
 
-/// Surface terms by path, those of changed files as they are now.
 #[derive(Clone)]
 pub(in crate::searcher) struct SurfaceTerms {
     changed: Arc<ChangedFiles>,
@@ -167,9 +162,7 @@ impl SurfaceTerms {
         Self { changed, stored }
     }
 
-    /// Matches every file. A changed file is parsed only if its text has a word of the question.
-    ///
-    /// A branch switch can change thousands of files, and parsing them takes seconds.
+    /// Prefilter changed files before parsing so narrow queries need not parse a whole branch.
     pub(in crate::searcher) fn for_question(
         &self,
         query_context: &HybridPathWitnessQueryContext,
@@ -196,8 +189,7 @@ impl SurfaceTerms {
         QuestionTerms { matches }
     }
 
-    /// Those of `paths` that have terms, each with the first of `terms` that is an exact term of the
-    /// file.
+    /// Match exact terms in caller order for each requested path.
     pub(in crate::searcher) fn first_exact_terms<'p, 't>(
         &self,
         paths: impl Iterator<Item = &'p str>,
@@ -222,7 +214,7 @@ impl SurfaceTerms {
     }
 }
 
-/// How the terms of every file match one question.
+/// Per-path matches for a single query.
 pub(in crate::searcher) struct QuestionTerms<'a> {
     matches: FxHashMap<&'a str, TermMatch>,
 }

@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! CLI integration tests for stdout/stderr output mode policy.
+//! CLI output streams, progress ordering, and machine-readable summaries.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -187,8 +187,7 @@ fn index_quiet_suppresses_success_chatter() {
     cleanup_workspace(&root);
 }
 
-/// The fake generator waits for the file `finish`, or ten seconds, so the first line comes before
-/// its result only when `frigg index` prints it before the generator ends.
+// Hold the fake generator at `finish` until the lexical readiness line reaches stdout.
 #[cfg(unix)]
 #[test]
 fn index_reports_the_lexical_index_before_a_generator_ends() {
@@ -248,7 +247,7 @@ fn index_reports_the_lexical_index_before_a_generator_ends() {
     let all = time(&complete, "duration_ms").expect("the time of the run");
     let without_generators = without_generators.expect("the time without them");
     assert!(all >= without_generators + 300, "{complete}");
-    // The other one is Frigg's own, for the Rust file.
+    // The built-in Rust generator also runs alongside the fake Python generator.
     assert!(complete.contains("precise_succeeded=2"), "{complete}");
     assert!(artifact.exists());
     assert_eq!(line(), None);

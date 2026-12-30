@@ -1,8 +1,8 @@
-//! Resolves the files that git knows in a repository: `links <root> [state] [links.tsv]`.
+//! Index Git-tracked PHP sources: `links <root> [state] [links.tsv]`.
 //!
-//! Continues from the state file if there is one, and replaces it. The links are lines of path,
-//! place, `D` or `R`, and symbol, only for files that were resolved now. Lines with `I` say what a
-//! declaration implements.
+//! Reuses and replaces the optional state file. The TSV covers only files resolved in
+//! this run: path, start and end coordinates, role (`D` or `R`) and symbol. `I` rows
+//! omit coordinates and pair a declaration with the symbol it implements.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -45,7 +45,7 @@ fn main() {
         .and_then(|path| std::fs::read(path).ok());
     let read = |path: &str| {
         let bytes = std::fs::read(format!("{root}/{path}")).ok()?;
-        // As Frigg reads them, but for files that are only partly UTF-8.
+        // For invalid UTF-8, map each byte to a character instead of discarding the file.
         Some(
             String::from_utf8(bytes)
                 .unwrap_or_else(|error| error.into_bytes().into_iter().map(char::from).collect()),

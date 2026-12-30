@@ -1,8 +1,6 @@
-//! Shared language registry and parser pooling for Tree-sitter-backed features.
-//!
-//! Each thread keeps the parser that it used last, because growing the buffers of a new one can take
-//! longer than parsing a file. It keeps no parser per language: their buffers added up to hundreds
-//! of megabytes in a long-lived server.
+//! Language capabilities, path-specific grammars and symbol readers.
+//! Each thread caches only the last returned Tree-sitter parser to reuse buffers
+//! across files without retaining a full set of buffers per language.
 
 use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
@@ -178,7 +176,7 @@ enum ParserPoolKey {
 }
 
 impl ParserPoolKey {
-    /// `Goose` is the last one.
+    /// Reader tables use contiguous discriminants ending at `Goose`.
     const COUNT: usize = Self::Goose as usize + 1;
 
     /// Fails for Blade, which Frigg parses without Tree-sitter.
@@ -230,7 +228,7 @@ impl ParserPoolKey {
     }
 }
 
-/// Tree-sitter parser lease that leaves the parser to its thread on drop.
+/// Parser lease that replaces the thread's cached parser on drop.
 pub(crate) struct PooledParser {
     key: ParserPoolKey,
     parser: Option<Parser>,
@@ -262,7 +260,7 @@ impl Drop for PooledParser {
     }
 }
 
-/// Feature surface used to decide which languages participate in a Tree-sitter-backed tool path.
+/// Tool capability used to filter languages and file extensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LanguageCapability {
     DocumentSymbols,
@@ -307,7 +305,7 @@ impl LanguageCapability {
     }
 }
 
-/// Operator-facing support tier for a language/capability pair (core, optional, unsupported).
+/// Reported support level for a language and capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LanguageCapabilityTier {
     Core,
@@ -325,7 +323,7 @@ impl LanguageCapabilityTier {
     }
 }
 
-/// Broader capability matrix entry used when reporting language support tiers to operators.
+/// Support matrix covering tool capabilities, navigation and optional accelerators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LanguageSupportCapability {
     DocumentSymbols,
@@ -440,8 +438,8 @@ impl SymbolLanguage {
         }
     }
 
-    /// The language that the names in a file belong to. Blade templates use those of PHP code.
-    /// JavaScript and the stub files of Python have no outlines, but use the names of their languages.
+    /// Selects the name resolver independently of outline support: PHP for Blade,
+    /// TypeScript for JavaScript and Python for `.pyi` stubs.
     pub(crate) fn of_names_in(path: &Path) -> Option<Self> {
         match Self::from_path(path) {
             Some(Self::Blade) => Some(Self::Php),
@@ -608,7 +606,7 @@ fn supported_language_label(capability: LanguageCapability) -> String {
     }
 }
 
-/// Parses a language alias and checks support for the requested Tree-sitter capability.
+/// Accepts a language alias only if the requested tool capability is supported.
 pub(crate) fn parse_supported_language(
     raw: &str,
     capability: LanguageCapability,
@@ -662,7 +660,7 @@ pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static s
     None
 }
 
-/// Language-specific strategy for resolving heuristic implementation candidates.
+/// Syntax-based fallback for implementation lookup without precise index coverage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeuristicImplementationStrategy {
     RustImplBlocks,
@@ -670,7 +668,6 @@ pub(crate) enum HeuristicImplementationStrategy {
     BloodImplsAndLayers,
 }
 
-/// Returns the heuristic implementation strategy supported by a language, if any.
 pub(crate) fn heuristic_implementation_strategy(
     language: SymbolLanguage,
 ) -> Option<HeuristicImplementationStrategy> {
@@ -713,8 +710,7 @@ fn pooled_parser(key: ParserPoolKey) -> PooledParser {
         _ => {
             let parser = Parser::new(key.tree_sitter_language());
             match key {
-                // Frigg reads no longer files. A tree can take 40 times as much memory as the file,
-                // and the largest file in ten projects is just below the limit.
+                // Cap Blood input at the file budget: a tree can use 40× the source bytes.
                 ParserPoolKey::Blood => parser.with_longest_source(DEFAULT_MAX_FILE_BYTES),
                 _ => parser,
             }
@@ -726,10 +722,10 @@ fn pooled_parser(key: ParserPoolKey) -> PooledParser {
     }
 }
 
-/// Reads the kind and name of the symbol that a node declares.
+/// Extracts one declaration from a node, or `None` when it contributes no outline symbol.
 pub(crate) type SymbolReader = fn(&str, Node<'_>) -> Option<(SymbolKind, String)>;
 
-/// The readers for the symbols of a file, by the kinds of its nodes.
+/// Caches the node-kind dispatch table per grammar, including separate TypeScript and TSX tables.
 pub(crate) fn symbol_readers(
     language: SymbolLanguage,
     path: &Path,
@@ -750,7 +746,7 @@ pub(crate) fn symbol_readers(
             ParserPoolKey::Lua => lua::symbol_reader,
             ParserPoolKey::Roc => roc::symbol_reader,
             ParserPoolKey::Nim => nim::symbol_reader,
-            // These collect whole files, because one node is not enough to name a declaration.
+            // Blood and Goose need file-wide context to name declarations.
             ParserPoolKey::Blood | ParserPoolKey::Goose => |_: &str| None,
         };
         KindTable::new(key.tree_sitter_language(), reader_for_kind)
@@ -800,7 +796,7 @@ mod tests {
     #[test]
     fn pooled_parser_handles_tsx_path_sensitive_grammar() {
         let source = "export const Button = () => <button>ok</button>;";
-        // One thread parses them all and still has the parser of the file before.
+        // Switching grammars on the same thread must replace the cached parser.
         for path in ["component.tsx", "module.ts", "component.tsx"] {
             let mut parser = parser_for_path(SymbolLanguage::TypeScript, Path::new(path))
                 .expect("pooled parser should resolve");

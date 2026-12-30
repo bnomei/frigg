@@ -1,7 +1,5 @@
-//! Repository index orchestration from plan execution through manifest and semantic writes.
-//!
-//! Wires plan building, dirty-path diffing, semantic executor selection, and progress callbacks
-//! into the public `index_repository` entry points used by CLI utilities and watch refresh.
+//! CLI and watch indexing entry points. Semantic refreshes compare the current manifest
+//! with the active model's embedding head, which may predate intervening manifest-only runs.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -35,8 +33,7 @@ use super::store::ManifestStore;
 
 type SemanticDelta = (ManifestDiff, Vec<String>, Vec<String>);
 
-/// Runs the standard repository refresh path using semantic runtime settings resolved from the
-/// current process environment.
+/// Resolves semantic settings and credentials from the process environment.
 pub fn index_repository(
     repository_id: &str,
     workspace_root: &Path,
@@ -55,7 +52,6 @@ pub fn index_repository(
     )
 }
 
-/// Runs repository index with caller-supplied semantic runtime configuration.
 pub fn index_repository_with_runtime_config(
     repository_id: &str,
     workspace_root: &Path,
@@ -75,7 +71,7 @@ pub fn index_repository_with_runtime_config(
     )
 }
 
-/// Runs repository index and exposes the computed plan before writes or semantic refresh execute.
+/// An error from `on_plan` cancels execution before snapshot persistence.
 #[allow(clippy::too_many_arguments)]
 pub fn index_repository_with_runtime_config_and_plan_callback(
     repository_id: &str,
@@ -98,7 +94,7 @@ pub fn index_repository_with_runtime_config_and_plan_callback(
     )
 }
 
-/// Runs repository index with explicit dirty-path hints for changed-only manifest builds.
+/// Dirty paths force rehashing in changed-only mode even if size and mtime match.
 pub fn index_repository_with_runtime_config_and_dirty_paths(
     repository_id: &str,
     workspace_root: &Path,
@@ -120,7 +116,7 @@ pub fn index_repository_with_runtime_config_and_dirty_paths(
     )
 }
 
-/// Runs repository index with dirty-path hints and exposes the computed plan before writes.
+/// `on_plan` sees the delta after the indexer has checked dirty paths.
 #[allow(clippy::too_many_arguments)]
 pub fn index_repository_with_runtime_config_and_dirty_paths_and_plan_callback(
     repository_id: &str,
@@ -145,7 +141,7 @@ pub fn index_repository_with_runtime_config_and_dirty_paths_and_plan_callback(
     )
 }
 
-/// Runs repository index with dirty-path hints and exposes plan plus fire-and-forget progress.
+/// The plan callback may cancel the refresh; progress callbacks are observational.
 #[allow(clippy::too_many_arguments)]
 pub fn index_repository_with_runtime_config_and_dirty_paths_and_progress_callback(
     repository_id: &str,
@@ -172,7 +168,7 @@ pub fn index_repository_with_runtime_config_and_dirty_paths_and_progress_callbac
     )
 }
 
-/// Runs repository index with dirty-path hints and validates immediately before writes.
+/// `on_before_commit` lets a watcher reject stale work before the plan writes its snapshot.
 #[allow(clippy::too_many_arguments)]
 pub fn index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback(
     repository_id: &str,
@@ -460,7 +456,6 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
     })
 }
 
-/// Derives whether semantic work is disabled, reused, rebuilt, or advanced for this index plan.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_semantic_refresh_plan(
     repository_id: &str,
@@ -521,7 +516,7 @@ pub(crate) fn build_semantic_refresh_plan(
             None if previous_snapshot_id.is_none() => {
                 advance_from_snapshot_id = None;
             }
-            // Runs without embeddings came in between.
+            // Include edits since the last embedding pass, not just the latest manifest delta.
             Some(head_snapshot_id) => match storage {
                 Some(storage) => {
                     match semantic_delta_from_head_manifest(
@@ -618,7 +613,7 @@ fn semantic_delta_from_head_manifest(
     semantic_head_snapshot_id: &str,
     current_manifest: &[FileDigest],
 ) -> FriggResult<Option<SemanticDelta>> {
-    // Without this list nobody knows which files were deleted since then.
+    // Without the embedding head's manifest, deletions cannot be recovered incrementally.
     let Some(head_manifest) = storage.load_manifest_for_snapshot(semantic_head_snapshot_id)? else {
         return Ok(None);
     };
@@ -657,8 +652,7 @@ fn dedup_semantic_paths(paths: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// Computes the embeddings of a planned semantic refresh, or takes over stored ones for text that did
-/// not change.
+/// Reuses stored embeddings for unchanged inputs without advancing the semantic head.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_semantic_refresh(
     repository_id: &str,
@@ -688,7 +682,7 @@ pub(super) fn build_semantic_refresh(
     )
 }
 
-/// Stores what [`build_semantic_refresh`] returned.
+/// Advances only the affected paths for an incremental plan; otherwise replaces the partition.
 pub(super) fn store_semantic_refresh(
     repository_id: &str,
     snapshot_id: &str,
@@ -726,8 +720,8 @@ pub(super) fn store_semantic_refresh(
     }
 }
 
-/// Leaves out files that were deleted since they were listed. Another file that cannot be read must
-/// end the run, because the next one would not look at it again.
+/// Skip confirmed deletions only. Suppressing other read errors could advance the head
+/// past a file that the next incremental run would then skip.
 fn existing_records(records_manifest: &[FileDigest]) -> Vec<FileDigest> {
     records_manifest
         .iter()

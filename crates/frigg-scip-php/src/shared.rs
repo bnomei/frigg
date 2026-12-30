@@ -1,4 +1,4 @@
-//! Variables that something else can change, because there is a reference to them.
+//! Track PHP reference aliases and invalidate types after local and external writes.
 
 use frigg_syntax::Node;
 use rustc_hash::FxHashMap;
@@ -9,43 +9,36 @@ use crate::lower::variable;
 use crate::syntax::{Kind, NodeExt};
 use crate::types::Ty;
 
-/// What it takes to change a variable of a group, in steps of the budget.
 const CHANGE: usize = 8 * VARIABLE;
 
-/// Variables that can be the same, or of which one can be a part of the other.
 #[derive(Debug)]
 struct Group {
     names: Vec<Box<str>>,
-    /// What code elsewhere can put into them whenever it runs, or `Never` if none can reach them.
+    /// Possible external writes; `Never` means the group is unreachable from outside.
     outside: Ty,
     ways: Ways,
 }
 
-/// What the references of a group lead through.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Ways {
-    /// Whether one leads to something inside of a variable, such as an element of an array.
+    /// A reference can target a nested value, e.g. an array element.
     has_inner: bool,
-    /// Whether one leads to a property.
     has_property: bool,
-    /// Whether one is where nobody looks for it, so that nothing is known about the variables.
+    /// An untracked reference may overwrite the group.
     is_lost: bool,
 }
 
-/// The variables of a function to which there are references. Once two can be the same, that stays
-/// so until the end of the function.
+/// Possible aliases remain grouped until the end of the function.
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
     numbers: FxHashMap<Box<str>, usize>,
     groups: Vec<Group>,
-    /// How often there was something new.
+    /// Change counter used to detect convergence during loop inference.
     pub changes: usize,
 }
 
-/// Where a reference leads.
 struct Place<'t> {
-    /// The variable that it is or that has it inside. An object has its properties in one place,
-    /// whatever variable it is in.
+    /// Several variables can reference the same object's property, so it has no unique root.
     root: Option<&'t str>,
     ways: Ways,
 }
@@ -63,7 +56,6 @@ impl Shared {
         self.group(name).is_some_and(|group| group.ways.is_lost)
     }
 
-    /// Notes that some variables can be the same, and what code elsewhere can put into them.
     fn add(&mut self, names: &[&str], outside: &Ty, ways: Ways) {
         let mut own = None;
         for name in names {
@@ -99,7 +91,6 @@ impl Shared {
         self.changes += usize::from(old != (group.outside.clone(), group.ways));
     }
 
-    /// Makes one group of two and returns its number.
     fn unite(&mut self, one: usize, other: usize) -> usize {
         if one == other {
             return one;
@@ -123,12 +114,11 @@ impl Shared {
         large
     }
 
-    /// Notes that code elsewhere can put values of a type into a variable.
     pub(crate) fn add_outside(&mut self, name: &str, outside: &Ty) {
         self.add(&[name], outside, Ways::default());
     }
 
-    /// Says what a variable is, whoever puts something into it.
+    /// An explicit declaration constrains external writes to the whole alias group.
     pub(crate) fn declare(&mut self, name: &str, ty: &Ty) {
         if let Some(number) = self.numbers.get(name) {
             let group = &mut self.groups[*number];
@@ -139,12 +129,11 @@ impl Shared {
 }
 
 impl Body<'_, '_, '_> {
-    /// Notes that code elsewhere can put values of a type into a variable.
     pub(crate) fn share(&mut self, name: &str, outside: &Ty) {
         self.frame.shared.add_outside(name, outside);
     }
 
-    /// Notes that there is a reference to a place from somewhere that is not known.
+    /// An escaped reference permits untracked writes to its root variable.
     pub(crate) fn lose(&mut self, place: Node<'_>) {
         let source = self.source;
         let place = self.place(place, source);
@@ -157,7 +146,6 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Follows the way to a place back to the variable at its start.
     fn place<'s>(&self, mut node: Node<'_>, source: &'s str) -> Place<'s> {
         let mut ways = Ways::default();
         let mut root = None;
@@ -187,8 +175,7 @@ impl Body<'_, '_, '_> {
         Place { root, ways }
     }
 
-    /// Notes that places are the same from now on. With `true`, what is inside of a place is meant,
-    /// as in `foreach ($place as &$value)`.
+    /// A true flag aliases an element of that operand, as in `foreach ($place as &$value)`.
     pub(crate) fn refer(&mut self, places: [(Node<'_>, bool); 2]) {
         let source = self.source;
         let mut names = Vec::new();
@@ -210,8 +197,7 @@ impl Body<'_, '_, '_> {
         self.frame.shared.add(&names, &outside, all);
     }
 
-    /// Notes the references in the target of an assignment or loop that takes apart what is in
-    /// `value`.
+    /// Track references introduced by destructuring assignments and loop targets.
     pub(crate) fn refer_parts(&mut self, target: Node<'_>, value: Node<'_>) {
         for part in target.descendants() {
             if part.k() == Kind::ByRef
@@ -222,7 +208,7 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// The type of a place without what the code has found out about it.
+    /// Read the declared type without path refinements or duplicate links.
     fn declared_type(&mut self, place: Node<'_>) -> Ty {
         let flow = self.flow.clone();
         self.flow.forget_paths();
@@ -233,8 +219,7 @@ impl Body<'_, '_, '_> {
         ty
     }
 
-    /// Something was put into a variable, so that any other one with a reference to the same place
-    /// can have it too.
+    /// Widen possible aliases after a write; nested references can invalidate the whole value.
     pub(crate) fn change_others(&mut self, name: &str, ty: &Ty) {
         let Some(group) = self.frame.shared.group(name) else {
             return;
@@ -261,12 +246,11 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Whether the code runs outside of any function, where all variables are global.
     pub(crate) fn is_outside(&self) -> bool {
         self.nesting == 0 && self.frame.variables.len() == 1
     }
 
-    /// Code elsewhere runs now. It can change what it has a reference to.
+    /// Apply possible external writes when control passes to other code.
     pub(crate) fn run_elsewhere(&mut self) {
         let groups = self.frame.shared.groups.iter();
         let groups = groups.filter(|group| group.outside != Ty::Never);
@@ -288,7 +272,6 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Remembers what is in a variable or property from now on.
     pub(crate) fn put(&mut self, name: &str, mut ty: Ty) {
         if self.frame.shared.is_lost(name) {
             ty = Ty::Unknown;

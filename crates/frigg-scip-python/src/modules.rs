@@ -1,19 +1,7 @@
-//! Finds the files that imports mean.
-//!
-//! Python looks for modules in the directories of `sys.path`, which a repository does not write
-//! down. These are tried, in this order:
-//!
-//! 1. The directory that has to be in the path for the importing file itself: the one around its
-//!    outermost package, or its own if it is in none.
-//! 2. The standard library.
-//! 3. The directories around the first one, and `src`, `lib` and `python` in them.
-//! 4. The same directories of every other project in the repository, which are those with a
-//!    `pyproject.toml`, `setup.py` or `setup.cfg`.
-//!
-//! What is in none of them comes from a package that is not here. If several projects have a module
-//! with the same name, nothing tells which one an import in yet another project means. Scripts and
-//! tests also change the path while they run, so a module with the right name in any other place
-//! could be meant as well.
+//! Python import resolution without a runtime `sys.path`. Search outside the outermost
+//! package (or beside a standalone file), then the standard library, ancestor source
+//! roots and finally other projects. Equally ranked modules are ambiguous; namespace
+//! packages can span multiple roots.
 
 use std::sync::LazyLock;
 
@@ -23,11 +11,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::names::{Mixer, Name};
 use crate::types::ModuleId;
 
-/// Where projects keep their packages, other than in their own directory.
 const SOURCE_DIRECTORIES: [&str; 3] = ["src", "lib", "python"];
 
-/// Projects below these are not there for the rest of the repository, except for their parts of
-/// packages without an `__init__.py`.
+/// Private projects contribute only namespace portions to cross-project lookup.
 const PRIVATE_DIRECTORIES: &[&str] = &[
     "doc",
     "docs",
@@ -45,15 +31,15 @@ const PRIVATE_DIRECTORIES: &[&str] = &[
     "vendored",
 ];
 
-/// How many directories can be parts of one package. Nobody knows what is in one with more.
+/// Larger namespace searches are ambiguous.
 const MAX_PORTIONS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Resolved {
     Module(ModuleId),
-    /// From an installed package, or from a part of the standard library that is not described.
+    /// Installed package or unmodeled standard library module.
     Outside,
-    /// It belongs to the project, but there is no file for it.
+    /// Unresolved or ambiguous repository module.
     Missing,
 }
 
@@ -66,17 +52,16 @@ struct Entry {
 #[derive(Debug, Default)]
 struct Directory {
     parent: u32,
-    /// The one that has to be in the path for the files in this one.
+    /// Import root outside the outermost package.
     root: u32,
     hash: u64,
     entries: FxHashMap<Name, Entry>,
-    /// `__init__.py`
     init: Option<ModuleId>,
     is_project: bool,
     is_private: bool,
 }
 
-/// Directories that are together one package without an `__init__.py`.
+/// Namespace package spanning multiple directories without `__init__.py`.
 #[derive(Debug)]
 struct Spread {
     portions: Vec<u32>,
@@ -86,45 +71,40 @@ struct Spread {
 #[derive(Debug)]
 pub(crate) struct Modules {
     directories: Vec<Directory>,
-    /// The directory of every file.
     directory_of: Vec<u32>,
-    /// How many of the files come with this crate. They are the first ones.
+    /// Length of the bundled standard library prefix.
     standard: u32,
-    /// Directories of projects that have a package, by the name of the package.
+    /// Candidate source roots by top-level name.
     projects: FxHashMap<Name, Vec<u32>>,
     private_projects: FxHashMap<Name, Vec<u32>>,
-    /// The names of all modules that are in no package.
+    /// Top-level names, including those outside inferred search roots.
     outermost: FxHashSet<Name>,
-    /// The stubs next to files with code.
+    /// Implementation ID to adjacent stub ID.
     stubs: FxHashMap<ModuleId, ModuleId>,
     spread: Vec<Spread>,
     spread_numbers: FxHashMap<Vec<u32>, ModuleId>,
-    /// Where imports lead that start with a name, by the directory in the path of their file.
+    /// Absolute import cache keyed by search root and first component.
     first: FxHashMap<(u32, Name), Resolved>,
 }
 
-/// The directories of the repository and of the standard library.
 const REPOSITORY: u32 = 0;
 const STANDARD: u32 = 1;
 
-/// The directories that can be the first part of a package, and what was found there.
 enum Found {
     One(ModuleId),
-    /// Different modules with the same name, where nothing tells which one counts, or more
-    /// directories than [`MAX_PORTIONS`].
+    /// Conflicting modules or more than [`MAX_PORTIONS`] namespace portions.
     Unclear,
     Portions(Vec<u32>),
 }
 
-/// Whether a file says that its directory is a project, whatever it contains.
+/// Project detection uses manifest names, not contents.
 pub(crate) fn is_manifest(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     matches!(name, "pyproject.toml" | "setup.cfg" | "setup.py")
 }
 
 impl Modules {
-    /// The number of a module is its place in `paths`, which start with the files of the standard
-    /// library.
+    /// Module IDs index sorted paths within two groups: bundled stubs, then repository files.
     pub(crate) fn new<'a>(
         paths: impl Iterator<Item = &'a str>,
         standard: usize,
@@ -173,13 +153,13 @@ impl Modules {
                 _ => &mut directory.entries.entry(Name::of(stem)).or_default().file,
             };
             match *file {
-                // People look for the code. It is before the stub, because paths are sorted.
+                // Sorted paths put `.py` before `.pyi`. Keep the implementation as the target.
                 Some(code) if is_stub => _ = modules.stubs.insert(code, module),
                 _ => *file = Some(module),
             }
         }
         for number in 0..modules.directories.len() {
-            // The one around it has a smaller number.
+            // Parents precede children, so the parent root is already known.
             let directory = &modules.directories[number];
             let is_top = number as u32 <= STANDARD || directory.init.is_none();
             modules.directories[number].root = match is_top {
@@ -240,7 +220,7 @@ impl Modules {
         &self.directories[directory as usize]
     }
 
-    /// The directory and those in it where a project can have its packages.
+    /// Conventional source roots qualify only if they are not packages themselves.
     fn sources(&self, directory: u32) -> impl Iterator<Item = u32> {
         let own = self.at(directory);
         let inner = SOURCE_DIRECTORIES
@@ -278,10 +258,9 @@ impl Modules {
                 if !budget.spend(entries.len()) {
                     return;
                 }
-                // The numbers of the sources only grow, except for those within a project.
                 for name in entries.keys() {
                     let known = projects.entry(*name).or_default();
-                    // One more than the limit says that there are too many.
+                    // Keep one excess entry to distinguish overflow from an exact fit.
                     if known.len() <= MAX_PORTIONS && !known.contains(&source) {
                         known.push(source);
                     }
@@ -293,7 +272,7 @@ impl Modules {
         self.outermost = outermost;
     }
 
-    /// Something that is the same for a directory in every run.
+    /// Stable identity for a directory or a set of namespace portions.
     pub(crate) fn directory_hash(&self, module: ModuleId) -> u64 {
         let Some(portions) = self.portions(module) else {
             let number = module.0.checked_sub(self.files());
@@ -311,12 +290,11 @@ impl Modules {
         self.directory_of.len() as u32
     }
 
-    /// The number of all modules.
+    /// Includes synthetic IDs for directories and multi-directory packages.
     pub(crate) fn len(&self) -> u32 {
         self.files() + self.directories.len() as u32 + self.spread.len() as u32
     }
 
-    /// The directories of a package that is in several of them.
     fn portions(&self, module: ModuleId) -> Option<&[u32]> {
         let number = module.0.checked_sub(self.files())? as usize;
         let spread = self
@@ -340,7 +318,7 @@ impl Modules {
         module.0 < self.standard
     }
 
-    /// Looks for a name in one directory.
+    /// Prefer a package initializer, then a module file, then a namespace portion (`Err`).
     fn look(&self, directory: u32, name: Name) -> Option<Result<ModuleId, u32>> {
         let entry = self.at(directory).entries.get(&name)?;
         if let Some(inner) = entry.directory
@@ -355,7 +333,7 @@ impl Modules {
         }
     }
 
-    /// Looks for a name in directories of which nobody knows the order.
+    /// Search roots of equal priority without assuming a path order.
     fn look_in(&self, directories: impl Iterator<Item = u32>, name: Name) -> Option<Found> {
         let mut portions = Vec::new();
         let mut one = None;
@@ -374,14 +352,14 @@ impl Modules {
                 _ => {}
             }
         }
-        // A module comes before all directories without an `__init__.py`.
+        // A concrete module takes precedence over namespace portions.
         match one {
             Some(module) => Some(Found::One(module)),
             None => (!portions.is_empty()).then_some(Found::Portions(portions)),
         }
     }
 
-    /// The module of several directories, with everything below it that is spread as well.
+    /// Intern a namespace package and its nested multi-directory packages.
     fn spread_module(&mut self, mut portions: Vec<u32>, budget: &Budget) -> ModuleId {
         if let [directory] = portions[..] {
             return self.directory_module(directory);
@@ -436,7 +414,7 @@ impl Modules {
         root
     }
 
-    /// The module with a name in a package. It is [`Resolved::Missing`] if several could be meant.
+    /// Ambiguous submodules yield [`Resolved::Missing`], absent ones `None`.
     pub(crate) fn submodule(&self, package: ModuleId, name: Name) -> Option<Resolved> {
         if let Some(portions) = self.portions(package) {
             let number = (package.0 - self.files()) as usize - self.directories.len();
@@ -456,7 +434,7 @@ impl Modules {
             return self.submodule_in(directory, name);
         }
         let directory = *self.directory_of.get(package.0 as usize)?;
-        // Only an `__init__.py` has modules below it.
+        // Of file-backed modules, only package initializers can have children.
         let is_init = self.at(directory).init == Some(package);
         is_init.then(|| self.submodule_in(directory, name))?
     }
@@ -468,8 +446,7 @@ impl Modules {
         }))
     }
 
-    /// Finds the modules that the parts of an import lead to, one after the other. The first one
-    /// is what a relative import starts from.
+    /// One result per import component, prefixed by the starting module for relative lookup.
     pub(crate) fn resolve(
         &mut self,
         file: ModuleId,
@@ -508,7 +485,7 @@ impl Modules {
         while let Some(part) = parts.next() {
             let found = self.submodule(module, *part);
             let Some(Resolved::Module(inner)) = found else {
-                // An installed package can add to a package without an `__init__.py`.
+                // Installed distributions can extend namespace packages.
                 let can_be_outside = level == 0 && (is_spread || self.is_standard(module));
                 let missing = match found.is_none() && can_be_outside {
                     true => Resolved::Outside,
@@ -524,7 +501,6 @@ impl Modules {
         out
     }
 
-    /// Finds the module or package that an import starts with.
     fn first(&mut self, file: ModuleId, name: Name, budget: &Budget) -> Resolved {
         let own = self.directory_of[file.0 as usize];
         let root = self.at(own).root;
@@ -534,8 +510,8 @@ impl Modules {
             self.first.insert((root, name), found);
             found
         });
-        // A script in a package finds the modules next to it, and the path can be anything else.
-        // Nobody calls a module like one of the standard library to use it instead.
+        // Running a package file as a script can expose sibling modules.
+        // Assume scripts do not shadow the standard library.
         let is_clear = match found {
             Resolved::Module(module) => self.is_standard(module),
             Resolved::Outside => false,
@@ -554,13 +530,11 @@ impl Modules {
         found
     }
 
-    /// Whether a project has a package or module with this name.
     pub(crate) fn has_package(&self, name: Name) -> bool {
         let mut sources = self.projects.get(&name).into_iter().flatten();
         sources.any(|source| matches!(self.look(*source, name), Some(Ok(_))))
     }
 
-    /// The stub next to a module with code.
     pub(crate) fn stub(&self, module: ModuleId) -> Option<ModuleId> {
         self.stubs.get(&module).copied()
     }
@@ -623,7 +597,6 @@ impl Modules {
                     }
                 }
             }
-            // A module of a private project is not the one that is meant.
             Some(Found::One(_)) | None => {}
         }
         match portions.is_empty() {
@@ -637,7 +610,7 @@ impl Modules {
 static STANDARD_NAMES: LazyLock<FxHashSet<Name>> =
     LazyLock::new(|| STANDARD_MODULES.iter().map(|name| Name::of(name)).collect());
 
-/// The modules of the standard library, also of older versions.
+/// Standard library names across Python versions, including modules without stubs.
 const STANDARD_MODULES: &[&str] = &[
     "ConfigParser",
     "Cookie",

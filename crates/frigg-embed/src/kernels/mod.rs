@@ -1,9 +1,6 @@
-//! The arithmetic of the model, once in Rust and compiled for each instruction set.
-//!
-//! `generic` holds the algorithms. `x86`, `aarch64` and `portable` say what one vector is and name
-//! the shape of the matrix kernel that fits their registers. `sme` replaces that kernel on newer
-//! Apple chips. All `unsafe` of this crate is below this module. Its functions check the lengths of
-//! their slices, and [`Kernels::detect`] only returns kernels that the CPU can run.
+//! Runtime dispatch for MiniLM matrix and vector kernels. [`Kernels::detect`] selects
+//! supported CPU features, and the safe wrappers check slice lengths before calling
+//! the architecture-specific implementations.
 #![allow(unsafe_code)]
 
 #[cfg(target_arch = "aarch64")]
@@ -15,7 +12,7 @@ mod sme;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
-/// Rows of `depth` values that lie `stride` apart.
+/// Row starts are `stride` floats apart, independent of the active depth.
 #[derive(Clone, Copy)]
 pub(crate) struct Rows<'a> {
     pub(crate) values: &'a [f32],
@@ -29,13 +26,12 @@ type AddAndNormalize = unsafe fn(&mut [f32], &[f32], &[f32], &[f32]);
 
 /// Compiled kernels for one instruction set.
 ///
-/// The slices passed to these functions must be as long as the wrappers below check, and the CPU
-/// must support the instruction set.
+/// Dispatch requires CPU support and the slice bounds checked by the safe wrappers.
 #[derive(Clone, Copy)]
 pub(crate) struct Kernels {
     /// Columns of one panel. A multiple of the vector length and a divisor of 32.
     pub(crate) panel: usize,
-    /// All cores share the unit that computes matrix products, `panel` rows at a time.
+    /// A shared matrix unit processes `panel` rows at a time across all cores.
     pub(crate) one_for_all_cores: bool,
     multiply: Multiply,
     softmax: unsafe fn(&mut [f32], f32),
@@ -44,12 +40,12 @@ pub(crate) struct Kernels {
 }
 
 impl Kernels {
-    /// The fastest kernels that this CPU can run.
+    /// Chooses the preferred supported kernels, falling back to portable SIMD.
     pub(crate) fn detect() -> Self {
         Self::supported().pop().unwrap_or(portable::PORTABLE)
     }
 
-    /// All kernels that this CPU can run, the fastest last.
+    /// Supported kernels in increasing order of preference.
     pub(crate) fn supported() -> Vec<Self> {
         let mut kernels = vec![portable::PORTABLE];
         #[cfg(target_arch = "x86_64")]
@@ -70,11 +66,10 @@ impl Kernels {
         kernels
     }
 
-    /// Adds the product of `rows` rows of `left` and the matrix `right` to `out`.
+    /// Accumulates `left × right` into `out`.
     ///
-    /// `right` has one row for each of the `depth` columns of `left`. It is stored in panels: the
-    /// first `self.panel` values of every row, then the next ones. Each value of `out` is summed in
-    /// the order of `depth`, whatever `rows` is, so a row does not depend on its neighbours.
+    /// `right` stores `depth` rows in column panels, each `self.panel` values wide.
+    /// Summing in depth order keeps rounding independent of the number of rows.
     pub(crate) fn multiply(
         &self,
         rows: usize,
@@ -95,21 +90,21 @@ impl Kernels {
         unsafe { (self.multiply)(rows, depth, left, right, out, out_stride, columns) }
     }
 
-    /// Replaces the values by the softmax of `scale` times the values.
+    /// Applies softmax after scaling the logits.
     pub(crate) fn softmax(&self, values: &mut [f32], scale: f32) {
         assert!(!values.is_empty() && values.len().is_multiple_of(self.panel));
         // SAFETY: the length is a multiple of the vector length, and the CPU supports `self`.
         unsafe { (self.softmax)(values, scale) }
     }
 
-    /// Replaces each value x by x times the probability that a normal variable is below x.
+    /// Applies the Gaussian error linear unit, x·Φ(x), in place.
     pub(crate) fn gelu(&self, values: &mut [f32]) {
         assert!(values.len().is_multiple_of(self.panel));
         // SAFETY: the length is a multiple of the vector length, and the CPU supports `self`.
         unsafe { (self.gelu)(values) }
     }
 
-    /// Adds `other` to `row`, brings it to mean 0 and variance 1, and applies `scale` and `bias`.
+    /// Adds the residual `other` to `row` before applying LayerNorm.
     pub(crate) fn add_and_normalize(
         &self,
         row: &mut [f32],

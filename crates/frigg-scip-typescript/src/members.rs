@@ -1,4 +1,4 @@
-//! Members of types: which declarations `value.name` means, and what type that has.
+//! Resolve `value.name` to declarations and member types across inheritance, spreads and mapped types.
 
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -13,12 +13,12 @@ use crate::ir::{Decl, DeclKind, Keyword, Meaning, NONE, Type, WORDS, flags, some
 use crate::memo::Memo;
 use crate::types::{Data, Env, Ty};
 
-/// The answer to what a name means behind a value.
+/// Distinguishes absent, unresolved, external and resolved members.
 #[derive(Debug, Clone)]
 pub(crate) enum Lookup {
-    /// There is no such member.
+    /// Known to be absent.
     No,
-    /// It could not be found out.
+    /// Insufficient information to establish presence or absence.
     Unknown,
     Outside,
     Found(Rc<Member>),
@@ -26,39 +26,33 @@ pub(crate) enum Lookup {
 
 #[derive(Debug)]
 pub(crate) struct Member {
-    /// Empty if it comes from an index signature or something else without a name.
+    /// Empty for index signatures and other sources without a named declaration.
     pub decls: Vec<(At, Env)>,
     ty: Source,
     pub is_optional: bool,
-    /// Code that nobody knows could declare it too.
+    /// Unresolved code may provide additional declarations.
     pub is_open: bool,
-    /// How many members are inside of each other.
     depth: u32,
 }
 
 impl Member {
-    /// Whether its type is the one of its declarations.
     pub(crate) fn is_declared(&self) -> bool {
         matches!(self.ty, Source::Decls)
     }
 }
 
-/// Members of types that are made of others consist of members themselves. Dropping them goes as
-/// deep as they do.
+/// Bound recursive drops of composite members as well as their construction.
 const MAX_MEMBER_DEPTH: u32 = 200;
 
-/// Of the classes and interfaces that one extends, not more than this are listed.
 const MAX_ANCESTORS: usize = 256;
 
-/// If a name can mean more declarations than this, nobody wants to see them.
+/// Bound the declaration set retained for a single lookup.
 const MAX_DECLS: usize = 256;
 
 #[derive(Debug)]
 enum Source {
-    /// The type of the declarations.
     Decls,
     Known(Ty),
-    /// The same member of several types.
     Union(Vec<Rc<Member>>),
     Choice(Vec<Rc<Member>>),
     Intersection(Vec<Rc<Member>>),
@@ -73,16 +67,15 @@ pub(crate) struct Shape {
     pub constructs: Vec<At>,
     pub constructors: Vec<At>,
     pub indexes: Vec<At>,
-    /// Something is spread into it, or it has names that nobody knows.
     pub spreads: Vec<At>,
     pub has_computed: bool,
-    /// Some of its members are in a gap.
+    /// A parse gap may hide members.
     pub is_broken: bool,
-    /// All names in the order of the code.
+    /// Member names in source order.
     pub order: Vec<Name>,
 }
 
-/// Names that are numbers. Code hardly names members with greater ones.
+/// Precomputed numeric property names up to the tuple expansion limit.
 static DIGITS: LazyLock<FxHashMap<Name, usize>> = LazyLock::new(|| {
     let digits = 0..MAX_PARTS;
     digits
@@ -90,23 +83,23 @@ static DIGITS: LazyLock<FxHashMap<Name, usize>> = LazyLock::new(|| {
         .collect()
 });
 
-/// What a member without a declaration is looked up with.
+/// Key used to select an index signature.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Index {
     Name(Name),
     Number,
     Text,
     Symbol,
-    /// A number or a text.
+    /// String or numeric index.
     Either,
 }
 
-/// More names than a type of people has.
+/// Bound property enumeration for a single type.
 const MAX_NAMES: usize = 2_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct MemberCache {
-    /// What a name means behind a type. The last one is what `this` is there.
+    /// Keyed by lookup type, member name and receiver for `this`.
     lookups: Memo<(Ty, Name, Ty), Lookup>,
     shapes: FxHashMap<At, Rc<Shape>>,
     symbol_shapes: FxHashMap<Sym, Rc<Shape>>,
@@ -152,7 +145,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The members of an object type or an object.
     pub(crate) fn shape(&mut self, at: At) -> Rc<Shape> {
         if let Some(shape) = self.members.shapes.get(&at) {
             return Rc::clone(shape);
@@ -164,7 +156,7 @@ impl Checker<'_, '_> {
         shape
     }
 
-    /// The members of a class or an interface, without those that it inherits.
+    /// Direct members across merged class and interface declarations, excluding inherited ones.
     pub(crate) fn symbol_shape(&mut self, sym: Sym) -> Rc<Shape> {
         if let Some(shape) = self.members.symbol_shapes.get(&sym) {
             return Rc::clone(shape);
@@ -180,7 +172,7 @@ impl Checker<'_, '_> {
         shape
     }
 
-    /// What a class or an interface extends, with its own type parameters in it.
+    /// Base types before substituting the derived type's parameters.
     pub(crate) fn bases(&mut self, sym: Sym) -> Rc<[Ty]> {
         let without: Rc<[Ty]> = Rc::new([Ty::UNKNOWN]);
         self.once(
@@ -192,7 +184,7 @@ impl Checker<'_, '_> {
     }
 
     fn find_bases(&mut self, sym: Sym) -> Vec<Ty> {
-        // What a class extends counts more than what an interface with its name does.
+        // Prefer the class base over bases supplied by merged interfaces.
         let mut bases = Vec::new();
         let mut of_classes = Vec::new();
         for at in self.decls(sym).iter() {
@@ -262,7 +254,6 @@ impl Checker<'_, '_> {
         all
     }
 
-    /// The type of the instances of the class that a class extends.
     fn base_instance(&mut self, at: At, decl: &Decl) -> Ty {
         let arguments = decl.base_arguments.iter();
         let arguments = arguments.map(|argument| self.type_at(at.to(*argument)));
@@ -271,7 +262,7 @@ impl Checker<'_, '_> {
         self.instance_of(value, &arguments)
     }
 
-    /// What `new` returns for a value.
+    /// Instance type produced by `new`.
     pub(crate) fn instance_of(&mut self, value: Ty, arguments: &[Ty]) -> Ty {
         let value = self.expand(value);
         match self.types.data(value).clone() {
@@ -292,7 +283,7 @@ impl Checker<'_, '_> {
                 }
             }
             _ => {
-                // Each of them can have made it.
+                // Any construct signature may supply the instance type.
                 let signatures = self.signatures(value, true);
                 let results = signatures.iter();
                 let results = results.map(|signature| self.result_with(signature, arguments));
@@ -305,7 +296,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The types for the type parameters of a class or interface, in all of its declarations.
+    /// Bind type parameters across all merged declarations of the class or interface.
     pub(crate) fn env_of(&mut self, sym: Sym, arguments: &[Ty], receiver: Ty) -> Env {
         let mut entries = Vec::new();
         for at in self.decls(sym).iter() {
@@ -321,7 +312,7 @@ impl Checker<'_, '_> {
         self.types.add_env(entries)
     }
 
-    /// Puts types for the parameters of a class or interface into what it extends.
+    /// Substitute derived type arguments into a base type.
     pub(crate) fn with_arguments(
         &mut self,
         ty: Ty,
@@ -343,7 +334,7 @@ impl Checker<'_, '_> {
         self.property_on(ty, name, ty)
     }
 
-    /// A member of a type that `receiver` has because it is one of that type.
+    /// Look up `name` on `ty`, preserving the original receiver for polymorphic `this`.
     pub(crate) fn property_on(&mut self, ty: Ty, name: Name, receiver: Ty) -> Lookup {
         let key = (ty, name, receiver);
         self.once(
@@ -382,7 +373,7 @@ impl Checker<'_, '_> {
         }))
     }
 
-    /// What an index signature says about a member, which nothing has to have.
+    /// Index signatures constrain values but do not guarantee key presence.
     fn indexed_member(ty: Ty, is_open: bool) -> Lookup {
         Lookup::Found(Rc::new(Member {
             decls: Vec::new(),
@@ -393,7 +384,7 @@ impl Checker<'_, '_> {
         }))
     }
 
-    /// A member of something from outside of which not all members are known.
+    /// Fallback for a member of an incompletely described external type.
     fn outside_member(&self, name: Name) -> Lookup {
         match self.is_added_outside(name) {
             true => Lookup::Unknown,
@@ -401,7 +392,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// A member that every object has. The library knows all of them.
+    /// The library supplies the members shared by all objects.
     fn common_property(&mut self, name: Name, receiver: Ty) -> Lookup {
         match self.library_property(WORDS.object, name, receiver) {
             Lookup::Found(member) => Lookup::Found(member),
@@ -409,7 +400,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Looks up a member of an interface in the library.
     fn library_property(&mut self, interface: Name, name: Name, receiver: Ty) -> Lookup {
         match self.global(interface) {
             Some(sym) => {
@@ -458,7 +448,7 @@ impl Checker<'_, '_> {
             },
             Data::Members(at, env) => self.object_property(at, env, name, receiver),
             Data::Function(..) => match self.library_property(WORDS.function, name, receiver) {
-                // The code can set properties of functions.
+                // Assignments can add properties to a function after its declaration.
                 Lookup::No => Lookup::Unknown,
                 found => found,
             },
@@ -501,8 +491,8 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The member that all of these types have in common. Those without it are not meant, because
-    /// the code compiles.
+    /// Assume valid access excludes alternatives without the member. Remaining
+    /// alternatives must agree on its declarations.
     fn common(&mut self, parts: &[Ty], name: Name) -> Lookup {
         let mut members = Vec::<Rc<Member>>::new();
         let mut outside = 0;
@@ -541,7 +531,6 @@ impl Checker<'_, '_> {
         self.member_of(&members, decls, (is_optional, false), Source::Choice)
     }
 
-    /// A member that consists of those of several types.
     fn member_of(
         &mut self,
         members: &[Rc<Member>],
@@ -584,7 +573,7 @@ impl Checker<'_, '_> {
                 }
             }
         }
-        // The code compiles, so the member exists in every part that nobody knows as well.
+        // Keep known targets but mark the member open if another part is unresolved.
         match members.len() {
             0 if is_unknown => Lookup::Unknown,
             0 if is_outside => Lookup::Outside,
@@ -618,8 +607,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// What the index signatures say about a member without a declaration. `None` if they say
-    /// nothing.
+    /// Type supplied by an applicable index signature, or `None` if none applies.
     pub(crate) fn index_type(&mut self, shape: &Shape, wanted: Index) -> Option<Ty> {
         let mut found = Vec::new();
         for at in &shape.indexes {
@@ -649,16 +637,15 @@ impl Checker<'_, '_> {
                 found.push(ty);
             }
             if found.len() > 1 {
-                // Signatures for some texts only, and nobody looked at which ones.
+                // Applicable signatures disagree; key patterns are not fully modeled.
                 return Some(Ty::UNKNOWN);
             }
         }
         found.pop()
     }
 
-    /// Whether a class from outside can have an own member in place of one that the project adds to
-    /// what it extends. `File` has a `name`, whatever a project adds to `Blob`. Interfaces such as
-    /// those for the matchers of a test runner are there to be added to.
+    /// An incomplete external class may override a project augmentation of its base:
+    /// `File.name` can shadow an added `Blob.name`. Interfaces remain open to merging.
     fn can_hide(&self, sym: Sym, inherited: &Member) -> bool {
         self.is_outside(sym)
             && !self.is_complete(sym)
@@ -679,7 +666,7 @@ impl Checker<'_, '_> {
             return self.found(decls, env);
         }
         if shape.is_broken {
-            // It can have a member that comes before the one of what it extends.
+            // A missing declaration could shadow the inherited member.
             self.cut();
             return Lookup::Unknown;
         }
@@ -691,7 +678,7 @@ impl Checker<'_, '_> {
             let base = self.with_arguments(*base, sym, arguments, receiver);
             match self.property_on(base, name, receiver) {
                 Lookup::No => {}
-                // An index signature says something only if no other base has the member.
+                // A named member from any base takes precedence over an index signature.
                 Lookup::Found(member) if member.decls.is_empty() => {
                     nameless.get_or_insert(member);
                 }
@@ -725,7 +712,7 @@ impl Checker<'_, '_> {
         self.common_property(name, receiver)
     }
 
-    /// Whether the library has all members of an interface.
+    /// Whether the bundled declarations cover the full interface.
     fn is_complete(&self, sym: Sym) -> bool {
         let first = self.decls(sym)[0];
         let others = [
@@ -740,7 +727,7 @@ impl Checker<'_, '_> {
             || self.is_library(first) && others.contains(&self.decl(first).name)
     }
 
-    /// Whether this is what the library says about simple values, functions, lists or all objects.
+    /// Library interfaces shared by primitives, functions, arrays and objects.
     fn is_common_type(&self, at: At) -> bool {
         let common = [
             WORDS.object,
@@ -761,8 +748,7 @@ impl Checker<'_, '_> {
             .is_some_and(|at| self.is_common_type(at))
     }
 
-    /// A member of what a name stands for: static members of a class, members of an enum, or what
-    /// a namespace exports.
+    /// Static class members, enum members and namespace exports on the value side.
     fn value_property(&mut self, sym: Sym, name: Name, receiver: Ty) -> Lookup {
         if let Some(meant) = self.namespace_member(sym, name) {
             return match meant {
@@ -832,7 +818,7 @@ impl Checker<'_, '_> {
             self.cut();
             return Lookup::Unknown;
         }
-        // What is spread later wins.
+        // Later spreads take precedence; an optional key may fall back to an earlier spread.
         let mut parts = Vec::new();
         for spread in shape.spreads.iter().rev() {
             if !self.spend(1) {
@@ -848,7 +834,7 @@ impl Checker<'_, '_> {
                     parts.push(member);
                     break;
                 }
-                // It could have the name or not.
+                // An external spread can conflict with a known property of the same name.
                 Lookup::Outside if own.is_none() && parts.is_empty() => {
                     return Lookup::Outside;
                 }
@@ -886,7 +872,7 @@ impl Checker<'_, '_> {
         self.common_property(name, receiver)
     }
 
-    // Mapped types and others that depend on type parameters.
+    // Mapped and dependent types.
 
     fn node_property(&mut self, at: At, env: Env, name: Name, receiver: Ty) -> Lookup {
         let Type::Mapped {
@@ -897,7 +883,7 @@ impl Checker<'_, '_> {
             optional,
         } = *self.type_node(at)
         else {
-            // It depends on something that is not known here. What it can be at most helps.
+            // Use the bound when the type still depends on unresolved parameters.
             let bound = self.bound_of_node(at, env);
             return match bound {
                 Ty::UNKNOWN => Lookup::Unknown,
@@ -930,7 +916,7 @@ impl Checker<'_, '_> {
             let mut entries = vec![(at.to(parameter), key)];
             entries.extend(self.types.env(env).iter().copied());
             let own = self.types.add_env(entries);
-            // Only names that stay the same can be followed.
+            // A remapped key can only be traced back when its name is unchanged.
             match self.new_key(at.to(renamed), own) {
                 Some(new) if new == key => {}
                 _ => return Lookup::Unknown,
@@ -969,8 +955,8 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// What `as` in a mapped type makes of a name. `None` if that is not certain: elsewhere, code
-    /// that uses a type shows that it is not `never`, but here `never` leaves out one name.
+    /// Resolve a mapped `as` key. An undecided conditional must stay unresolved:
+    /// a `never` branch removes the key rather than proving the other branch applies.
     fn new_key(&mut self, at: At, env: Env) -> Option<Ty> {
         if let Type::Conditional { yes, no, .. } = *self.type_node(at) {
             let next = if self.condition(at, env)? { yes } else { no };
@@ -981,8 +967,7 @@ impl Checker<'_, '_> {
         Some(self.expand(ty))
     }
 
-    /// The type whose members a mapped type goes over: `T` for `keyof T`, or for a parameter that
-    /// extends it.
+    /// Recover `T` from `keyof T` or a parameter constrained by it.
     fn mapped_source(&mut self, at: At, over: u32) -> Option<Ty> {
         match self.type_node(at.to(over)) {
             Type::KeyOf(inner) => Some(self.type_at(at.to(*inner))),
@@ -1005,7 +990,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether a type that stands for names contains one. `None` if that is not known.
+    /// Test membership in a key type. `None` means indeterminate.
     pub(crate) fn has_key(&mut self, keys: Ty, name: Name) -> Option<bool> {
         let keys = self.expand(keys);
         match self.types.data(keys).clone() {
@@ -1050,8 +1035,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether types have no name in common, as in `keyof A & keyof B extends never`. `None` if
-    /// that is not known.
+    /// Test for disjoint keys, as in `keyof A & keyof B extends never`. `None` means uncertain.
     pub(crate) fn is_empty(&mut self, keys: Ty) -> Option<bool> {
         let Data::Intersection(parts) = self.types.data(keys).clone() else {
             return None;
@@ -1086,7 +1070,7 @@ impl Checker<'_, '_> {
         (names.len() == parts.len()).then_some(names)
     }
 
-    /// The names of members that a type certainly has. There can be others.
+    /// Known member names, not necessarily exhaustive.
     pub(crate) fn some_names(&mut self, ty: Ty) -> Rc<[Name]> {
         if let Some(names) = self.property_names(ty) {
             return names;
@@ -1113,7 +1097,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The names of all members. `None` if there can be others.
+    /// Complete member names, or `None` if the set may be incomplete.
     pub(crate) fn property_names(&mut self, ty: Ty) -> Option<Rc<[Name]>> {
         let ty = self.expand(ty);
         self.once(
@@ -1264,18 +1248,17 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type of a member, or [`Ty::UNKNOWN`] if nobody knows it.
+    /// Member type or [`Ty::UNKNOWN`] if absent or unresolved.
     pub(crate) fn property_type(&mut self, ty: Ty, name: Name) -> Ty {
         let receiver = self.expand(ty);
         self.property_type_on(ty, name, receiver)
     }
 
-    /// The type of a member that only a package knows. What the project puts into the type can be in
-    /// it, as in `Request<Body>`.
+    /// An external member can expose a project type argument, as in `Request<Body>`.
     pub(crate) fn type_in_outside(&mut self, ty: Ty) -> Ty {
         match self.types.data(ty).clone() {
             Data::Value(_) | Data::Module(_) => Ty::OUTSIDE,
-            // Members that the project adds say nothing about the others.
+            // Augmentations do not describe the remaining external members.
             Data::Named(sym, arguments) if self.is_outside(sym) => self.outside_with(&arguments),
             Data::Choice(parts) => {
                 let mut parts = parts.iter();
@@ -1288,7 +1271,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The same if `this` is something else in the member.
+    /// Resolve the property type with `this` bound to `receiver`.
     pub(crate) fn property_type_on(&mut self, ty: Ty, name: Name, receiver: Ty) -> Ty {
         let ty = self.expand(ty);
         match self.property_on(ty, name, receiver) {
@@ -1303,7 +1286,7 @@ impl Checker<'_, '_> {
         let decl = self.decl(at);
         match decl.kind {
             DeclKind::Class | DeclKind::Interface => {
-                // `this`, with the parameters of the class as they are.
+                // Preserve the enclosing type's parameters in the bound of `this`.
                 let sym = self.symbol_of(at);
                 let arguments = decl.type_parameters.iter();
                 let arguments = arguments.map(|number| self.parameter(at.to(*number)));

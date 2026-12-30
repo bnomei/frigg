@@ -1,13 +1,10 @@
-//! Embedding provider abstractions used by both indexing and search.
-//! Keeping semantic transport concerns here lets the rest of the crate treat embeddings as a
-//! capability boundary instead of vendor-specific HTTP code.
+//! Batch embedding requests, responses and retry policy shared by indexing and search.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use thiserror::Error;
 
-/// Result type shared by semantic indexing and query-time embedding calls.
 pub type EmbeddingResult<T> = Result<T, EmbeddingError>;
 
 /// Provider identity used in normalized embedding responses and failures.
@@ -36,18 +33,16 @@ impl EmbeddingProviderKind {
     }
 }
 
-/// Embedding task shape that steers provider-specific request mapping.
+/// Selects the retrieval task for providers that distinguish documents from queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingPurpose {
-    /// Passage/document embedding used when indexing repository content.
     #[default]
     Document,
-    /// Query-time embedding used for semantic recall.
     Query,
 }
 
-/// Optional per-provider input and dimension limits enforced before transport.
+/// Advertised limits for callers sizing a batch. `None` means unspecified.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct EmbeddingProviderLimits {
     pub max_inputs_per_request: Option<usize>,
@@ -82,7 +77,7 @@ impl RetryPolicy {
     }
 }
 
-/// HTTP endpoint, timeout, and retry settings for the OpenAI embedding provider.
+/// `endpoint` is the full OpenAI-compatible embeddings POST URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenAiEmbeddingProviderConfig {
     pub endpoint: String,
@@ -100,7 +95,7 @@ impl Default for OpenAiEmbeddingProviderConfig {
     }
 }
 
-/// HTTP endpoint, timeout, and retry settings for the Google embedding provider.
+/// `endpoint` is the Gemini API base URL, without the model path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoogleEmbeddingProviderConfig {
     pub endpoint: String,
@@ -118,7 +113,7 @@ impl Default for GoogleEmbeddingProviderConfig {
     }
 }
 
-/// Provider-agnostic embedding request used by indexing and search code paths.
+/// One batch of texts sharing a model, purpose and optional output dimension.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingRequest {
     pub model: String,
@@ -160,7 +155,7 @@ impl EmbeddingRequest {
     }
 }
 
-/// Single embedding vector with its batch index in a provider response.
+/// `index` identifies the input text in the request batch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingVector {
     pub index: usize,
@@ -174,8 +169,7 @@ pub struct EmbeddingUsage {
     pub total_tokens: Option<u64>,
 }
 
-/// Normalized embedding response so callers can consume vectors without branching on provider
-/// wire formats.
+/// Vectors and optional token usage in a common format across providers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingResponse {
     pub provider: EmbeddingProviderKind,
@@ -185,7 +179,6 @@ pub struct EmbeddingResponse {
     pub usage: Option<EmbeddingUsage>,
 }
 
-/// Whether an embedding failure should be retried by transport helpers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Retryability {
@@ -193,7 +186,6 @@ pub enum Retryability {
     NonRetryable,
 }
 
-/// Top-level embedding failure category surfaced to callers and logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingErrorCategory {
@@ -210,7 +202,6 @@ pub struct ValidationFailure {
 }
 
 impl ValidationFailure {
-    /// Builds a field-scoped validation failure for request shaping errors.
     pub fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             field: field.into(),
@@ -325,7 +316,6 @@ impl TransportFailure {
         }
     }
 
-    /// Transport failure that should surface immediately without retry.
     pub fn non_retryable(
         provider: EmbeddingProviderKind,
         operation: impl Into<String>,
@@ -354,7 +344,7 @@ impl std::fmt::Display for TransportFailure {
     }
 }
 
-/// Unified embedding error envelope used by indexing and query-time recall.
+/// Distinguishes invalid input from provider and transport failures.
 #[derive(Debug, Error, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmbeddingError {
     #[error("{0}")]
@@ -368,7 +358,6 @@ pub enum EmbeddingError {
 }
 
 impl EmbeddingError {
-    /// Top-level failure bucket for metrics and caller branching.
     pub fn category(&self) -> EmbeddingErrorCategory {
         match self {
             Self::Validation(_) => EmbeddingErrorCategory::Validation,
@@ -377,7 +366,7 @@ impl EmbeddingError {
         }
     }
 
-    /// Whether transport helpers should backoff and retry this failure.
+    /// Validation failures never qualify for retry.
     pub fn retryability(&self) -> Retryability {
         match self {
             Self::Validation(_) => Retryability::NonRetryable,
@@ -386,7 +375,6 @@ impl EmbeddingError {
         }
     }
 
-    /// Convenience for retry loops; validation is never retryable.
     pub fn is_retryable(&self) -> bool {
         matches!(self.retryability(), Retryability::Retryable)
     }
@@ -410,12 +398,10 @@ mod google;
 mod local;
 #[cfg(feature = "local-embeddings")]
 mod local_download;
-/// Feature-gated local model download and readiness checks.
 pub mod local_model;
 #[cfg(feature = "local-embeddings")]
 mod local_tokenizer;
 mod openai;
-/// Factory that selects and caches embedding providers from semantic runtime configuration.
 pub mod provider_factory;
 pub use google::GoogleEmbeddingProvider;
 #[cfg(feature = "local-embeddings")]
@@ -428,17 +414,17 @@ pub use provider_factory::{
 #[cfg(test)]
 mod tests;
 
-/// Provider contract for batch embedding calls used by semantic indexing and recall.
+/// Shared interface for local and remote batch inference.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
     /// Provider identity attached to responses and failures.
     fn kind(&self) -> EmbeddingProviderKind;
 
-    /// Optional batch/dimension ceilings enforced by callers before transport.
+    /// Providers with no advertised limits return the default.
     fn limits(&self) -> EmbeddingProviderLimits {
         EmbeddingProviderLimits::default()
     }
 
-    /// Embeds a validated batch and returns normalized vectors (and usage when available).
+    /// Validates the batch and returns vectors indexed by input position.
     async fn embed(&self, request: EmbeddingRequest) -> EmbeddingResult<EmbeddingResponse>;
 }

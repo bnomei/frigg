@@ -1,4 +1,4 @@
-//! Types as values that can be compared by number.
+//! Per-file type interning and generic substitutions for the TypeScript checker.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,11 +9,11 @@ use rustc_hash::FxHashMap;
 use crate::checker::{At, Sym};
 use crate::project::Space;
 
-/// A type, by its number in [`Types`].
+/// Type identity local to one [`Types`] table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
 
-/// Types for type parameters, by the number of the list in [`Types`].
+/// Interned type parameter substitutions in [`Types`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Env(u32);
 
@@ -23,12 +23,12 @@ impl Env {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Data {
-    /// It could not be found out.
+    /// Unresolved by the checker; distinct from the TypeScript type `unknown`.
     Unknown,
-    /// Something from outside that has nothing of the project in it.
+    /// External type known not to contain project declarations.
     Outside,
     Any,
-    /// `unknown`, which can be everything.
+    /// TypeScript's explicit `unknown` top type.
     Top,
     Never,
     Void,
@@ -39,42 +39,40 @@ pub(crate) enum Data {
     Boolean,
     BigInt,
     Symbol,
-    /// `object`.
     Object,
     True,
     False,
     Text(Name),
     Digits(Name),
-    /// The symbol that a constant has and nothing else.
+    /// `unique symbol` identified by its declaration.
     Unique(At),
     /// An instance of a class or an interface, with its type arguments.
     Named(Sym, Rc<[Ty]>),
-    /// An alias that was not looked into.
+    /// Unexpanded type alias with its arguments.
     Alias(Sym, Rc<[Ty]>),
     /// Any member of an enum.
     Enum(Sym),
     EnumMember(At),
-    /// The value that a class, enum or namespace is itself.
+    /// Value side of a class, enum or namespace.
     Value(Sym),
     Module(Space),
-    /// An object type or an object.
+    /// Object type or object literal under a substitution environment.
     Members(At, Env),
     /// A function with all of its overloads.
     Function(Rc<[At]>, Env),
-    /// A type parameter. A class or interface as one stands for `this`.
+    /// Type parameter, or polymorphic `this` for a class or interface declaration.
     Parameter(At),
-    /// The flag says that a part stands for any number of them.
+    /// The flag marks a variadic tuple element.
     Tuple(Rc<[(Ty, bool)]>),
     Union(Rc<[Ty]>),
-    /// One of these, and nobody knows which. What all of them say is still certain.
+    /// Unresolved alternatives, not a union. Only shared facts are certain.
     Choice(Rc<[Ty]>),
     Intersection(Rc<[Ty]>),
-    /// The type at a place in the code that depends on type parameters, or a mapped type.
+    /// Deferred dependent or mapped type with its substitution environment.
     Node(At, Env),
 }
 
 impl Data {
-    /// How many entries the list in it has.
     fn len(&self) -> usize {
         match self {
             Self::Named(_, parts)
@@ -89,18 +87,17 @@ impl Data {
     }
 }
 
-/// What is found out for one file can take so many bytes. That is far more than files of people
-/// need, but the budget for the work of a large file would allow gigabytes.
+/// Cap estimated retained storage at 96 MiB per file, independently of the work budget.
 const MAX_KEPT: usize = 96 << 20;
 
-/// All types that a file has to do with. They stay until the end.
+/// Interned types and substitution environments retained until file resolution ends.
 #[derive(Debug)]
 pub(crate) struct Types<'b> {
     budget: &'b Budget,
-    /// How many bytes everything takes that stays.
+    /// Estimated bytes retained for the current file.
     kept: Cell<usize>,
     data: Vec<Data>,
-    /// The type parameters in a type that can be replaced, in order.
+    /// Free parameters indexed by type ID.
     free: Vec<Rc<[At]>>,
     numbers: FxHashMap<Data, Ty>,
     envs: Vec<Rc<[(At, Ty)]>>,
@@ -157,7 +154,7 @@ impl<'b> Types<'b> {
         }
     }
 
-    /// Counts something that stays until the end. Without the space for it, the budget is spent.
+    /// Charge retained storage against the work budget. Exceeding `MAX_KEPT` exhausts it.
     pub(crate) fn keep(&self, bytes: usize) -> bool {
         let kept = self.kept.get().saturating_add(bytes);
         self.kept.set(kept);
@@ -173,7 +170,7 @@ impl<'b> Types<'b> {
         &self.data[ty.0 as usize]
     }
 
-    /// The type parameters in a type that can be replaced, in order.
+    /// Sorted, deduplicated parameters available for substitution.
     pub(crate) fn free(&self, ty: Ty) -> &Rc<[At]> {
         &self.free[ty.0 as usize]
     }
@@ -182,12 +179,12 @@ impl<'b> Types<'b> {
         !self.free(ty).is_empty()
     }
 
-    /// A type with nothing that can be replaced.
+    /// Intern a closed type without free parameters.
     pub(crate) fn add(&mut self, data: Data) -> Ty {
         self.add_open(data, &[])
     }
 
-    /// A type with these parameters in it, in any order.
+    /// Intern an open type. Free parameters may arrive unsorted or repeated.
     pub(crate) fn add_open(&mut self, data: Data, free: &[At]) -> Ty {
         let length = data.len();
         if !self.budget.spend(length / 8 + 1) {
@@ -212,7 +209,7 @@ impl<'b> Types<'b> {
         ty
     }
 
-    /// A type that consists of others.
+    /// Intern a composite type with the free parameters of its parts.
     pub(crate) fn add_of(&mut self, data: Data, parts: &[Ty]) -> Ty {
         if let Some(ty) = self.numbers.get(&data) {
             return *ty;
@@ -232,7 +229,7 @@ impl<'b> Types<'b> {
         &self.envs[env.0 as usize]
     }
 
-    /// A list of types for type parameters. The first one for a parameter counts.
+    /// Intern substitutions, keeping the first binding for each parameter.
     pub(crate) fn add_env(&mut self, mut entries: Vec<(At, Ty)>) -> Env {
         if !self.budget.spend(entries.len() / 4 + 1) {
             return Env::EMPTY;
@@ -258,7 +255,7 @@ impl<'b> Types<'b> {
         found.ok().map(|index| entries[index].1)
     }
 
-    /// The parameters that are left when `env` replaces some of `own`.
+    /// Free parameters remaining after applying `env` to `own`.
     pub(crate) fn frees_of(&self, own: &[At], env: Env) -> Vec<At> {
         let mut free = Vec::new();
         for parameter in own {

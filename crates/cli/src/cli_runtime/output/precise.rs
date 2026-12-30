@@ -1,7 +1,4 @@
-//! Human formatting for precise-artifact plan, run, and generator progress events.
-//!
-//! These helpers translate stable structured fields into terminal rows without changing the
-//! machine-readable event vocabulary emitted by index and workspace commands.
+//! Terminal rows for SCIP generation plans, progress, and generator diagnostics.
 
 use frigg::human_output::HumanRow;
 

@@ -1,5 +1,4 @@
-//! Per-session workspace adoption, default-repository selection, watch lease refcounting, and
-//! session-local `result_handle` storage for `read_match`.
+//! Workspace resolution, attach-time indexing, background refresh, and watch invalidation.
 
 use super::workspace::{WorkspaceAttachRollbackGuard, WorkspaceResolutionGuard};
 use super::*;
@@ -11,12 +10,11 @@ pub(super) struct WorkspaceAttachTargetOutcome {
     pub(super) rollback_guard: Option<WorkspaceAttachRollbackGuard>,
 }
 
-/// The file that a request names.
+/// Resolved filesystem location and display path for a file in a selected repository.
 pub(super) struct ResolvedFile {
     pub(super) repository_id: String,
-    /// The root of its repository.
     pub(super) root: PathBuf,
-    /// Where it is, without links.
+    /// Canonical path after resolving symlinks.
     pub(super) path: PathBuf,
     pub(super) display_path: String,
 }
@@ -45,10 +43,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Builds the watch-runtime callback that invalidates repository-scoped MCP cache families.
-    ///
-    /// Only session result handles into changed files are dropped, unless nobody knows which files
-    /// changed. Cached rows of the stored index stay until an index run replaces it.
+    /// Invalidates session anchors by path when known, otherwise by repository. File edits
+    /// invalidate graphs but leave cached index rows intact until the index changes.
     pub fn repository_cache_invalidation_callback(
         &self,
     ) -> crate::watch::RepositoryCacheInvalidationCallback {
@@ -83,7 +79,7 @@ impl FriggMcpServer {
                 }
                 Some(paths) => {
                     server.invalidate_session_result_handles_for_paths(&[repository_id], paths);
-                    // A rebuilt database reports all files, even if nobody edited one.
+                    // A database rebuild can report unchanged files as well as edits.
                     let edited = matches!(change, RepositoryCacheInvalidation::FilesChanged(_));
                     server.refresh_own_indexes_after_edit(repository_id, paths, edited);
                 }
@@ -101,11 +97,8 @@ impl FriggMcpServer {
         *state = watch_runtime;
     }
 
-    /// Resolves a workspace target from either a path or repository id and installs rollback guards.
-    ///
-    /// Relative paths may be resolved against the current session root, while path-based resolution
-    /// creates a pending workspace guard so failed attach attempts do not leave ephemeral roots
-    /// incorrectly pruned or adopted.
+    /// Resolves an id or path, using the session root for relative paths when available.
+    /// A pending guard protects path-based registrations from pruning during attach.
     pub(super) fn resolve_workspace_target(
         &self,
         path: Option<&str>,
@@ -499,7 +492,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// Embeddings can take minutes, and the index is usable without them.
+    /// Waits for indexing but not semantic refresh: lexical search works without embeddings.
     async fn wait_for_repository_index_work(&self, repository_id: &str, timeout: Duration) -> bool {
         let now = tokio::time::Instant::now();
         let deadline = now
@@ -535,10 +528,8 @@ impl FriggMcpServer {
                 Err(err) => return (false, false, Some(err)),
             };
 
-        // Semantic readiness is intentionally not part of the attach gate.  Determining it
-        // requires another repository-wide freshness walk and would make every connection pay
-        // for long-running semantic work.  New or stale lexical substrates enter the durable
-        // pipeline, which refreshes semantic state in the background afterwards.
+        // The second flag bypasses a second repository walk. Semantic refresh runs in the
+        // background; this is not a check that embeddings are current.
         (lexical_ready, true, None)
     }
 
@@ -601,8 +592,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Starts an index run when the last one was stopped before it stored the search data of its
-    /// files, for example with its server. Without a watcher nothing else would repeat it.
+    /// Retries interrupted indexing when the latest manifest lacks searchable data.
+    /// Without a watcher, a new request may be the only trigger.
     pub(super) fn repeat_stopped_index_run(&self, workspace: &AttachedWorkspace) {
         if !workspace.db_path.exists() {
             return;
@@ -612,7 +603,7 @@ impl FriggMcpServer {
             .ok()
             .flatten();
         if latest.is_none() || latest != Self::newest_searchable_snapshot(workspace) {
-            // It does not start while another run is active, and that one does the same work.
+            // The task registry rejects duplicate runs.
             let _ = self.spawn_workspace_attach_index_refresh(workspace);
         }
     }
@@ -626,7 +617,7 @@ impl FriggMcpServer {
     > {
         let mut task_guard = RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
             Arc::clone(&self.runtime_state.runtime_task_registry),
-            // Without `SemanticRefresh`: files can change while their embeddings are created.
+            // Semantic refresh must not block indexing edits made during embedding generation.
             &[
                 RuntimeTaskKind::ChangedIndex,
                 RuntimeTaskKind::WorkspacePrepare,
@@ -654,7 +645,7 @@ impl FriggMcpServer {
                     return;
                 }
             };
-            // The next task is active before `workspace` answers, so the answer can announce it.
+            // Register the next task before notifying `workspace` so its status is visible.
             let embeddings = if server.config.semantic_runtime.enabled {
                 task_guard
                     .succeed_and_continue_as(RuntimeTaskKind::SemanticRefresh, "attach_embeddings")
@@ -670,8 +661,7 @@ impl FriggMcpServer {
         Ok(index_result)
     }
 
-    /// Runs what `workspace` waits for: the index and the start of precise generation. The request
-    /// may time out, but this worker goes on.
+    /// Builds the lexical index and starts precise generation, even if the caller times out.
     fn run_workspace_attach_pipeline(
         &self,
         workspace: &AttachedWorkspace,
@@ -682,9 +672,7 @@ impl FriggMcpServer {
             .initialize()
             .map_err(|err| err.to_string())?;
 
-        // Commit the fast manifest/retrieval substrate before starting any long-running work.
-        // This intentionally leaves semantic disabled for the first pass: agents can use lexical
-        // search immediately, while the durable worker moves on to precise generation.
+        // Publish searchable data before the slower precise and semantic stages.
         let mut lexical_runtime = self.config.semantic_runtime.clone();
         lexical_runtime.enabled = false;
         let summary = index_repository_with_runtime_config(
@@ -708,9 +696,7 @@ impl FriggMcpServer {
             "attach preparation completed lexical stage"
         );
 
-        // The generator goes on by itself and `workspace` says that it runs. When its tool is
-        // missing, it ends right after looking for it, and `workspace` must not promise data that
-        // never comes.
+        // Wait only for tool discovery so `workspace` does not report a missing generator as active.
         while self.precise_generation_looks_for_its_tool(&workspace.repository_id) {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -718,9 +704,8 @@ impl FriggMcpServer {
         Ok(summary)
     }
 
-    /// Creates the embeddings last, because they take the longest and only `search_hybrid` uses
-    /// them. When the provider fails, the task says why, earlier embeddings stay, and only the next
-    /// attach tries again.
+    /// Refreshes embeddings after precise generation. Provider failure marks the background
+    /// task failed without undoing lexical readiness.
     fn create_embeddings_after_attach(
         &self,
         workspace: &AttachedWorkspace,
@@ -737,7 +722,7 @@ impl FriggMcpServer {
             &self.semantic_credentials(),
         );
         if matches!(&result, Ok(summary) if summary.snapshot_id == indexed_snapshot_id) {
-            // The files are the same, so the matches that clients hold stay valid.
+            // A semantic-only refresh leaves existing source anchors valid.
             self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
         } else {
             self.invalidate_workspace_index_runtime_caches(workspace, false);
@@ -769,14 +754,11 @@ impl FriggMcpServer {
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .has_active_task_for_repository(RuntimeTaskKind::PreciseGenerate, repository_id);
-            // Queued dirty paths are not work in progress. A running generator takes them when it
-            // finishes, and without one, for example after its thread failed to start, nothing
-            // ever would and this worker would block forever.
+            // Queued paths alone can persist indefinitely if the generator failed to start.
             if active {
                 idle_observations = 0;
             } else {
-                // A finishing generator releases its task before it spawns a queued replay.
-                // Require a second quiet observation so semantic cannot enter that hand-off gap.
+                // Recheck because a generator releases its task before spawning a queued replay.
                 idle_observations += 1;
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -795,9 +777,7 @@ impl FriggMcpServer {
         let started_at = tokio::time::Instant::now();
         let (_lexical_ready, _semantic_ready, readiness_error) =
             self.workspace_index_readiness(workspace);
-        // A ready lexical substrate still enters the coordinator: precise tooling may have
-        // become available since the previous attach, and semantic freshness is background
-        // work rather than an attach-time readiness probe.
+        // Even a current lexical index may need newly available generators or semantic refresh.
         if let Some(error) = readiness_error {
             return (
                 self.workspace_index_lifecycle_summary(
@@ -955,8 +935,7 @@ impl FriggMcpServer {
                             None,
                         );
                     }
-                    // A precise generator blocks the start as well, and the wait above does not
-                    // wait for it. Each round reads the state of all files.
+                    // A precise generator can still block startup. Space out full-tree rechecks.
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             }

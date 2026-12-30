@@ -1,10 +1,8 @@
-//! Puts the facts of all files together.
+//! Fixed-point evaluation of Lua files with cyclic dependencies.
 //!
-//! What a table has in its fields can depend on every file, and the files depend on each other in
-//! circles. So [`Project::new`] goes over the files in rounds. In each round, [`Eval`] finds out
-//! what the expressions of a file are, with a [`World`] that has the results of the round before.
-//! The files of a round do not see each other, so their order and the number of threads change
-//! nothing. The next round only has the files that looked at something which is different now.
+//! Each [`Eval`] reads the previous round's [`World`], so worker order cannot affect
+//! results. A changed result invalidates its file and readers of the changed entries.
+//! A change in completeness invalidates all files.
 
 use frigg_scip::{Budget, Name as PathName, Source, Symbols};
 use rayon::prelude::*;
@@ -18,43 +16,39 @@ use crate::modules::Modules;
 use crate::value::Val;
 use crate::world::{FileResults, Join, Only, Setters, World};
 
-/// The rounds after which what a file says only grows, which has an end. Without this, a few tables
-/// would change back and forth for ever, because something is found only as long as something else
-/// is not.
+/// After these rounds, merge in prior results to prevent cyclic dependencies from
+/// alternating between incompatible states.
 const FREE_ROUNDS: usize = 7;
 
-/// How many steps a file can take in all rounds together, for each part of its facts. Files of real
-/// projects need a third of it.
+/// Cumulative evaluation budget per unit of file facts, in addition to `MIN_WORK`.
 const WORK: usize = 100;
 const MIN_WORK: usize = 1_000;
 
 #[derive(Debug)]
 pub(crate) struct File {
     pub path: Box<str>,
-    /// All names are names of the project.
+    /// Name IDs have already been remapped to project IDs.
     pub facts: Facts,
     pub is_test: bool,
-    /// Whether it is a test that runs by itself. What it exchanges for its own use says nothing
-    /// about any other file.
+    /// Isolated test overrides cannot establish a global definition for other files.
     pub is_alone: bool,
-    /// Whether the facts are known. Otherwise they are those of an empty file.
+    /// False when empty facts substitute for an unavailable source.
     pub is_known: bool,
-    /// The function of each variable that is a parameter, and its position.
+    /// Enclosing function and argument position by parameter local ID.
     pub parameters: Vec<Option<(FunctionId, u32)>>,
 }
 
-/// What a name refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     File(u32),
     Local(u32, u32),
-    /// A field of a table or a global variable.
+    /// Globals share the same lookup representation as table fields.
     Field(Val, Name),
-    /// A class or alias of an annotation.
+    /// Annotation-defined class or alias.
     Class(Name),
 }
 
-/// Names with a meaning in the language.
+/// Interned metamethod and class convention names.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Words {
     pub index: Name,
@@ -67,7 +61,7 @@ pub(crate) struct Words {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LibraryEntry {
     pub known: Known,
-    /// The global variable, for a table.
+    /// Global name of a library table.
     pub table: Name,
     pub skips_handler: bool,
 }
@@ -75,39 +69,35 @@ pub(crate) struct LibraryEntry {
 #[derive(Debug)]
 pub struct Project {
     pub(crate) files: Vec<File>,
-    /// The numbers of the files.
     pub(crate) paths: FxHashMap<PathName, u32>,
     pub(crate) names: Vec<Box<str>>,
     pub(crate) words: Words,
     pub(crate) modules: Modules,
     pub(crate) library: Vec<LibraryEntry>,
-    /// The table with the functions of strings.
     pub(crate) string_library: u32,
-    /// Members of a table of the standard library, or global functions and tables with [`NONE`].
+    /// Standard library members by table ID and name; [`NONE`] denotes globals.
     pub(crate) members: FxHashMap<(u32, Name), u32>,
-    /// Functions that make classes, and those that make instances.
+    /// Conventional class and instance constructor names, not proven call targets.
     pub(crate) makes_class: FxHashSet<Name>,
     pub(crate) makes_instance: FxHashSet<Name>,
     pub(crate) adds_parent: FxHashSet<Name>,
-    /// Functions that copy tables, or put several into one.
+    /// Conventional table copy and merge function names.
     pub(crate) merges: FxHashSet<Name>,
-    /// Whether the project has a field, global variable or class with the name.
+    /// Per-name presence of any field, global or class declaration.
     pub(crate) declared: Vec<bool>,
-    /// Whether code sets a field in a field with this name.
+    /// Names used as the base of a nested field assignment.
     pub(crate) has_fields: Vec<bool>,
-    /// The classes of annotations, with the file if only one declares it.
+    /// Annotation classes retain a file ID only for a unique declaring file.
     pub(crate) classes: FxHashMap<Name, Only<u32>>,
-    /// If several files declare one, nothing says which of them is meant.
+    /// Multiple alias declarations prevent a unique resolution.
     pub(crate) aliases: FxHashMap<Name, Vec<(u32, TypeId)>>,
-    /// Which files set a global variable.
     pub(crate) globals: FxHashMap<Name, Setters>,
-    /// Whether the facts of all files are known.
+    /// False if any source lacks usable facts.
     pub(crate) is_known: bool,
     pub(crate) world: World,
     pub(crate) keys: Keys,
 }
 
-/// Gives equal names of all files the same number.
 #[derive(Default)]
 struct Interner {
     numbers: FxHashMap<Box<str>, Name>,
@@ -126,7 +116,7 @@ impl Interner {
     }
 }
 
-/// Whether nothing else uses a file: tests, examples and the like.
+/// Identifies isolated tests and examples by path, not by their imports.
 fn is_test_path(path: &str) -> bool {
     let is_test = |part: &str| {
         matches!(
@@ -151,14 +141,13 @@ fn is_test_path(path: &str) -> bool {
     directory.split('/').any(is_test) || is_test(stem) || is_test_name(path)
 }
 
-/// Whether a file is named like those that a test runner looks for.
 fn is_test_name(path: &str) -> bool {
     let file = path.rsplit('/').next().unwrap_or(path);
     let stem = file.strip_suffix(".lua").unwrap_or(file);
     stem.ends_with("_spec") || stem.ends_with("_test") || stem.starts_with("test_")
 }
 
-/// Replaces the names of a file by those of the project.
+/// Remaps every file-local name ID to the shared project namespace.
 fn rename(facts: &mut Facts, numbers: &[Name]) {
     let new = |name: &mut Name| {
         if *name != NONE {
@@ -257,7 +246,7 @@ impl Project {
         let adds_parent = set(&["include", "implement", "with", "mixin"]);
         let merges = set(&["tbl_deep_extend", "tbl_extend", "deepcopy", "deep_copy"]);
 
-        // An earlier run could have left anything.
+        // Validate cached indices before remapping file-local names.
         let sources = sources.into_par_iter().map(|source| {
             let facts = source.facts.filter(Facts::is_sound);
             (
@@ -276,7 +265,6 @@ impl Project {
         let numbers = numbers.collect::<Vec<_>>();
         let files = sources.into_par_iter().zip(numbers);
         let files = files.map(|((path, is_known, facts), numbers)| {
-            // Nothing is linked when the budget is spent.
             let is_known = is_known && numbers.is_some();
             let mut facts = if is_known { facts } else { Facts::nothing() };
             rename(&mut facts, &numbers.unwrap_or_default());
@@ -368,9 +356,8 @@ impl Project {
         }
     }
 
-    /// First, what nobody has found yet counts as nothing. If it were unknown from the start, all
-    /// that depends on itself would stay unknown. When nothing new turns up any more, the rest is
-    /// unknown for good.
+    /// Treat absent values as empty until the first fixed point so cycles can acquire
+    /// concrete values. A second pass treats the remaining gaps as unknown.
     fn run_rounds(&mut self, budget: &Budget) {
         let sizes = self.files.iter().map(|file| file.facts.size());
         let mut left = sizes.map(|size| MIN_WORK + size * WORK).collect::<Vec<_>>();
@@ -413,7 +400,7 @@ impl Project {
                 changed
                     .iter()
                     .for_each(|(file, _)| is_new[*file as usize] = true);
-                // Looking for the next files.
+                // Charge dependency scans even when no files need another round.
                 let count = marks
                     .iter()
                     .map(|marks| 1 + marks.len() / 16)

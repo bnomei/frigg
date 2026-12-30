@@ -1,8 +1,8 @@
-//! Resolves the files that git knows in a repository: `links <root> [state] [links.tsv]`.
+//! Index tracked Go files: `links <root> [state] [links.tsv]`.
 //!
-//! Continues from the state file if there is one, and replaces it. The links are lines of path,
-//! place, `D` or `R`, and symbol, and `I` for what a symbol implements, only for files that were
-//! resolved now.
+//! Reads and replaces optional state (`-` disables it). The TSV covers only newly resolved files:
+//! path, range, role and symbol. Definitions (`D`) and references (`R`) use source ranges;
+//! implementations (`I`) use a zero range and append the implemented symbol.
 
 use std::fmt::Write as _;
 use std::io::Write as _;

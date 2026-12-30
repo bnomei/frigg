@@ -1,66 +1,37 @@
-//! What Frigg's own SCIP builders for programming languages share.
+//! Incremental SCIP indexing from repository text and bundled declarations.
+//! Builders must not run project code, build the project, or read external files.
 //!
-//! A builder finds what the names in the files of a repository refer to, from the text alone:
-//! nothing is built, nothing of the project runs, and nothing outside of the repository is read.
-//! It implements [`Language`], which says
+//! [`update`] collects per-file facts, builds a shared project, and resolves files in parallel.
+//! It reuses documents when the file text and all recorded answers are unchanged and budgets permit.
 //!
-//! 1. what one file declares ([`declare`](Language::declare)),
-//! 2. how the files fit together ([`project`](Language::project)), and what there is to know about
-//!    that ([`answer`](Language::answer)),
-//! 3. what the names in one file refer to ([`resolve`](Language::resolve)).
+//! # Resolver contracts
 //!
-//! [`update`] does the rest. It reads the files on several threads, hands over a [`Document`] for
-//! each, and returns a state from which the next run continues. That run reads only the files that
-//! changed, and resolves only those that changed or that got another answer.
+//! Report every reference. Link certain targets with [`Writer::refer`], mark uncertain ones
+//! with [`Writer::open`], and use [`Writer::outside`] only when no project declaration can match.
+//! For known external packages, [`Writer::outside_in`] and [`Symbols::outside_package`] let
+//! Frigg group uses. Do not omit possible uses.
 //!
-//! # What a language has to keep to
+//! In [`Language::resolve`], access other files only through [`View`]. Any change to an answer
+//! invalidates every document that requested it, even if only an unused field changed.
+//! Keep answers narrow and deterministic. Prefer [`Key`] and [`Name`] to positions or list
+//! indices, and never depend on hash map iteration order.
 //!
-//! *A name is linked only if it is certain.* A wrong link is worse than an open name, about which
-//! Frigg tells the user. Say something about every name: [`Writer::refer`], [`Writer::open`], or
-//! [`Writer::outside`] if the project cannot declare it. If it is also known which package does,
-//! Frigg can list all uses of the same thing: see [`Writer::outside_in`] and
-//! [`Symbols::outside_package`]. Then a name that could be a further use must not be left out.
+//! Keep positions out of facts so moving code does not invalidate other files. Facts must
+//! own their children: indices into untrusted saved state could introduce cycles.
 //!
-//! *Files learn about each other only from answers.* `resolve` gets the path and the text of its
-//! file, and a [`View`] that it can ask questions. The view notes the questions, and compares all
-//! that an answer contains with what it contained before. So nothing has to be said about what
-//! depends on what, and nothing can be forgotten. It also means:
+//! Charge input-dependent work to [`Budget`], including candidate scans and recursion.
+//! On exhaustion, stop lookups. The fallback depends on the phase:
 //!
-//! - Do not get around the view, for example with something that a [`Language`] keeps for itself.
-//! - Ask for as little as possible. A file is resolved again when any part of an answer changed,
-//!   also a part that it did not look at.
-//! - Leave places and numbers out of answers, such as lines or the position of a declaration in a
-//!   list. They change with every edit. [`Key`] and [`Name`] do not.
-//! - The same input has to lead to the same result. Do not go through a map in its order.
+//! - `declare`: [`Source::facts`] becomes `None`.
+//! - `project`: all references stay open.
+//! - `resolve` and `answer`: subsequent references stay open. Continue scanning the file to
+//!   report them. Files share a limited pool of steps beyond their individual allowances.
 //!
-//! *Facts say nothing about places.* When an edit only moves code, all facts stay the same, and
-//! then no other file is looked at. `resolve` gets the text and can read the places from it.
+//! The recursion limit in [`Budget::deeper`] does not exhaust the budget. Leave dependent
+//! references open and scan the skipped subtree without recursion. Separate size limits apply
+//! to names, symbols, facts, answers and documents.
 //!
-//! *Facts contain what belongs to them*, as in a tree. The state could be from anybody, and facts
-//! that point to other facts by number could point to themselves.
-//!
-//! *Whatever the code decides the size of is counted* by a [`Budget`]: every loop over names,
-//! members or candidates, and every function that calls itself. When a budget is spent, stop looking
-//! things up and return anything:
-//!
-//! - The budget of `declare`: the facts of the file are not known ([`Source::facts`] is `None`).
-//! - The budget of `project`: no name of any file is linked.
-//! - The budget of `resolve`, which its answers count against too: every further name is open. Go
-//!   through the rest of the file without asking, so that none is missing. All files together share
-//!   what they take beyond 100 steps for each byte, and the last ones can find that nothing of it is
-//!   left. Real projects do not come near that.
-//!
-//! Code that is nested too deep for [`Budget::deeper`] is not known either, but only the language
-//! can tell which names depend on it. Leave them open, and go through what is inside without
-//! recursion to mark the names there.
-//!
-//! Lengths of names and symbols, and the sizes of facts and documents, have limits of their own.
-//!
-//! [`check`] tests most of this for a language. `tests/toy/language.rs` is a small language
-//! that does all of it, to start from.
-//!
-//! Frigg uses a language as soon as it is in the list `RESOLVERS` of
-//! `crates/cli/src/languages/resolvers.rs`.
+//! See [`check`] for shared contract tests and `tests/toy/language.rs` for a sample builder.
 
 mod asked;
 mod budget;
@@ -85,78 +56,60 @@ pub use symbols::{
 };
 pub use view::View;
 
-/// A programming language, or several whose files refer to each other.
-///
-/// See the [documentation of the crate](crate) for what its functions have to keep to.
+/// Indexing rules for one language or a group that shares a project.
 pub trait Language: Sync + Sized {
-    /// A word for the symbols, such as `go`.
+    /// Language identifier in SCIP symbols, such as `go`.
     const NAME: &'static str;
-    /// Raise this when the same files give other results than before, or when a type that the state
-    /// contains changes. A new version of the crate does the same.
+    /// Bump when resolution semantics or stored types change. The index also tracks
+    /// the `frigg-scip` crate version and bundled library contents.
     const VERSION: u64;
 
-    /// What a file declares, without places. Defined with [`stored!`].
+    /// Position-independent file declarations, defined with [`stored!`].
     type Facts: Stored + Send;
-    /// The files put together.
+    /// Shared lookup data built from all declarations.
     type Project: Sync;
-    /// What a file can want to know about the project. Defined with [`stored!`], with [`Name`] and
-    /// [`Key`] for what it is about.
+    /// Persisted lookup request. Use [`stored!`] with stable [`Name`] and [`Key`] values.
     type Question: Stored + Clone + Eq + Hash + Send + Sync;
-    /// Everything that a file learns from asking. Defined with [`written!`], and cheap to clone,
-    /// because it refers to the project.
+    /// Complete lookup result. Use [`written!`] and borrow project data for cheap clones.
     type Answer<'p>: Written + Clone;
 
-    /// What a file is for this language. `None` if it has nothing to do with it.
+    /// Classifies a repository path, returning `None` to skip it.
     fn role(&self, path: &str) -> Option<Role>;
 
-    /// Paths and texts that belong to every project, such as what the standard library declares.
-    /// They are read like other files, but have no documents.
+    /// Bundled sources contribute declarations to every project but produce no documents.
     fn library(&self) -> &[(&str, &str)] {
         &[]
     }
 
-    /// How the symbol for open places writes a name. Names that mean the same need the same
-    /// symbol, so this removes what does not tell names apart, such as `r#` in Rust or the case in
-    /// some languages.
+    /// Normalizes equivalent spellings for open and unqualified outside symbols,
+    /// e.g. by stripping Rust's `r#` prefix.
     fn open_name<'n>(&self, written: &'n str) -> Cow<'n, str> {
         Cow::Borrowed(written)
     }
 
-    /// Whether an open place most likely means the only symbol of the project that has its name, if
-    /// their files have to do with each other. Frigg then lists the place among the references of
-    /// the symbol, as a guess.
-    ///
-    /// Measure this first. In PHP, Python, Lua and Goose three of four such places or more are right,
-    /// but in Rust most of them mean something from outside of the project.
+    /// Allows a related file's open reference to appear as a guess for the only project
+    /// symbol of that name. Enable only after measuring precision for the language.
     fn can_guess(&self, _guess: &Guess<'_>) -> bool {
         false
     }
 
-    /// Whether names that are said to be from [outside](Writer::outside) can be relied on, so that
-    /// "nothing in the repository declares this `push`" is a complete answer. The name is as the file
-    /// writes it.
-    ///
-    /// Measure this first, at 200 or more of these names that the project also declares somewhere.
-    /// Fewer than one in 200 may be wrong.
+    /// Allows Frigg to treat [`Writer::outside`] as conclusive for this source spelling.
+    /// Require fewer than one error per 200 cases in a sample of at least 200 outside
+    /// references whose names also occur in project declarations.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         false
     }
 
-    /// How many bytes of memory a run needs at its peak for files of these sizes.
-    ///
-    /// Frigg does not begin a run that needs too much. A language that needs little even for the
-    /// largest repositories can leave this out. Nobody lists the files before the first size is asked
-    /// for.
+    /// Estimates peak bytes for admission control. Consuming the iterator triggers file listing;
+    /// the default skips both listing and estimation.
     fn peak_memory(&self, _sizes: impl Iterator<Item = u64>) -> u64 {
         0
     }
 
-    /// Reads what a file declares. `None` says that this is not known, for example because the
-    /// parser gave up, and not that there is nothing.
+    /// Extracts declarations. `None` means unknown, not an empty file.
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Self::Facts>;
 
-    /// Puts the files together and names what they declare. `sources` begins with the library, and
-    /// then has all files in the order of their paths.
+    /// Builds project symbols from library sources followed by repository sources in path order.
     fn project(
         &self,
         sources: Vec<Source<Self::Facts>>,
@@ -164,11 +117,8 @@ pub trait Language: Sync + Sized {
         budget: &Budget,
     ) -> Self::Project;
 
-    /// Answers a question, or returns `None` if the project has nothing like that.
-    ///
-    /// Many files can ask the same, and later runs ask it again. What takes long belongs into the
-    /// project. Do not keep something here for later answers: an answer has to take the same steps
-    /// whoever asks first.
+    /// Returns `None` for a missing result. The result and step cost must be independent
+    /// of query order. Precompute shared work in [`Self::project`].
     fn answer<'p>(
         &self,
         project: &'p Self::Project,
@@ -176,32 +126,27 @@ pub trait Language: Sync + Sized {
         budget: &Budget,
     ) -> Option<Self::Answer<'p>>;
 
-    /// Finds what the names in a file refer to, and what it defines where.
+    /// Emits definitions and references for one file using only its text, path and view.
     fn resolve(&self, path: &str, text: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>);
 }
 
-/// What a file is for a language.
+/// Determines whether a file contributes declarations, a document, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Code, which gets a document.
+    /// Contributes declarations and a document.
     Source,
-    /// Something else that says how files fit together, such as `go.mod`.
+    /// Project metadata such as `go.mod`, without a document.
     Manifest,
-    /// Code in another language that can use what this one declares, such as a Vue component for
-    /// TypeScript. It declares nothing, so [`declare`](Language::declare) and
-    /// [`project`](Language::project) do not see it, and a project of only such files has no index.
-    ///
-    /// Its document has no symbol for the file. Without it, a list of all uses would look complete,
-    /// so `resolve` marks every name in it as open that the project could have.
+    /// Foreign code such as a Vue component using TypeScript declarations. Consumers skip
+    /// declaration and project construction and have no file symbol. Mark possible uses
+    /// as open so reference lists do not appear complete.
     Consumer,
 }
 
-/// A file and what it declares.
+/// Project input, including unreadable sources and manifests.
 #[derive(Debug)]
 pub struct Source<F> {
     pub path: String,
-    /// `None` if nobody knows what the file declares, also if it cannot be read. It could be
-    /// anything, so names that may come from it have to stay open. This can be any file with a
-    /// [`Role`], so also a manifest.
+    /// `None` means unknown declarations. Leave references that depend on them open.
     pub facts: Option<F>,
 }

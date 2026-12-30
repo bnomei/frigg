@@ -1,7 +1,4 @@
-//! Byte-offset and tree-sitter span helpers shared by symbol extraction and structural search.
-//!
-//! Converts tree-sitter byte ranges into line-column `SourceSpan` values so symbol definitions and
-//! structural captures stay aligned across languages and downstream excerpt rendering.
+//! Converts zero-based source offsets to one-based lines and byte columns for symbols and captures.
 
 use super::*;
 
@@ -25,7 +22,7 @@ pub(crate) fn source_span_from_offsets(
     }
 }
 
-/// Converts a byte offset into 1-based `(line, column)` coordinates.
+/// Offsets beyond the source resolve to the end of the last line.
 pub(crate) fn line_column_for_offset(source: &str, offset: usize) -> (usize, usize) {
     let clamped = offset.min(source.len());
     let bytes = source.as_bytes();
@@ -40,7 +37,7 @@ pub(crate) fn line_column_for_offset(source: &str, offset: usize) -> (usize, usi
     (line, column)
 }
 
-/// Resolves a 1-based line/column cursor to a byte offset, or `None` when out of range.
+/// Rejects zero coordinates and missing lines. Columns past the line clamp to its end.
 pub(crate) fn byte_offset_for_line_column(
     source: &str,
     line: usize,
@@ -76,7 +73,6 @@ pub(crate) fn byte_offset_for_line_column(
     None
 }
 
-/// Builds a [`SourceSpan`] from a tree-sitter node (1-based line/column positions).
 pub(crate) fn source_span(node: Node<'_>) -> SourceSpan {
     let start = node.start_position();
     let end = node.end_position();

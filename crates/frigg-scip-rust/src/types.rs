@@ -1,8 +1,4 @@
-//! Types whose names are resolved, and what the signature of a definition says.
-//!
-//! [`Reader`] turns written types into [`Ty`] and reports what every name in them refers to.
-//! Whatever it does not understand becomes [`Ty::Unknown`], which fits everything and proves
-//! nothing.
+//! Type and signature resolution, including name links and incremental lookup dependencies.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -24,8 +20,7 @@ use crate::stable::Question;
 use crate::tokens::{Snippet, Token};
 use crate::work::Work;
 
-/// How many parts a type can have. The code decides how types grow, for example with
-/// `type A<T> = (T, T)`, so larger ones become unknown. That also limits recursion over types.
+/// Expansion limit for substitutions such as `type A<T> = (T, T)`.
 pub(crate) const MAX_SIZE: usize = 500;
 
 fn are_large<'t>(mut types: impl Iterator<Item = &'t Ty>) -> bool {
@@ -37,7 +32,7 @@ fn are_large<'t>(mut types: impl Iterator<Item = &'t Ty>) -> bool {
     types.any(|ty| ty.any(count))
 }
 
-/// Several types, such as arguments.
+/// Oversized type lists retain their arity with unknown entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Args(Arc<[Ty]>);
 
@@ -76,7 +71,7 @@ impl FromIterator<Ty> for Args {
     }
 }
 
-/// The type inside of another one.
+/// A nested type becomes unknown at the expansion limit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Inner(Arc<Ty>);
 
@@ -101,7 +96,7 @@ impl From<Ty> for Inner {
     }
 }
 
-/// What a type has to implement.
+/// Oversized bounds retain trait identities and arities but lose associated type bindings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Bounds(Arc<[Bound]>);
 
@@ -137,9 +132,9 @@ impl FromIterator<Bound> for Bounds {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Ty {
-    /// Could be anything.
+    /// Compatible with any type, but insufficient to prove a match.
     Unknown,
-    /// Some type from a crate that is not in the repository.
+    /// Known to come from outside the repository.
     External,
     Never,
     Primitive(Primitive),
@@ -148,20 +143,19 @@ pub(crate) enum Ty {
     Ref(bool, Inner),
     Pointer(bool, Inner),
     Slice(Inner),
-    /// With its length, if that is known.
+    /// `None` for unknown lengths.
     Array(Inner, Option<u32>),
     Tuple(Args),
-    /// Parameters and, last, the result.
+    /// Parameters followed by the result.
     Function(Args),
     Dyn(Bounds),
-    /// `impl Trait`: one type of which only the traits are known.
+    /// Opaque type known only by its bounds.
     Impl(Bounds),
-    /// Type parameter of the definition that the type belongs to. The parameters of a trait or impl
-    /// come before those of its members, and `Self` of a trait is number 0.
+    /// Enclosing trait or impl parameters precede member parameters. Trait `Self` is index 0.
     Parameter(u16),
-    /// `<own as through>::name` that nothing more is known about.
+    /// Unresolved associated type `<own as through>::name`.
     Projection(Arc<Projection>),
-    /// To be found out, in a function body.
+    /// Body-local inference variable.
     Var(u32),
     Closure(u32),
 }
@@ -174,16 +168,15 @@ pub(crate) struct Projection {
     pub name: Name,
 }
 
-/// A trait with its arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Bound {
-    /// `None` for a trait from outside the repository, and for one that is not known.
+    /// `None` for external or unresolved traits.
     pub implemented: Option<DefId>,
-    /// Whether the trait is known to be from outside, so that its members are too.
+    /// Distinguishes an external trait from an unresolved one.
     pub is_outside: bool,
-    /// Without `Self`.
+    /// Excludes `Self`.
     pub arguments: Args,
-    /// `Item = Type`.
+    /// Associated type bindings such as `Item = u8`.
     pub bindings: Arc<[(Name, Ty)]>,
 }
 
@@ -261,8 +254,7 @@ impl Ty {
         matches!(self, Self::Tuple(parts) if parts.is_empty())
     }
 
-    /// Replaces parts of the type. `change` returns `None` for parts to look into. The result is
-    /// `None` if nothing changed.
+    /// Descend when `change` returns `None`; return `None` if no part was replaced.
     pub(crate) fn change(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Self> {
         if let Some(new) = change(self) {
             return Some(new);
@@ -311,7 +303,6 @@ impl Ty {
         self.change(change).unwrap_or_else(|| self.clone())
     }
 
-    /// Whether a part of the type satisfies `test`.
     pub(crate) fn any(&self, test: &mut dyn FnMut(&Ty) -> bool) -> bool {
         if test(self) {
             return true;
@@ -335,7 +326,6 @@ impl Ty {
         }
     }
 
-    /// How many parts the type has.
     fn size(&self) -> usize {
         let mut size = 0;
         self.any(&mut |_| {
@@ -345,7 +335,7 @@ impl Ty {
         size
     }
 
-    /// By what impls for the type are found. `None` if every impl could be meant.
+    /// Impl lookup key; `None` cannot narrow the candidate set.
     pub(crate) fn head(&self) -> Option<Head> {
         Some(match self {
             Self::External => Head::External,
@@ -377,7 +367,7 @@ fn change_bounds(bounds: &Bounds, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> 
     changed.map(Bounds::from)
 }
 
-/// What a name refers to.
+/// Link destination before conversion to SCIP symbols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Target {
     Def(DefId),
@@ -385,16 +375,16 @@ pub(crate) enum Target {
     Variant(DefId, u16),
     /// Definition, variant or [`NO_VARIANT`], and field.
     Field(DefId, u16, u16),
-    /// Type parameter of a definition, by its position in the generics of that definition.
+    /// Owner and index within its own generic parameters.
     Parameter(DefId, u16),
     Local(u32),
-    /// Certainly nothing from the repository.
+    /// No repository target.
     Outside,
-    /// The code does not settle it, or it is not understood.
+    /// Unresolved; a local definition remains possible.
     Open,
 }
 
-/// Also the end of all numbers of variants and fields. Those after it are left out.
+/// Sentinel for non-variant fields and exclusive limit on variant and field indices.
 pub(crate) const NO_VARIANT: u16 = u16::MAX;
 
 impl From<Res> for Target {
@@ -409,40 +399,37 @@ impl From<Res> for Target {
     }
 }
 
-/// The project as one file sees it.
-///
-/// This is the only way for a file to look at the project. It remembers what was asked, because
-/// only a change of one of the answers can change what is found out about the file.
+/// Project access that records lookup dependencies for incremental file resolution.
 pub(crate) struct View<'p> {
     project: &'p Project,
     pub names: &'p Names,
     pub lang: &'p Lang,
-    /// Nothing is remembered for what belongs to the project itself.
+    /// Disabled for shared project work.
     asked: Option<RefCell<FxHashSet<Question>>>,
-    /// Whether and why `cfg` removes the code that is read now.
+    /// Current `cfg` context.
     removal: Cell<Removal>,
-    /// Whether what `cfg` removes counts too, because nothing else fits.
+    /// Fallback search includes all removed candidates.
     allows_removed: Cell<bool>,
     has_skipped: Cell<bool>,
-    /// The flags that would have changed an answer.
+    /// Flags that could change a lookup result.
     disputed_by: Rc<Cell<Removal>>,
-    /// What the blocks of macro expansions around the code declare, the innermost last.
+    /// Declarations from enclosing macro expansions, innermost last.
     made: RefCell<Vec<Made>>,
     work: Rc<Work>,
 }
 
-/// What a statement in a macro expansion declares. The project does not know these items.
+/// Block declaration from a macro expansion, absent from the project index.
 pub(crate) struct Made {
-    /// Nothing for a glob import, which brings in what is inside of its meaning.
+    /// `None` denotes a glob import.
     pub name: Option<Name>,
     pub meaning: Meaning,
-    /// How many variables there are around the block, which the item can hide.
+    /// Number of outer locals this declaration can shadow.
     pub variables: usize,
 }
 
-/// The work for the types in the header of one definition, without reading the header itself.
+/// Per-definition work limit for resolving types within a header.
 const MAX_HEADER_WORK: usize = 10_000;
-/// What one step of it costs the project, which keeps the types.
+/// Project work charged per step of cached signature resolution.
 const HEADER_COST: usize = 16;
 
 impl<'p> View<'p> {
@@ -481,8 +468,7 @@ impl<'p> View<'p> {
         self.removal.get()
     }
 
-    /// Whether something counts for the code that is read now. What `cfg` removes only counts for
-    /// code that it removes for the same reason.
+    /// Removed candidates need a shared `cfg` flag unless fallback lookup is enabled.
     pub(crate) fn keeps(&self, removal: Removal) -> bool {
         let keeps =
             removal.is_kept() || removal.shares_flag(self.removal()) || self.allows_removed.get();
@@ -496,12 +482,12 @@ impl<'p> View<'p> {
         self.allows_removed.set(allows);
     }
 
-    /// Whether [`Self::keeps`] said no since the last call. From now on `value` counts for that.
+    /// Swap the flag tracking rejected candidates across nested searches.
     pub(crate) fn replace_skipped(&self, value: bool) -> bool {
         self.has_skipped.replace(value)
     }
 
-    /// Says why `cfg` removes the code that is read from now on. Returns what was said before.
+    /// Returns the previous `cfg` context for restoration.
     pub(crate) fn set_removal(&self, removal: Removal) -> Removal {
         self.removal.replace(removal)
     }
@@ -516,7 +502,7 @@ impl<'p> View<'p> {
         self.asked.map(RefCell::into_inner).unwrap_or_default()
     }
 
-    /// For reading what another definition says. The question about that definition covers it.
+    /// Record one dependency on the definition, not its individual lookups.
     fn for_other(&self, id: DefId) -> Self {
         self.ask_def(id);
         Self {
@@ -527,7 +513,7 @@ impl<'p> View<'p> {
         }
     }
 
-    /// The project for questions that have the same answer as long as the symbols stay the same.
+    /// Only for queries whose answers are stable while symbols are unchanged.
     pub(crate) fn unrecorded(&self) -> &'p Project {
         self.project
     }
@@ -602,12 +588,10 @@ impl<'p> View<'p> {
         self.project.scope_of(id)
     }
 
-    /// The module of a `mod` item or block.
     pub(crate) fn module_of(&self, id: DefId) -> Option<ModuleId> {
         self.project.module_of(id)
     }
 
-    /// Whether a module is a file.
     pub(crate) fn is_file(&self, id: ModuleId) -> bool {
         self.ask(Question::Module(id));
         self.project.module(id).file.is_some()
@@ -617,7 +601,6 @@ impl<'p> View<'p> {
         self.project.names.text(self.project.module(id).name)
     }
 
-    /// Whether the project does not declare a target.
     pub(crate) fn is_outside(&self, target: Target) -> bool {
         match target {
             Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => self.is_std(def),
@@ -631,7 +614,6 @@ impl<'p> View<'p> {
         self.project.crate_at(id)
     }
 
-    /// Whether and why a condition of a statement or expression removes it.
     pub(crate) fn removal_by(&self, module: ModuleId, condition: Option<&str>) -> Removal {
         self.project.removal(module, condition)
     }
@@ -644,13 +626,12 @@ impl<'p> View<'p> {
         self.project.as_type(res)
     }
 
-    /// Whether something in the project can have this name.
     pub(crate) fn declares(&self, name: Name) -> bool {
         self.ask(Question::Declared(name));
         self.project.declares(name)
     }
 
-    /// What a name means if nobody knows what it belongs to.
+    /// Without a known owner, a locally declared name remains open.
     pub(crate) fn undeclared(&self, name: Name) -> Target {
         match self.declares(name) {
             true => Target::Open,
@@ -658,7 +639,7 @@ impl<'p> View<'p> {
         }
     }
 
-    /// What `Type::name` means for a type from outside. The project can implement traits for it.
+    /// External types can still have local trait impls.
     fn member_of_outside(&self, name: Name) -> Target {
         let is_own = |ids: &[DefId]| ids.iter().any(|id| !self.is_std(*id));
         let is_implemented = |(implemented, _): &(DefId, DefId)| {
@@ -699,7 +680,6 @@ impl<'p> View<'p> {
         self.project.field_number(id, variant, name, self.removal())
     }
 
-    /// Whether a struct has a field that code in a module can use.
     pub(crate) fn has_field(&self, from: ModuleId, id: DefId, name: Name) -> bool {
         self.field_number(id, NO_VARIANT, name)
             .is_some_and(|number| {
@@ -709,7 +689,6 @@ impl<'p> View<'p> {
             })
     }
 
-    /// The fields of a struct or of a variant.
     pub(crate) fn fields(&self, id: DefId, variant: u16) -> Option<&'p [Field]> {
         match &self.item(id).data {
             ItemData::Struct { fields, .. } => Some(fields),
@@ -732,8 +711,7 @@ impl<'p> View<'p> {
         self.project.sees_item(from, id)
     }
 
-    /// Adds what a block of a macro expansion declares. Returns what [`Self::forget_made`] needs to
-    /// remove it again.
+    /// Returns the stack length to restore with [`Self::forget_made`].
     pub(crate) fn add_made(&self, made: Vec<Made>) -> usize {
         let mut all = self.made.borrow_mut();
         let count = all.len();
@@ -745,8 +723,7 @@ impl<'p> View<'p> {
         self.made.borrow_mut().truncate(count);
     }
 
-    /// What a macro expansion around the code declares a name as, and does so inside of the block
-    /// of a variable, if one is given by its position.
+    /// Only declarations inside the variable's scope can shadow it.
     fn made(&self, name: Name, variable: Option<usize>) -> Meaning {
         let made = self.made.borrow();
         self.spend(made.len());
@@ -763,8 +740,7 @@ impl<'p> View<'p> {
         })
     }
 
-    /// What a block declares a name as, looking from `from` outwards until `until`. `variable` is
-    /// the position of the variable with this name, if there is one.
+    /// Search enclosing blocks up to but excluding `until`, respecting local shadowing.
     pub(crate) fn declared_between(
         &self,
         from: ModuleId,
@@ -789,7 +765,6 @@ impl<'p> View<'p> {
         None
     }
 
-    /// What a single name means in a scope and everything around it.
     pub(crate) fn lookup(&self, from: ModuleId, name: Name) -> Meaning {
         self.ask(Question::Scope(name));
         let meaning = self.seen(self.project.lookup(from, name));
@@ -834,7 +809,6 @@ impl<'p> View<'p> {
         (self.seen(meaning), understood)
     }
 
-    /// What a segment of a path means for the code that is read now.
     fn found(&self, meaning: Meaning) -> Meaning {
         self.spend(self.project.variants_read(meaning));
         let meaning = self.seen(meaning);
@@ -842,7 +816,6 @@ impl<'p> View<'p> {
         meaning
     }
 
-    /// The code that is read now, at an offset in the text around a definition.
     fn code_at(&self, place: (DefId, u32)) -> Code<'_> {
         Code {
             removal: self.removal(),
@@ -851,7 +824,6 @@ impl<'p> View<'p> {
         }
     }
 
-    /// The trait that a path in the header of an item means.
     pub(crate) fn trait_at(&self, id: DefId, path: PathId) -> Option<DefId> {
         match self.res_at(id, path) {
             Some(Res::Def(def)) => self.project.is_trait(def).then_some(def),
@@ -859,7 +831,6 @@ impl<'p> View<'p> {
         }
     }
 
-    /// The type or trait that a path in the header of an item means.
     fn res_at(&self, id: DefId, path: PathId) -> Option<Res> {
         self.ask_def(id);
         let ast = self.project.ast(id);
@@ -872,7 +843,7 @@ impl<'p> View<'p> {
         found.filter(|found| is_understood || *found == Res::External)
     }
 
-    /// The macro of a call that is at an offset in the text around a definition.
+    /// Resolve a macro at its call offset relative to the containing definition.
     pub(crate) fn find_macro(
         &self,
         from: ModuleId,
@@ -905,7 +876,6 @@ impl<'p> View<'p> {
             .expand_macro(definition, arguments, &self.work, run);
     }
 
-    /// The items that a macro call of this file stands for, as text.
     pub(crate) fn expand_call(&self, call: DefId) -> Option<Snippet> {
         let scope = self.scope_of(call);
         let item = self.item(call);
@@ -915,7 +885,6 @@ impl<'p> View<'p> {
         self.project.expand_call(scope, call, &self.work)
     }
 
-    /// Traits whose impl or declaration a definition is in.
     pub(crate) fn traits_around(&self, id: Option<DefId>) -> (Vec<DefId>, bool) {
         let mut next = id;
         while let Some(at) = next {
@@ -927,7 +896,6 @@ impl<'p> View<'p> {
         self.project.traits_around(id)
     }
 
-    /// A trait and everything it requires.
     pub(crate) fn with_supers(&self, implemented: DefId) -> &'p [DefId] {
         self.ask_def(implemented);
         self.project.with_supers(implemented)
@@ -941,7 +909,7 @@ impl<'p> View<'p> {
         self.project.member(container, name, space, self.removal())
     }
 
-    /// What `Trait::name` means: an item of the trait itself, or else of one that it requires.
+    /// Prefer a direct member; otherwise require a unique supertrait match.
     pub(crate) fn member_of_trait(&self, id: DefId, name: Name, space: Space) -> Option<DefId> {
         let own = self.member(id, name, space);
         own.or_else(|| {
@@ -993,7 +961,6 @@ impl<'p> View<'p> {
         made.any(|made| made == Some(Res::External)) || self.project.may_have_foreign_traits(from)
     }
 
-    /// Number of the first own type parameter.
     pub(crate) fn first_parameter(&self, id: DefId) -> u16 {
         self.ask_def(id);
         self.project.first_parameter(id)
@@ -1007,7 +974,7 @@ impl<'p> View<'p> {
         self.project.own_parameters(id)
     }
 
-    /// What an alias stands for. This does not use the cache, because aliases can be circular.
+    /// Expand aliases outside the signature cache with a depth limit for cycles.
     fn read_alias(&self, id: DefId, depth: u8) -> Ty {
         let view = self.for_other(id);
         let ItemData::Alias { ty: Some(ty), .. } = view.item(id).data else {
@@ -1036,14 +1003,13 @@ pub(crate) enum Signature {
     #[default]
     None,
     Function {
-        /// With the receiver, if there is one.
+        /// Includes the receiver, if present.
         parameters: Args,
         has_receiver: bool,
         result: Ty,
     },
-    /// Type of a constant or static, or what an alias stands for.
+    /// Constant, static or type alias.
     Value(Ty),
-    /// An associated type of a trait.
     Associated(Bounds),
     Struct(Args),
     Enum(Box<[Args]>),
@@ -1053,23 +1019,22 @@ pub(crate) enum Signature {
     },
 }
 
-/// Types of one definition.
+/// Resolved signature and generic constraints of one definition.
 #[derive(Debug, Default)]
 pub(crate) struct DefTypes {
-    /// How many parameters there are, with those of the trait or impl around the definition.
+    /// Includes parameters inherited from the enclosing trait or impl.
     pub parameters: u16,
-    /// Traits that types have to implement, without those that the trait or impl around the
-    /// definition asks for.
+    /// Bounds declared here, excluding those on the enclosing trait or impl.
     pub predicates: Box<[(Ty, Bound)]>,
-    /// The types that type parameters have by default, by the position of the parameter.
+    /// Default types by parameter index.
     pub defaults: Box<[(u16, Ty)]>,
     pub signature: Signature,
-    /// The same for code that `cfg` removes because of flags that choose between names in here.
+    /// Alternate signature under `cfg` flags that change name resolution.
     pub elsewhere: Option<(Removal, Box<DefTypes>)>,
 }
 
 impl DefTypes {
-    /// Reads the types without reporting names.
+    /// Cacheable signature without file-local links.
     pub(crate) fn new(project: &Project, id: DefId, work: &Work) -> Self {
         let limit = MAX_HEADER_WORK.min(work.left());
         let view = View {
@@ -1089,7 +1054,7 @@ impl DefTypes {
         types
     }
 
-    /// Reads the types and reports what the names in them refer to.
+    /// Resolve the signature and emit links for its type names.
     pub(crate) fn read(view: &View<'_>, id: DefId, link: &mut dyn FnMut(Span, Target)) -> Self {
         let item = view.item(id);
         let mut reader = Reader {
@@ -1131,7 +1096,7 @@ impl DefTypes {
 }
 
 impl Project {
-    /// Number of the first own type parameter.
+    /// Skip inherited parameters and the implicit `Self` of a trait.
     pub(crate) fn first_parameter(&self, id: DefId) -> u16 {
         match self.def(id).container {
             Some(container) => self.parameter_count(container),
@@ -1143,35 +1108,35 @@ impl Project {
         self.first_parameter(id) + self.item(id).generics.parameters.len() as u16
     }
 
-    /// A definition with its own parameters as arguments.
+    /// Identity substitution, including inherited parameters.
     fn own_parameters(&self, id: DefId) -> Args {
         (0..self.parameter_count(id)).map(Ty::Parameter).collect()
     }
 }
 
-/// How a path starts, before the names of associated items.
+/// Path prefix before any associated items.
 #[derive(Debug, Clone)]
 pub(crate) enum Start {
     Ty(Ty),
     /// `<Type as Trait>`.
     Through(Ty, Bound),
     Res(Res),
-    /// Not understood. Its names were reported as open.
+    /// Unresolved prefix; names already reported as open.
     Nothing,
 }
 
-/// Reads types in the scope of a definition or a function body.
+/// Resolves type syntax and links names in the current scope.
 pub(crate) struct Reader<'a, 'p> {
     pub view: &'a View<'p>,
     pub ast: &'a Ast,
     pub scope: ModuleId,
-    /// The definition whose type parameters can be used.
+    /// Innermost definition whose type parameters are in scope.
     pub owner: Option<DefId>,
     pub link: &'a mut dyn FnMut(Span, Target),
-    /// Makes a type for `_` and for arguments that are left out.
+    /// Supplies types for `_` and omitted arguments.
     pub elide: &'a mut dyn FnMut() -> Ty,
     pub depth: u8,
-    /// Whether a path of an expression or pattern is read, whose missing arguments are inferred.
+    /// Infer missing arguments in expression and pattern paths.
     pub infers: bool,
 }
 
@@ -1260,7 +1225,6 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// What `Self` means.
     pub(crate) fn self_type(&mut self) -> Ty {
         let Some(owner) = self.owner else {
             return Ty::Unknown;
@@ -1290,7 +1254,7 @@ impl Reader<'_, '_> {
     }
 
     pub(crate) fn ty(&mut self, id: TypeId) -> Ty {
-        // Definitions can mean each other in very many ways.
+        // Charge recursive references separately from the enclosing header.
         if self.depth > 0 && !self.view.spend(1) {
             return Ty::Unknown;
         }
@@ -1326,7 +1290,7 @@ impl Reader<'_, '_> {
         paths.iter().map(|path| self.bound(*path, own)).collect()
     }
 
-    /// Reads a trait with its arguments. `own` is the type that implements it.
+    /// `own` supplies `Self` when resolving a trait bound.
     pub(crate) fn bound(&mut self, path: PathId, own: Option<&Ty>) -> Bound {
         let (start, _) = self.start(path, Space::Types);
         let implemented = match start {
@@ -1388,7 +1352,7 @@ impl Reader<'_, '_> {
         (self.link)(span, target);
     }
 
-    /// Completes a list of arguments, which starts with `Self` for a trait.
+    /// For traits, `known` must start with `Self`.
     fn add_defaults(&mut self, def: DefId, known: &mut Vec<Ty>) {
         let first = self.view.first_parameter(def) as usize;
         let parameters = &self.view.item(def).generics.parameters;
@@ -1419,7 +1383,6 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// Reads the arguments that a segment gives to a definition.
     pub(crate) fn arguments(&mut self, def: DefId, segment: &Segment) -> Args {
         let first = self.view.first_parameter(def) as usize;
         let parameters = self.view.item(def).generics.parameters.len();
@@ -1442,7 +1405,7 @@ impl Reader<'_, '_> {
         known.into()
     }
 
-    /// Reads arguments only for the names in them.
+    /// Link names in arguments even when their types are unused.
     pub(crate) fn skip_arguments(&mut self, segment: &Segment) {
         for argument in &self.ast.arguments[segment.arguments.range()] {
             if let Argument::Type(ty) = *argument {
@@ -1451,7 +1414,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// The type parameter that a name means: its owner, its position there, and its number.
+    /// Parameter owner, index within that owner, and index including inherited parameters.
     fn parameter(&self, name: Name) -> Option<(DefId, u16, u16)> {
         let mut owner = self.owner;
         while let Some(def) = owner {
@@ -1465,7 +1428,7 @@ impl Reader<'_, '_> {
         None
     }
 
-    /// Finds what a path starts with, and how many of its segments belong to that.
+    /// Resolved prefix and number of path segments consumed.
     pub(crate) fn start(&mut self, path: PathId, space: Space) -> (Start, usize) {
         let written = self.ast.paths[path as usize];
         let segments = self.ast.segments(path);
@@ -1497,7 +1460,7 @@ impl Reader<'_, '_> {
                 .declared_between(self.scope, outer, first.name, first_space, None)
                 .is_some()
             {
-                // An item of a block hides the parameters of the function.
+                // Block items shadow generic parameters.
             } else if space == Space::Types || segments.len() > 1 {
                 if let Some((def, at, number)) = self.parameter(first.name) {
                     (self.link)(first.span, Target::Parameter(def, at));
@@ -1522,7 +1485,7 @@ impl Reader<'_, '_> {
                 _ if index + 1 == count => meaning.get(space),
                 _ => meaning.get(Space::Types),
             };
-            // `u32::MAX` after `use std::u32`, which is a module and a type.
+            // `use std::u32` brings in a module alongside the primitive type.
             if res.is_none()
                 && let Some(Res::Primitive(primitive)) = last.map(|last| self.view.as_type(last))
             {
@@ -1562,7 +1525,6 @@ impl Reader<'_, '_> {
         (Start::Res(res), understood)
     }
 
-    /// The type that a struct, enum or alias stands for.
     pub(crate) fn def_type(&mut self, def: DefId, segment: &Segment) -> Ty {
         let ty = match self.view.item(def).data {
             ItemData::Struct { .. } | ItemData::Enum { .. } => {
@@ -1574,7 +1536,7 @@ impl Reader<'_, '_> {
                 self.view.spend(alias.size());
                 alias.substitute(&arguments)
             }
-            // Before 2021 `dyn` could be left out.
+            // Bare trait objects were valid before edition 2021.
             ItemData::Trait => Ty::Dyn(
                 vec![Bound {
                     arguments: self.arguments(def, segment).get(1..).unwrap_or(&[]).into(),
@@ -1584,7 +1546,7 @@ impl Reader<'_, '_> {
             ),
             _ => Ty::Unknown,
         };
-        // Some of the arguments can be missing, and `Matrix` would fit every impl for a `Matrix<A>`.
+        // A partial argument list after budget exhaustion can match unrelated impls.
         match self.view.is_spent() {
             true => Ty::Unknown,
             false => ty,
@@ -1611,7 +1573,7 @@ impl Reader<'_, '_> {
             Start::Res(res) => match self.view.as_type(res) {
                 Res::Primitive(primitive) => Ty::Primitive(primitive),
                 Res::External => match (segments.last(), self.view.lang.result) {
-                    // By convention this is an alias that only leaves out the error.
+                    // Treat an external `Result<T>` as an alias fixing the error type.
                     (Some(last), Some(result))
                         if last.has_arguments && self.view.item(result).name == last.name =>
                     {
@@ -1650,7 +1612,7 @@ impl Reader<'_, '_> {
         ty
     }
 
-    /// `<own as through>::name`, looked up in the trait or what it requires.
+    /// Resolve `<own as through>::name` through the trait or a supertrait.
     fn project_type(&self, own: Ty, through: DefId, arguments: Args, name: Name) -> Ty {
         let member = self.view.member_of_trait(through, name, Space::Types);
         let Some(def) = member.and_then(|member| self.view.def(member).container) else {
@@ -1675,10 +1637,9 @@ impl Reader<'_, '_> {
         })
     }
 
-    /// The type in `Type::Name`.
     pub(crate) fn associated_type(&mut self, own: Ty, segment: &Segment) -> Ty {
         let name = segment.name;
-        // In an impl, `Self::Name` is what the impl says.
+        // Prefer the enclosing impl's definition of `Self::Name`.
         let container = self
             .owner
             .map(|owner| self.view.def(owner).container.unwrap_or(owner));
@@ -1722,7 +1683,7 @@ impl Reader<'_, '_> {
         Ty::Unknown
     }
 
-    /// Traits that a type parameter or associated type is declared to implement.
+    /// Declared trait bounds on a parameter or associated type.
     fn traits_of(&self, ty: &Ty, depth: u8) -> Vec<DefId> {
         let mut traits = Vec::new();
         if depth > 4 {
@@ -1775,7 +1736,6 @@ impl Reader<'_, '_> {
         traits
     }
 
-    /// Whether the left side of a predicate is `ty`.
     fn is_same(&self, def: DefId, ast: &Ast, written: TypeId, ty: &Ty, depth: u8) -> bool {
         let Type::Path(path) = ast.types[written as usize] else {
             return false;
@@ -1809,8 +1769,7 @@ impl Reader<'_, '_> {
                     .parameter(only.name)
                     .is_some_and(|found| found.2 == *number)
             }
-            // `T::Item: Trait`. The name is compared first, because reading the type asks for
-            // these predicates again.
+            // Check the name first: resolving `T::Item` revisits `T::Item: Trait`.
             Ty::Projection(projection) => {
                 let last = segments.last().map(|last| last.name);
                 if last != Some(projection.name) || self.depth + depth > 6 {

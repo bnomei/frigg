@@ -1,7 +1,4 @@
-//! Managed markdown block insertion and removal for agent directive adoption targets.
-//!
-//! Inserts or removes Frigg-managed markdown blocks in agent directive files without touching
-//! sibling content.
+//! Replace or remove Frigg directive blocks while preserving surrounding Markdown.
 
 use frigg::agent_directive::{self, AgentsPolicy};
 
@@ -34,7 +31,6 @@ impl std::fmt::Display for ManagedBlockError {
 
 impl std::error::Error for ManagedBlockError {}
 
-/// Returns the managed markdown block for the selected adoption policy.
 pub(crate) fn desired_markdown(policy: AgentsPolicy) -> String {
     agent_directive::render_managed_block_for_policy(policy)
 }
@@ -46,8 +42,7 @@ pub(crate) fn has_managed_block(contents: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Inserts or replaces the managed block without touching surrounding text.
-/// Recognizes current and legacy start/end markers so version bumps still replace in place.
+/// Recognize current and legacy markers so version changes replace the block in place.
 pub(crate) fn upsert_managed_block(
     contents: &str,
     desired_block: &str,

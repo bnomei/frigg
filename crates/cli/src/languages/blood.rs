@@ -1,7 +1,5 @@
-//! Blood language adapter: declarations, file roles, and the naming rules navigation relies on.
-//!
-//! Blood has no imports. A `namespace` line applies until the next one, and a method is declared
-//! outside its type as `fn Type.name`, so neither can be read from how the syntax tree nests.
+//! Blood outlines, file roles and heuristic navigation. Blood has no imports: each `namespace`
+//! applies until the next, and `fn Type.name` can declare a method outside its type's file.
 
 mod declarations;
 mod resolver;
@@ -27,17 +25,15 @@ pub(crate) fn is_blood_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("blood"))
 }
 
-/// Longest name of a namespace or declaration, in bytes. Every name contains that of its namespace,
-/// so without a limit one long name can use up the memory. What has a longer name has no full name.
+/// Skip full names with oversized components rather than copying a long namespace per symbol.
 const MAX_NAME_BYTES: usize = 256;
-/// How far in front of a mention its line and the type of its value are looked for, and how long
-/// a line can be that tells the type. Hand-written code stays far below both.
+/// Maximum lookbehind for receiver literals and local bindings.
 const MAX_CONTEXT_BYTES: usize = 64 << 10;
+/// Bounds the line window around a mention and skips longer lines during local type lookup.
 const MAX_LINE_BYTES: usize = 4 << 10;
 
-/// Declarations of one file that become symbols. A symbol takes hundreds of bytes in a server, and
-/// `A,` in an enum already declares one. The resolver counts fields too, and takes a file with more
-/// for one that nobody can read. Of 8,159 real files none has more than 1,816, or 2,506 with fields.
+/// Cap outline growth from dense declarations such as `A,` in an enum. The resolver
+/// also counts fields and treats an over-budget file as unreadable.
 const MAX_DECLARATIONS: usize = 1 << 16;
 
 /// `package.blood` and `workspace.blood` hold package metadata, not program source.
@@ -48,7 +44,7 @@ pub(crate) fn is_blood_manifest_path(path: &Path) -> bool {
     )
 }
 
-/// The file names the compiler puts in its test batch. A file named only `spec.blood` is source.
+/// Matches the compiler's test filenames. A bare `spec.blood` is ordinary source.
 pub(crate) fn is_blood_test_path(path: &Path) -> bool {
     is_blood_path(path)
         && path
@@ -59,10 +55,8 @@ pub(crate) fn is_blood_test_path(path: &Path) -> bool {
             })
 }
 
-/// Declarations of one file in source order: kind, name without its owner, and span.
-///
-/// Items only occur at the top level and directly inside a trait, impl, service or layer, so
-/// function bodies are not visited. Spans start after the attributes, as they do for Rust.
+/// Collects declarations in source order without visiting function bodies.
+/// Spans start after attributes, and the outline stops at `MAX_DECLARATIONS`.
 pub(crate) fn blood_declarations(
     source: &str,
     root: Node<'_>,
@@ -128,7 +122,7 @@ fn declaration(source: &str, node: Node<'_>, is_member: bool) -> Option<(SymbolK
         "trait_item" => SymbolKind::Trait,
         "type_item" | "bundle_item" => SymbolKind::TypeAlias,
         "const_item" => SymbolKind::Const,
-        // A service declares operations, and a layer is one implementation of it.
+        // Services declare operations; layers implement them.
         "service_item" => SymbolKind::Interface,
         "layer_item" => SymbolKind::Class,
         _ => return None,
@@ -167,10 +161,9 @@ fn declaration_span(node: Node<'_>) -> SourceSpan {
     span
 }
 
-/// Full dotted names of one file's declarations, as the compiler binds them.
-///
-/// Follows `declared_binding` in `compiler/syntax/surface.blood` of the Blood compiler.
-/// `file_symbol_indices` must be in source order. Namespaces, impls and tests have no such name.
+/// Builds dotted names following `declared_binding` in the Blood compiler's
+/// `compiler/syntax/surface.blood`. Requires `file_symbol_indices` in source order.
+/// Namespaces, impls and tests have no full name.
 pub(crate) fn blood_symbol_names(
     source: &str,
     symbols: &[SymbolDefinition],
@@ -189,8 +182,8 @@ pub(crate) fn blood_symbol_names(
     let mut open_owners: Vec<(usize, Option<String>)> = Vec::new();
     for (index, namespace) in namespace_by_symbol(symbols, file_symbol_indices) {
         let symbol = &symbols[index];
-        // `Pair.new` belongs to the namespace around it. `std.text.split` is already complete,
-        // unless its owner is a lowercase type of this file, as in `fn point.new`.
+        // `Pair.new` is namespace-relative. Lowercase paths like `std.text.split` are absolute
+        // unless the owner is a local type, as in `fn point.new`.
         let full_name = |written: &str| {
             if written.len().max(namespace.len()) > MAX_NAME_BYTES {
                 return None;
@@ -238,8 +231,7 @@ pub(crate) fn blood_symbol_names(
     names
 }
 
-/// Fills in the containers that nesting cannot show: the type of `fn Type.name`, which may be
-/// declared in another file, and the namespace of everything else.
+/// Fills missing containers from same-file owners, then project owners, then the namespace.
 pub(crate) fn assign_blood_containers(
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
@@ -286,7 +278,7 @@ pub(crate) fn assign_blood_containers(
     }
 }
 
-/// How well a symbol fits a dotted query. Declaration order is best first.
+/// Qualified name match quality, ordered from strongest to weakest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum BloodNameMatch {
     Whole,
@@ -296,7 +288,7 @@ pub(crate) enum BloodNameMatch {
     Prefix,
 }
 
-/// Symbols a dotted query such as `std.text.split`, `View.spring` or `View.spr` can mean.
+/// Classifies matches for dotted queries such as `std.text.split`, `View.spring` or `View.spr`.
 pub(crate) fn blood_symbols_named(
     query: &str,
     symbols: &[SymbolDefinition],
@@ -338,7 +330,7 @@ pub(crate) fn blood_symbols_named(
         .collect()
 }
 
-/// The namespace that applies at `line`, which starts at the last `namespace` line before it.
+/// Last namespace at or before `line`, or `""` before the first namespace.
 pub(crate) fn blood_namespace_at<'a>(
     symbols_in_order: impl DoubleEndedIterator<Item = &'a SymbolDefinition>,
     line: usize,
@@ -349,10 +341,8 @@ pub(crate) fn blood_namespace_at<'a>(
         .map_or("", |symbol| symbol.name.as_str())
 }
 
-/// The dotted path written up to the end of the identifier at `offset`, such as `std.text.split`.
-///
-/// The path starts with a dot when something other than a name comes first, as in `.Paid` or
-/// `load().close`.
+/// Returns the dotted path through the identifier at byte `offset`, such as `std.text.split`.
+/// Keeps the leading dot in `.Paid` and the `.close` suffix of `load().close`.
 pub(crate) fn blood_path_at(line: &str, offset: usize) -> Option<&str> {
     let bytes = line.as_bytes();
     if !is_identifier_byte(*bytes.get(offset)?) {
@@ -373,9 +363,8 @@ pub(crate) fn blood_path_at(line: &str, offset: usize) -> Option<&str> {
     line.get(start..end)?.rsplit("..").next()
 }
 
-/// Whether `written`, used inside `namespace`, is how the compiler would find `full_name`.
-///
-/// Follows the lookup in `compiler/resolve/names.blood` of the Blood compiler.
+/// Checks exact, namespace-relative and prelude spellings following the Blood compiler's
+/// `compiler/resolve/names.blood` lookup rules.
 pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) -> bool {
     let Some(prefix) = full_name.strip_suffix(written) else {
         return false;
@@ -388,12 +377,9 @@ pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) 
         })
 }
 
-/// The type that the source writes for the value in front of a method call. `before` ends at the
-/// method's name.
-///
-/// The value is a literal, as in `Line { .. }.total()`, or a local. The type of a local follows the
-/// colon of its parameter or `let`, or it builds the value, as in `Line { .. }` and `Line.new(..)`.
-/// `None` means that no type is written, as for `let x = load()` or `load().total()`.
+/// Infers a receiver from source preceding a method name, as in `Line { .. }.total()`.
+/// Locals need an annotation or initializer such as `Line { .. }` or `Line.new(..)`.
+/// Arbitrary calls such as `let x = load()` or `load().total()` yield `None`.
 pub(crate) fn blood_receiver_type(before: &str) -> Option<&str> {
     let receiver = before.trim_end().strip_suffix('.')?.trim_end();
     let receiver =
@@ -423,7 +409,7 @@ fn literal_type(source: &str) -> Option<&str> {
     starts_uppercase(last_segment(written)).then_some(written)
 }
 
-/// What `Self` means at the end of `before`: the type of the `impl` or `fn Type.name` around it.
+/// Resolves `Self` from an enclosing `impl` or `fn Type.name` header.
 fn enclosing_type(before: &str) -> Option<&str> {
     for line in before.lines().rev() {
         if line.starts_with("impl") {
@@ -445,7 +431,7 @@ fn enclosing_type(before: &str) -> Option<&str> {
     None
 }
 
-/// The type written for the local `name`, which is used right after `before`.
+/// Stop at a shadowing binding even when its type is unknown.
 fn local_type<'a>(before: &'a str, name: &str) -> Option<&'a str> {
     if name.is_empty() || name.contains('.') {
         return None;
@@ -462,7 +448,7 @@ fn local_type<'a>(before: &'a str, name: &str) -> Option<&'a str> {
             let right = right.trim_start();
             let bound_by_let = opened_by(left, "let ", "=").map(|between| between.trim());
             if let Some(annotation) = right.strip_prefix(':') {
-                // `Row { cell: cell }` has a colon too. Only a type starts with a capital letter.
+                // Requiring a capitalized type rules out values like `Row { cell: cell }`.
                 if let Some(written) = annotated_type(annotation) {
                     return Some(written);
                 }
@@ -493,7 +479,6 @@ fn local_type<'a>(before: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-/// The text after the last `opening` in `left`, unless `closing` comes after it.
 fn opened_by<'a>(left: &'a str, opening: &str, closing: &str) -> Option<&'a str> {
     let (_, between) = left.rsplit_once(opening)?;
     (!between.contains(closing)).then_some(between)
@@ -545,15 +530,14 @@ fn built_type(value: &str) -> Option<&str> {
         depth += i32::from(matches!(ch, '{' | '(')) - i32::from(matches!(ch, '}' | ')'));
         depth == 0
     });
-    // `Line.new(..).total()` is not a line.
+    // `Line.new(..).total()` has the method's result type, not necessarily `Line`.
     let is_receiver = after.is_some_and(|end| arguments[end + 1..].trim_start().starts_with('.'));
     (starts_uppercase(last_segment(written)) && !is_receiver).then_some(written)
 }
 
-/// Whether the identifier at `offset` can refer to `target`, judged by what is written around it.
-///
-/// `stands_for_owner` tells whether a value of the type with this name can have the methods of the
-/// target's owner, although the names differ.
+/// Tests a candidate reference at byte `offset` using namespace and receiver evidence.
+/// Unknown receiver types remain candidates; `stands_for_owner` admits a differently
+/// named type that supports the target owner's methods.
 pub(crate) fn blood_mention_can_mean(
     source: &str,
     offset: usize,
@@ -614,8 +598,7 @@ pub(crate) fn blood_mention_can_mean(
     }
 }
 
-/// Impls of a trait or for a type, layers of a service, and for one operation of a trait or
-/// service the members that carry it out.
+/// Finds trait or type impls, service layers, and members implementing a specific operation.
 pub(crate) fn blood_implementation_candidates<'a>(
     target_index: usize,
     symbols: &'a [SymbolDefinition],
@@ -723,7 +706,7 @@ fn layer_services(declaration: &str) -> impl Iterator<Item = &str> {
 
 /// The path a declaration writes after its keywords: `View.spring` in `pub fn View.spring<Msg>(`.
 fn written_name(declaration: &str, name: &str) -> Option<String> {
-    // A test has a title instead of a path. Its whole body would be searched in vain.
+    // Test titles have no declaration path; avoid scanning the whole body.
     if name.contains(' ') {
         return None;
     }

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Verify the tarball checksum before exercising the extracted CLI, not the build tree.
 set -euo pipefail
 
 : "${TARGET:?TARGET is required}"

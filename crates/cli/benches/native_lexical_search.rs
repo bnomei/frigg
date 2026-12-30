@@ -1,4 +1,4 @@
-//! Criterion benchmarks for native lexical search over a fixed symbol corpus.
+//! Repeated literal searches with the native backend on a fixed workspace.
 
 #[path = "common/mod.rs"]
 mod support;

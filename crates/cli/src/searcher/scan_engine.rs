@@ -1,7 +1,5 @@
-//! Text search over the candidate files, on all threads.
-//!
-//! Every file is read once and searched as a whole. Lines are only looked at where something
-//! matches.
+//! Parallel native lexical scans over files or line-aligned blocks. Trigram filters skip
+//! impossible matches; byte prefilters narrow decoding without changing line semantics.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -26,17 +24,17 @@ use super::{
     types::FileMatch,
 };
 
-/// Files that one thread searches with the same read buffer, at least.
+/// Minimum Rayon partition size for reusing read buffers.
 const FILES_PER_BUFFER: usize = 16;
-/// Files that a search reads before it looks for the first time whether it has enough matches.
+/// Initial batch size before checking the bounded recall limit.
 const FIRST_FILES: usize = 128;
 
-/// What a search has to find.
+/// Exact counting and bounded recall have different stopping conditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wanted {
-    /// Every match, because the answer counts them.
+    /// Count every occurrence even after the retained window fills.
     AllMatches,
-    /// The matches up to the limit, for a question that searches the files several times.
+    /// Only the ordered prefix is needed for this recall pass.
     FirstMatches,
 }
 
@@ -65,7 +63,6 @@ pub(super) fn search_candidates(
             .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
     };
     let listed_at = candidate_universe.listed_at;
-    // The files to read, and what is known about them.
     let mut files = files
         .into_par_iter()
         .with_min_len(FILES_PER_BUFFER)
@@ -96,6 +93,7 @@ pub(super) fn search_candidates(
     let mut searched = Vec::new();
     let mut count = files.len();
     if wanted == Wanted::FirstMatches {
+        // Later batches must not displace earlier matches when recall stops at the limit.
         files.sort_by_key(|(repository, candidate, _)| {
             (&repository.repository_id, &candidate.relative_path)
         });
@@ -184,7 +182,7 @@ pub(super) fn search_candidates(
         }
     }
     sort_search_diagnostics_deterministically(&mut diagnostics.entries);
-    // The map and the matches of each file are in the order of the answer.
+    // Both map keys and per-file rows already follow the final sort order.
     let matches = file_matches
         .iter()
         .flat_map(|(file, found)| found.retained.iter().map(|found| found.to_text_match(file)))
@@ -201,7 +199,7 @@ pub(super) fn search_candidates(
     })
 }
 
-/// Searches the blocks of a large file that may match, on all threads.
+/// Scan candidate blocks in parallel, falling back to a full read if a block is stale.
 pub(super) fn search_blocks(
     pattern: &LinePattern,
     root: &Path,
@@ -252,7 +250,7 @@ fn read_file(root: &Path, path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
     Ok(())
 }
 
-/// The text of a file as a search sees it.
+/// Shared BOM removal, lossy decoding, and Markdown scrubbing for scans and trigram filters.
 pub(super) fn searched_text<'a>(path: &str, content: &'a [u8]) -> Cow<'a, str> {
     match decode(without_byte_order_mark(content)) {
         Cow::Borrowed(text) => scrub_search_content(path, text),
@@ -266,10 +264,8 @@ pub(super) fn searched_text<'a>(path: &str, content: &'a [u8]) -> Cow<'a, str> {
     }
 }
 
-/// Text that is not UTF-8 is searched and shown with replacement characters. Whole lines are decoded
-/// like the file that they are from.
+/// Whole-line blocks and full files use the same replacement characters for invalid UTF-8.
 pub(super) fn decode(content: &[u8]) -> Cow<'_, str> {
-    // Checking first is faster than leaving it all to `from_utf8_lossy`.
     std::str::from_utf8(content).map_or_else(|_| String::from_utf8_lossy(content), Cow::Borrowed)
 }
 
@@ -317,7 +313,6 @@ fn search_content(
         );
         return found;
     }
-    // Most files have no match.
     let Some(mut next) = pattern.find_required(content) else {
         return found;
     };

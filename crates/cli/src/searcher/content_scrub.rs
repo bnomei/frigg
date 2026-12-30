@@ -1,7 +1,4 @@
-//! Content scrubbing for lexical and path-witness scans.
-//!
-//! Strips leading HTML comments from markdown candidates so internal annotations do not pollute
-//! lexical matches or path-witness anchor excerpts.
+//! Mask leading HTML comments in Markdown so metadata cannot seed lexical hits or witness excerpts.
 
 use std::borrow::Cow;
 use std::path::Path;

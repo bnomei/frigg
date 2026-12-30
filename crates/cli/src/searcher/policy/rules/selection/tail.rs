@@ -1,7 +1,4 @@
-//! Selection tail-stage repairs: late multipliers for sparse or mis-ranked candidates.
-//!
-//! Late-stage repairs for sparse or mis-ranked candidates after primary witness and
-//! diversification multipliers.
+//! Final additive adjustment for identifier anchors uses the better of path and excerpt overlap.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

@@ -1,14 +1,13 @@
-//! What a file says, in the same form for Java and Kotlin.
+//! Shared Java and Kotlin syntax indexed by file-local IDs.
 //!
-//! Everything is in lists of the file and refers to other parts by number. The numbers can come
-//! from a state that anybody wrote, so nothing here relies on them: [`Facts::is_sound`] checks
-//! those that lead to declarations, and whoever follows the others counts the steps.
+//! IDs from persisted state are untrusted. [`Facts::is_sound`] checks declaration links;
+//! traversals of other links must enforce their own step budgets.
 
 use std::sync::LazyLock;
 
 use frigg_scip::{In, Name, Out, Stored, Written, stored};
 
-/// A range of bytes in a file. Facts have none, because every edit moves something.
+/// Byte range omitted from stored facts because edits can shift positions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span {
     pub start: u32,
@@ -58,7 +57,6 @@ numbers! {
     TypeId,
     ClassIndex,
     MemberIndex,
-    /// A set of properties, as bits.
     Flags,
 }
 
@@ -75,7 +73,7 @@ macro_rules! places {
 places!(ExprId, TypeId, ClassIndex, MemberIndex);
 
 stored! {
-    /// A name in the text that refers to something.
+    /// Reference name and its source position.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Ident {
         pub name: Name,
@@ -92,7 +90,7 @@ impl Default for Ident {
     }
 }
 
-/// A name that something is declared with, which symbols repeat.
+/// Declaration name with the original spelling needed to construct symbols.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Word {
     pub name: Name,
@@ -132,15 +130,15 @@ impl Stored for Word {
     }
 }
 
-/// Where the code of a member starts.
+/// Root expression of a member body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Body {
-    /// Whether it is in [`Facts::code`], because others can see its type.
+    /// The root indexes [`Facts::code`] when other files depend on the inferred type.
     pub is_fact: bool,
     pub root: ExprId,
 }
 
-/// Of code that no other file can see, only that there is some is a fact.
+/// For file-local bodies, persist presence but not the expression index.
 impl Written for Body {
     fn write(&self, out: &mut Out) {
         self.is_fact.write(out);
@@ -180,14 +178,14 @@ impl Flags {
     pub(crate) const ACTUAL: Self = Self(1 << 5);
 
     // Members only.
-    /// The last parameter takes any number of values. In Kotlin the parameter says so.
+    /// Java varargs use the last parameter. Kotlin marks the parameter itself.
     pub(crate) const VARARGS: Self = Self(1 << 6);
-    /// The body has to tell the type.
+    /// Infer the member type from its body.
     pub(crate) const INFERRED: Self = Self(1 << 7);
     pub(crate) const OPERATOR: Self = Self(1 << 8);
     pub(crate) const INFIX: Self = Self(1 << 9);
     pub(crate) const VAR: Self = Self(1 << 10);
-    /// A property that `by` hands to another object, or a class that does so with an interface.
+    /// Kotlin property or interface delegation with `by`.
     pub(crate) const DELEGATED: Self = Self(1 << 11);
     /// Kotlin code that Java sees as a static method or as a field.
     pub(crate) const JVM_STATIC: Self = Self(1 << 12);
@@ -195,13 +193,13 @@ impl Flags {
     /// Declared by a parameter of the primary constructor, or by a component of a record.
     pub(crate) const FROM_PARAMETER: Self = Self(1 << 14);
     pub(crate) const PRIMARY: Self = Self(1 << 15);
-    /// Kotlin code says that it is `public`. An `override` is only then more than what it overrides.
+    /// Explicit `public` can widen the visibility of a Kotlin override.
     pub(crate) const PUBLIC: Self = Self(1 << 26);
-    /// It extends something that can be `null`.
+    /// Extension with a nullable receiver.
     pub(crate) const FOR_NULL: Self = Self(1 << 25);
-    /// A property that says itself how to get its value.
+    /// Property with an explicit getter.
     pub(crate) const GETTER: Self = Self(1 << 28);
-    /// An `override` that nothing overrides again.
+    /// An override that forbids further overrides.
     pub(crate) const FINAL: Self = Self(1 << 29);
     /// Its contract says what the types of its arguments are after a call.
     pub(crate) const CONTRACT: Self = Self(1 << 30);
@@ -216,14 +214,13 @@ impl Flags {
     pub(crate) const FUN: Self = Self(1 << 19);
     /// Kotlin code cannot use it, because of `@Deprecated(level = HIDDEN)`.
     pub(crate) const HIDDEN: Self = Self(1 << 21);
-    /// Annotated with something that adds members which the text does not show.
+    /// An annotation may generate additional members.
     pub(crate) const GENERATED_MEMBERS: Self = Self(1 << 20);
 
     // Both.
-    /// Something in it could not be read. Then the members of a class are not known, and of a
-    /// member that is what its code says.
+    /// Parse errors obscure a class's member list or a member's body.
     pub(crate) const BROKEN: Self = Self(1 << 22);
-    /// Only for the code of its package, as things in Java are when nothing else is said.
+    /// Java's default package-private visibility.
     pub(crate) const PACKAGE: Self = Self(1 << 23);
     pub(crate) const PROTECTED: Self = Self(1 << 24);
     /// `open` or `sealed` in Kotlin.
@@ -327,7 +324,7 @@ stored! {
         pub more: Option<Box<More>>,
     }
 
-    /// What few members have. Projects have so many of them that the room for it matters.
+    /// Optional metadata stored separately to keep common members compact.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct More {
         /// The last local class before a local function.
@@ -361,14 +358,14 @@ stored! {
         pub default: Option<Body>,
     }
 
-    /// Where it is in the text is in [`Ast::imports`].
+    /// Import path without source positions; see [`Ast::imports`].
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Import {
         pub path: Box<[Name]>,
         pub alias: Option<Name>,
         pub is_star: bool,
         pub is_static: bool,
-        /// How many of the names are those of packages, if classes start with a large letter.
+        /// Estimated package prefix length, assuming class names start with an uppercase letter.
         pub packages: u8,
     }
 
@@ -530,10 +527,10 @@ stored! {
     pub enum Expr {
         #[default]
         Missing,
-        /// Code that has no meaning of its own here. Its parts still have one.
+        /// Resolve subexpressions even when the enclosing expression has no known semantics.
         Unknown(Box<[ExprId]>),
         Literal(Literal),
-        /// Text with code in it.
+        /// Interpolated string expressions.
         Template(Box<[ExprId]>),
         Name(Ident),
         /// `this`, `this@label` or `Outer.this`.
@@ -635,10 +632,9 @@ stored! {
             is_after: bool,
             exit: Exit,
         },
-        /// A `switch` or a statement with a label that a `break` leaves. The code behind it is
-        /// reached although a part of it jumps.
+        /// A `break` from a switch or labeled statement can reach the following code.
         Reached(ExprId),
-        /// Says that the code from an expression up to here assigns to something, and can run again.
+        /// Marks the start of a repeatable region containing assignments.
         Repeats(ExprId),
         Return {
             value: Option<ExprId>,
@@ -817,10 +813,10 @@ stored! {
         pub exit: Exit,
     }
 
-    /// What is known behind a loop.
+    /// Control-flow facts at loop exit.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub enum Exit {
-        /// Nothing, because a `break` can leave it.
+        /// A `break` prevents inferring the condition's value.
         #[default]
         Break,
         /// The condition is false.
@@ -838,14 +834,13 @@ stored! {
 }
 
 stored! {
-    /// Expressions with the types in them.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Code {
         pub exprs: Vec<Expr>,
         pub types: Vec<TypeRef>,
     }
 
-    /// What other files can depend on.
+    /// Declarations and type dependencies visible across files.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Facts {
         pub language: Language,
@@ -862,7 +857,7 @@ stored! {
         pub made: Vec<Made>,
     }
 
-    /// What a member can be called that an annotation makes.
+    /// Possible name of an annotation-generated member.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Made {
         /// `None` for a member of a class that the annotation makes, too.
@@ -870,8 +865,7 @@ stored! {
         pub name: Name,
     }
 
-    /// What there is to know about a file that cannot be read. It could declare anything, but only
-    /// with names that are in it.
+    /// Candidate declaration names recovered from an unparseable file.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Gap {
         /// Whether the package is known.
@@ -880,14 +874,13 @@ stored! {
     }
 }
 
-/// Where the names of an import are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportSpans {
     pub path: Box<[Span]>,
     pub alias: Option<Span>,
 }
 
-/// Where an annotation is, which decides what its names mean.
+/// The owner determines the scope for resolving annotation names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Annotation {
     pub owner: Owner,
@@ -898,17 +891,15 @@ pub struct Annotation {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ast {
     pub facts: Facts,
-    /// The places of the imports among the facts.
+    /// Source positions parallel to [`Facts::imports`].
     pub imports: Vec<ImportSpans>,
     /// All other code, which matters only to the file itself.
     pub bodies: Code,
     /// Their types and arguments are in `bodies`.
     pub annotations: Vec<Annotation>,
-    /// Whether it is not clear what the file declares, because something is nested too deep or not
-    /// where it belongs.
+    /// Invalid structure or excessive nesting makes the file's declarations unreliable.
     pub is_cut: bool,
-    /// The code of members with something in it that could not be read. Sorted, and none is inside
-    /// of another one.
+    /// Unparseable member bodies, sorted by position without nested spans.
     pub broken: Vec<Span>,
 }
 
@@ -918,7 +909,7 @@ impl Member {
         self.more.as_deref().unwrap_or(&NOTHING)
     }
 
-    /// Changes what few members have. Nothing takes no room.
+    /// Keep no allocation for default metadata.
     pub(crate) fn with_more(&mut self, change: impl FnOnce(&mut More)) {
         let mut more = self.more.take().unwrap_or_default();
         change(&mut more);
@@ -936,19 +927,17 @@ impl Ast {
     }
 }
 
-/// The most parameters, bounds and supertypes that a declaration can have. The
-/// virtual machine takes no more parameters, and real code is far away from the others.
+/// Apply the JVM parameter limit to parameter, bound and supertype lists.
 pub(crate) const MAX_PARAMETERS: usize = 255;
 
-/// The most type parameters. The types that replace them are looked for one by one.
+/// Bound linear searches for type substitutions.
 pub(crate) const MAX_TYPE_PARAMETERS: usize = 64;
 
-/// The most names in a path. Every package is a part of the next one.
+/// Maximum components in a package, import or type path.
 pub(crate) const MAX_PATH: usize = 64;
 
 impl Facts {
-    /// Whether these can be the facts of a file: numbers of declarations lead to one, nothing is
-    /// inside of itself or at two places, and no list is too long.
+    /// Validate declaration indices, ownership, nesting and size limits before reusing facts.
     pub(crate) fn is_sound(&self) -> bool {
         let is_known = |owner: Owner| match owner {
             Owner::File => true,
@@ -967,7 +956,7 @@ impl Facts {
             parameters.len() <= MAX_TYPE_PARAMETERS && bounds.all(|count| count <= MAX_PARAMETERS)
         };
         let classes = self.classes.iter().enumerate().all(|(index, class)| {
-            // The lists are in the order of the code, so nothing is in them twice.
+            // Strict source order excludes duplicate declarations.
             let owner = Owner::Class(ClassIndex(index as u32));
             let own_members = class.members.iter().map(|member| member.0);
             let own_classes = class.classes.iter().map(|class| class.0);
@@ -1016,7 +1005,7 @@ impl Facts {
             })
     }
 
-    /// Whether the declarations around everything end at the file. Each is looked at once.
+    /// Every owner chain must terminate at the file within the nesting limit.
     fn is_nested_well(&self) -> bool {
         let count = self.classes.len();
         let number = |owner: Owner| match owner {
@@ -1028,7 +1017,6 @@ impl Facts {
             None => number(self.classes[at].owner),
             Some(member) => number(self.members[member].owner),
         };
-        // How deep something is, as soon as that is known.
         let mut depths = vec![0u32; count + self.members.len()];
         for start in 0..depths.len() {
             let mut way = Vec::new();

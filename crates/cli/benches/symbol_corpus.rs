@@ -1,4 +1,4 @@
-//! Criterion benchmarks for building and querying the in-memory symbol corpus.
+//! Symbol corpus construction for an already attached MCP repository.
 
 #[path = "common/mod.rs"]
 mod support;

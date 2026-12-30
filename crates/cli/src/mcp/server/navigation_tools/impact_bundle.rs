@@ -1,6 +1,4 @@
-//! Optional `impact_bundle` convenience composition.
-//!
-//! Composes existing symbol / references / callers / implementations tools without replacing them.
+//! `impact_bundle` combines symbols, references, callers, implementations, and test mentions.
 
 use super::*;
 use crate::mcp::types::{
@@ -27,8 +25,7 @@ fn unavailable_section(unit: ResultUnit) -> ResultCompleteness {
     .expect("unavailable impact section completeness is valid")
 }
 
-/// Fail-closed impact replies keep every downstream section visible without pretending that an
-/// omitted child is a zero result or incomplete coverage.
+/// Mark each section as not run rather than reporting zero matches or partial coverage.
 fn unresolved_impact_sections() -> Vec<ImpactSectionResult> {
     [
         (ImpactSection::Symbol, ImpactSectionRows::Symbol(Vec::new())),
@@ -84,9 +81,7 @@ impl FriggMcpServer {
         )?;
         let execution_context =
             self.read_only_tool_execution_context("impact_bundle", params.repository_id.clone());
-        // A stable target is authoritative. Resolve it before touching the symbol index so
-        // target-only callers do not fail the legacy required-symbol validation (and never let a
-        // caller-provided name override the issued target).
+        // An issued target needs no legacy symbol and must not be overridden by a name.
         let (resolved_target, target_corpora) = if let Some(target) = params.target.as_ref() {
             let server = self.clone();
             let target = target.clone();
@@ -128,8 +123,7 @@ impl FriggMcpServer {
                 zero_hit_reason: Some(ZeroHitReason::QueryMiss),
                 ..RecoveryFields::default()
             };
-            // No exact symbol is known, so use only the argument-free workspace inspection
-            // target rather than fabricating a query-bearing symbol retry.
+            // Offer workspace inspection rather than a retry with a guessed symbol.
             recovery.set_next_actions([canonical_next_action(
                 "impact-workspace",
                 NextActionRole::Diagnose,
@@ -200,12 +194,12 @@ impl FriggMcpServer {
                         )
                     };
                     let mut selection = select(path_class);
-                    // Many repositories keep their source in folders that no path class knows.
+                    // Only the default filter may widen to include unclassified source paths.
                     if is_default && selection.is_err() {
                         path_class = SearchSymbolPathClass::Any;
                         selection = select(path_class);
                     }
-                    // Selection fails only when no symbol has the name.
+                    // Selection fails only when no symbol matches the name.
                     Ok::<_, ErrorData>((path_class, selection.ok(), corpora))
                 })
                 .await??;
@@ -296,7 +290,7 @@ impl FriggMcpServer {
             .0
         };
 
-        // Without the symbol itself, the answer lists symbols with similar names.
+        // Similar names are suggestions, not targets for downstream queries.
         if symbols_response.matches.is_empty() || !is_selected {
             let mut recovery = symbols_response.recovery;
             if recovery.is_empty() {
@@ -498,8 +492,7 @@ impl FriggMcpServer {
         let selected_column = selected_symbol.column;
         let target_mode = params.target.is_some();
 
-        // All sections use the same precise data. An index that is finished in between would
-        // otherwise give one section guesses and the next one precise rows.
+        // Pin one graph so a concurrent rebuild cannot change precision between sections.
         let server = self.clone();
         let precise_graph = Self::run_blocking_task("impact_bundle", move || {
             let budgets = server.find_references_resource_budgets();
@@ -656,7 +649,7 @@ impl FriggMcpServer {
                 if result_handle != &target_handle || match_id != target_match_id {
                     continue;
                 }
-                // One action reads all rows with the same id. The answer would drop a second one.
+                // One proof action reads every row with the same match ID.
                 if let Some(proof) = proofs
                     .iter()
                     .find(|proof| proof.target.match_id == match_id)

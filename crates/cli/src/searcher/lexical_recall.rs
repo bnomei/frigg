@@ -62,8 +62,7 @@ pub(super) fn hybrid_lexical_recall_tokens(query_text: &str) -> Vec<String> {
     tokens
 }
 
-/// Words of a question that are written like names in code, such as `load_config` or `LoadConfig`,
-/// in their order.
+/// Distinct code-like names such as `load_config` or `LoadConfig`, in query order.
 pub(super) fn code_names(query_text: &str) -> Vec<&str> {
     let mut seen = BTreeSet::new();
     let is_code_name = |word: &str| {

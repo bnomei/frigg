@@ -1,7 +1,4 @@
-//! Selection runtime-witness stage: baseline, support, locality, and language-navigation rules.
-//!
-//! Composes baseline, support, locality, and language-navigation stages after entrypoint and
-//! test-witness multipliers.
+//! Runtime-witness selection stages run in the parent rule table's order, not module order.
 
 pub(crate) mod baseline;
 pub(crate) mod language_navigation;

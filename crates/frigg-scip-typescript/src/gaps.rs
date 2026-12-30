@@ -1,12 +1,7 @@
-//! Broken code, such as a line that somebody is typing.
-//!
-//! The parser makes a tree out of every text, but where code is broken the tree only guesses what
-//! belongs together. Behind `run() {` without its end, the members that follow look like statements
-//! and the next class like a part of the method. Names in such a tree lead to the wrong places.
-//!
-//! So a piece of code only counts if it can be read on its own. The indentation says where pieces
-//! begin, and the parser whether one is whole. What is not whole is a gap: nobody knows what its
-//! names mean, or what it declares.
+//! Isolates syntax errors to prevent parser recovery from changing declaration scopes.
+//! An unfinished `run() {` can absorb later members or classes. Indentation identifies
+//! candidate boundaries; fragments that cannot parse independently become gaps whose
+//! declarations and references remain uncertain.
 
 use std::ops::Range;
 
@@ -14,13 +9,13 @@ use frigg_syntax::Tree;
 
 use crate::syntax::{Dialect, Kind, parse_all};
 
-/// Copying text takes less time than parsing it, by about this factor.
+/// Relative budget weight of parsing versus copying source bytes.
 const COPIES: usize = 16;
 
-/// How many blocks that are inside of each other are looked into.
+/// Maximum recovery depth for nested blocks.
 const MAX_BLOCKS: usize = 32;
 
-/// A line that is not empty, and not inside of a comment or a text with several lines.
+/// Nonempty line outside multiline comments and strings.
 struct Line {
     start: usize,
     indent: usize,
@@ -28,15 +23,15 @@ struct Line {
     begins: bool,
     /// `{` is the last thing in it, apart from comments.
     opens: bool,
-    /// The smallest indent in it and in the lines of a text that begins in it.
+    /// Minimum indentation including continuation lines of a multiline string.
     lowest: usize,
 }
 
-/// All code of a file that cannot be read, in the order of the text.
+/// Unparseable ranges in source order.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Gaps {
     pub places: Vec<Range<usize>>,
-    /// Where those begin that can contain code of the blocks around them.
+    /// Starts of gaps that may contain code from enclosing blocks.
     pub open: Vec<usize>,
 }
 
@@ -44,12 +39,12 @@ struct Finder<'t> {
     dialect: Dialect,
     text: &'t str,
     lines: Vec<Line>,
-    /// How many bytes can still be parsed. What is not looked at is a gap.
+    /// Remaining byte budget. Unexamined fragments become gaps.
     left: usize,
     gaps: Vec<(Range<usize>, bool)>,
 }
 
-/// The parts of a text that cannot be read. `tree` is the one with errors.
+/// Locate unparseable ranges using the original error tree for line boundaries.
 pub(crate) fn find_gaps(dialect: Dialect, tree: &Tree, text: &str) -> Gaps {
     let mut finder = Finder {
         dialect,
@@ -76,7 +71,7 @@ pub(crate) fn find_gaps(dialect: Dialect, tree: &Tree, text: &str) -> Gaps {
 
 fn lines(dialect: Dialect, tree: &Tree, text: &str) -> Vec<Line> {
     let kinds = dialect.kinds();
-    // Lines in these are no code.
+    // Ignore line breaks inside multiline comments and strings.
     let mut solid = Vec::new();
     let mut around = vec![tree.root_node().children()];
     while let Some(children) = around.last_mut() {
@@ -128,7 +123,7 @@ fn lines(dialect: Dialect, tree: &Tree, text: &str) -> Vec<Line> {
     lines
 }
 
-/// Whether code does not go on with what was before it.
+/// Could this line start an independent fragment?
 fn begins(code: &str) -> bool {
     let is_word = |sign: char| sign.is_alphanumeric() || matches!(sign, '_' | '$');
     let word = code.split(|sign| !is_word(sign)).next().unwrap_or("");
@@ -141,7 +136,6 @@ fn begins(code: &str) -> bool {
 }
 
 impl Finder<'_> {
-    /// The text of some lines, up to the next one.
     fn place(&self, lines: Range<usize>) -> Range<usize> {
         let start = |line: usize| self.lines.get(line).map(|line| line.start);
         start(lines.start).unwrap_or(self.text.len())..start(lines.end).unwrap_or(self.text.len())
@@ -154,28 +148,26 @@ impl Finder<'_> {
         self.gaps.push((self.place(lines), is_open));
     }
 
-    /// The tree of a text from several parts, if there is no error in it.
+    /// Accept the assembled fragment only if it parses without errors.
     fn read(&mut self, parts: &[&str]) -> Option<Tree> {
         let length = parts.iter().map(|part| part.len()).sum::<usize>();
-        // Even a short text takes some time.
+        // Charge fixed parser setup in addition to input length.
         self.take(length + 200)?;
         let tree = parse_all(self.dialect, &parts.concat())?;
         if tree.root_node().has_error() {
-            // The parser tries several ways to go on, which takes longer.
+            // Charge extra for parser recovery.
             self.take(length);
             return None;
         }
         Some(tree)
     }
 
-    /// `None` if there is not so much left.
     fn take(&mut self, bytes: usize) -> Option<()> {
         let left = self.left.checked_sub(bytes);
         self.left = left.unwrap_or(0);
         left.map(|_| ())
     }
 
-    /// Finds the gaps in lines that are between two texts.
     fn split(
         &mut self,
         lines: Range<usize>,
@@ -201,7 +193,7 @@ impl Finder<'_> {
         self.search(&pieces, before, after, depth, is_broken);
     }
 
-    /// Whether these pieces are whole. `is_broken` if it is known that they are not.
+    /// Skip the initial parse if the fragment is already known to be malformed.
     fn search(
         &mut self,
         pieces: &[Range<usize>],
@@ -246,7 +238,7 @@ impl Finder<'_> {
         false
     }
 
-    /// Finds the gaps in the blocks of a piece. `None` if all of it is one.
+    /// Search nested blocks. `None` means the entire fragment is a gap.
     fn look_into(
         &mut self,
         piece: Range<usize>,
@@ -269,7 +261,7 @@ impl Finder<'_> {
             }
             number += 1;
         }
-        // Without what is in its blocks it has to be whole.
+        // The enclosing syntax must parse independently of its block contents.
         let mut outline = self.outline(piece.clone(), &blocks, before, after)?;
         let tree = self.read(&[&outline.text])?;
         let others = places_in_others(self.dialect.kinds(), &tree, &outline.places);
@@ -294,7 +286,7 @@ impl Finder<'_> {
         Some(())
     }
 
-    /// A piece without what is in its blocks, and what is around it.
+    /// Strip block interiors while preserving the enclosing syntax.
     fn outline(
         &mut self,
         piece: Range<usize>,
@@ -319,15 +311,13 @@ impl Finder<'_> {
 
 struct Outline {
     text: String,
-    /// Where the blocks were.
+    /// Original block positions.
     places: Vec<usize>,
 }
 
-/// Which places are not directly in a list of statements, members or properties, where one that is
-/// missing changes nothing about the others. The places are in the order of the text, and the
-/// result has their numbers in the same order.
-///
-/// `f(): {` can be a function whose result is not typed yet. Then its statements are no members.
+/// Return indices of positions outside statement, member or property lists, preserving
+/// source order. Only direct list items can be removed independently. For example, `f(): {`
+/// could be an unfinished return annotation rather than a block of members.
 fn places_in_others(kinds: &[Kind], tree: &Tree, places: &[usize]) -> Vec<usize> {
     let mut others = Vec::new();
     let mut around = vec![(tree.root_node(), 0..places.len(), false)];

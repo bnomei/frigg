@@ -1,12 +1,10 @@
-//! The standard library of Nim as [`library.nim`](../../src/library.nim) has it.
+//! Bundled Nim standard library declarations from `library.nim`.
 
 use std::sync::OnceLock;
 
-/// Paths start with this. Files of a repository cannot, because the sign has another meaning in
-/// the paths of Nim.
+/// Synthetic prefix reserved for bundled modules, e.g. `$std/strutils.nim`.
 pub(crate) const PLACE: &str = "$std/";
 
-/// The modules by path, such as `$std/strutils.nim`.
 pub(crate) fn modules() -> &'static [(&'static str, &'static str)] {
     static MODULES: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
     MODULES.get_or_init(|| {
@@ -15,8 +13,7 @@ pub(crate) fn modules() -> &'static [(&'static str, &'static str)] {
     })
 }
 
-/// The directories of the standard library inside of the directory `lib`, for a repository that
-/// has the library itself.
+/// Search order under `lib/` when indexing the Nim repository itself.
 pub(crate) const DIRECTORIES: &[&str] = &[
     "std",
     "pure",

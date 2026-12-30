@@ -1,7 +1,4 @@
-//! Canonical typed, executable follow-up actions for existing core MCP tools.
-//!
-//! This contract intentionally has no generic executor or dynamic argument map. Callers choose
-//! whether to invoke a typed action through the ordinary MCP surface.
+//! Typed follow-up requests for core MCP tools. Clients decide which actions to invoke.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,7 +20,7 @@ use super::{
 pub struct NextActionId(pub String);
 
 impl NextActionId {
-    /// Constructs a non-empty response-local action id; blank/whitespace values are rejected.
+    /// Rejects empty and whitespace-only action IDs.
     pub fn new(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
         (!value.trim().is_empty()).then_some(Self(value))
@@ -102,7 +99,7 @@ pub enum NextActionTarget {
 }
 
 impl NextActionTarget {
-    /// Public MCP tool name this typed next-action payload should invoke.
+    /// The public MCP name used in the `tool` tag.
     pub const fn tool_name(&self) -> &'static str {
         match self {
             Self::Workspace(_) => "workspace",
@@ -129,8 +126,8 @@ impl NextActionTarget {
 }
 
 impl NextActionTarget {
-    /// Fills in `repository_id` where the arguments leave it out. A `target`, a handle and the path
-    /// of `workspace` name a repository already.
+    /// Supplies a default repository unless a target or workspace path already sets the scope.
+    /// For `read_match`, only the replay origin can inherit the default.
     pub fn in_repository(self, repository_id: &str) -> Self {
         fn fill(call: &mut Value, repository_id: &str) {
             let tool = call["tool"].as_str().unwrap_or_default().to_owned();
@@ -157,9 +154,7 @@ impl NextActionTarget {
 }
 
 impl ReplayOriginTarget {
-    /// Promote a non-recursive stale-read origin into the exact producer retry action.
-    /// The conversion is intentionally one way: `read_match` is not an origin variant, so a
-    /// stale proof can never manufacture a nested read/replay chain.
+    /// Builds a retry of the original producer request, never the stale `read_match`.
     pub fn as_next_action_target(&self) -> NextActionTarget {
         match self {
             Self::Explore(params) => NextActionTarget::Explore(params.clone()),
@@ -311,8 +306,8 @@ impl NextAction {
     }
 }
 
-/// Filter malformed rows, deterministically deduplicate exact serialized targets, and cap output
-/// at eight actions. Legacy suggestions are intentionally never promoted into this list.
+/// Returns up to eight distinct serialized targets in stage, role, and ID order.
+/// Every retained dependency must name a retained action from an earlier stage.
 pub fn normalize_next_actions(actions: impl IntoIterator<Item = NextAction>) -> Vec<NextAction> {
     let mut actions: Vec<_> = actions.into_iter().collect();
     actions.sort_by_key(|action| (action.order, action.role.priority(), action.id.0.clone()));
@@ -338,8 +333,7 @@ pub fn normalize_next_actions(actions: impl IntoIterator<Item = NextAction>) -> 
         .take(8)
         .collect();
 
-    // Target deduplication and the action cap can remove an otherwise valid prerequisite. Remove
-    // every dependent of that missing prerequisite, repeating until the returned graph is closed.
+    // Dropping one prerequisite can invalidate a chain of dependents.
     loop {
         let retained_ids: HashMap<_, _> = normalized
             .iter()

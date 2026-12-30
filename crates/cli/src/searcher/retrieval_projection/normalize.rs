@@ -18,10 +18,8 @@ const MAX_RELATIONS_PER_SOURCE: usize = 8;
 pub(super) const MAX_ANCHOR_SKETCHES_PER_PATH: usize = 3;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 
-/// Sorts the relations and keeps the strongest of each source.
-///
-/// Ties are broken by what the rows say, never by where a symbol stands in its file. So an edit that
-/// keeps the names and references of a file keeps all relations.
+/// Keep the strongest relations per source. Break ties by row content, not symbol position,
+/// so line-only edits preserve the selected relations.
 pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRelationProjection>) {
     rows.par_sort_by(|left, right| {
         left.src_path
@@ -32,7 +30,7 @@ pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRela
             .then(right.score_hint.cmp(&left.score_hint))
             .then_with(|| left.shared_terms.cmp(&right.shared_terms))
     });
-    // Equal rows from symbols come from different symbols of the file, and ranking counts each.
+    // Identical AST rows can represent distinct symbols; ranking counts each contribution.
     rows.dedup_by(|left, right| {
         left.evidence_source != RETRIEVAL_PROJECTION_INPUT_MODE_AST
             && left.src_path == right.src_path
@@ -62,9 +60,7 @@ pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRela
     *rows = bounded;
 }
 
-/// Sets the terms of a row from weights that belong together when their terms are equal.
-///
-/// All terms become exact terms, and the strongest ones keep their weight.
+/// Sum duplicate weights. Keep all exact terms but retain weights only for the strongest.
 pub(super) fn set_surface_terms(
     row: &mut PathSurfaceTermProjection,
     mut terms: Vec<(String, u16)>,
@@ -91,7 +87,6 @@ pub(super) fn set_surface_terms(
         .map(|(Reverse(weight), index)| (terms[index].0.clone(), weight))
         .collect();
     row.exact_terms = terms.into_iter().map(|(term, _)| term).collect();
-    // The rows of thousands of files stay in memory.
     row.exact_terms.shrink_to_fit();
 }
 

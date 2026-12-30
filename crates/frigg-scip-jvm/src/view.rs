@@ -1,4 +1,4 @@
-//! What one file sees of the project.
+//! File-scoped type and member lookup with JVM visibility and platform rules.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::{Arc, LazyLock};
@@ -18,12 +18,12 @@ use crate::project::{
 };
 use crate::types::{Args, Likely, Null, Path, PathId, Ty, Wild};
 
-/// Who answers questions.
+/// Query source for declaration building or file resolution.
 #[derive(Clone, Copy)]
 pub(crate) enum World<'a, 'p> {
-    /// The project is complete, and the questions of a file are written down.
+    /// Record file queries against the complete project for incremental updates.
     Complete(&'a frigg_scip::View<'p, Jvm>),
-    /// The project is still being put together.
+    /// Resolve dependencies on demand while constructing the project.
     Partial(&'a Build<'p>),
 }
 
@@ -43,19 +43,19 @@ impl<'p> World<'_, 'p> {
     }
 }
 
-/// What a name refers to.
+/// Reference classification for the document writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Link {
     Key(Key),
-    /// The same, for something that has `actual` declarations too.
+    /// Shared `expect` declaration with possible platform implementations.
     Expected(Key),
     /// A variable, by its number in the file.
     Local(u32),
-    /// Certainly something that the repository does not declare.
+    /// Known not to refer to a project declaration.
     Outside,
-    /// A part of the project that nothing declares, like a package, a label or `it`.
+    /// No occurrence to emit, as for labels and implicit `it`.
     Nothing,
-    /// The code does not tell.
+    /// No unique target can be established.
     Open,
 }
 
@@ -65,7 +65,7 @@ impl Link {
     }
 }
 
-/// Types that Kotlin has without a class.
+/// Kotlin types without a corresponding class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Builtin {
     Primitive(Primitive),
@@ -75,20 +75,20 @@ pub(crate) enum Builtin {
     Nothing,
 }
 
-/// What a name means where a type is expected.
+/// Resolution of a name in type position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Meaning {
     Class(Key),
     Alias(Key),
     Parameter(Key),
     Builtin(Builtin),
-    /// Something that the project does not declare. A single name says that its package is not
+    /// External type. A single-component path leaves the package unknown.
     /// known.
     Outside(Path),
     Open,
 }
 
-/// A place in a file, which decides what names mean.
+/// Lexical position for type lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Place {
     pub owner: Owner,
@@ -108,21 +108,20 @@ impl Place {
     }
 }
 
-/// A member of a type, seen through one of its classes.
+/// A member viewed through a particular receiver type.
 #[derive(Debug, Clone)]
 pub(crate) struct Candidate<'p> {
     pub key: Key,
     pub info: &'p MemberInfo,
     pub types: Option<&'p Signature>,
-    /// The type parameters of the class that declares it, and what is in their place.
+    /// Declaring class parameters paired with the receiver's type arguments.
     pub parameters: &'p [Named],
     pub args: Args,
     /// See [`Found::is_doubtful`].
     pub is_doubtful: bool,
-    /// Whether the code could be unable to use it, because it is in another module.
+    /// Module visibility is uncertain.
     pub is_far: bool,
-    /// Whether it is from a library, and a class of the project that is not known completely could
-    /// declare it again.
+    /// An incomplete project class could override this library member.
     pub is_veiled: bool,
 }
 
@@ -130,9 +129,9 @@ pub(crate) struct Candidate<'p> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Functions {
     pub near: Vec<Key>,
-    /// Those that the code could be unable to use, because they are in other modules.
+    /// Candidates with uncertain module visibility.
     pub far: Arc<[Key]>,
-    /// Whether there can be others.
+    /// Additional top-level declarations may exist.
     pub is_open: bool,
 }
 
@@ -141,40 +140,37 @@ impl Functions {
         self.near.iter().chain(&*self.far).copied()
     }
 
-    /// Whether there is nothing with the name, and cannot be.
     pub(crate) fn is_empty(&self) -> bool {
         !self.is_open && self.all().next().is_none()
     }
 }
 
-/// What a type has under a name.
+/// Member lookup result including uncertainty from missing declarations.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Candidates<'p> {
     pub found: Vec<Candidate<'p>>,
-    /// Whether something that is not known can have the name too.
+    /// The candidate list may be incomplete.
     pub is_open: bool,
-    /// Whether that can be something of the project.
+    /// Missing candidates could belong to the project.
     pub is_unknown: bool,
-    /// Whether that is so because a class could not be read or a limit was reached.
+    /// Parse or budget failure prevents complete lookup.
     pub is_cut: bool,
 }
 
-/// What can have a name too without that being known.
+/// Possible origin of missing candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum More {
     Nothing,
-    /// Something of a library.
     Library,
     Project,
 }
 
-/// What code uses a member through.
+/// Access path used for member visibility checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reach {
     Object,
-    /// `super`.
     Super,
-    /// Nothing. The question is what a class has.
+    /// Class-qualified lookup without an instance.
     Class,
 }
 
@@ -187,7 +183,6 @@ impl Candidates<'_> {
         }
     }
 
-    /// Nothing is known about what has the name.
     fn cut(&mut self) {
         self.found.clear();
         self.is_open = true;
@@ -196,10 +191,9 @@ impl Candidates<'_> {
     }
 }
 
-/// An import that ends with `*`, and leads to something in the project.
+/// Wildcard import resolving to a project package or class.
 pub(crate) struct Star {
     pub path: Path,
-    /// Whether it is a package.
     is_package: bool,
     pub is_static: bool,
 }
@@ -208,8 +202,7 @@ pub(crate) struct Star {
 static IN_ANY: LazyLock<[Name; 3]> =
     LazyLock::new(|| ["equals", "hashCode", "toString"].map(Name::of));
 
-/// The members of `String` that Kotlin code can use. The others are extensions there, which come
-/// after those of the project that are nearer.
+/// Kotlin `String` members. Other operations are extensions, below nearer project extensions.
 static IN_TEXT: LazyLock<[Name; 9]> = LazyLock::new(|| {
     let of_any = ["equals", "hashCode", "toString"];
     let others = ["length", "get", "plus", "subSequence", "compareTo", "chars"];
@@ -217,10 +210,10 @@ static IN_TEXT: LazyLock<[Name; 9]> = LazyLock::new(|| {
     std::array::from_fn(|at| Name::of(names[at]))
 });
 
-/// Packages whose names Kotlin files know without an import.
-/// Members of classes of Kotlin for which a class of Java stands.
+/// Synthetic package for Kotlin members of classes represented by Java types.
 pub(crate) const BUILTIN: &str = "kotlin.builtin";
 
+/// Implicit Kotlin imports.
 const KOTLIN_PACKAGES: &[&str] = &[
     "kotlin",
     BUILTIN,
@@ -237,7 +230,7 @@ const KOTLIN_PACKAGES: &[&str] = &[
 
 static REFLECT: LazyLock<Path> = LazyLock::new(|| path_of("kotlin.reflect"));
 
-/// The types there that references to functions and properties have.
+/// Kotlin reflection types for callable references.
 static REFLECTED: LazyLock<[Name; 8]> = LazyLock::new(|| {
     [
         "KCallable",
@@ -278,7 +271,7 @@ fn joined(path: &[Name], name: Name) -> Path {
     path.iter().copied().chain([name]).collect()
 }
 
-/// What was found out about a file before.
+/// Per-file lookup caches and traversal status.
 #[derive(Default)]
 pub(crate) struct Cache {
     types: RefCell<FxHashMap<(Place, Name), Meaning>>,
@@ -288,13 +281,13 @@ pub(crate) struct Cache {
     own: OnceCell<Tops>,
     stars: OnceCell<Vec<Star>>,
     implicit: OnceCell<Vec<Path>>,
-    /// The main constructors of classes.
+    /// Primary constructors by class.
     primary: OnceCell<FxHashMap<ClassIndex, MemberIndex>>,
-    /// See [`View::with_aliases`].
+    /// Hierarchies after platform-specific alias expansion.
     aliased: RefCell<FxHashMap<Key, Arc<Above>>>,
-    /// Whether some code was nested too deep to be followed.
+    /// Resolution reached the nesting limit.
     is_cut: Cell<bool>,
-    /// Whether a list was too long to look at all of it.
+    /// A candidate list exceeded its traversal limit.
     is_unfinished: Cell<bool>,
 }
 
@@ -307,13 +300,13 @@ impl Cache {
         self.is_unfinished.get()
     }
 
-    /// Forgets that something was too deep, after all that can depend on it.
+    /// Clear the depth failure only after leaving all dependent expressions.
     pub(crate) fn mend(&self) {
         self.is_cut.set(false);
     }
 }
 
-/// What a file declares at its top.
+/// Top-level declarations of the current file.
 #[derive(Default)]
 struct Tops {
     /// `None` if several have the name.
@@ -328,12 +321,11 @@ pub(crate) struct View<'a, 'p> {
     pub facts: &'a Facts,
     pub keys: &'p FileKeys,
     own: Own<'p>,
-    /// The path of the file.
     pub file: Name,
     pub known: &'p Known,
     pub cache: &'a Cache,
     blanks: &'p [Blank],
-    /// The declaration whose code is followed now. It decides which private members are there.
+    /// Current declaration, used for private access checks.
     pub here: Cell<Owner>,
 }
 
@@ -378,12 +370,12 @@ impl<'a, 'p> View<'a, 'p> {
         self.world.budget()
     }
 
-    /// Counts steps. Returns false when there are none left, and then nothing is certain any more.
+    /// Exhaustion invalidates subsequent resolution results.
     pub(crate) fn spend(&self, steps: usize) -> bool {
         self.world.budget().spend(steps + 1)
     }
 
-    /// Goes one level deeper, or returns the default, which has to mean that nothing is known.
+    /// On depth exhaustion `T::default()` must represent an unknown result.
     pub(crate) fn deeper<T: Default>(&self, inner: impl FnOnce() -> T) -> T {
         deeper(self.world.budget(), inner).unwrap_or_else(|| {
             self.cut();
@@ -391,7 +383,6 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// Notes that something was not followed, because it is nested too deep.
     pub(crate) fn cut(&self) {
         self.cache.is_cut.set(true);
     }
@@ -399,7 +390,6 @@ impl<'a, 'p> View<'a, 'p> {
     // Questions.
 
     pub(crate) fn ask(&self, question: Question) -> Option<Answer<'p>> {
-        // To look for something takes longer than a step.
         let answer = self.spend(2).then(|| self.world.ask(question))?;
         if let Some(Answer::Cut) = answer {
             self.cache.is_unfinished.set(true);
@@ -433,7 +423,6 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     pub(crate) fn member(&self, member: Key) -> Option<AboutMember<'p>> {
-        // Whoever asks compares it with others, or copies parts of it.
         let _ = self.spend(10);
         if let World::Complete(_) = self.world
             && let Some(own) = self.own.member(member, self.file)
@@ -479,8 +468,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Adds the classes of libraries that this file sees in the place of `expect` ones, and says
-    /// whether what the platform adds to one is not known.
+    /// Include platform-specific aliases and flag missing `actual` declarations.
     fn with_actuals(&self, class: Key, above: Arc<Above>) -> Arc<Above> {
         if let Some(known) = self.cache.aliased.borrow().get(&class) {
             return known.clone();
@@ -543,7 +531,7 @@ impl<'a, 'p> View<'a, 'p> {
         above
     }
 
-    /// Adds everything that a class is to what another one is.
+    /// Merge the alias target's hierarchy into the visible supertypes.
     fn add_alias(&self, with: &mut Above, class: Key, args: &Args) {
         let Some(Answer::Above(above)) = self.ask(Question::Above(class)) else {
             with.is_open = true;
@@ -570,7 +558,6 @@ impl<'a, 'p> View<'a, 'p> {
         self.ask(Question::Package(PathId::of(path))).is_some()
     }
 
-    /// Whether a class at the top of a file could be out of sight.
     pub(crate) fn is_far(&self, class: Key) -> bool {
         let Some(info) = self.info(class).filter(|info| info.owner.is_none()) else {
             return false;
@@ -584,8 +571,7 @@ impl<'a, 'p> View<'a, 'p> {
         matches!(self.ask(question), Some(Answer::Far(_)))
     }
 
-    /// Whether files of the project are in a package. Then what nobody declares there could still
-    /// be a part of the project, because a tool generates it.
+    /// Missing names in a project package may be generated rather than external.
     pub(crate) fn is_own(&self, package: &[Name]) -> bool {
         !package.is_empty() && {
             let answer = self.ask(Question::Package(PathId::of(package)));
@@ -593,13 +579,11 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The same for the package that an import is about.
     pub(crate) fn imports_own(&self, index: usize) -> bool {
         let import = &self.facts.imports[index];
         self.is_own(&import.path[..usize::from(import.packages).min(import.path.len())])
     }
 
-    /// What a path means that leads to nothing in the project.
     fn elsewhere(&self, path: &[Name], is_own: bool) -> Meaning {
         match is_own {
             true => Meaning::Open,
@@ -607,10 +591,9 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether anything in the project has this name, or what an import calls by it.
+    /// Account for aliases and implicit JVM names when checking possible project declarations.
     pub(crate) fn declares(&self, name: Name) -> bool {
-        // Java finds the value of an object, and a companion without a name, by names that no file
-        // has to contain.
+        // Java uses implicit names for Kotlin object instances and unnamed companions.
         let is_implicit =
             !self.is_kotlin() && ["INSTANCE", "Companion"].map(Name::of).contains(&name);
         let is_declared = |name| self.ask(Question::Declared(name)).is_some();
@@ -623,7 +606,7 @@ impl<'a, 'p> View<'a, 'p> {
             })
     }
 
-    /// The links of names that are packages, one inside of the other.
+    /// One link per prefix of a qualified package name.
     pub(crate) fn package_links(&self, names: &[Name]) -> impl Iterator<Item = Link> {
         let mut is_own = true;
         (1..=names.len()).map(move |count| {
@@ -635,7 +618,6 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// Where packages and classes can have something with this name.
     fn places(&self, name: Name) -> Option<Places> {
         match self.ask(Question::Places(name))? {
             Answer::Places(places) => Some(places),
@@ -643,8 +625,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The same for the top of one package, and whether a file could have it that cannot be read and
-    /// does not say its package.
+    /// Return a candidate path and whether a file with an unknown package might declare it.
     fn place_in(&self, package: &[Name], name: Name) -> Option<(PathId, bool)> {
         let places = self.places(name)?;
         let id = PathId::of(package);
@@ -656,8 +637,7 @@ impl<'a, 'p> View<'a, 'p> {
         (is_there || places.is_in_gap).then_some((at, places.is_anywhere))
     }
 
-    /// Whether something could be at the top of a package that nobody knows. `has_functions` says
-    /// that this is about functions.
+    /// Check for unreadable files in this package. Only Kotlin files can add top-level functions.
     fn is_blank(&self, package: &[Name], has_functions: bool) -> bool {
         let is_there = |package, is_kotlin| {
             let blank = Blank { package, is_kotlin };
@@ -674,7 +654,6 @@ impl<'a, 'p> View<'a, 'p> {
         self.ask(Question::Gap(name)).is_some()
     }
 
-    /// The class that is directly in another one.
     pub(crate) fn nested(&self, class: Key, name: Name) -> Option<Meaning> {
         let places = self.places(name)?;
         let nested = |class| {
@@ -723,12 +702,11 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The class or alias at the top of a package.
     pub(crate) fn class_in(&self, package: &Path, name: Name) -> Option<Meaning> {
         self.class_and_sight(package, name).map(|(found, _)| found)
     }
 
-    /// The same, and whether the file could be unable to use it.
+    /// Package lookup with a flag for uncertain source-set visibility.
     fn class_and_sight(&self, package: &Path, name: Name) -> Option<(Meaning, bool)> {
         let mut is_far = false;
         let found = self.class_with(package, name, &mut is_far)?;
@@ -736,14 +714,14 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     fn class_with(&self, package: &Path, name: Name, is_far: &mut bool) -> Option<Meaning> {
-        // Others do not see the private ones.
+        // Private top-level classes are file-local.
         if *package == self.keys.package
             && let Some(Some(own)) = self.own().classes.get(&name)
             && self.facts.classes[own.at()].flags.has(Flags::PRIVATE)
         {
             return Some(Meaning::Class(self.keys.types[own.at()]));
         }
-        // Nobody declares a class twice, so what is known counts.
+        // Prefer a known class to a hypothetical duplicate in an unreadable file.
         let open = || self.is_blank(package, false).then_some(Meaning::Open);
         let Some((at, is_in_gap)) = self.place_in(package, name) else {
             return open();
@@ -766,7 +744,7 @@ impl<'a, 'p> View<'a, 'p> {
                 let is_unclear = || *is_far || self.is_blank(package, true);
                 let is_lonely = || self.expected(key, info.flags).is_none();
                 match info.flags.has(Flags::ACTUAL) && is_unclear() && is_lonely() {
-                    // The `expect` class is what code means.
+                    // Type identity belongs to the `expect` class.
                     true => Meaning::Open,
                     false => Meaning::Class(key),
                 }
@@ -819,7 +797,6 @@ impl<'a, 'p> View<'a, 'p> {
         functions
     }
 
-    /// What is known about these functions.
     pub(crate) fn plain_all(&self, functions: &Functions) -> Vec<Candidate<'p>> {
         let near = functions.near.iter().map(|key| (*key, false));
         let far = functions.far.iter().map(|key| (*key, true));
@@ -855,7 +832,6 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// The main constructor of a class of the file.
     pub(crate) fn primary(&self, class: ClassIndex) -> Option<MemberIndex> {
         let primary = self.cache.primary.get_or_init(|| {
             let members = self.facts.members.iter().enumerate();
@@ -877,7 +853,6 @@ impl<'a, 'p> View<'a, 'p> {
         self.info(class).is_none_or(|info| info.is_std)
     }
 
-    /// The class of a value, if the project declares it.
     pub(crate) fn declared_class(&self, ty: &Ty) -> Option<Key> {
         match ty {
             Ty::Class(class, _) if !self.is_std(*class) => Some(*class),
@@ -909,16 +884,15 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The parameters of a class, as its own code sees them.
+    /// Type arguments within the declaring class's own scope.
     pub(crate) fn own_args(&self, class: Key) -> Args {
         let parameters = self.info(class).map_or(&[][..], |info| &info.parameters);
         let parameters = parameters.iter().map(|own| Ty::Parameter(own.key));
         Args::new(parameters).unwrap_or(Args::NONE)
     }
 
-    /// The class with this name in another one or in what that one extends.
+    /// Search declared and inherited nested types.
     pub(crate) fn nested_type(&self, class: Key, name: Name) -> Option<Meaning> {
-        // Code asks this for every class around it.
         let _ = self.spend(24);
         self.nested(class, name).or_else(|| {
             let above = self.above(class);
@@ -927,7 +901,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// What a name means behind that of a class. Kotlin only looks into the class itself.
+    /// Kotlin qualified lookup excludes inherited nested classes.
     pub(crate) fn nested_behind(&self, class: Key, name: Name) -> Option<Meaning> {
         match self.is_kotlin() {
             true => self.nested(class, name),
@@ -935,7 +909,6 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The class with this name in one of those above another class.
     fn inherited(
         &self,
         above: &Above,
@@ -976,7 +949,7 @@ impl<'a, 'p> View<'a, 'p> {
             match found {
                 None => found = Some((class, nested)),
                 Some((nearer, _)) => {
-                    // A class hides what those above it have.
+                    // A nearer declaration hides inherited nested classes.
                     let above = self.above(nearer);
                     if !self.spend(above.classes.len() / 4)
                         || !above.classes.iter().any(|(other, _)| *other == class)
@@ -989,8 +962,7 @@ impl<'a, 'p> View<'a, 'p> {
         found.map(|(_, nested)| Meaning::Class(nested))
     }
 
-    /// Whether a class hands nothing on with a name, because one of these below it has something
-    /// with the name that is not for everybody.
+    /// An inaccessible nearer declaration can still hide an inherited nested type.
     fn is_hidden(&self, unusable: &[Key], class: Key) -> Likely {
         let is_below = |below: &Key| {
             let above = self.above(*below);
@@ -1008,12 +980,11 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether something that can be only for its package is there for this file.
     fn is_for_here(&self, flags: Flags, package: &Path) -> bool {
         !flags.has(Flags::PACKAGE) || *package == self.keys.package
     }
 
-    /// What a type is as one of the classes above it: the type arguments for that class.
+    /// Project a type's arguments onto a requested supertype.
     pub(crate) fn as_class(&self, ty: &Ty, wanted: Key) -> Option<Args> {
         self.flat(ty).iter().find_map(|ty| match ty {
             Ty::Class(class, args) if *class == wanted => Some(args.clone()),
@@ -1030,8 +1001,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// The types that something is at once, without type parameters. Those that are not found are
-    /// `Unknown`.
+    /// Flatten intersections and substitute bounds, using `Unknown` for unresolved components.
     pub(crate) fn flat(&self, ty: &Ty) -> Vec<Ty> {
         if !matches!(ty, Ty::Parameter(_) | Ty::All(_)) {
             return vec![ty.clone()];
@@ -1051,7 +1021,7 @@ impl<'a, 'p> View<'a, 'p> {
         flat
     }
 
-    /// What a type parameter extends. Other types stay as they are.
+    /// Follow type parameter bounds, preserving non-parameter types.
     pub(crate) fn bound(&self, ty: &Ty) -> Ty {
         let mut ty = ty.clone();
         // `<A extends B, B extends C>`.
@@ -1069,8 +1039,7 @@ impl<'a, 'p> View<'a, 'p> {
 
     // Names of types.
 
-    /// Finds the class that a path of names leads to, and how many of the names belong to it.
-    /// Names behind those are not in the class.
+    /// Resolve the class prefix of a qualified path and count the components consumed.
     pub(crate) fn class_at_path(&self, names: &[Name]) -> Option<(Meaning, usize)> {
         for (index, name) in names.iter().enumerate() {
             if !self.spend(index) {
@@ -1089,7 +1058,7 @@ impl<'a, 'p> View<'a, 'p> {
                     }
                     return Some((Meaning::Class(class), names.len()));
                 }
-                // No class has the name of a package beside it.
+                // A package excludes a sibling class of the same name.
                 Some(Meaning::Open) | None if self.has_package(&names[..=index]) => {}
                 Some(other) => return Some((other, index + 1)),
                 None => return None,
@@ -1102,7 +1071,6 @@ impl<'a, 'p> View<'a, 'p> {
         self.facts.imports[index].path.to_vec()
     }
 
-    /// The imports that add this name to the file.
     pub(crate) fn imports_of(&self, name: Name) -> &'a [u32] {
         let imports = self.cache.imports.get_or_init(|| {
             let mut imports = FxHashMap::<Name, Vec<u32>>::default();
@@ -1149,7 +1117,6 @@ impl<'a, 'p> View<'a, 'p> {
             }
             stars
         });
-        // Without steps nothing is used that comes from this.
         let _ = self.spend(stars.len());
         stars
     }
@@ -1163,7 +1130,6 @@ impl<'a, 'p> View<'a, 'p> {
         (used == star.path.len()).then_some(class)
     }
 
-    /// Packages whose names are known without an import.
     pub(crate) fn implicit(&self) -> &'a [Path] {
         self.cache
             .implicit
@@ -1173,9 +1139,8 @@ impl<'a, 'p> View<'a, 'p> {
             })
     }
 
-    /// What a single name means as a type.
     pub(crate) fn find_type(&self, place: Place, name: Name) -> Meaning {
-        // The members of a class have the same names around them, but for their own parameters.
+        // Class members share a type scope except for their own parameters.
         let mut place = place;
         while let Owner::Member(index) = place.owner
             && place == Place::of(place.owner)
@@ -1198,7 +1163,7 @@ impl<'a, 'p> View<'a, 'p> {
         if let Some(found) = self.cache.types.borrow().get(&key) {
             return found.clone();
         }
-        // While something is still being found out, the next answer can be another one.
+        // Do not cache an answer that depends on unfinished declarations.
         let misses = self.misses();
         let found = self.find_type_around(place, name, &|_| true);
         let found = found.or_else(|| self.find_type_in_file(name, &|_| true));
@@ -1209,8 +1174,7 @@ impl<'a, 'p> View<'a, 'p> {
         found
     }
 
-    /// What a name in Kotlin means where not every class makes sense. One further outside can be
-    /// meant then.
+    /// Kotlin may continue into outer scopes if a nearer class is inapplicable here.
     pub(crate) fn find_type_for(
         &self,
         place: Place,
@@ -1271,7 +1235,7 @@ impl<'a, 'p> View<'a, 'p> {
         name: Name,
         is_right: &dyn Fn(&Meaning) -> bool,
     ) -> Option<Meaning> {
-        // What cannot be read in a class can be type parameters of its own.
+        // A malformed class header can hide type parameters.
         let mut is_broken = false;
         if let Some(header) = place.header {
             if let Some(found) = self.class_parameter(header, name) {
@@ -1350,8 +1314,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// A nested class that the code of a class can use by its name. In Kotlin interfaces do not
-    /// hand theirs on.
+    /// Kotlin does not inherit nested classes from interfaces for unqualified lookup.
     fn nested_around(&self, class: Key, name: Name) -> Option<Meaning> {
         if !self.is_kotlin() {
             return self.nested_type(class, name);
@@ -1363,7 +1326,6 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// A class and everything above it but interfaces.
     fn superclasses(&self, class: Key, above: Arc<Above>) -> impl Iterator<Item = Key> {
         let count = above.classes.len();
         let all = (0..count).map(move |index| above.classes[index].0);
@@ -1374,19 +1336,17 @@ impl<'a, 'p> View<'a, 'p> {
         all.filter(move |key| *key == class || is_class(*key))
     }
 
-    /// Only what the companion of a class declares itself, and nothing that is inherited.
+    /// Companion lookup excludes inherited nested types.
     fn nested_in_companion(&self, class: Key, name: Name) -> Option<Meaning> {
         self.nested(self.companion(class)?, name)
     }
 
-    /// The type that an import is about. `None` if it is about something else.
     fn imported_type(&self, index: usize) -> Option<Meaning> {
         let import = &self.facts.imports[index];
         let path = self.import_path(index);
         let (name, before) = path.split_last()?;
         match self.class_at_path(&path) {
             Some((found, used)) if used == path.len() => Some(found),
-            // It can be about a method.
             _ if import.is_static => None,
             None => {
                 let functions = self.functions_in(&before.into(), *name);
@@ -1395,8 +1355,7 @@ impl<'a, 'p> View<'a, 'p> {
                     .then(|| self.elsewhere(&path, self.imports_own(index)))
             }
             Some((Meaning::Open, _)) => Some(Meaning::Open),
-            // Kotlin can import a member of an object. Otherwise it is a class that the project
-            // does not declare, such as one from a supertype.
+            // A trailing component can name a Kotlin object member or an external nested class.
             Some((Meaning::Class(class), used)) if used == before.len() && self.is_kotlin() => {
                 let ty = Ty::Class(class, Args::NONE);
                 let is_member = !self.members(&ty, *name).found.is_empty();
@@ -1406,7 +1365,6 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether this is not something that is only for its package.
     fn can_import(&self, found: &Meaning) -> bool {
         match found {
             Meaning::Class(class) => {
@@ -1461,7 +1419,6 @@ impl<'a, 'p> View<'a, 'p> {
         if let Some((found, false)) = own {
             return Some(found);
         }
-        // If it is not for this file, the name means something else.
         let mut far = own.map(|(found, _)| found);
         let mut found = None;
         for star in self.stars() {
@@ -1472,7 +1429,7 @@ impl<'a, 'p> View<'a, 'p> {
                 None => {
                     let here = self.class_and_sight(&star.path, name);
                     here.map(|(here, is_far)| {
-                        // Another one that could be out of sight tells nothing.
+                        // A second candidate with uncertain visibility cannot settle the choice.
                         match (far.is_some(), is_far) {
                             (true, false) => Meaning::Open,
                             _ => here,
@@ -1495,7 +1452,7 @@ impl<'a, 'p> View<'a, 'p> {
             (None, Some(found)) if is_right(&found) => return Some(found),
             (None, Some(_)) => {}
         }
-        // `Long` is not the one of `java.lang`.
+        // Kotlin `Long` takes precedence over `java.lang.Long`.
         if self.is_kotlin()
             && let Some(builtin) = BUILTINS.get(&name)
         {
@@ -1514,7 +1471,7 @@ impl<'a, 'p> View<'a, 'p> {
             Meaning::Parameter(key) => Link::Key(*key),
             Meaning::Builtin(_) => Link::Outside,
             Meaning::Outside(path) => match &**path {
-                // Somebody can still have to import a class of the project.
+                // A missing import can leave a project class unqualified.
                 [name] if self.has_gap(*name) || self.places(*name).is_some() => Link::Open,
                 _ => Link::Outside,
             },
@@ -1522,7 +1479,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Resolves a type that this file writes. `emit` gets everything that its names refer to.
+    /// Resolve a written type and emit references for its name components.
     pub(crate) fn resolve_type(
         &self,
         place: Place,
@@ -1620,7 +1577,6 @@ impl<'a, 'p> View<'a, 'p> {
         };
         let mut used = 1;
         if parts.len() > 1 && matches!(&found, Meaning::Outside(path) if path.len() == 1) {
-            // The path can start with a package.
             let names = parts.iter().map(|part| part.name.name);
             let names = names.collect::<Vec<_>>();
             match self.class_at_path(&names) {
@@ -1652,7 +1608,7 @@ impl<'a, 'p> View<'a, 'p> {
         self.type_with(&found, args)
     }
 
-    /// Says what is known about `?` and `*`: they are what the class wants there.
+    /// Apply declared parameter bounds to Java `?` and Kotlin `*` projections.
     fn with_any(&self, code: &Code, parts: &[TypePart], found: &Meaning, args: Args) -> Args {
         let is_any = |id: &TypeId| matches!(code.types.get(id.at()), Some(TypeRef::Any));
         let Some(last) = parts
@@ -1671,7 +1627,7 @@ impl<'a, 'p> View<'a, 'p> {
                 let bound = types?.bounds.get(index)?.replace(&|_| Some(Ty::Unknown));
                 (!bound.is_unknown()).then(|| Ty::all([some.clone(), bound]))
             }
-            // Those of the library ask for nothing.
+            // Bundled aliases impose no additional bounds.
             Meaning::Alias(alias) => {
                 let (info, _) = self.member(*alias)?;
                 info.is_std.then(|| some.clone())
@@ -1694,7 +1650,6 @@ impl<'a, 'p> View<'a, 'p> {
         Some(path.into_iter().collect())
     }
 
-    /// What a name means behind that of a type.
     pub(crate) fn inside(&self, found: &Meaning, name: Name) -> Meaning {
         let number = |primitive| Meaning::Class(self.known.numbers.of(primitive));
         let class = match found {
@@ -1715,8 +1670,8 @@ impl<'a, 'p> View<'a, 'p> {
                 nested.unwrap_or_else(|| {
                     let is_foreign = |class| class != self.known.object && self.is_std(class);
                     let above = self.above(*class);
-                    // Java inherits classes from libraries, too. Without that something generates
-                    // this one, or somebody still types its name.
+                    // An unknown Java nested class may be inherited from a library rather
+                    // than generated or incompletely typed project code.
                     let is_inherited = !self.is_kotlin()
                         && (above.is_open
                             || above.classes.iter().any(|(above, _)| is_foreign(*above)));
@@ -1739,7 +1694,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Reports the last names of a path that leads to a class. Those before it are packages.
+    /// Emit the class suffix of a qualified path, excluding the package prefix.
     pub(crate) fn emit_classes(
         &self,
         found: &Meaning,
@@ -1793,7 +1748,6 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// What an alias stands for.
     fn expand(&self, alias: Key, args: &Args) -> Ty {
         let Some((info, _)) = self.member(alias) else {
             return Ty::Unknown;
@@ -1801,7 +1755,7 @@ impl<'a, 'p> View<'a, 'p> {
         self.type_of(alias).with(&info.parameters, args)
     }
 
-    /// The types at the head of a class, as the file writes them.
+    /// Resolve declared supertypes and type parameter bounds.
     pub(crate) fn resolve_header(&self, index: ClassIndex, emit: &mut Emit<'_>) -> ClassTypes {
         let class = &self.facts.classes[index.at()];
         let place = Place {
@@ -1869,10 +1823,10 @@ impl<'a, 'p> View<'a, 'p> {
         bounds.collect()
     }
 
-    /// Whether a value can be `null` if the file writes this type, which was resolved already.
+    /// Recover nullability from syntax after type resolution.
     pub(crate) fn null_of(&self, place: Place, code: &Code, id: TypeId, ty: &Ty) -> Null {
         match code.types.get(id.at()) {
-            // The library here does not promise anything.
+            // Bundled Kotlin signatures only specify nullability when `?` is explicit.
             Some(TypeRef::Nullable(_)) => self.written_null(place, code, id, ty),
             _ if self.keys.is_std && self.is_kotlin() => Null::Unknown,
             _ => self.written_null(place, code, id, ty),
@@ -1881,12 +1835,12 @@ impl<'a, 'p> View<'a, 'p> {
 
     fn written_null(&self, place: Place, code: &Code, id: TypeId, ty: &Ty) -> Null {
         let is_alias = |name: Name| match self.find_type(place, name) {
-            // `String` is one for the class of Java.
+            // Bundled aliases such as Kotlin `String` map directly to Java classes.
             Meaning::Alias(key) => self.member(key).is_none_or(|(info, _)| !info.is_std),
             _ => false,
         };
         match code.types.get(id.at()) {
-            // Of the types of Java, only `int` and the like say it.
+            // Only Java primitives guarantee non-null values here.
             _ if matches!(ty, Ty::Primitive(_)) && !self.is_kotlin() => Null::Never,
             _ if !self.is_kotlin() => Null::Unknown,
             Some(TypeRef::Nullable(_)) => Null::Can,
@@ -1909,7 +1863,6 @@ impl<'a, 'p> View<'a, 'p> {
             _ if matches!(ty, Ty::Unknown | Ty::Parameter(_)) => Null::Unknown,
             Some(TypeRef::Named(parts)) => match &**parts {
                 [only] if !is_alias(only.name.name) => Null::Never,
-                // A class in another one has the name of it in front.
                 [.., outer, own] if self.is_nested_as(ty, outer.name.name, own.name.name) => {
                     Null::Never
                 }
@@ -1919,8 +1872,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// What a type parameter extends. Without anything it can be every type, with those that have
-    /// `null`.
+    /// An unbounded type parameter admits nullable types.
     fn bounds_of(&self, owner: Owner, name: Name) -> Option<&[TypeId]> {
         let mut owner = owner;
         loop {
@@ -1946,7 +1898,6 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether a type is the class with a name in a class with a name.
     fn is_nested_as(&self, ty: &Ty, outer: Name, own: Name) -> bool {
         let Ty::Class(class, _) = ty else {
             return false;
@@ -1957,7 +1908,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// The types in the declaration of a member, as the file writes them.
+    /// Resolve types written in a member signature.
     pub(crate) fn resolve_signature(&self, index: MemberIndex, emit: &mut Emit<'_>) -> Signature {
         let member = &self.facts.members[index.at()];
         let more = member.more();
@@ -1997,7 +1948,7 @@ impl<'a, 'p> View<'a, 'p> {
         };
         let null = match (member.ty, &ty) {
             (Some(id), Some(ty)) => match (null_of(member.ty, ty), code.types.get(id.at())) {
-                // What stands for the type parameter decides.
+                // Nullability depends on the substituted type argument.
                 (Null::Can, Some(TypeRef::Named(_))) => Null::Unknown,
                 (null, _) => null,
             },
@@ -2022,8 +1973,7 @@ impl<'a, 'p> View<'a, 'p> {
 
     // Relations between types.
 
-    /// Whether a value of one type can be used as another one. Kotlin and boxes of Java convert
-    /// between primitive types and classes.
+    /// Check assignability, accounting for Kotlin primitives and Java boxing.
     pub(crate) fn is_subtype(&self, one: &Ty, other: &Ty) -> Likely {
         self.is_subtype_at(one, other, 0)
     }
@@ -2125,7 +2075,6 @@ impl<'a, 'p> View<'a, 'p> {
                 let takes = pairs.map(|(one, other)| match (one, other) {
                     (_, Ty::Parameter(_)) => Yes,
                     (Ty::Parameter(_), Ty::Nothing) => Yes,
-                    // It takes only what fits to any type.
                     (Ty::Parameter(_), _) if !other.is_unknown() => No,
                     _ => next(other, one),
                 });
@@ -2174,20 +2123,18 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether something that is not known can be between a class and one that it does not extend
-    /// otherwise.
+    /// Could an unknown supertype complete the inheritance path to `wanted`?
     fn can_extend(&self, above: &Above, wanted: Key) -> bool {
         let known = self.known;
         match self.is_std(wanted) {
-            // Nothing extends these.
+            // Final built-in classes cannot be supertypes of an unknown subclass.
             true if wanted == known.text || self.number(wanted).is_some() => false,
             true => above.is_open,
             false => above.is_unknown,
         }
     }
 
-    /// Whether something from a library can be another name for a class of Java or Kotlin, as
-    /// `okio.IOException` is.
+    /// External aliases such as `okio.IOException` may denote a known JVM class.
     fn can_be_alias(&self, path: &[Name], class: Key) -> bool {
         let info = self.info(class);
         info.is_some_and(|info| info.is_std && path.last() == Some(&info.name))
@@ -2202,7 +2149,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether type arguments of a class can stand for others.
+    /// Compare type arguments under declaration-site and use-site variance.
     fn are_args_like(&self, class: Option<Key>, args: &Args, wanted: &Args, depth: u32) -> Likely {
         if args.as_slice().is_empty() || wanted.as_slice().is_empty() {
             return Likely::Yes;
@@ -2212,7 +2159,6 @@ impl<'a, 'p> View<'a, 'p> {
         let pairs = args.as_slice().iter().zip(wanted.as_slice());
         let mut all = Likely::Yes;
         for (index, (one, other)) in pairs.enumerate() {
-            // `?` takes everything.
             if self.is_some(other) {
                 continue;
             }
@@ -2237,14 +2183,13 @@ impl<'a, 'p> View<'a, 'p> {
             if up.or(down) == Likely::No {
                 return Likely::No;
             }
-            // What a type parameter in it stands for is not known yet.
             let is_free = other.mentions(&|_| true);
             let fits = match (is_out, is_in) {
                 (false, true) if is_free => up.or(down),
                 (false, true) => down,
                 (true, _) => up,
                 _ if is_free => up,
-                // Only the same type fits, but the code around the value can still decide that.
+                // Invariant arguments must match, but context may refine the value's type.
                 _ => Likely::Maybe,
             };
             if fits != Likely::Yes {
@@ -2254,7 +2199,7 @@ impl<'a, 'p> View<'a, 'p> {
         all
     }
 
-    /// Whether a part of a type takes everything above itself, as in `Comparator<in T>`.
+    /// Check for contravariant arguments such as `Comparator<in T>`.
     pub(crate) fn has_in(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Class(class, args) => {
@@ -2274,7 +2219,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The parameters and the result of the only method that an interface asks for.
+    /// Parameter and result types for a callable or functional interface.
     pub(crate) fn function_type(&self, ty: &Ty) -> Option<(Vec<Ty>, Ty)> {
         match ty {
             Ty::Function { parts, .. } => {
@@ -2325,7 +2270,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether a type is one that references to functions and properties have.
+    /// Reflection types for function and property references.
     pub(crate) fn is_reflected(&self, ty: &Ty) -> bool {
         let info = match ty {
             Ty::Class(class, _) => self.info(*class),
@@ -2336,7 +2281,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// Whether a type is known and has no part that the project declares.
+    /// Every component must be known and external to the project.
     pub(crate) fn is_foreign(&self, ty: &Ty) -> bool {
         let are_foreign = |parts: &Args| {
             let mut parts = parts.as_slice().iter();
@@ -2368,7 +2313,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// Something that does not come from a type, such as a function at the top of a file.
+    /// Candidate without a receiver, such as a top-level function.
     pub(crate) fn plain(&self, key: Key) -> Option<Candidate<'p>> {
         let (info, types) = self.member(key)?;
         Some(Candidate {
@@ -2383,7 +2328,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// The members with a name that a class itself declares, for a type with these arguments.
+    /// Direct declarations with the receiver's type arguments applied.
     pub(crate) fn own_members(&self, class: Key, args: &Args, name: Name) -> Candidates<'p> {
         let own = |class: Key| match self.ask(Question::Own { class, name }) {
             Some(Answer::Keys(keys)) => Some(keys.to_vec()),
@@ -2403,7 +2348,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
         let is_open = keys.contains(&class);
         let is_expected = info.flags.has(Flags::EXPECT);
-        // The `actual` class can be in a file that cannot be read, with members of its own.
+        // An unreadable platform file can hide members of the `actual` class.
         let from = self.keys.set;
         if is_expected && let Some(Answer::Yes) = self.ask(Question::Actuals { from, key: class }) {
             return unknown();
@@ -2443,20 +2388,19 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Others see the parts of a Java record through methods that are not written.
+    /// Java record components expose implicit accessor methods.
     fn is_visible(&self, member: &MemberInfo) -> bool {
         let is_private = member.flags.has(Flags::PRIVATE) && !member.is_component();
         (!is_private || member.file == self.file && self.is_near(member))
             && self.is_for_here(member.flags, &member.package)
     }
 
-    /// Whether a class says how it is made. Otherwise that takes no arguments.
+    /// A class without explicit constructors can have an implicit no-argument constructor.
     pub(crate) fn has_constructor(&self, class: Key) -> bool {
         let name = Name::of(CONSTRUCTOR);
         self.ask(Question::Own { class, name }).is_some()
     }
 
-    /// The constructors that `new` can call here.
     pub(crate) fn constructors(&self, class: Key, args: &Args) -> Candidates<'p> {
         let mut all = self.own_members(class, args, Name::of(CONSTRUCTOR));
         all.found.retain(|found| {
@@ -2467,14 +2411,13 @@ impl<'a, 'p> View<'a, 'p> {
         all
     }
 
-    /// Whether Java's rule that a package can use what is `protected` in it is met.
+    /// Java allows package peers to access protected members.
     fn is_in_package(&self, member: &MemberInfo) -> bool {
         (!self.is_kotlin() || member.language == Language::Java)
             && member.package == self.keys.package
     }
 
-    /// Whether the code that is followed now can use a `protected` member of an object. For that
-    /// it has to be in a class that has the member too, and the object has to be one of that class.
+    /// Protected instance access requires an enclosing subclass and a compatible receiver.
     fn is_protected_here(&self, member: &MemberInfo, class: Key, on: Reach) -> Likely {
         if on == Reach::Class || self.is_in_package(member) {
             return Likely::Yes;
@@ -2526,9 +2469,8 @@ impl<'a, 'p> View<'a, 'p> {
         Likely::Maybe
     }
 
-    /// Whether the code that is followed now can use the private members of a class in this file.
-    /// Java allows that anywhere in the same class at the top, and Kotlin only in the class itself.
-    /// What a companion hides is there for the class around it.
+    /// Java shares private access within a top-level class. Kotlin restricts access to
+    /// the declaring class but allows the enclosing class to access companion members.
     fn is_near(&self, member: &MemberInfo) -> bool {
         let Some(owner) = member.owner else {
             return true;
@@ -2571,7 +2513,7 @@ impl<'a, 'p> View<'a, 'p> {
                 return false;
             }
         }
-        // The code around a local class can use what that hides.
+        // Java allows the enclosing code to access a local class's private members.
         !self.is_kotlin() && self.spend(self.keys.classes.len() / 4) && {
             let mut classes = self.keys.classes.iter().zip(&self.facts.classes);
             classes.any(|(key, class)| *key == wanted && matches!(class.owner, Owner::Member(_)))
@@ -2583,8 +2525,8 @@ impl<'a, 'p> View<'a, 'p> {
         self.members_on(ty, name, Reach::Object)
     }
 
-    /// Those of a class whose name is in front of the dot. In Kotlin, `Integer.MAX_VALUE` is
-    /// something of `Integer`, although its objects are those of `Int`.
+    /// Preserve the class qualifier for static lookup: Kotlin resolves `Integer.MAX_VALUE`
+    /// on `Integer` even though its instances are treated as `Int`.
     pub(crate) fn members_of(&self, class: Key, name: Name) -> Candidates<'p> {
         let mut out = Candidates::default();
         if self.spend(8) {
@@ -2599,7 +2541,7 @@ impl<'a, 'p> View<'a, 'p> {
         if !self.spend(24) {
             return out;
         }
-        // Of an object that has the types of two classes, Kotlin takes what is closest.
+        // Kotlin prefers the most specific member of an intersection type.
         let is_cast = self.is_kotlin() && on == Reach::Object && matches!(ty, Ty::All(_));
         let mut classes = Vec::new();
         for ty in self.flat(ty) {
@@ -2663,7 +2605,7 @@ impl<'a, 'p> View<'a, 'p> {
         };
         let found = self.with_aliased(&above, name, found);
         let all = &*found;
-        // What a platform adds to an `expect` class can hide what is above that one.
+        // Platform additions to an `expect` class can shadow inherited members.
         let sure = match above.certain {
             Some(certain) if above.is_expected => above.classes.get(..certain as usize),
             _ => None,
@@ -2699,7 +2641,7 @@ impl<'a, 'p> View<'a, 'p> {
                     continue;
                 }
             }
-            // An annotation can add one, which hides those further up.
+            // A generated member can hide inherited declarations.
             if found.member == found.class {
                 may_be_in = may_be_in.or(Some(found.class));
                 out.is_open = true;
@@ -2732,7 +2674,7 @@ impl<'a, 'p> View<'a, 'p> {
             let is_sure = |sure: &[(Key, Args)]| sure.iter().any(|(own, _)| *own == found.class);
             candidate.is_doubtful |= !candidate.info.is_std && !sure.is_none_or(is_sure);
             candidate.is_veiled = candidate.info.is_std && out.is_unknown;
-            // Nobody inherits what is private.
+            // Private members are not inherited.
             let is_from = |class: Key| {
                 let flags = self.flags_of(found.class);
                 found.class == class || self.expected(found.class, flags) == Some(class)
@@ -2740,11 +2682,11 @@ impl<'a, 'p> View<'a, 'p> {
             let is_private = candidate.info.flags.has(Flags::PRIVATE)
                 && !candidate.info.is_component()
                 && !is_from(class);
-            // Nobody inherits the static methods of an interface.
+            // Static interface methods are not inherited.
             let is_static = is_interface
                 && candidate.info.kind == MemberKind::Method
                 && candidate.info.flags.has(Flags::STATIC);
-            // For Kotlin code it only matters where that is.
+            // Kotlin instance access checks package visibility at the use site.
             let is_far = found.is_far && !(self.is_kotlin() && on != Reach::Class);
             let is_there = !is_private && !is_static && !is_far;
             let is_usable = match is_there && self.is_visible(candidate.info) {
@@ -2778,7 +2720,7 @@ impl<'a, 'p> View<'a, 'p> {
                 }
                 continue;
             }
-            // What these override is not there either. Nothing overrides a field.
+            // Inaccessible overrides still hide base members. Fields do not override.
             let is_field = candidate.info.kind == MemberKind::Field;
             let below = lost.iter().filter(|_| !is_field);
             let is_lost = below.fold(Likely::No, |is_lost, below| {
@@ -2788,7 +2730,7 @@ impl<'a, 'p> View<'a, 'p> {
             if is_hidden == Likely::Yes || is_lost != Likely::No {
                 continue;
             }
-            // Code that declares two values with a name in one class is not what it seems to be.
+            // Duplicate value declarations make lookup ambiguous.
             if is_value {
                 if value == Some(found.class) {
                     return out.cut();
@@ -2799,10 +2741,9 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The descriptions of libraries do not say which methods of an interface a class has as well.
-    /// Where one does, code does not mean what an interface of the project declares again.
+    /// Library descriptions may omit interface implementations. A superclass implementation
+    /// takes precedence over a project interface redeclaration.
     fn leave_to_library(&self, types: &[Key], first: usize, out: &mut Candidates<'p>) {
-        // Nothing is left when a class could not be read.
         let own = out.found.iter().skip(first).filter(|found| {
             let owner = found.info.owner.and_then(|owner| self.info(owner));
             owner.is_some_and(|owner| !owner.is_std && owner.kind == ClassKind::Interface)
@@ -2822,7 +2763,7 @@ impl<'a, 'p> View<'a, 'p> {
                 let Some(info) = self.info(*class) else {
                     continue;
                 };
-                // What `by` adds is not known here.
+                // Interface delegation can synthesize implementations.
                 is_delegated |= info.flags.has(Flags::DELEGATED);
                 if info.is_std && info.kind != ClassKind::Interface && *class != self.known.object {
                     classes.push((*class, self.above(*class)));
@@ -2847,7 +2788,7 @@ impl<'a, 'p> View<'a, 'p> {
         let all_own = &own;
         let meant = own.iter().map(|own| {
             let mut all = Likely::No;
-            // Without `abstract`, a class has everything that needs code from somewhere.
+            // A concrete class must implement all inherited abstract methods.
             let is_missing = own.info.flags.has(Flags::ABSTRACT) && is_whole;
             for their in &theirs {
                 let has_it = classes.iter().filter(|(_, above)| {
@@ -2866,8 +2807,8 @@ impl<'a, 'p> View<'a, 'p> {
                     _ => Likely::Maybe,
                 });
             }
-            // Kotlin has other names for some of what classes in Java have, such as `size`. Something
-            // that says `override` is one of those, if it does not come from the project.
+            // Kotlin may rename Java members, as with `size`. An explicit override with
+            // no project target can refer to one of those library members.
             let is_first = |found: &Candidate<'p>| !found.info.flags.has(Flags::OVERRIDE);
             let is_kotlin = own.info.language == Language::Kotlin;
             if all == Likely::No && is_kotlin && !is_first(own) {
@@ -2893,7 +2834,7 @@ impl<'a, 'p> View<'a, 'p> {
         });
     }
 
-    /// Adds the members of classes that `actual typealias` puts in the place of others here.
+    /// Include members introduced by visible `actual typealias` targets.
     fn with_aliased(&self, above: &Above, name: Name, found: Arc<[Found]>) -> Arc<[Found]> {
         let mut all = Vec::new();
         for (_, ty) in &above.aliased {
@@ -2925,8 +2866,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether a member of a class is `protected`. A Kotlin one that says only `override` is if the
-    /// one `above` is that it overrides.
+    /// A Kotlin override without explicit visibility can inherit `protected`.
     fn is_protected(
         &self,
         own: &Candidate<'p>,
@@ -2983,7 +2923,7 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The methods and properties of the project above a class that one of its own members
+    /// Overridden project methods and properties.
     /// overrides.
     pub(crate) fn overridden(&self, class: Key, member: Key) -> Vec<Key> {
         let mut all = self.same_above(class, member);
@@ -2991,7 +2931,7 @@ impl<'a, 'p> View<'a, 'p> {
         all
     }
 
-    /// The same with those of libraries.
+    /// Include overridden library members as well as project members.
     pub(crate) fn same_above(&self, class: Key, member: Key) -> Vec<Key> {
         let Some(own) = self.plain(member) else {
             return Vec::new();
@@ -3022,8 +2962,7 @@ impl<'a, 'p> View<'a, 'p> {
                 Likely::No => {}
             }
         }
-        // The code says that there is something, so a single one must be it, with those that it
-        // overrides itself.
+        // An explicit override can identify a sole possible target and its override chain.
         if certain.is_empty()
             && !all.is_open
             && own.info.flags.has(Flags::OVERRIDE)
@@ -3040,7 +2979,7 @@ impl<'a, 'p> View<'a, 'p> {
         certain.iter().map(|other| other.key).collect()
     }
 
-    /// Whether two methods in classes above each other are the same one.
+    /// Compare method signatures across a class hierarchy.
     pub(crate) fn is_same_method(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> Likely {
         if one.info.owner == other.info.owner {
             return Likely::No;
@@ -3087,7 +3026,7 @@ impl<'a, 'p> View<'a, 'p> {
         all
     }
 
-    /// Whether a method reads or writes a value, and is the same thing in a class above or below.
+    /// Match a property to an inherited accessor across languages.
     fn is_accessor(value: &MemberInfo, method: &MemberInfo) -> Likely {
         Likely::when(match value.is_component() {
             true => method.values.is_empty(),
@@ -3100,7 +3039,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// Whether two parameters have the same type, without the arguments of the type.
+    /// Parameter type equality after generic argument erasure.
     fn is_same_type(&self, one: (&MemberInfo, &Ty), other: (&MemberInfo, &Ty)) -> Likely {
         let has_kotlin = one.0.language != other.0.language || self.is_kotlin();
         match (one.1, other.1) {
@@ -3118,7 +3057,6 @@ impl<'a, 'p> View<'a, 'p> {
                     info.parameters.iter().position(|own| own.key == *key)
                 };
                 let places = place(one.0, own).zip(place(other.0, theirs));
-                // Methods for different types are not the same one.
                 if let (Ty::Class(one, _), Ty::Class(other, _), true) =
                     (self.bound(one.1), self.bound(other.1), places.is_some())
                     && one != other
@@ -3165,7 +3103,6 @@ impl<'a, 'p> View<'a, 'p> {
         self.known.boxes.of(primitive)
     }
 
-    /// The primitive type that a class of Kotlin describes.
     fn number(&self, class: Key) -> Option<Primitive> {
         let mut all = Primitive::ALL.iter().map(|(primitive, ..)| *primitive);
         all.find(|primitive| self.known.numbers.of(*primitive) == class)

@@ -43,8 +43,7 @@ fn recovery_matches_c() {
     }
 }
 
-/// C goes on without end on this text. It is no file, because `frigg index` of 0.11.0 and before
-/// would never finish on this repository.
+/// Keep this input inline: indexing a Java fixture can hang parsers without a progress limit.
 #[test]
 fn a_parse_without_an_end_gives_one_error() {
     let source = "($($(|$(|$(|n;";
@@ -64,8 +63,7 @@ fn a_parse_without_an_end_gives_one_error() {
     assert!(longer.parser_gave_up() && longer.root_node().byte_range() == (0..9));
 }
 
-/// The parser copies the start of these lists again and again. The first one needs 6 KB of memory
-/// for each byte, and has to free it on the way.
+/// Repeated list-prefix copies force compaction while live subtrees are still needed.
 #[test]
 fn a_parse_that_copies_much_has_a_tree() {
     let constants: String = (0..200)
@@ -109,8 +107,7 @@ fn a_parse_that_copies_much_has_a_tree() {
     }
 }
 
-/// The scanners of these grammars keep the open blocks and strings, which the parser has to find
-/// again after it went back.
+/// Backtracking must restore open blocks and strings along with the parser state.
 #[test]
 fn recovery_restores_the_state_of_the_scanner() {
     for (language, source, expected) in [

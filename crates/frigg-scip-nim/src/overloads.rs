@@ -1,8 +1,6 @@
-//! Chooses between routines with the same name, as the part "Overload resolution" of the manual
-//! describes it.
-//!
-//! Types are often not known here. So there are three answers to whether something fits, and a
-//! routine is chosen only if nothing that is unknown could make another one better.
+//! Ranks Nim overloads using argument types, parameter constraints and scope.
+//! An unknown match is distinct from a mismatch: missing type information can
+//! leave several routines viable.
 
 use std::cmp::Ordering;
 
@@ -15,21 +13,21 @@ use crate::facts::{Pointer, RoutineKind};
 use crate::project::{Answer, Question};
 use crate::types::{Basic, Decl, Id, Meaning, Nominal, RoutineDecl, Ty};
 
-/// How well an argument fits a parameter. Later ones are better, except for the first two. The
-/// manual has fewer levels than the compiler, whose order this is.
+/// After `No` and `Unknown`, variants rank matches from weakest to strongest.
+/// The compiler distinguishes more conversion levels than the Nim manual lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Fit {
     No,
     Unknown,
-    /// A pointer for `pointer`, or a value of a range for a type that the range is not made of.
+    /// Conversion from a typed pointer to `pointer` or from a range to a non-base type.
     Far,
-    /// A converter of the project makes it fit.
+    /// A repository-defined converter supplies the target type.
     Converted,
     /// To another size, from a number to `float`, or from `string` to `cstring`.
     Conversion,
     /// A `seq` or an `array` for `openArray`.
     List,
-    /// A `string` for `openArray[char]`, or something for `varargs` that is converted by it.
+    /// `string` to `openArray[char]`, or a conversion specified by `varargs`.
     Loose,
     /// One of several arguments for `varargs`.
     Element,
@@ -46,15 +44,14 @@ pub(crate) enum Fit {
     /// `1` for `int8`
     Literal,
     Subtype,
-    /// A value of a range for the type that the range is made of, or `nil`.
+    /// A range value to its base type, or `nil`.
     Within,
     Generic,
     Exact,
 }
 
 impl Fit {
-    /// Counts for the choice between routines. The compiler does not tell some of them apart, and
-    /// even fewer for templates and macros.
+    /// Collapse equivalent ranks. Templates and macros distinguish fewer conversions.
     fn level(self, is_meta: bool) -> usize {
         match self {
             Self::Converted | Self::List => Self::Conversion as usize,
@@ -65,52 +62,46 @@ impl Fit {
         }
     }
 
-    /// Whether the value stays what it is.
     fn is_direct(self) -> bool {
         self > Self::Conversion && self != Self::Loose
     }
 }
 
-/// An argument of a call.
 #[derive(Debug, Clone)]
 pub(crate) struct Argument {
     /// `name = value`
     pub name: Option<Name>,
     pub ty: Ty,
-    /// A block of code after the call.
     pub is_block: bool,
     /// A literal that follows the name without parentheses.
     pub is_bare_literal: bool,
 }
 
-/// A routine that a call can mean.
 #[derive(Debug, Clone)]
 pub(crate) struct Chosen<'p> {
     pub decl: DeclRef<'p>,
-    /// The parameter of each argument.
+    /// Parameter index for each argument in call order.
     pub places: Vec<usize>,
     pub fits: Vec<Fit>,
-    /// What the type parameters stand for.
+    /// Type arguments by parameter index.
     pub bound: Vec<Ty>,
 }
 
 #[derive(Debug)]
 pub(crate) enum Selection<'p> {
-    /// The routine, and whether nothing else can be meant.
+    /// A single candidate with a flag indicating whether the link is definite.
     One(Chosen<'p>, bool),
-    /// One of these.
     Several(Vec<Chosen<'p>>),
     None,
 }
 
-/// What the type parameters of a routine stand for while its arguments are compared.
+/// Generic bindings accumulated while checking one overload.
 struct Call<'c> {
     constraints: &'c [Ty],
     bound: Vec<Ty>,
 }
 
 impl Call<'_> {
-    /// For types without parameters.
     fn none() -> Self {
         Self {
             constraints: &[],
@@ -119,7 +110,6 @@ impl Call<'_> {
     }
 }
 
-/// About how many steps it takes to compare a call with a routine.
 pub(crate) fn cost(routine: &RoutineDecl, arguments: &[Argument]) -> usize {
     let (parameters, generics) = (routine.parameters.len(), routine.constraints.len());
     let named = arguments
@@ -129,7 +119,7 @@ pub(crate) fn cost(routine: &RoutineDecl, arguments: &[Argument]) -> usize {
     1 + arguments.len() + 2 * (parameters + generics) + named * parameters / 4
 }
 
-/// Which parameter each argument is for, or `None` if the numbers do not fit.
+/// Map arguments to parameters before type checking, accounting for defaults and `varargs`.
 pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Vec<usize>> {
     let parameters = &routine.parameters;
     let is_list = |ty: &Ty| {
@@ -161,9 +151,8 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
             let place = next;
             let parameter = parameters.get(place);
             if parameter.is_some_and(|parameter| is_list(&parameter.ty)) {
-                // The arguments behind it are for the last parameters. In `f(a, b, c)` with
-                // `x: varargs[int], y: int`, `c` is for `y`. In `f(a, b)` with `y = 1, z = 1`, `b` is
-                // for `z`.
+                // Reserve trailing arguments for the last parameters. In `f(a, b, c)`
+                // with `x: varargs[int], y: int`, `c` binds to `y`.
                 let end = parameters.len() + number + 1;
                 next = next.max(end.saturating_sub(arguments.len()));
             } else {
@@ -183,7 +172,7 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
     is_complete.then_some(places)
 }
 
-/// The type that an argument has to fit: of `varargs`, only one part.
+/// Match each `varargs` argument against the element type.
 pub(crate) fn wanted(ty: &Ty) -> &Ty {
     match ty {
         Ty::Basic {
@@ -224,7 +213,6 @@ fn is_auto(ty: &Ty) -> bool {
     )
 }
 
-/// Whether a type says nothing about what fits it.
 fn is_any(ty: &Ty) -> bool {
     let is_untyped = matches!(
         ty,
@@ -238,8 +226,7 @@ fn is_any(ty: &Ty) -> bool {
 }
 
 impl<'p> Engine<'_, 'p> {
-    /// Whether a type is, or contains, one that the project declares. A type parameter is one if
-    /// it stands only for such types.
+    /// A generic parameter counts as repository-defined only if its constraint requires it.
     fn is_own(&self, ty: &Ty, constraints: &[Ty]) -> bool {
         let any = |types: &[Ty]| types.iter().any(|ty| self.is_own(ty, constraints));
         let is_own = self.budget().deeper(|| match &self.expanded(ty) {
@@ -259,7 +246,6 @@ impl<'p> Engine<'_, 'p> {
         is_own.unwrap_or(false)
     }
 
-    /// Whether a type is, or contains, one that only the project can have values of.
     fn is_ours(&self, ty: &Ty) -> bool {
         let is_ours = self.budget().deeper(|| match self.expanded(ty) {
             ty @ Ty::Named { .. } if self.is_nominal(&ty) => self.is_own(&ty, &[]),
@@ -273,7 +259,7 @@ impl<'p> Engine<'_, 'p> {
         is_ours.unwrap_or(false)
     }
 
-    /// How much a type says about what fits it.
+    /// Estimate specificity for otherwise equally ranked matches.
     fn complexity(&self, ty: &Ty, constraints: &[Ty]) -> u32 {
         const NAME: u32 = 12;
         let all = |types: &mut dyn Iterator<Item = &Ty>| {
@@ -291,7 +277,6 @@ impl<'p> Engine<'_, 'p> {
                     }
                     | Ty::Not(_),
                 ) => 2,
-                // It says as much as a parameter of the same type without a name for it.
                 Some(ty) => match self.expanded(ty) {
                     Ty::Or(_) => 5,
                     ty => self.complexity(&ty, &[]),
@@ -314,7 +299,7 @@ impl<'p> Engine<'_, 'p> {
             Ty::Named { arguments, .. } => all(&mut arguments.iter()),
             Ty::Ref(ty) | Ty::Ptr(ty) => self.complexity(ty, constraints).saturating_add(4),
             Ty::Var(ty) | Ty::Typedesc(ty) => self.complexity(ty, constraints).saturating_add(1),
-            // As much as the one of them that says most.
+            // The most specific alternative determines the union's score.
             Ty::Or(types) => {
                 let types = types.iter().map(|ty| self.complexity(ty, constraints));
                 types.max().unwrap_or(0)
@@ -326,8 +311,7 @@ impl<'p> Engine<'_, 'p> {
         complexity.unwrap_or(0)
     }
 
-    /// Which of two parameters says more about an argument that fits both equally well.
-    /// `None` if that is not known.
+    /// Break a match tie by parameter specificity, or return `None` if uncertain.
     fn compare_types(&self, one: (&Ty, &[Ty]), other: (&Ty, &[Ty])) -> Option<Ordering> {
         let fits =
             |wanted: &Ty, given: &Ty| self.fit(wanted.plain(), given.plain(), &mut Call::none());
@@ -338,7 +322,7 @@ impl<'p> Engine<'_, 'p> {
         if to == Fit::Subtype {
             return Some(Ordering::Less);
         }
-        // The type that something has to have, and whether it stands behind a `T`.
+        // Retain whether the constraint came from a type parameter.
         let taken = |(ty, constraints): (&Ty, &[Ty])| match self.expanded(ty.plain()) {
             Ty::Param(number) => {
                 let constraint = constraints.get(number as usize);
@@ -359,7 +343,7 @@ impl<'p> Engine<'_, 'p> {
         let (first, second) = (taken(one), taken(other));
         let is_vague = |ty: &Ty| is_any(ty) || matches!(ty, Ty::Not(_));
         let said = |(ty, constraints): (&Ty, &[Ty]), (taken, is_parameter): &(Ty, bool)| {
-            // `T: int` says as much as `int`, but only where it is not a part of another type.
+            // `T: int` and `int` are equally specific only at the top level.
             match *is_parameter && !is_vague(taken) {
                 true => self.complexity(taken, &[]),
                 false => self.complexity(ty.plain(), constraints),
@@ -368,12 +352,12 @@ impl<'p> Engine<'_, 'p> {
         let (says, says_other) = (said(one, &first), said(other, &second));
         let [is_var, is_other_var] = [one.0, other.0].map(|ty| matches!(ty, Ty::Var(_)));
         let is_same = first.0 == second.0 && (!has_parameter(&first.0) || one.1 == other.1);
-        // A `var` says only a little more, and with another type behind it that can go both ways.
+        // `var` alone cannot break a tie between different concrete types.
         let has_type = !is_vague(&first.0) || !is_vague(&second.0);
         if is_var != is_other_var && says == says_other && !is_same && has_type {
             return None;
         }
-        // One of the types of the other one says more than all of them, but not behind a `T`.
+        // Prefer a concrete alternative over a wider constraint.
         let (is_wide, is_narrow) = (accepts(&first.0, &second), accepts(&second.0, &first));
         if is_wide != is_narrow {
             return Some(is_narrow.cmp(&is_wide));
@@ -390,7 +374,6 @@ impl<'p> Engine<'_, 'p> {
     }
 
     fn fit(&self, wanted: &Ty, given: &Ty, call: &mut Call<'_>) -> Fit {
-        // It takes as long as several other steps.
         let budget = self.budget();
         let fit = budget
             .spend(3)
@@ -402,7 +385,7 @@ impl<'p> Engine<'_, 'p> {
         if let Ty::Var(wanted) = wanted {
             return match given {
                 Ty::Var(given) => match self.fit(wanted, given, call) {
-                    // Someone could put a reference to another type there.
+                    // A mutable reference could be reassigned to an incompatible subtype.
                     Fit::Subtype if self.object(wanted).1 => Fit::No,
                     fit @ (Fit::List | Fit::Loose) => fit,
                     fit @ (Fit::Unknown
@@ -411,7 +394,7 @@ impl<'p> Engine<'_, 'p> {
                     | Fit::Within
                     | Fit::Generic
                     | Fit::Exact) => fit,
-                    // The value would be another one.
+                    // Converting to a temporary would lose assignability.
                     _ => Fit::No,
                 },
                 Ty::Unknown | Ty::Outside => self.fit(wanted, given, call).min(Fit::Unknown),
@@ -423,7 +406,7 @@ impl<'p> Engine<'_, 'p> {
             given => given,
         };
         if let Ty::Below(given) = value {
-            // The wanted type can be the one that it is.
+            // A macro may have narrowed the result to the requested subtype.
             let fit = match self.fit(wanted, given, call) {
                 Fit::No => return self.fit_child(wanted, given, call),
                 fit => fit,
@@ -462,12 +445,11 @@ impl<'p> Engine<'_, 'p> {
                 return best;
             }
             (Ty::Param(number), _) => return self.fit_parameter(*number as usize, given, call),
-            // Which type it stands for is known only where the routine around it is called.
+            // The enclosing call determines the concrete type.
             (_, Ty::Param(_)) => return Fit::Unknown,
             (Ty::Typedesc(wanted), Ty::Typedesc(given)) => {
                 return match **wanted {
                     Ty::Unknown => Fit::Generic,
-                    // What is wanted of the type says more than that it can be any.
                     Ty::Param(number) => {
                         let fit = self.fit_parameter(number as usize, given, call);
                         match call.constraints.get(number as usize) {
@@ -516,12 +498,12 @@ impl<'p> Engine<'_, 'p> {
                 Some(false) => self.fit_basic(Basic::Range, wanted.arguments(), &given, call),
                 None => Fit::Unknown,
             },
-            // One of these types, and only a call of the routine around it says which one.
+            // The enclosing call selects one union alternative.
             (_, Ty::Or(types)) => {
                 let fit = |ty| self.fit(&wanted, ty, call).min(Fit::Generic);
                 let mut fits = types.iter().map(fit);
                 let first = fits.next().unwrap_or(Fit::Unknown);
-                // Another routine can be better for some of them.
+                // Different alternatives may favor different overloads.
                 match fits.all(|fit| fit == first) {
                     true => first,
                     false => Fit::Unknown,
@@ -536,7 +518,7 @@ impl<'p> Engine<'_, 'p> {
                 let mut best = Fit::No;
                 let mut is_known = true;
                 for ty in types.iter() {
-                    // `var int|string` asks for no variable, but `int8` is no `var int`.
+                    // `var int|string` need not receive a variable, but `int8` cannot match `var int`.
                     let fit = match (ty, &given) {
                         (Ty::Var(_), Ty::Nil) => Fit::No,
                         (Ty::Var(_), _) => self.fit(ty, &Ty::Var(given.clone().into()), call),
@@ -576,7 +558,7 @@ impl<'p> Engine<'_, 'p> {
             (Ty::Ref(_) | Ty::Ptr(_) | Ty::Routine(_), Ty::Nil) => Fit::Within,
             (Ty::Ref(one), Ty::Named { .. }) => match self.pointer(&given) {
                 Some(Pointer::Ref) => match **one {
-                    // It stands for the object behind the reference, and that has no name.
+                    // Only the reference has a name, not the underlying object.
                     Ty::Param(number) => match call.constraints.get(number as usize) {
                         Some(constraint) if !is_auto(constraint) => Fit::Unknown,
                         _ => self.fit_parameter(number as usize, &given, call),
@@ -655,7 +637,7 @@ impl<'p> Engine<'_, 'p> {
             return Fit::Unknown;
         };
         let mut fit = Fit::Generic;
-        // The length of an array has no type that says something about it.
+        // Non-type arguments such as array lengths lack a type to check here.
         if !is_auto(constraint) && !matches!(given, Ty::Value) {
             // A constraint can refer to the parameter itself.
             fit = match self.fit(constraint, given, call) {
@@ -677,15 +659,15 @@ impl<'p> Engine<'_, 'p> {
                 }
                 fit
             }
-            // Two types from outside do not have to be the same.
+            // External types may have distinct identities.
             Some(Ty::Outside) if given == Ty::Outside => Fit::Unknown,
             Some(known) if known == given => fit,
-            // What comes later can become what comes first.
+            // A later argument can convert to the type bound by the first.
             Some(known) => fit.min(self.fit(&known, literal, &mut Call::none())),
         }
     }
 
-    /// Types between `[` and `]` have to be the same.
+    /// Match generic arguments without ordinary value conversions.
     fn fit_all(&self, wanted: &[Ty], given: &[Ty], call: &mut Call<'_>) -> Fit {
         if wanted.is_empty() || given.is_empty() {
             let is_any = |ty: &Ty| {
@@ -695,7 +677,6 @@ impl<'p> Engine<'_, 'p> {
             return match (wanted.len() == given.len(), wanted.iter().all(is_any)) {
                 (true, _) => Fit::Exact,
                 (false, true) => Fit::Generic,
-                // Nobody knows whether the arguments are those that are wanted.
                 (false, false) => Fit::Unknown,
             };
         }
@@ -722,8 +703,7 @@ impl<'p> Engine<'_, 'p> {
         worst
     }
 
-    /// Whether the wanted type inherits from the one that is given. Then it can be what a macro
-    /// makes of it, but does not have to.
+    /// A requested subtype could match a macro-rewritten result, but is not guaranteed.
     fn fit_child(&self, wanted: &Ty, given: &Ty, call: &mut Call<'_>) -> Fit {
         let (mut at, _) = self.object(wanted);
         for _ in 0..64 {
@@ -741,7 +721,7 @@ impl<'p> Engine<'_, 'p> {
         self.after_parents(&at)
     }
 
-    /// What is known when no parent up to this type fits. There can be more than were looked at.
+    /// An incomplete parent chain cannot rule out a match.
     fn after_parents(&self, last: &Ty) -> Fit {
         match self.parent(last) {
             Some(_) => Fit::Unknown,
@@ -749,7 +729,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Whether the object that `given` is, or refers to, inherits from the wanted one.
     fn fit_parent(&self, wanted: &Ty, given: &Ty, call: &mut Call<'_>) -> Fit {
         let (wanted, _) = self.object(wanted);
         let (mut at, _) = self.object(given);
@@ -771,7 +750,6 @@ impl<'p> Engine<'_, 'p> {
                 && id == other
             {
                 return match arguments.is_empty() && !own.is_empty() {
-                    // The compiler takes some of these.
                     true => Fit::Unknown,
                     false => self.fit_all(arguments, own, call).min(Fit::Subtype),
                 };
@@ -781,7 +759,6 @@ impl<'p> Engine<'_, 'p> {
         self.after_parents(&at)
     }
 
-    /// How an object type is declared, or `None` if it is something else.
     fn pointer(&self, ty: &Ty) -> Option<Pointer> {
         let Ty::Named { id, .. } = ty else {
             return None;
@@ -792,7 +769,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Whether only this type itself fits it.
     pub(crate) fn is_nominal(&self, ty: &Ty) -> bool {
         let Ty::Named { id, .. } = ty else {
             return false;
@@ -817,7 +793,6 @@ impl<'p> Engine<'_, 'p> {
             }
         };
         let is_unclear = || matches!(nominal(), Some(Nominal::Unknown | Nominal::Concept));
-        // Kinds of types.
         match kind {
             Basic::Object | Basic::Ref | Basic::Ptr => {
                 let pointer = match given {
@@ -913,7 +888,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// A value of a range fits the type that the range is made of.
+    /// A range value matches its base type.
     fn fit_basic_range(&self, wanted: Basic, base: &Ty) -> Fit {
         let is_number = |kind: Basic| kind.integer().is_some() || kind.is_float();
         match base {
@@ -927,7 +902,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Whether something fits a range of values.
     fn fit_range(&self, wanted: &[Ty], given: &Ty, call: &mut Call<'_>) -> Fit {
         let is_range = matches!(
             given,
@@ -1028,8 +1002,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// The declared types that a value has: its own one and those that this inherits from. `None`
-    /// if it can have others.
+    /// Collect the nominal type and its ancestors. `None` means the chain may be incomplete.
     fn declared_types(&self, ty: &Ty) -> Option<Vec<Id>> {
         if matches!(ty.of_variable(), Ty::Below(_)) {
             return None;
@@ -1053,14 +1026,13 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Whether a converter makes an argument fit.
     fn convert(&self, wanted: &Ty, given: &Ty) -> Fit {
         let mut best = Fit::No;
         let converters = self.converters();
         if converters.is_empty() {
             return best;
         }
-        // Whatever takes only another declared type does not take this one.
+        // Skip converters restricted to unrelated nominal types.
         let found = match self.declared_types(given) {
             Some(types) => {
                 let types = types.into_iter().map(Some).chain([None]);
@@ -1099,7 +1071,6 @@ impl<'p> Engine<'_, 'p> {
         best
     }
 
-    /// Compares the arguments of a call with a routine.
     fn try_routine(
         &self,
         decl: &DeclRef<'p>,
@@ -1142,7 +1113,7 @@ impl<'p> Engine<'_, 'p> {
             if matches!(one, Ty::Basic { kind: Basic::Untyped | Basic::Typed, .. }) {
                 return Fit::Element;
             }
-            // One list can stand for all arguments.
+            // A single list can supply the entire `varargs` parameter.
             if is_alone(number) && budget.spend(call.bound.len()) {
                 let bound = call.bound.clone();
                 match self.fit(parameter, &argument.ty, &mut call) {
@@ -1154,7 +1125,7 @@ impl<'p> Engine<'_, 'p> {
                 Fit::Exact | Fit::Generic | Fit::Literal => Fit::Element,
                 fit @ (Fit::Unknown | Fit::Subtype) => fit,
                 fit @ Fit::Within if argument.ty == Ty::Nil => fit,
-                // A conversion can be written next to the type: `varargs[string, `$`]`.
+                // A `varargs` parameter can specify a converter, e.g. ``varargs[string, `$`]``.
                 _ if matches!(parameter, Ty::Basic { arguments, .. } if arguments.len() > 1) => Fit::Loose,
                 _ => self.convert(one, &argument.ty),
             }
@@ -1168,16 +1139,15 @@ impl<'p> Engine<'_, 'p> {
         })
     }
 
-    /// Whether one routine is better than another one for the same arguments. `None` if this
-    /// depends on something that is not known. The other one also wins if it fits as well and
-    /// `is_outer` says that this one is further outside.
+    /// Compare match counts, then specificity. `None` means unknown types or
+    /// conflicting argument preferences prevent a definite ordering.
     fn better(&self, one: &Chosen<'p>, other: &Chosen<'p>, is_outer: bool) -> Option<Ordering> {
         let (first, second) = (one.decl.routine()?, other.decl.routine()?);
         let parameter = |routine: &RoutineDecl, chosen: &Chosen<'p>, number: usize| {
             let ty = &routine.parameters[chosen.places[number]].ty;
             match chosen.fits[number] {
                 Fit::List | Fit::Generic | Fit::Exact => ty.clone(),
-                // `varargs[string, `$`]` takes more than a `string`.
+                // Keep the converter in ``varargs[string, `$`]`` when the match is unknown.
                 Fit::Unknown if ty.arguments().len() > 1 => ty.clone(),
                 _ => wanted(ty).clone(),
             }
@@ -1197,8 +1167,7 @@ impl<'p> Engine<'_, 'p> {
             if types.0 == types.1 && fit == against && !has_parameter(&types.0) {
                 continue;
             }
-            // It fits exactly at best. Then the other one has to be better or the code would not
-            // compile.
+            // Score unknown matches at their upper bound, but track which scores are guesses.
             is_guess |= fit == Fit::Unknown;
             is_other_guess |= against == Fit::Unknown;
             let best = |fit| if fit == Fit::Unknown { Fit::Exact } else { fit };
@@ -1207,7 +1176,7 @@ impl<'p> Engine<'_, 'p> {
             if fit == Fit::Unknown || against == Fit::Unknown {
                 continue;
             }
-            // How far a parent is away counts, but only one of the types has it.
+            // Inheritance distance is not comparable across union and non-union types.
             let is_or = |ty: &Ty| matches!(ty, Ty::Or(_));
             if (fit, against) == (Fit::Subtype, Fit::Subtype) && is_or(&types.0) != is_or(&types.1)
             {
@@ -1226,13 +1195,12 @@ impl<'p> Engine<'_, 'p> {
             match (order, this) {
                 (Ordering::Equal, _) => order = this,
                 (_, Ordering::Equal) => {}
-                // Each is better for another argument.
                 _ if order != this => return None,
                 _ => {}
             }
         }
         match (order, is_guess, is_other_guess) {
-            // The inner scope counts more if they are equal, which only the caller knows.
+            // The caller breaks definite ties in favor of the inner scope.
             (order, false, false) => Some(order),
             (Ordering::Equal, false, true) if is_outer => None,
             (Ordering::Equal | Ordering::Greater, false, true) => Some(Ordering::Greater),
@@ -1241,7 +1209,6 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// Finds the routine that a call means.
     pub(crate) fn select(
         &self,
         candidates: &Candidates<'p>,
@@ -1269,15 +1236,15 @@ impl<'p> Engine<'_, 'p> {
                 }
             }
         }
-        // Only a loop can use an iterator, and it prefers one.
+        // Prefer iterators only in loop position.
         let has_iterator = fitting.iter().any(|(_, chosen)| is_iterator(&chosen.decl));
         let has_other = fitting.iter().any(|(_, chosen)| !is_iterator(&chosen.decl));
         if has_iterator && has_other {
             fitting.retain(|(_, chosen)| is_iterator(&chosen.decl) == is_loop);
         }
         if fitting.is_empty() {
-            // The code compiles, so if there is only one it is meant although a type looks wrong.
-            // A template can also mean something that is declared where it is called.
+            // Assume valid source: a sole candidate may survive imperfect inference
+            // unless an external or call-site binding could replace it.
             return match only {
                 Some(chosen)
                     if count == 1
@@ -1320,18 +1287,15 @@ impl<'p> Engine<'_, 'p> {
         Selection::One(chosen, is_certain)
     }
 
-    /// Whether a template looks a name up again where it is used, in any case.
     fn is_late(&self, candidates: &Candidates<'p>) -> bool {
         self.again == Again::Dotted && (self.is_dirty || candidates.is_late)
     }
 
-    /// Whether a name in a template can mean something that only the code around the call has.
     pub(crate) fn can_be_replaced(&self, decl: &Decl, candidates: &Candidates<'p>) -> bool {
         self.is_late(candidates) && self.has_other(decl, false)
     }
 
-    /// Whether some code that uses the current template could have something else with the name of
-    /// what a module declares. Who sees whom does not matter, because templates can use others.
+    /// Nested templates can expose bindings outside the current module's imports.
     fn has_other(&self, decl: &Decl, is_routine: bool) -> bool {
         let Id::Key(of) = decl.id else {
             return false;
@@ -1344,8 +1308,7 @@ impl<'p> Engine<'_, 'p> {
         self.ask(question).is_some()
     }
 
-    /// Whether a routine that is not seen here can fit better where the code around the call is
-    /// used. Templates and generic routines look some names up again there.
+    /// Check for better overloads visible only at template or generic instantiation.
     pub(crate) fn has_rival(
         &self,
         chosen: &Chosen<'p>,
@@ -1362,7 +1325,6 @@ impl<'p> Engine<'_, 'p> {
         } {
             return false;
         }
-        // Templates also see the routines that only the code around the call has.
         if self.again == Again::Dotted && self.has_other(&chosen.decl, true) {
             return true;
         }
@@ -1376,12 +1338,12 @@ impl<'p> Engine<'_, 'p> {
         let is_better = |decl: &DeclRef<'p>, arguments: &[Argument]| {
             let other = self.try_routine(decl, arguments, explicit);
             other.is_some_and(|other| {
-                // If both are equal then the one is taken that is there where the code is used.
+                // The call-site overload wins a tie.
                 !other.fits.contains(&Fit::No)
                     && self.better(chosen, &other, false) != Some(Ordering::Greater)
             })
         };
-        // What a template gets can be a variable, and then `x: var T` fits better.
+        // A mutable template argument can favor an overload taking `var T`.
         if self.again == Again::Dotted {
             let variables = arguments.iter().map(|argument| Argument {
                 ty: match argument.ty {
@@ -1415,12 +1377,9 @@ impl<'p> Engine<'_, 'p> {
         others.any(|decl| is_better(&DeclRef::Project(decl), arguments))
     }
 
-    /// Whether a routine that nobody knows about could not fit better. It does not know the types
-    /// of the project, and if it fits as well as this one then the code does not compile.
-    ///
-    /// Names that the standard library does not have are in several packages only by accident.
-    /// But in the code for a macro, such a name can be a word that only the macro knows. Those are
-    /// written as in `get "/": code`, without parentheses.
+    /// Estimate whether the chosen overload survives unseen candidates. Assume
+    /// external packages cannot specialize on repository types, but allow macros
+    /// to reinterpret bare calls such as `get "/": code`.
     fn is_certain(
         &self,
         chosen: &Chosen<'p>,
@@ -1435,12 +1394,12 @@ impl<'p> Engine<'_, 'p> {
             return false;
         };
         let is_exact = chosen.fits.iter().all(|fit| *fit == Fit::Exact);
-        // What a template declares around its call can be a routine for types of the project.
+        // Injected overloads can specialize on repository types.
         let is_generic = self.again_in(routine) == Again::Shared;
         if candidates.is_behind && (!is_exact || is_generic) {
             return false;
         }
-        // Other packages do not change what the standard library does with its own types.
+        // Assume direct standard library matches are stable across package imports.
         if chosen.decl.is_library && chosen.fits.iter().all(|fit| fit.is_direct()) {
             return true;
         }
@@ -1452,7 +1411,7 @@ impl<'p> Engine<'_, 'p> {
         let mut shown = arguments
             .iter()
             .filter(|argument| !argument.is_bare_literal && !argument.is_block);
-        // A template that wants code is no such word.
+        // A template expecting a block already accounts for the command syntax.
         let is_word = self.macros > 0
             && !arguments.is_empty()
             && shown.next().is_none()
@@ -1461,7 +1420,7 @@ impl<'p> Engine<'_, 'p> {
             true => is_exact,
             false => !chosen.fits.contains(&Fit::Converted),
         };
-        // One of several routines can be left only because nobody understood its parameter.
+        // A candidate may survive solely because its parameter type is unknown.
         let is_left = count > 1
             && (0..arguments.len()).any(|number| {
                 let is_unclear = |ty: &Ty| matches!(ty, Ty::Unknown | Ty::Outside);
@@ -1471,7 +1430,6 @@ impl<'p> Engine<'_, 'p> {
         is_own || (fits && !is_word && !is_left)
     }
 
-    /// The type of what a call returns.
     pub(crate) fn result(&self, chosen: &Chosen<'p>) -> Ty {
         let Some(routine) = chosen.decl.routine() else {
             return Ty::Unknown;
@@ -1485,13 +1443,12 @@ impl<'p> Engine<'_, 'p> {
             result => result,
         };
         match result.with(&chosen.bound, self.budget()) {
-            // `high(array)` is one of the numbers up to the length that the array has.
+            // `high(array)` returns an index, not an element.
             Ty::Number(_) => numbers(),
             result => result,
         }
     }
 
-    /// Finds out more about the type parameters, now that the type of an argument is known.
     pub(crate) fn learn(&self, chosen: &mut Chosen<'p>, argument: usize, given: &Ty) {
         if let (Some(routine), Some(place)) = (chosen.decl.routine(), chosen.places.get(argument)) {
             let mut call = Call {
@@ -1503,7 +1460,7 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// The methods that a method takes the place of for a type further down.
+    /// Find overridden methods on ancestor types.
     pub(crate) fn overridden(&mut self, decl: &Decl, routine: &RoutineDecl) -> Vec<Key> {
         let Some(first) = routine.parameters.first() else {
             return Vec::new();
@@ -1534,7 +1491,6 @@ impl<'p> Engine<'_, 'p> {
         found
     }
 
-    /// Whether a value of this type fits, for one of several enumerations.
     pub(crate) fn is_type(&self, wanted: &Ty, given: &Ty) -> bool {
         let mut none = Call::none();
         self.fit(wanted, given, &mut none) >= Fit::Subtype

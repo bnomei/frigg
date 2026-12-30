@@ -1,7 +1,7 @@
-//! Precise-artifact generation for synchronous CLI runs and background index or attach tasks.
+//! SCIP generation for CLI runs and background workspace tasks.
 //!
-//! Generator selection keys off manifest path deltas and workspace markers, then invokes external
-//! SCIP tools with bounded timeouts and writes artifacts under `.frigg/`.
+//! Changed paths and workspace markers select built-in resolvers or external tools.
+//! External generation runs with a timeout and writes artifacts under `.frigg/`.
 
 use super::*;
 use crate::languages::{RESOLVERS, resolver_for};
@@ -186,7 +186,7 @@ impl FriggMcpServer {
                 output_flag: None,
             },
         ];
-        // The other languages that Frigg resolves itself have no tool to find or to run.
+        // Languages with only a built-in resolver need no external tool probe.
         for (language, resolver) in RESOLVERS {
             if specs.iter().all(|spec| spec.language != *language) {
                 specs.push(PreciseGeneratorSpec {
@@ -323,21 +323,18 @@ impl FriggMcpServer {
             .unwrap_or(0)
     }
 
-    /// Whether a repository has something for a generator.
     pub(in crate::mcp::server) fn workspace_has_precise_generator_work(
         spec: &PreciseGeneratorSpec,
         workspace_root: &Path,
         files: &RepositoryFiles<'_>,
         config: &WorkspacePreciseConfig,
     ) -> bool {
-        // Sources alone are work only for Frigg. If another index covers them, that must not
-        // start a tool that does not fit the project, such as scip-java without Kotlin sources.
+        // Without project markers, only uncovered sources justify a built-in index.
         Self::workspace_has_precise_generator_markers(workspace_root, spec)
             || OwnIndex::of(workspace_root, spec)
                 .is_some_and(|own| own.has_sources(files) && !own.has_rival(config))
     }
 
-    /// Whether a repository looks like what the external tool of a generator works on.
     fn workspace_has_precise_generator_markers(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
@@ -570,8 +567,7 @@ impl FriggMcpServer {
         resolved
     }
 
-    /// Finds the tool that a generator runs. Frigg stands in for one that does not work or does not
-    /// fit, if it resolves the language itself.
+    /// Prefer a working external tool for a matching project, then an eligible built-in resolver.
     pub(in crate::mcp::server) fn probe_precise_generator_tool(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
@@ -603,7 +599,7 @@ impl FriggMcpServer {
         spec: &PreciseGeneratorSpec,
     ) -> PreciseToolLookup {
         let tool_candidates = Self::precise_generator_tool_candidates(workspace_root, spec);
-        // This can ask package managers, so it is done once for all the ways to ask for a version.
+        // Resolve package manager paths once across all version probes.
         let tools = Self::resolve_precise_generator_tools(workspace_root, &tool_candidates);
         for version_args in spec.version_arg_sets {
             for tool in &tools {
@@ -624,8 +620,8 @@ impl FriggMcpServer {
                 if version.is_empty() {
                     version = String::from_utf8_lossy(&output.stderr).trim().to_owned();
                 }
-                // rustup puts a `rust-analyzer` there that only prints an error until the component
-                // is installed. Frigg stands in for a tool that fails like this, if it can.
+                // A rustup shim can print an error instead of a version. Prefer the built-in
+                // resolver over a failed probe even when the tool produced output.
                 let is_replaceable = resolver_for(spec.language).is_some();
                 if !output.status.success() && (version.is_empty() || is_replaceable) {
                     continue;
@@ -1036,15 +1032,14 @@ impl FriggMcpServer {
         let own = OwnIndex::of(&workspace.root, spec);
         let expected_artifact = Self::precise_generator_expected_output_path(&workspace.root, spec);
         let own = own.filter(|own| expected_artifact == own.path());
-        // A workspace can adopt a complete index before anybody asks a navigation question.
+        // An existing index can become active before the first navigation request.
         let needs_index = |own: OwnIndex<'_>, ready: bool| {
             if ready {
                 own.set_active(self, &workspace.repository_id, true);
             }
             !ready
         };
-        // The index tells what it was made from, so this also knows the changes that an earlier run
-        // has seen.
+        // The source signature includes changes already covered by a previous run.
         if is_about_paths && let Some(own) = own {
             return needs_index(own, own.is_current(files));
         }
@@ -1062,7 +1057,7 @@ impl FriggMcpServer {
                     |own| needs_index(own, own.is_complete()),
                 ),
                 Some(summary) => match summary.status {
-                    // A tool can be installed, and a repository can become small enough.
+                    // Tool availability and memory requirements can change between runs.
                     WorkspacePreciseGenerationStatus::Failed
                     | WorkspacePreciseGenerationStatus::MissingTool
                     | WorkspacePreciseGenerationStatus::Unsupported
@@ -1366,8 +1361,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Runs one generator. `threads` limits the generators that are part of Frigg; external tools
-    /// decide for themselves. What has `begun` is not done again.
+    /// Reuse work from `begun`. The thread limit applies only to built-in generators.
     pub(super) fn run_workspace_precise_generation(
         &self,
         workspace: &AttachedWorkspace,
@@ -1633,9 +1627,7 @@ impl FriggMcpServer {
         finish(generation_result)
     }
 
-    /// Brings the stored projections in line with the SCIP files that a generator just wrote.
-    ///
-    /// A failure leaves the previous rows, which the next index run replaces.
+    /// Refresh projections from generated SCIP. On failure, keep the previous rows until reindexing.
     pub(super) fn refresh_projections_for_generated_scip(&self, workspace: &AttachedWorkspace) {
         match crate::indexer::refresh_projections_after_scip_change(
             &workspace.runtime_repository_id,
@@ -1657,7 +1649,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// From here on `workspace` can promise precise data.
+    /// Only report generation in progress after tool lookup succeeds.
     fn end_precise_tool_lookup(&self, repository_id: &str) {
         self.runtime_state
             .runtime_task_registry
@@ -1760,8 +1752,8 @@ impl FriggMcpServer {
                 .precise_generation_pending_dirty_paths
                 .write()
                 .expect("precise generation pending dirty paths poisoned");
-            // A run can fail after the caller looked. It only ends under this lock, and says before
-            // that it failed.
+            // Recheck under the lock used to finish tasks: a run may have recorded a failure
+            // since the caller selected generators.
             if repeat_failed == RepeatFailed::No {
                 selected_generators.retain(|spec| {
                     !self.has_failed_precise_generation(&workspace.repository_id, spec)
@@ -1834,7 +1826,7 @@ impl FriggMcpServer {
                 };
                 let mut succeeded = 0usize;
                 let mut failed = Vec::new();
-                // The other half is for the requests that come in meanwhile.
+                // Reserve roughly half the processors for foreground requests.
                 let processors = std::thread::available_parallelism().map_or(1, usize::from);
                 let threads = processors.div_ceil(2);
                 for spec in selected_generators {
@@ -1892,14 +1884,14 @@ impl FriggMcpServer {
                     let pending_changed = request.changed.into_iter().collect::<Vec<_>>();
                     let pending_deleted = request.deleted.into_iter().collect::<Vec<_>>();
                     if server.repository_has_active_precise_generation_consumer(&workspace) {
-                        // One of these files may be new, and only a watcher reports new files.
+                        // The cached file list can miss additions, especially without a watcher.
                         if !pending_changed.is_empty()
                             || !server.repository_has_active_watch_lease(&workspace.repository_id)
                         {
                             forget_file_checks(&workspace.root);
                         }
-                        // A request is no reason to fail again. Nor may a second notification
-                        // turn a failed restore into a fresh search for external tools.
+                        // Retry failures only after edits. Duplicate notifications must not
+                        // turn a failed restore into a fresh external tool search.
                         let edited = !pending_changed.is_empty() || !pending_deleted.is_empty();
                         for (generator, restoring) in failed {
                             if restoring || !edited {
@@ -1932,10 +1924,8 @@ impl FriggMcpServer {
                         );
                     }
                 }
-                // What is new is loaded before someone asks. Not earlier, because no other task starts
-                // as long as this one is active. Without an earlier version nobody asks, or the
-                // repository gave its caches back. A call that is running loads it itself, and both at
-                // once take longer.
+                // Prewarm only after generation releases its task slot. A running call loads
+                // its own graph, and a released repository must not repopulate its cache.
                 let uses = &server.runtime_state.repository_uses;
                 let is_awaited = uses.has_running_call(&workspace.repository_id);
                 let is_in_use = || {
@@ -1998,8 +1988,8 @@ impl FriggMcpServer {
     }
 }
 
-/// `f` lists the files of `root` once. Own indexes look at the size and date of every file in the list
-/// again whenever they compare, so only a new file can be missing.
+/// Share one file listing per worker. Built-in resolvers recheck metadata for listed files,
+/// but additions require a fresh listing.
 fn spawn_precise_generation_thread<F>(
     name: String,
     root: PathBuf,

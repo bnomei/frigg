@@ -1,9 +1,7 @@
-//! What is known about the tables of a project after a round, see [`crate::project`].
+//! Incremental Lua table and field state between [evaluation rounds](crate::project).
 //!
-//! Every file adds what it knows about a table, and a round changes only a few files. So a
-//! [`World`] keeps the parts of the files apart, and puts only those together again that changed.
-//! A file sees it as a [`Seen`], which notes what was looked at. If none of it changed, then
-//! evaluating the file again would find the same.
+//! [`World`] keeps per-file contributions so only changed aggregates need recomputation.
+//! [`Seen`] records which entries each file read for dependency-based invalidation.
 
 use std::cell::RefCell;
 use std::collections::hash_map;
@@ -16,54 +14,49 @@ use crate::facts::{ExprId, FunctionId, LocalId, Name};
 use crate::project::Target;
 use crate::value::{Parents, Val, Vals};
 
-/// Something of which several places know a part.
+/// Combines contributions in deterministic file order.
 pub(crate) trait Join: Clone + PartialEq + Send + Sync {
-    /// Adds what a later place knows.
     fn join(&mut self, later: &Self);
 }
 
-/// What a place means that sets a field.
+/// Confidence that an assignment identifies a single field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Clarity {
-    /// The field of one table.
     Only,
-    /// A field that several tables of the file have in common, as long as nothing else sets it.
+    /// Shared within a file only while there is no competing assignment.
     Shared,
-    /// It can be the field of one table or another.
+    /// Several distinct owners remain possible.
     Several,
 }
 
-/// A field with everything that sets it.
+/// Candidate definition and assigned values merged across files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Field {
-    /// The place that defines it.
+    /// Defining file and assignment ID.
     pub file: u32,
     pub set: u32,
-    /// The place with the lowest rank defines it: one that can mean no other table, then the file of
-    /// the table, then files that are not tests, and then functions.
+    /// Lowest rank wins: unambiguous owner, home file, non-test file, then declaration kind.
     pub rank: (Clarity, bool, bool, u8),
-    /// What the file of the table assigns, or all files if it is the table of no file.
+    /// Home-file assignments, or all assignments for a table with no home file.
     pub value: Vals,
-    /// What other files assign.
+    /// Assignments from other files.
     pub foreign: Vals,
-    /// What annotations say that it holds, which counts more than what code assigns.
+    /// Explicit annotations override inferred assignments.
     pub typed: Option<Vals>,
-    /// How often the file of the table sets it.
     pub home_sets: u32,
-    /// The other files that set it. If there are several, they mean different things.
+    /// Other files writing to this field, split by test status.
     pub setters: Setters,
-    /// Nothing says what the table is. Then what another file sets says nothing about the tables
-    /// that this file has.
+    /// An inferred owner cannot establish field identity across files.
     pub is_guessed: bool,
     pub is_function: bool,
     pub takes_self: bool,
-    /// What it hands on under the same name.
+    /// Original target re-exported through this same-named field.
     pub alias: Option<Target>,
 }
 
 impl Field {
     pub(crate) fn value(&self) -> Vals {
-        // A test can exchange a function for another one. The own file says what is meant.
+        // Test-only overrides must not replace the home file's value.
         self.typed.unwrap_or(match self.home_sets {
             0 => self.foreign,
             _ if self.setters.normal.is_some() => {
@@ -75,7 +68,6 @@ impl Field {
         })
     }
 
-    /// Whether the place that defines it means this field.
     pub(crate) fn is_defined(&self) -> bool {
         match self.rank.0 {
             Clarity::Only => true,
@@ -90,7 +82,7 @@ impl Field {
         }
     }
 
-    /// Adds what the same file said in the round before.
+    /// Merge earlier results for the same file without double-counting its assignments.
     fn keep(&mut self, earlier: &Self) {
         if (earlier.rank, earlier.set) < (self.rank, self.set) {
             (self.rank, self.set) = (earlier.rank, earlier.set);
@@ -114,7 +106,7 @@ impl Join for Field {
         self.value.join(later.value);
         self.foreign.join(later.foreign);
         self.join_typed(later);
-        // Only what is set once can hand on something else.
+        // Only a single home assignment can establish an alias.
         self.alias = match (self.home_sets, later.home_sets) {
             (0, 1) => later.alias,
             (1, 0) => self.alias,
@@ -127,14 +119,14 @@ impl Join for Field {
     }
 }
 
-/// Where a table finds the fields that it does not have.
+/// Fallback lookup through parent tables and metatables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Link {
     pub parents: Parents,
     pub metatables: Vals,
-    /// Whether it was made by a function that makes classes, such as `class("Name")`.
+    /// Created by a class factory such as `class("Name")`.
     pub is_class: bool,
-    /// Whether code sets fields whose names it does not say.
+    /// Computed keys may shadow inherited fields.
     pub is_computed: bool,
 }
 
@@ -147,12 +139,11 @@ impl Join for Link {
     }
 }
 
-/// The class that a table is an instance of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Merged {
-    /// `None` if it can be one of several. Then the table is one of its own after all.
+    /// Conflicting classes leave the table with its own field identity.
     pub class: Option<Val>,
-    /// The call that says so.
+    /// Call site that associated the table with its class.
     pub call: ExprId,
 }
 
@@ -168,7 +159,7 @@ impl Join for Vals {
     }
 }
 
-/// One value or several, of which none counts.
+/// Retains a candidate only while all contributors agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Only<T> {
     One(T),
@@ -192,16 +183,15 @@ impl<T: PartialEq + Copy + Send + Sync> Join for Only<T> {
     }
 }
 
-/// The files that set something global: those with tests, and the others.
+/// Tracks global writers separately for tests and production sources.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Setters {
     normal: Option<Only<u32>>,
     test: Option<Only<u32>>,
-    /// Whether all of them set it to a number, a text or `nil`.
+    /// All assignments are plain values such as numbers, strings or `nil`.
     pub is_plain: bool,
 }
 
-/// What a file can say about a name that others set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetBy {
     Nobody,
@@ -210,7 +200,6 @@ pub(crate) enum SetBy {
 }
 
 impl Setters {
-    /// Nobody knows which file sets it.
     pub(crate) const OPEN: Self = Self {
         normal: Some(Only::Many),
         test: None,
@@ -226,7 +215,7 @@ impl Setters {
         }
     }
 
-    /// Tests often set what a host program provides. This says nothing about the other files.
+    /// A test may supply a mock host global. Its assignment cannot define production uses.
     pub(crate) fn seen_from(self, is_test: bool) -> SetBy {
         match (self.normal, self.test) {
             (None, None) => SetBy::Nobody,
@@ -253,7 +242,7 @@ impl Join for Setters {
     }
 }
 
-/// Something of which the first place decides.
+/// Preserves the first contribution in merge order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct First<T>(pub T);
 
@@ -261,40 +250,39 @@ impl<T: Copy + PartialEq + Send + Sync> Join for First<T> {
     fn join(&mut self, _: &Self) {}
 }
 
-/// Everything that a file adds to the next [`World`]. All lists have a key only once.
+/// One file's contribution to the next [`World`]. Each keyed list has unique keys.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileResults {
-    /// In the order of the text.
+    /// Field contributions in source order.
     pub fields: Vec<((Val, Name), Field)>,
-    /// What tables hold without a name.
+    /// Values assigned to unnamed elements.
     pub elements: Vec<(Val, Vals)>,
-    /// What the fields of a table hold together.
+    /// Union of the values held in each table's named fields.
     pub held: Vec<(Val, Vals)>,
     pub links: Vec<(Val, Link)>,
-    /// Tables that are instances of a class. What they have belongs to the class.
+    /// Instance tables whose fields belong to a class.
     pub merged: Vec<(Val, Merged)>,
-    /// The table and name of each field that stands for its unknown value.
+    /// Reverse mapping from a synthetic field identity to its owner and name.
     pub nested: Vec<(Val, First<(Val, Name)>)>,
-    /// Fields that tables have whose parent is this one. Under [`NONE`](crate::facts::NONE) are the
-    /// metatables that lead to it.
+    /// Child field owners by parent and name. [`NONE`](crate::facts::NONE) indexes
+    /// metatables delegating to that parent.
     pub children: Vec<((Val, Name), Only<Val>)>,
-    /// Fields of global variables that no file sets.
+    /// Project fields on globals with no project assignment.
     pub global_fields: Vec<((Name, Name), Setters)>,
-    /// Tables with a function that takes `self`.
+    /// Tables with a method accepting `self`.
     pub with_methods: Vec<(Val, First<()>)>,
     pub locals: Vec<Vals>,
-    /// The results of each function.
     pub returns: Vec<Box<[Vals]>>,
-    /// What `self` is in each function.
+    /// Receiver candidates for `self` by function ID.
     pub receivers: Vec<Vals>,
-    /// Metatables that functions give to their parameters, by function and position.
+    /// Metatables assigned to parameters, indexed by function and argument position.
     pub parameter_links: Vec<((FunctionId, u32), Vals)>,
     pub export: Vals,
-    /// Whether the steps did not last, so that something can be missing.
+    /// Budget exhaustion makes this file's contributions incomplete.
     pub is_spent: bool,
 }
 
-/// Puts entries with the same key together, in the order of the first ones.
+/// Merges duplicate keys while preserving first occurrence order.
 #[derive(Debug)]
 pub(crate) struct Gathered<K, V> {
     places: FxHashMap<K, usize>,
@@ -321,7 +309,6 @@ impl<K: Copy + Eq + Hash, V: Join> Gathered<K, V> {
 }
 
 impl FileResults {
-    /// How much there is to put into the next [`World`].
     pub(crate) fn size(&self) -> usize {
         self.fields.len()
             + self.elements.len()
@@ -332,9 +319,9 @@ impl FileResults {
             + self.children.len()
     }
 
-    /// Adds everything from the round before.
+    /// Retains prior contributions once evaluation requires monotonic growth.
     pub(crate) fn keep(&mut self, earlier: &Self) {
-        /// Joins two lists. What only the earlier one has goes to the end.
+        /// Append entries present only in the prior round after current entries.
         fn all<K: Copy + Eq + Hash, V: Join>(
             list: &mut Vec<(K, V)>,
             earlier: &[(K, V)],
@@ -385,25 +372,24 @@ impl FileResults {
     }
 }
 
-/// What the files know about one thing.
+/// Avoids a separate contribution list for keys owned by a single file.
 #[derive(Debug)]
 enum Entry<V> {
-    /// Only this file knows something.
     One(u32, V),
     Many(Box<Many<V>>),
 }
 
 #[derive(Debug)]
 struct Many<V> {
-    /// By the number of the file, and without a part if the file no longer has one.
+    /// Per-file contributions. `None` marks a removal pending consolidation.
     parts: Vec<(u32, Option<V>)>,
-    /// How many parts are sorted. New ones are behind them, until all changes are there.
+    /// Length of the sorted prefix; append new contributors until the batch is complete.
     sorted: usize,
     whole: V,
     is_open: bool,
 }
 
-/// What the files know about things of one kind.
+/// Aggregates contributions from multiple files by key.
 #[derive(Debug)]
 pub(crate) struct Shared<K, V>(FxHashMap<K, Entry<V>>);
 
@@ -413,7 +399,7 @@ impl<K, V> Default for Shared<K, V> {
     }
 }
 
-/// A part that a file exchanges, or removes.
+/// Key, contributing file and replacement value; `None` withdraws the contribution.
 type Change<K, V> = (K, u32, Option<V>);
 
 impl<K: Copy + Eq + Hash + Send + Sync, V: Join> Shared<K, V> {
@@ -424,8 +410,8 @@ impl<K: Copy + Eq + Hash + Send + Sync, V: Join> Shared<K, V> {
         })
     }
 
-    /// Exchanges parts, and returns the keys of what is different now, and how many parts were put
-    /// together for that. A file has at most one change for a key.
+    /// Accepts at most one change per file and key. Returns keys whose aggregate changed
+    /// and the cost of recomputing them.
     fn change(&mut self, changes: impl IntoIterator<Item = Change<K, V>>) -> (Vec<K>, usize) {
         let mut changed = Vec::new();
         let mut steps = 0;
@@ -505,7 +491,7 @@ impl<K: Copy + Eq + Hash + Send + Sync, V: Join> Shared<K, V> {
     }
 }
 
-/// What the parts of a list of a file become.
+/// Per-file additions, replacements and removals since the previous round.
 fn differences<K: Copy + Eq + Hash, V: Join>(
     file: u32,
     before: &[(K, V)],
@@ -524,17 +510,17 @@ fn differences<K: Copy + Eq + Hash, V: Join>(
             out.push((*key, file, Some(value.clone())));
         }
     }
-    // In the order of the list, not of the map.
+    // Preserve source order for removals rather than iterating the hash map.
     let gone = before.iter().filter(|(key, _)| known.contains_key(key));
     out.extend(gone.map(|(key, _)| (*key, file, None)));
 }
 
-/// What one round found out.
+/// Project snapshot shared by all evaluations in one round.
 #[derive(Debug, Default)]
 pub(crate) struct World {
-    /// Whether what is not here is unknown. Before that, it may still turn up.
+    /// Absent values become unknown in the second phase of evaluation.
     pub is_settled: bool,
-    /// Whether everything is known that files set.
+    /// All files contributed without a depth cutoff or exhausted budget.
     pub is_complete: bool,
     pub files: Vec<FileResults>,
     pub fields: Shared<(Val, Name), Field>,
@@ -548,7 +534,7 @@ pub(crate) struct World {
     with_methods: Shared<Val, First<()>>,
 }
 
-/// The kinds of things that a file can look at.
+/// Distinct dependency domains for invalidation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     Field,
@@ -562,19 +548,17 @@ enum Kind {
     Methods,
     Returns,
     Receiver,
-    /// The export of a file and what its functions do to parameters.
+    /// Module export and effects on function arguments.
     File,
 }
 
-/// Stands for something that a file looked at. If two things have the same, then a file is
-/// evaluated once more than needed.
+/// A collision can trigger redundant reevaluation but cannot suppress an invalidation.
 fn mark(kind: Kind, key: impl Hash) -> u64 {
     FxBuildHasher.hash_one((kind, key))
 }
 
 impl World {
-    /// Takes the results of files in the order of their numbers. Returns marks of all that is
-    /// different now, and how many steps it took.
+    /// Applies results in file-ID order and returns changed dependency marks and work cost.
     pub(crate) fn change(&mut self, results: Vec<(u32, FileResults)>) -> (FxHashSet<u64>, usize) {
         let mut marks = Vec::new();
         for (file, after) in &results {
@@ -637,11 +621,10 @@ impl World {
     }
 }
 
-/// The [`World`] as a file sees it.
+/// Read-only snapshot with per-file dependency tracking.
 #[derive(Debug)]
 pub(crate) struct Seen<'p> {
     world: &'p World,
-    /// The file.
     id: u32,
     marks: RefCell<FxHashSet<u64>>,
 }
@@ -655,7 +638,7 @@ impl<'p> Seen<'p> {
         }
     }
 
-    /// Everything that the file looked at. A change of its own results always counts too.
+    /// A file's own changes also trigger reevaluation independently of these marks.
     pub(crate) fn into_marks(self) -> FxHashSet<u64> {
         self.marks.into_inner()
     }
@@ -718,7 +701,7 @@ impl<'p> Seen<'p> {
         self.world.with_methods.get(&table).is_some()
     }
 
-    /// What a variable of the file was in the round before.
+    /// The previous round's value for a local in this file.
     pub(crate) fn local(&self, id: LocalId) -> Vals {
         let results = self.world.files.get(self.id as usize);
         let value = results.and_then(|results| results.locals.get(id as usize));
@@ -740,7 +723,7 @@ impl<'p> Seen<'p> {
         results.receivers.get(function as usize).copied()
     }
 
-    /// The results of a file, for what is not about one of its functions.
+    /// File-wide dependencies include exports and parameter side effects.
     pub(crate) fn file(&self, file: u32) -> Option<&'p FileResults> {
         self.note(Kind::File, file);
         self.world.files.get(file as usize)

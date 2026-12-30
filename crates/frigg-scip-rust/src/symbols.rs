@@ -1,7 +1,6 @@
-//! What is said about a file: SCIP symbols, where they are, and what they are.
-//!
-//! Symbols look like `frigg rust <package> . <target>/module/Type#method().`. They leave the
-//! version of the package out, because a new version is no reason to write every file again.
+//! Maps Rust targets to SCIP symbols, definitions and references.
+//! Package versions are omitted to keep `frigg rust <package> . <target>/module/Type#method().`
+//! stable across releases.
 
 use std::ops::Range;
 
@@ -17,10 +16,10 @@ use crate::resolve::FileLinks;
 use crate::stable::Ids;
 use crate::types::{NO_VARIANT, Target, View};
 
-/// Longer types would make symbols that nobody can read.
+/// Stop expanding long type expressions in impl names.
 const MAX_TYPE_TEXT: usize = 200;
 
-/// Of several variants or fields with one name, `cfg` keeps only one, which gets the plain name.
+/// Give active `cfg` alternatives the unsuffixed symbol without renumbering source indices.
 fn kept_first<T>(all: &[T], removal: impl Fn(&T) -> Removal) -> impl Iterator<Item = (u16, &T)> {
     let numbered = (0..NO_VARIANT).zip(all);
     let (kept, removed): (Vec<_>, Vec<_>) = numbered.partition(|(_, part)| removal(part).is_kept());
@@ -28,7 +27,7 @@ fn kept_first<T>(all: &[T], removal: impl Fn(&T) -> Removal) -> impl Iterator<It
 }
 
 impl Project {
-    /// What everything in a crate is inside of, such as `bat . bin/bat/`.
+    /// Libraries use `lib/`; other targets include their kind and crate name.
     pub(crate) fn name_crate(&self, symbols: &mut Symbols, id: CrateId) -> Key {
         let krate = &self.crates[id as usize];
         if self.module(krate.root).krate == STD {
@@ -59,7 +58,7 @@ impl Project {
                 let around = symbols.share(around, Suffix::Type, "impl");
                 return symbols.add(around, Suffix::TypeParameter, &self.impl_name(id));
             }
-            // Nothing refers to these, but they need a name of their own.
+            // Unreferenced items still need distinct identities for change detection.
             ItemData::Block => return symbols.add(around, Suffix::Meta, "block"),
             ItemData::Use(_) | ItemData::ExternCrate { .. } => {
                 return symbols.add(around, Suffix::Meta, "use");
@@ -69,7 +68,6 @@ impl Project {
         symbols.add(around, suffix, self.names.text(item.name))
     }
 
-    /// Names the variants, fields and type parameters of a definition.
     pub(crate) fn name_parts(
         &self,
         symbols: &mut Symbols,
@@ -85,7 +83,7 @@ impl Project {
         }
         let mut name_fields = |symbols: &mut Symbols, around, variant, fields| {
             for (number, field) in kept_first::<Field>(fields, |field| field.removal) {
-                // Fields of tuples have no name.
+                // Tuple fields have no name span.
                 if !field.span.is_none() {
                     let named = symbols.add(around, Suffix::Term, text(field.name));
                     parts.insert(Target::Field(id, variant, number), named);
@@ -107,7 +105,7 @@ impl Project {
         }
     }
 
-    /// `Trait for Type`, or only the type without a trait.
+    /// Use `Trait for Type` for trait impls and `Type` for inherent impls.
     fn impl_name(&self, id: DefId) -> String {
         let mut name = String::new();
         if let ItemData::Impl {
@@ -212,7 +210,7 @@ impl Project {
             self.write_type(out, ast, own);
             out.push_str(">::");
         }
-        // The last part says enough: `fmt::Display` and `Display` are the same to a reader.
+        // Keep only the final segment unless an explicit receiver qualifies the path.
         let segments = ast.segments(path);
         let first = if written.own.is_some() {
             0
@@ -241,7 +239,7 @@ impl Project {
     }
 }
 
-/// Says what a file declares and refers to. `text` is what was resolved.
+/// Emit definitions before references using spans from the same source snapshot.
 pub(crate) fn write_links(
     view: &View<'_>,
     ids: &Ids,
@@ -250,7 +248,6 @@ pub(crate) fn write_links(
     links: &FileLinks,
     out: &mut Writer<'_, Rust>,
 ) {
-    // The file itself, at its start.
     let itself = module.map(|module| (Span::NONE, Target::Module(module)));
     for (span, target) in itself.iter().chain(&links.definitions) {
         let Some(symbol) = ids.symbol(*target) else {
@@ -279,7 +276,7 @@ pub(crate) fn write_links(
         match ids.symbol(*target) {
             Some(symbol) => out.refer(range(*span), symbol),
             None if view.is_outside(*target) => out.outside(range(*span)),
-            // A field that has a number instead of a name.
+            // Tuple fields have numeric indices but no declaration symbols.
             None if matches!(target, Target::Field(..)) => {}
             None => out.open(range(*span)),
         }
@@ -290,7 +287,7 @@ fn range(span: Span) -> Range<usize> {
     span.start as usize..span.end as usize
 }
 
-/// The type of the project that an impl is for.
+/// Only project ADTs and trait objects contribute impl target links.
 fn own_type(view: &View<'_>, id: DefId) -> Option<DefId> {
     match view.item(id).data {
         ItemData::Impl { .. } => match view.header(id)?.head? {
@@ -301,7 +298,7 @@ fn own_type(view: &View<'_>, id: DefId) -> Option<DefId> {
     }
 }
 
-/// What of the project a definition implements.
+/// Link an impl to its project trait, or an impl member to its trait counterpart.
 fn implemented(view: &View<'_>, id: DefId) -> Option<DefId> {
     let around = match view.item(id).data {
         ItemData::Impl { .. } => id,
@@ -319,7 +316,6 @@ fn implemented(view: &View<'_>, id: DefId) -> Option<DefId> {
     (!view.is_std(found)).then_some(found)
 }
 
-/// The name and kind of a target that is declared where `written` is.
 fn describe(view: &View<'_>, target: Target, written: &str) -> Option<(String, SymbolKind)> {
     let written = || written.strip_prefix("r#").unwrap_or(written).to_owned();
     Some(match target {

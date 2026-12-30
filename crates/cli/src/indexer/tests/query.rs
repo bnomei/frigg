@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for structural tree-sitter search captures, grouped anchors, and deterministic query replay.
+//! Structural query capture, grouped anchor and follow-up replay tests.
 
 use super::support::*;
 use crate::indexer::{
@@ -18,7 +18,6 @@ fn search_structural(
     crate::indexer::search_structural_in_source(search, language, path, source, max_rows, None)
 }
 
-/// Every captured node on its own.
 fn search_structural_in_source(
     language: SymbolLanguage,
     path: &Path,
@@ -33,7 +32,6 @@ fn search_structural_in_source(
     Ok(search_structural(&search, language, path, source, usize::MAX)?.rows)
 }
 
-/// A row for each match.
 fn search_structural_grouped_in_source(
     language: SymbolLanguage,
     path: &Path,
@@ -347,7 +345,7 @@ fn structural_search_grouped_mode_groups_multi_capture_matches() -> FriggResult<
     Ok(())
 }
 
-/// Both patterns find the same nodes, and an answer shows each row once.
+/// Overlapping patterns must not inflate the total before pagination.
 #[test]
 fn structural_search_counts_the_rows_behind_the_page() -> FriggResult<()> {
     let pattern = "(parameter pattern: (_) @name type: (_) @type)";

@@ -1,7 +1,5 @@
-//! Semantic chunk construction and embedding provider bridge.
-//!
-//! Turns manifest entries into bounded text chunks, assigns deterministic chunk ids, and batches
-//! embedding requests through the configured semantic runtime.
+//! Splits manifest sources into bounded chunks and batches embedding requests for inputs
+//! without reusable vectors.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,7 +22,7 @@ use crate::storage::{
     Storage, StorageSession,
 };
 
-/// One embeddable semantic chunk before vector write: identity, envelope text, and content hash.
+/// A source excerpt and the hash of its complete embedding input, including the header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SemanticChunkCandidate {
     pub(crate) chunk_id: blake3::Hash,
@@ -639,24 +637,20 @@ fn build_semantic_embedding_records_with_runtime(
     Ok(output)
 }
 
-/// Embedding-stage output: durable chunk embedding records ready for vector store write.
 pub(crate) struct SemanticEmbeddingBuild {
     pub(crate) records: Vec<SemanticChunkEmbeddingRecord>,
     pub(crate) skipped: Vec<ManifestBuildDiagnostic>,
 }
 
-/// Chunking-stage output: candidates before provider embed and storage persistence.
 #[derive(Default)]
 pub(crate) struct SemanticChunkBuild {
     pub(crate) candidates: Vec<SemanticChunkCandidate>,
-    /// Names each file that has no candidates because it is not valid UTF-8.
+    /// Invalid UTF-8 produces a diagnostic instead of chunk candidates.
     pub(crate) skipped: Vec<ManifestBuildDiagnostic>,
 }
 
-/// Build semantic chunk candidates for every language-supported path in the current manifest.
-///
-/// Reads each file once, skips unsupported languages and files that are not valid UTF-8, and sorts
-/// candidates by path then chunk index. A file that cannot be read is an error.
+/// Returns candidates in path and chunk order. Skips unsupported languages, reports invalid
+/// UTF-8 as diagnostics and propagates read errors.
 pub(crate) fn build_semantic_chunk_candidates(
     repository_id: &str,
     workspace_root: &Path,
@@ -725,7 +719,6 @@ pub(crate) fn build_semantic_chunk_candidates(
     Ok(output)
 }
 
-/// Chunk a single source buffer into semantic candidates with path/language embed envelope fields.
 pub(crate) fn build_file_semantic_chunks(
     repository_id: impl Into<Arc<str>>,
     snapshot_id: impl Into<Arc<str>>,
@@ -1027,16 +1020,9 @@ fn build_semantic_chunk_candidate(
     }
 }
 
-/// Path-centered document text sent to embedding providers (EXP-minilm-quality E).
-///
-/// Stored `content_text` stays pure source for excerpts; only the embed batch uses this envelope
-/// so MiniLM (and other models) see relative path + language with the body.
-///
-/// `SEMANTIC_CHUNK_MAX_CHARS` still caps the **source body** only; the short header may push
-/// the embed string slightly over that body budget.
-///
-/// Content hashes are taken over this exact string so any template edit invalidates reuse
-/// without a separate version constant.
+/// The provider and content hash use the same path and language header, so changing the
+/// template invalidates embedding reuse. Stored excerpts and `SEMANTIC_CHUNK_MAX_CHARS`
+/// cover only the source body.
 pub(crate) fn semantic_embed_document_text(
     path: &str,
     language: &str,
@@ -1053,7 +1039,6 @@ pub(crate) fn semantic_embed_document_text(
     out
 }
 
-/// Content identity for embed reindex: hashes the path/language envelope text, not body alone.
 fn semantic_chunk_content_hash(path: &str, language: &str, content_text: &str) -> blake3::Hash {
     blake3::hash(semantic_embed_document_text(path, language, content_text).as_bytes())
 }
@@ -1098,8 +1083,8 @@ impl SemanticChunkFileContext {
         path: Arc<str>,
         language: Arc<str>,
     ) -> Self {
-        // Without the repository, so that `frigg cache load` can rename it and the next edit of a file
-        // still finds the embeddings of its other chunks.
+        // Exclude repository identity so `frigg cache load` can rename the partition without
+        // invalidating unchanged chunks.
         let mut chunk_id_prefix = Hasher::new();
         chunk_id_prefix.update(path.as_bytes());
         chunk_id_prefix.update(&[0]);

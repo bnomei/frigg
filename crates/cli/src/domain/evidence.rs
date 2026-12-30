@@ -1,7 +1,4 @@
-//! Evidence-channel contracts for multi-source retrieval, health reporting, and replay.
-//!
-//! Models channel hits, health diagnostics, and product-ring labels so hybrid search, MCP tools,
-//! and replay fixtures describe multi-channel evidence with one shared vocabulary.
+//! Evidence hits, citation anchors, and channel health for hybrid retrieval and replay.
 
 use std::sync::Arc;
 
@@ -19,7 +16,7 @@ pub enum ProductRing {
 }
 
 impl ProductRing {
-    /// Snake-case wire label for product-ring framing in docs and payloads.
+    /// Product-ring label used on the wire.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StableCore => "stable_core",
@@ -122,7 +119,7 @@ pub struct EvidenceHit {
     pub document: EvidenceDocumentRef,
     pub anchor: EvidenceAnchor,
     pub raw_score: f32,
-    // Shared with the other rows of the same line, which can be megabytes long.
+    // Share the excerpt across hits: a minified line can span megabytes.
     pub excerpt: Arc<str>,
     pub provenance_ids: Vec<String>,
 }
@@ -181,7 +178,6 @@ pub struct ChannelHealth {
 }
 
 impl ChannelHealth {
-    /// Builds a health envelope with optional operator-facing reason text.
     pub fn new(status: ChannelHealthStatus, reason: Option<String>) -> Self {
         Self { status, reason }
     }
@@ -218,7 +214,6 @@ pub struct ChannelResult {
 }
 
 impl ChannelResult {
-    /// Assembles a full per-channel outcome for hybrid search responses.
     pub fn new(
         channel: EvidenceChannel,
         hits: Vec<EvidenceHit>,
@@ -247,7 +242,7 @@ pub enum FriggLayer {
 }
 
 impl FriggLayer {
-    /// Snake-case wire label for architecture-layer framing.
+    /// Architecture layer label used on the wire.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Engine => "engine",

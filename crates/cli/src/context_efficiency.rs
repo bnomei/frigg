@@ -1,7 +1,4 @@
-//! Shared context-efficiency helpers for optional response metadata and local summaries.
-//!
-//! Computes affected-file and returned-source byte estimates for MCP responses and optional
-//! JSONL operator logs controlled by `FRIGG_CONTEXT_EFFICIENCY_LOG`.
+//! Context savings estimates for MCP responses and opt-in `.frigg/context.jsonl` summaries.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
@@ -16,12 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::RepositoryManifestMetadataSnapshot;
 
-/// Environment variable that enables optional JSONL context-efficiency logging.
 pub(crate) const CONTEXT_EFFICIENCY_LOG_ENV: &str = "FRIGG_CONTEXT_EFFICIENCY_LOG";
 const MANIFEST_METADATA_CACHE_LIMIT: usize = 64;
 const JSONL_SUMMARY_CACHE_LIMIT: usize = 32;
 
-/// Cache key for manifest metadata summaries derived from storage identity and snapshot id.
+/// Snapshot IDs are scoped to a repository and storage database.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ManifestMetadataCacheKey {
     storage_identity: String,
@@ -186,7 +182,6 @@ fn manifest_metadata_cache() -> &'static Mutex<ManifestMetadataCache> {
     MANIFEST_METADATA_CACHE.get_or_init(|| Mutex::new(ManifestMetadataCache::default()))
 }
 
-/// Process-local cache lookup for previously computed manifest metadata summaries.
 pub(crate) fn cached_manifest_metadata_summary(
     key: &ManifestMetadataCacheKey,
 ) -> Option<ManifestMetadataSummary> {
@@ -196,7 +191,7 @@ pub(crate) fn cached_manifest_metadata_summary(
         .get(key)
 }
 
-/// Insert or refresh a bounded process-local manifest metadata summary cache entry.
+/// Replacing a summary preserves its position in the process-local FIFO cache.
 pub(crate) fn store_manifest_metadata_summary(
     key: ManifestMetadataCacheKey,
     value: ManifestMetadataSummary,
@@ -213,7 +208,6 @@ pub(crate) fn is_truthy_env_value(value: &str) -> bool {
     !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
 }
 
-/// Whether `FRIGG_CONTEXT_EFFICIENCY_LOG` enables optional JSONL savings logging.
 pub(crate) fn context_efficiency_log_enabled() -> bool {
     std::env::var(CONTEXT_EFFICIENCY_LOG_ENV)
         .map(|value| is_truthy_env_value(&value))
@@ -228,7 +222,6 @@ pub(crate) fn need_context_efficiency(include_context_efficiency: Option<bool>) 
     )
 }
 
-/// Same gate as [`need_context_efficiency`] with an injected log-enabled flag for tests.
 pub(crate) fn need_context_efficiency_with_log_state(
     include_context_efficiency: Option<bool>,
     context_efficiency_log_enabled: bool,
@@ -236,11 +229,7 @@ pub(crate) fn need_context_efficiency_with_log_state(
     include_context_efficiency == Some(true) || context_efficiency_log_enabled
 }
 
-/// Compact context-efficiency metrics written to JSONL rows.
-///
-/// Saved byte and percent estimates are scoped to the affected files represented by the returned
-/// result, not to the full indexed corpus. Full-corpus byte totals remain available as inventory
-/// counters through `indexed_readable_*`.
+/// Estimate savings against the files in each result, not the corpus counted by `indexed_readable_*`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ContextEfficiencyLogMetrics {
     pub(crate) indexed_readable_files: usize,
@@ -327,10 +316,10 @@ pub struct ContextSummaryWindow {
 }
 
 impl ContextSummaryWindow {
-    /// Parses optional `since`/`until` bounds, defaulting to the last 30 days ending at `now`.
+    /// Resolve inclusive UTC dates (`YYYY-MM-DD`) or RFC3339 instants.
     ///
-    /// Accepts date-only (`YYYY-MM-DD`) and RFC3339 instants. When only one bound is set, the
-    /// missing side expands by 30 days so `frigg context` summaries stay bounded.
+    /// `until` defaults to `now`. An omitted `since` starts 30 days before `until`,
+    /// at midnight UTC if `until` is a date.
     pub fn resolve(
         since: Option<&str>,
         until: Option<&str>,
@@ -431,7 +420,7 @@ impl From<serde_json::Error> for ContextSummaryError {
     }
 }
 
-/// Rolled-up context-efficiency counters across one or more workspace roots.
+/// Per-event maxima and saturating totals across one or more workspace roots.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContextLogAggregate {
     /// JSONL rows included in this aggregate.
@@ -450,7 +439,7 @@ pub struct ContextLogAggregate {
     pub candidate_output_count: u64,
     /// Match rows returned to the caller.
     pub returned_match_count: u64,
-    /// Distinct repository paths represented in returned results.
+    /// Sum of distinct path counts per event; paths can recur across events.
     pub returned_unique_paths: u64,
     /// Manifest-indexed byte sizes of returned unique paths.
     pub returned_unique_file_bytes: u64,
@@ -558,7 +547,7 @@ pub struct ContextLogRootSummary {
     pub aggregate: ContextLogAggregate,
 }
 
-/// Multi-root context-efficiency summary for operator-facing reporting.
+/// Per-root and combined context savings for one inclusive window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ContextLogSummary {
     /// Inclusive window start as RFC3339.
@@ -708,7 +697,7 @@ pub(crate) fn append_context_efficiency_log_row(
     Ok(())
 }
 
-/// Aggregates optional `.frigg/context.jsonl` rows across workspace roots for one date window.
+/// Summarizes `.frigg/context.jsonl` for each root. Missing logs contribute zero events.
 pub fn summarize_context_logs_for_roots(
     roots: &[PathBuf],
     window: &ContextSummaryWindow,

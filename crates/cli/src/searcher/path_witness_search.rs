@@ -34,8 +34,7 @@ pub(super) struct PathWitnessCandidate<'a> {
     pub(super) provenance: PathWitnessProvenance<'a>,
 }
 
-/// What lifts a candidate. Most files are candidates and few reach the answer, so the ids are
-/// spelled out only for those.
+/// Compact boost provenance retained until final match selection.
 #[derive(Debug, Default)]
 pub(super) struct PathWitnessProvenance<'a> {
     pub(super) surface_term: bool,
@@ -69,8 +68,7 @@ struct OverlaySeedCandidateRef<'a> {
     candidate: &'a Arc<SearchCandidateFile>,
 }
 
-/// What the seed selection and the recall of one query both start from. Scoring classifies every
-/// path and walks every stored path relation of a repository, so a query does it once.
+/// Share one pass over paths and stored relations between seed selection and witness recall.
 pub(super) struct PathWitnessInputs {
     /// Candidate universe plus the hidden workflows and root config files that the intent asks for.
     universe: SearchCandidateUniverse,
@@ -78,7 +76,7 @@ pub(super) struct PathWitnessInputs {
     scores: Vec<PathWitnessScores>,
 }
 
-/// The rows that the recall found, and the candidate behind each row in the same order.
+/// Recall rows and their source candidates in matching order.
 #[derive(Default)]
 pub(super) struct PathWitnessRecall<'a> {
     pub(super) output: SearchExecutionOutput,
@@ -86,8 +84,7 @@ pub(super) struct PathWitnessRecall<'a> {
 }
 
 impl PathWitnessRecall<'_> {
-    /// Names in `rows` what lifted their files. A file can have thousands of such ids, so only the
-    /// rows of the answer carry them, and nothing may rank by them.
+    /// Expand provenance IDs only for final rows. They explain scores and must not affect ranking.
     pub(super) fn name_witness_sources(&self, rows: &mut [HybridRankedEvidence]) {
         for row in rows
             .iter_mut()
@@ -231,7 +228,7 @@ impl TextSearcher {
             candidates.extend(repository_candidates);
         }
 
-        // Loaded once per question, because the shared cache can be cleared at any time.
+        // Hold anchors for this query even if another request invalidates the shared cache.
         let mut anchors_by_repository = BTreeMap::new();
         let mut candidates = best_candidates(candidates, top_k, path_witness_candidate_order);
         candidates.truncate(materialized_limit);
@@ -337,8 +334,8 @@ impl TextSearcher {
                 .zip(&scores.base)
                 .zip(&scores.overlay_boosts)
             {
-                // SCIP relations score files, but they do not choose which files are searched. A seed
-                // file without a query term in its path is not searched, so they could hide a file.
+                // SCIP may boost ranking but must not change lexical seeds: promoting a path
+                // without query terms here could hide a content-only match.
                 let boost_millis = overlay_boost.bonus_millis_without_scip();
                 let boost_score = boost_millis as f32 / 1000.0;
                 let has_overlay = boost_millis > 0;
@@ -460,8 +457,7 @@ pub(super) fn path_witness_candidate_order(
         .then_with(|| left.path.cmp(right.path))
 }
 
-/// The best `limit` candidates, best first. Selecting once costs one pass over the candidates, while
-/// a bounded list has to find its worst entry again for every file of the repository.
+/// Partition before sorting the retained frontier. The comparator must resolve ties at the cutoff.
 fn best_candidates<T>(
     mut candidates: Vec<T>,
     limit: usize,

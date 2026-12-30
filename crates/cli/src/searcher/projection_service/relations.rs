@@ -1,8 +1,5 @@
-//! Relations between files, as ranking reads them.
-//!
-//! A repository can have a hundred thousand of them, and their paths, kinds and terms repeat. Each
-//! stored block keeps every text once, and its relations hold the number of the text. So a question
-//! has to look at each text of a block only once.
+//! Path relations for ranking and graph expansion. Block-local IDs let queries compare each
+//! distinct path, relation kind, and shared term once per block.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,11 +15,11 @@ pub(crate) type PathRelations = ProjectionRows<Arc<RelationBlock>>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RelationBlock {
-    /// Sorted.
+    /// Sorted for binary search.
     paths: Texts,
     /// Kinds, evidence sources and terms.
     names: Texts,
-    /// Terms of all relations, one relation after the other.
+    /// Concatenated term IDs in relation order.
     shared_terms: Vec<u32>,
     relations: Vec<PathRelation>,
 }
@@ -92,7 +89,7 @@ impl RelationBlock {
         &self.shared_terms[first..first + relation.term_count as usize]
     }
 
-    /// The sources of all relations with an end for which `is_wanted` holds.
+    /// Return affected sources even when only the target matches `is_wanted`.
     pub(super) fn sources_with_an_end(
         &self,
         is_wanted: impl Fn(&str) -> bool,
@@ -112,7 +109,7 @@ impl RelationBlock {
         self.rows_where(self.paths().map(|path| sources.contains(path)).collect())
     }
 
-    /// `is_wanted` tells for the number of each path whether the relations from it are wanted.
+    /// Source mask indexed by block-local path ID.
     fn rows_where(&self, is_wanted: Vec<bool>) -> impl Iterator<Item = PathRelationProjection> {
         let relations = self.iter();
         let relations = relations.filter(move |relation| is_wanted[relation.src as usize]);
@@ -150,8 +147,8 @@ impl RelationBlock {
     }
 }
 
-/// These relations with `rows` in place of those from `sources`. `rows` are in the order of stored
-/// relations. A block without a relation from `sources` is shared.
+/// Replace outgoing relations for `sources` and share untouched blocks. Replacement rows
+/// must follow storage order.
 pub(super) fn with_relations_from(
     stored: &PathRelations,
     sources: &BTreeSet<String>,

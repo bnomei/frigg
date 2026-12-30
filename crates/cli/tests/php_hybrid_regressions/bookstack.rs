@@ -1,4 +1,4 @@
-//! Integration regressions for BookStack PHP hybrid retrieval that keeps hidden Blade views and API docs visible.
+//! BookStack hybrid search should retain hidden Blade views and API documentation.
 
 use super::*;
 

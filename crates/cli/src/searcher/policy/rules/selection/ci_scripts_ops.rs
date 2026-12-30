@@ -1,6 +1,4 @@
-//! Selection rules for CI workflow and scripts/ops witness recall.
-//!
-//! Boosts CI workflow and scripts/ops witnesses when recall intent targets operational surfaces.
+//! Operational queries favor CI workflows and scripts over documentation about them.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

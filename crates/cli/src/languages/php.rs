@@ -1,4 +1,4 @@
-//! PHP language adapter wiring namespace resolution, declaration relations, and graph evidence.
+//! PHP outline symbols and namespace-aware graph evidence for navigation fallback.
 
 use frigg_syntax::Node;
 
@@ -31,12 +31,10 @@ pub(crate) use resolution::{
     php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
 };
 
-/// The symbol that one node declares.
 fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
     symbol_reader(node.kind())?(source, node)
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "namespace_definition" => {

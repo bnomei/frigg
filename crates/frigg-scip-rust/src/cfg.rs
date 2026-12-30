@@ -1,21 +1,13 @@
-//! Evaluates `cfg` conditions for the machine that Frigg runs on.
-//!
-//! Like a plain `cargo test`, `test` and `debug_assertions` are set, and a flag that nobody sets is
-//! false. A build script can set any flag. What depends on such a flag is kept in both cases, so a
-//! name that has two declarations then stays open.
+//! Evaluate Rust `cfg` for Frigg's target with `test` and `debug_assertions` enabled.
+//! Unrecognized custom flags default to false unless a build script could set them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::{ARCH, FAMILY, OS};
 
-/// Why `cfg` removes something: the flags that have to change to keep it, or none if it is kept.
-///
-/// Removed code is for a machine or build where these flags are different. All other flags stay as
-/// they are, so of several declarations it means the same one as code that is kept, unless one of
-/// its own flags chooses between them.
-///
-/// Every flag is a bit. Two flags can share one, which only leaves more names open. All flags of
-/// the target are one, because `windows` excludes `unix`, and a feature that has to be turned on
-/// has the bits of those that it turns on too.
+/// Flags that may need to change to enable excluded code. A zero mask means kept.
+/// Excluded references can reuse active bindings unless their masks overlap a competing
+/// declaration's mask. Target flags share a bit; disabled features include transitive
+/// activations. Hash collisions conservatively leave more names open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Removal {
     flags: u64,
@@ -28,7 +20,7 @@ impl Removal {
         features: 0,
     };
 
-    /// A feature that is turned on now. What it needs and what needs it can go with it.
+    /// Disabling an active feature can affect both dependencies and dependents.
     const FEATURE_OFF: Self = Self {
         flags: 0,
         features: 1,
@@ -38,7 +30,7 @@ impl Removal {
         let bit = match name {
             "unix" | "windows" => 0,
             _ if name.starts_with("target_") => 0,
-            // `docsrs` is set to build documentation.
+            // Group `docsrs` with documentation flags.
             _ if name.starts_with("doc") => 1,
             "test" => 2,
             "debug_assertions" => 3,
@@ -54,7 +46,7 @@ impl Removal {
         }
     }
 
-    /// A feature that is not turned on, without those that it turns on.
+    /// One disabled feature before transitive activation is accounted for.
     pub(crate) fn of_feature(package: &str, name: &str) -> Self {
         Self {
             flags: 0,
@@ -66,7 +58,7 @@ impl Removal {
         self == Self::KEPT
     }
 
-    /// The flags for what both of them remove.
+    /// Accumulate reasons from all enclosing conditions.
     pub(crate) fn and(self, other: Self) -> Self {
         Self {
             flags: self.flags | other.flags,
@@ -88,32 +80,30 @@ fn number(text: &str) -> u64 {
     bytes.fold(7, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte))
 }
 
-/// What a package decides about conditions.
+/// Manifest-derived inputs to `cfg` evaluation.
 #[derive(Debug, Default)]
 pub(crate) struct Flags {
     pub features: BTreeSet<String>,
-    /// The other features of the package, with everything that they turn on.
+    /// Disabled features and the transitive masks they would activate.
     pub other_features: BTreeMap<String, Removal>,
     pub has_build_script: bool,
 }
 
-/// Whether `condition`, the tokens between the parentheses of `cfg(..)`, holds. Returns nothing if
-/// only the build script knows, or if the condition is not understood.
+/// Evaluate the tokens inside `cfg(...)`. `None` means indeterminate or unsupported.
 pub(crate) fn holds(condition: &str, flags: &Flags) -> Option<bool> {
     evaluate(condition, flags).0
 }
 
-/// Whether and why a condition removes the code after it.
+/// Only a definite false removes code; unknown predicates preserve both alternatives.
 pub(crate) fn removal(condition: &str, flags: &Flags) -> Removal {
     match evaluate(condition, flags) {
-        // `any()` depends on nothing.
+        // Constant false predicates such as `any()` still need a nonempty mask.
         (Some(false), Removal::KEPT) => Removal::of_flag("false"),
         (Some(false), reasons) => reasons,
         _ => Removal::KEPT,
     }
 }
 
-/// Whether a condition holds, and the flags that make it so.
 fn evaluate(condition: &str, flags: &Flags) -> (Option<bool>, Removal) {
     let mut parser = Parser {
         rest: condition,
@@ -123,7 +113,7 @@ fn evaluate(condition: &str, flags: &Flags) -> (Option<bool>, Removal) {
     parser.predicate()
 }
 
-/// Conditions that are nested deeper are not understood.
+/// Deeper predicates evaluate to unknown.
 const MAX_DEPTH: u8 = 32;
 
 struct Parser<'a> {
@@ -168,7 +158,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.depth -= 1;
-            // One part can decide, and else an unknown one leaves the whole unknown.
+            // A false `all` operand or true `any` operand dominates unknown operands.
             let combined = |decides: bool| {
                 let has = |wanted| parts.iter().any(|(holds, _)| *holds == wanted);
                 let is_decided = has(Some(decides));
@@ -211,7 +201,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The answer for a flag that has no meaning to Cargo or the language.
     fn unknown(&self) -> Option<bool> {
         (!self.flags.has_build_script).then_some(false)
     }
@@ -257,7 +246,7 @@ impl<'a> Parser<'a> {
             "target_pointer_width" => value == usize::BITS.to_string(),
             "target_has_atomic" => matches!(value, "8" | "16" | "32" | "64" | "ptr"),
             "panic" => value == "unwind",
-            // Compiler options and attributes can turn them on.
+            // Compiler options and attributes may enable additional CPU features.
             "target_feature" => return None,
             _ if key.starts_with("target_") => false,
             _ => return self.unknown(),

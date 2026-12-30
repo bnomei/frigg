@@ -126,8 +126,7 @@ fn build_hybrid_hits_from_matches_with_intent(
         EvidenceChannel::PathSurfaceWitness => "path_witness",
         _ => "text",
     };
-    // The rows of one line share its excerpt, and a minified line can be megabytes long with thousands
-    // of matches.
+    // Matches on a minified line share the excerpt; score its alignment once.
     let mut excerpt_alignment = FxHashMap::<*const str, f32>::default();
 
     matches

@@ -1,7 +1,5 @@
-//! Kotlin language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! Kotlin and Kotlin script outlines classify functions by their nearest enclosing scope
+//! and omit local functions and properties.
 
 use std::path::Path;
 
@@ -26,7 +24,6 @@ pub(crate) fn is_kotlin_path(path: &Path) -> bool {
         })
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "package_header" => |source, node| {

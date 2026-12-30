@@ -1,8 +1,4 @@
-//! `read_file`, `read_match`, and `explore` implementations with path containment and runtime
-//! file-content window reuse.
-//!
-//! Enforces workspace path containment on reads and reuses file-content windows within a tool
-//! execution scope to limit duplicate IO.
+//! Workspace-contained file reads, revision-checked `read_match` proofs, and `explore` windows.
 
 use super::presentation::{SessionResultHandleLookup, shorten_lines};
 use super::*;
@@ -24,10 +20,7 @@ pub(super) struct ReadFileProvenanceContext {
     extra_params: Value,
 }
 
-/// Private proof expectation used only by `read_match`.
-///
-/// Keeping this separate from `ReadFileParams` preserves the public `read_file` contract while
-/// ensuring a proof-bound response is built only after the captured raw bytes are verified.
+/// Internal `read_match` revision requirement, not a caller-supplied `read_file` parameter.
 #[derive(Clone)]
 pub(super) struct ReadMatchProofExpectation {
     revision: ResultHandleSourceRevision,
@@ -515,10 +508,8 @@ impl FriggMcpServer {
         )
     }
 
-    /// Reuse `read_match`'s bounded, containment-checked source revision verification before a
-    /// result target reaches any navigation consumer. Verification failures deliberately collapse
-    /// to the established `STALE_PROOF_ANCHOR` contract so navigation does not disclose private
-    /// filesystem or digest details.
+    /// Verify navigation targets against the same bounded source revision as `read_match`.
+    /// Report `STALE_PROOF_ANCHOR` rather than exposing filesystem or digest details.
     pub(super) fn verify_result_target_anchor_freshness(
         &self,
         result_handle: &str,
@@ -629,8 +620,7 @@ impl FriggMcpServer {
                     None,
                 ),
             })?;
-        // The pathname may have been swapped while it was open. Re-check the live object after
-        // the bounded read so an external symlink swap cannot supply a same-byte proof source.
+        // Equal bytes do not rule out a symlink swap during the read. Recheck containment.
         if self.bound_proof_path_within_workspace(workspace, canonical_path)? != proof_path {
             return Err(Self::access_denied(
                 "proof source changed while its workspace containment was being verified",
@@ -640,10 +630,7 @@ impl FriggMcpServer {
         Ok(Arc::new(FileContentSnapshot::from_bytes(bytes)))
     }
 
-    /// Re-authorizes the live proof source after `read_match`'s earlier path resolution.
-    ///
-    /// The regular resolver is intentionally shared with `read_file`, but a revision-bound proof
-    /// must fail closed if the resolved path is replaced by a symlink before or during the read.
+    /// Checks the live proof path against the canonical workspace root before and after reading.
     fn bound_proof_path_within_workspace(
         &self,
         workspace: &AttachedWorkspace,
@@ -1165,8 +1152,7 @@ impl FriggMcpServer {
                             })?,
                         None => 0,
                     };
-                    // Count the original request before applying a legacy cursor. The page scan
-                    // deliberately starts at the cursor, but `total_matches` is request-global.
+                    // `total_matches` covers the full request, not just the suffix after the cursor.
                     let original_scope = match operation {
                         ExploreOperation::Probe => ExploreScopeRequest {
                             start_line: 1,
@@ -1602,7 +1588,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Format source as `LINE|content` lines for citation-trained agents.
+    /// Preserves source line numbers in `LINE|content` citation mode.
     pub(super) fn format_citation_text(start_line: usize, content: &str) -> String {
         if content.is_empty() {
             return String::new();
@@ -1722,7 +1708,7 @@ impl FriggMcpServer {
         Ok(())
     }
 
-    /// Text/citation modes return raw selected bytes only — no path headers or structuredContent.
+    /// Text and citation modes emit a single text block without headers or `structuredContent`.
     fn text_read_surface_result(content: String) -> CallToolResult {
         CallToolResult::success(vec![ContentBlock::text(content)])
     }

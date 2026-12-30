@@ -1,12 +1,8 @@
-//! The rounds in which the code of all files runs until nothing changes any more.
+//! Parallel fixed-point inference over Python scope headers and bodies. All units in a round
+//! read the same snapshot, so scheduling cannot affect results. Changed slots wake their readers.
 //!
-//! In every round, code runs with the results of the last round, and again only if something that
-//! it read has changed. So neither the order of the files nor that of the threads matters.
-//!
-//! What depends on itself can keep something alive that was only true while less was known. In
-//! `def f(n): return f(n - 1) if n else g()`, the first guess about `g` would stay among the results
-//! of `f`. So when everything ran and shows what it depends on, all such circles start again, each
-//! after everything that it depends on.
+//! Cycles can preserve provisional results through self-dependence. After discovering the graph,
+//! clear cyclic writes and recompute them after their dependencies settle.
 
 use std::collections::BTreeMap;
 
@@ -21,16 +17,14 @@ use crate::machine::{Machine, Output};
 use crate::types::{Atom, List, ModuleId, ScopeId, Sources, Ty};
 use crate::view::View;
 
-/// A value that changes more often never comes to an end and is not known. In real projects others
-/// change ten times at most.
+/// Treat a slot as unknown if its value fails to stabilize within this many changes.
 const MAX_CHANGES: u8 = 30;
 
-/// How many steps the code of a file can take in all rounds together, and how many each step of the
-/// code adds. Files of real projects need a third of that at most.
+/// Per-file budget across all rounds: base allowance plus a cost per operation.
 const MIN_STEPS: u64 = 1_000_000;
 const STEPS_PER_OP: u64 = 100;
 
-/// How many units run before their steps are counted.
+/// Parallel batch size before charging the shared budget.
 const UNITS_AT_ONCE: usize = 2_048;
 
 /// The header or the body of a scope.
@@ -42,36 +36,32 @@ struct Unit {
     length: u32,
 }
 
-/// Where something is among all that depends on each other.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Place {
-    /// How many circles come before it, one after the other.
+    /// Maximum number of cyclic components on a dependency path, including this one.
     level: u32,
-    /// It depends on itself.
     is_circle: bool,
 }
 
 struct Rounds<'a> {
     project: &'a Project,
     units: Vec<Unit>,
-    /// What is certain from the start.
+    /// Seed bindings independent of inferred values.
     first: Vec<Binding>,
     values: Values,
-    /// What each unit said last.
     outputs: Vec<Output>,
-    /// The units that write each slot. They are the same in every round.
+    /// Slot-to-writer mapping fixed by the first round.
     writers: Vec<(u32, u32)>,
-    /// The units that read each slot in the first round, and those that read it since then.
+    /// Sorted initial readers plus dependencies discovered in later rounds.
     readers: Vec<(u32, u32)>,
     new_readers: FxHashMap<u32, Vec<u32>>,
-    /// How often each slot changed.
     changes: Vec<u8>,
-    /// How many steps each file took and can take.
+    /// Cumulative work and per-file limits.
     spent: Vec<u64>,
     most: Vec<u64>,
 }
 
-/// Finds out what all code hands out. If the budget is spent before that, not all of it is right.
+/// Infer project bindings. Results may be incomplete if the shared budget is exhausted.
 pub(super) fn run(project: &Project, slots: u32, budget: &Budget) -> Values {
     let mut rounds = Rounds::new(project, slots);
     _ = rounds.start(budget).and_then(|()| rounds.restart(budget));
@@ -106,7 +96,7 @@ impl<'a> Rounds<'a> {
         }
     }
 
-    /// Runs everything. Like the other steps, this returns nothing if the budget is spent.
+    /// Discover dependencies before scheduling only affected readers.
     fn start(&mut self, budget: &Budget) -> Option<()> {
         let classes = (0..self.values.classes.len()).collect();
         self.project
@@ -126,10 +116,10 @@ impl<'a> Rounds<'a> {
         self.settle(waiting, |_| 0, budget)
     }
 
-    /// Runs all circles again.
+    /// Clear cyclic outputs before reevaluating them in dependency order.
     fn restart(&mut self, budget: &Budget) -> Option<()> {
         let places = self.places(budget)?;
-        // Values that never came to an end can do so now.
+        // Previously divergent slots may converge with settled inputs.
         let values = self.values.slots.iter();
         let given_up = (0..).zip(self.changes.iter().zip(values));
         let given_up = given_up
@@ -151,7 +141,7 @@ impl<'a> Rounds<'a> {
         self.settle(waiting, |unit| places[unit].level, budget)
     }
 
-    /// Runs the units that wait until none is left, those on the lowest level first.
+    /// Drain pending units in dependency order, deduplicating each batch.
     fn settle(
         &mut self,
         waiting: Vec<usize>,
@@ -175,8 +165,7 @@ impl<'a> Rounds<'a> {
         }
     }
 
-    /// Runs some units with the values as they are. Returns the slots about which they say
-    /// something else than before.
+    /// Evaluate against one immutable snapshot and collect slots with changed writes.
     fn round(&mut self, waiting: &[usize], budget: &Budget) -> Option<Vec<u32>> {
         let is_first = self.writers.is_empty();
         let mut slots = Vec::new();
@@ -201,12 +190,12 @@ impl<'a> Rounds<'a> {
                 *spent += output.steps;
                 let is_cut = output.is_cut || *spent > self.most[file.0 as usize];
                 if is_cut && self.values.cut.insert(file) {
-                    // Nothing that its code hands out is known any more.
+                    // A truncated file invalidates all its outputs, not just this unit's writes.
                     slots.extend(self.project.slots_of(file));
                 }
                 let old = std::mem::replace(&mut self.outputs[*number], output);
                 let output = &self.outputs[*number];
-                // Only the first round finds writes that are not among the old ones.
+                // The first round fixes each unit's ordered write set.
                 for (place, write) in output.writes.iter().enumerate() {
                     if old.writes.get(place) != Some(write) {
                         slots.push(write.slot);
@@ -225,13 +214,11 @@ impl<'a> Rounds<'a> {
         Some(slots)
     }
 
-    /// Puts together what all units say about these slots. Returns the units that read something
-    /// that is different now.
+    /// Merge all writers of affected slots and reschedule readers of changed values.
     fn update(&mut self, mut slots: Vec<u32>, budget: &Budget) -> Option<Vec<usize>> {
         slots.retain(|slot| self.changes[*slot as usize] <= MAX_CHANGES);
         slots.par_sort_unstable();
         slots.dedup();
-        // Everything that writes a slot is looked at again.
         let mut steps = 0;
         for slot in &slots {
             let count = 4 * self.writers_of(*slot).len();
@@ -247,8 +234,7 @@ impl<'a> Rounds<'a> {
         let joined = slots.par_iter().with_min_len(64).filter_map(|slot| {
             let mut new = self.joined(*slot);
             let old = self.values.slots[*slot as usize];
-            // What had too many possibilities keeps them. Otherwise its readers would find less, then
-            // too many again, and so on.
+            // Keep overflow sticky within a pass to prevent oscillation in dependent slots.
             if old.ty == Ty::MANY && self.changes[*slot as usize] > 0 {
                 new.ty = Ty::MANY;
             }
@@ -308,7 +294,7 @@ impl<'a> Rounds<'a> {
         let is_declared = writes.clone().any(|write| write.is_declared);
         let mut out = Binding::NOTHING;
         for write in writes {
-            // An annotation counts more than what is assigned.
+            // Explicit annotations take precedence over inferred assignment types.
             if write.is_declared || !is_declared {
                 out.ty = types.join(out.ty, write.binding.ty);
             }
@@ -326,12 +312,12 @@ impl<'a> Rounds<'a> {
         out
     }
 
-    /// Where each unit is, seen from everything that it read and what that comes from.
+    /// Build the restart order from observed reads, writers and inheritance.
     fn places(&self, budget: &Budget) -> Option<Vec<Place>> {
         let project = self.project;
         let slots = self.first.len();
         let classes = self.values.classes.len();
-        // First all slots, then all classes, then all units, each with what it depends on.
+        // Node ranges: slots, classes, units. Edges point to dependencies.
         let mut graph = Graph::default();
         let mut writers = self.writers.iter().peekable();
         for slot in 0..slots as u32 {
@@ -355,7 +341,7 @@ impl<'a> Rounds<'a> {
         }
         for output in &self.outputs {
             graph.edges.extend(output.reads.iter().map(|read| {
-                // Classes count down from the end.
+                // Class reads use descending indices to avoid collisions with slot reads.
                 let class = project.class_reading(0) - read;
                 match (class as usize) < classes {
                     true => slots as u32 + class,
@@ -369,7 +355,7 @@ impl<'a> Rounds<'a> {
     }
 }
 
-/// Where each node is, seen from everything that it depends on.
+/// Rank components by the longest chain of cyclic dependencies.
 fn places(graph: &Graph) -> Vec<Place> {
     let mut places = vec![None::<Place>; graph.nodes()];
     graph.components(|members| {
@@ -406,7 +392,7 @@ fn first_values(project: &Project, slots: u32) -> Vec<Binding> {
         let scope = project.scope(id);
         let result = &mut values[project.result_slot(id) as usize].ty;
         match scope.kind {
-            // Without bases.
+            // Start classes with an empty base tuple.
             ScopeKind::Class => *result = project.types.one(Atom::Tuple(List::EMPTY)),
             ScopeKind::Function | ScopeKind::Lambda => {
                 let is_typed = scope.flags.has(Flags::TYPED_RESULT);
@@ -428,8 +414,7 @@ mod tests {
 
     #[test]
     fn circles_come_after_what_they_depend_on() {
-        // 0 depends on the circle of 1 and 2, which depends on 3, and 4 on itself through 5 and
-        // on 0. Nothing depends on 6.
+        // The cycle {4, 5} depends on {1, 2} via node 0. Node 6 bypasses both cycles.
         let mut graph = Graph::default();
         for edges in [&[1][..], &[2, 3], &[1], &[], &[5, 0], &[4], &[3]] {
             graph.edges.extend(edges);

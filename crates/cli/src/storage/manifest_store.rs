@@ -1,8 +1,5 @@
-//! Repository and manifest snapshot persistence.
-//!
-//! Persists repository roots and manifest snapshot rows that anchor retrieval projections,
-//! semantic heads, and MCP freshness checks. The files of a snapshot are stored in blocks that
-//! snapshots share, so an edit writes one of them again and not the whole list.
+//! Repository roots and manifest snapshots for projection and semantic freshness checks.
+//! Snapshots reuse unchanged blocks of file digests.
 
 use crate::context_efficiency::{
     ManifestMetadataCacheKey, ManifestMetadataSummary, cached_manifest_metadata_summary,
@@ -41,8 +38,7 @@ impl Storage {
 
     /// Loads the files of a snapshot, ordered by path.
     ///
-    /// Returns `None` if there is no such snapshot, or its list is damaged. An index run then takes
-    /// every file as new.
+    /// A missing or damaged list returns `None`, so indexing treats every file as new.
     pub fn load_manifest_for_snapshot(
         &self,
         snapshot_id: &str,
@@ -51,8 +47,7 @@ impl Storage {
         load_manifest_for_snapshot_on_connection(&conn, snapshot_id)
     }
 
-    /// Returns the newest manifest snapshot for a repository, unless there is none or its list is
-    /// damaged.
+    /// Returns `None` if the latest manifest is missing or damaged, without trying older snapshots.
     pub fn load_latest_manifest_for_repository(
         &self,
         repository_id: &str,
@@ -138,7 +133,6 @@ impl Storage {
 }
 
 impl StorageSession {
-    /// Session-scoped repository upsert reusing the open index connection.
     pub(crate) fn upsert_repository(
         &self,
         repository_id: &str,
@@ -148,7 +142,6 @@ impl StorageSession {
         upsert_repository_on_connection(&self.conn, repository_id, root_path, display_name)
     }
 
-    /// Session-scoped manifest snapshot write for multi-phase index commits.
     pub(crate) fn upsert_manifest(
         &mut self,
         repository_id: &str,
@@ -166,7 +159,6 @@ impl StorageSession {
         load_latest_manifest_snapshot_id_for_repository(&self.conn, repository_id)
     }
 
-    /// Session-scoped load of file digests for one snapshot.
     pub(crate) fn load_manifest_for_snapshot(
         &self,
         snapshot_id: &str,
@@ -174,8 +166,7 @@ impl StorageSession {
         load_manifest_for_snapshot_on_connection(&self.conn, snapshot_id)
     }
 
-    /// Loads the Unix time in nanoseconds at which, or after which, the files of a snapshot had the
-    /// hashes in its list.
+    /// Lower bound on when the snapshot's file hashes were verified, in Unix nanoseconds.
     pub(crate) fn load_files_checked_at(&self, snapshot_id: &str) -> FriggResult<Option<u64>> {
         let time_ns = self.conn.query_row(
             "SELECT files_checked_at FROM snapshot WHERE snapshot_id = ?1",
@@ -206,7 +197,6 @@ impl StorageSession {
             })
     }
 
-    /// Session-scoped latest-manifest lookup without reopening storage.
     pub(crate) fn load_latest_manifest_for_repository(
         &self,
         repository_id: &str,
@@ -214,7 +204,6 @@ impl StorageSession {
         load_latest_manifest_snapshot_for_repository(&self.conn, repository_id)
     }
 
-    /// Session-scoped snapshot delete for prune and semantic-failure rollback.
     pub(crate) fn delete_snapshot(&mut self, snapshot_id: &str) -> FriggResult<()> {
         let snapshot_id = snapshot_id.trim();
         if snapshot_id.is_empty() {
@@ -293,8 +282,7 @@ fn upsert_manifest_on_connection(
             "failed to {step} snapshot '{snapshot_id}' in repository '{repository_id}': {err}"
         ))
     };
-    // Blocks are looked up before they are written. Taking the write lock first keeps another
-    // process from changing them in between.
+    // Lock before lookup so another writer cannot replace blocks before reuse.
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|err| failed("start manifest upsert transaction for", err))?;
@@ -306,8 +294,8 @@ fn upsert_manifest_on_connection(
         [repository_id],
     )
     .map_err(|err| failed("seed repository stub row for", err))?;
-    // Files can come back as an earlier run saw them. The parse results are still those of the files in
-    // between, so if this run is stopped, the next one must not find finished rows here.
+    // A restored snapshot ID can have old heads but different current parse results.
+    // Invalidate the heads so an interrupted rebuild cannot appear complete.
     let newest = load_latest_manifest_snapshot_id_for_repository(&tx, repository_id)?;
     if newest.is_some_and(|newest| newest != snapshot_id) {
         tx.execute(
@@ -336,10 +324,7 @@ fn upsert_manifest_on_connection(
         .map_err(|err| failed("commit manifest upsert for", err))
 }
 
-/// Encodes the files of a snapshot, and returns their blocks and the hash of the list.
-///
-/// They are stored in the order that every index run lists them in: a folder and all that is in it
-/// come before the names that only start like it.
+/// Match the indexer's path-component order so a directory's descendants stay together.
 fn encode_files(files: &[ManifestEntry]) -> FriggResult<(Vec<Block>, [u8; 32])> {
     let order = |left: &ManifestEntry, right: &ManifestEntry| {
         Path::new(&left.path).cmp(Path::new(&right.path))
@@ -355,10 +340,8 @@ fn encode_files(files: &[ManifestEntry]) -> FriggResult<(Vec<Block>, [u8; 32])> 
     Ok((blocks, files_hash))
 }
 
-/// Changes the stored files of all snapshots, such as their folder after a copy of the database.
-/// The next index run hashes all files, because their change times can come from another computer.
-///
-/// A damaged list stays as it is, so the next index run still takes every file as new.
+/// Rewrites intact manifests and clears their check times because copied timestamps
+/// may belong to another filesystem. Damaged lists remain unavailable for reuse.
 pub fn rewrite_snapshot_files(
     tx: &Transaction<'_>,
     rewrite: impl Fn(&mut ManifestEntry),
@@ -412,10 +395,7 @@ fn load_latest_manifest_snapshot_for_repository(
     )
 }
 
-/// Loads the snapshot whose id the SQL expression `snapshot_id` finds for `id`.
-///
-/// Returns `None` if its files are damaged. With a wrong list, a run would miss changes or report
-/// wrong ones.
+/// `snapshot_id` is a SQL expression, with `id` bound as its parameter.
 fn load_snapshot_with_files(
     conn: &Connection,
     snapshot_id: &str,

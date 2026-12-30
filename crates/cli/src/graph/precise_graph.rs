@@ -1,7 +1,5 @@
-//! Precise SCIP query surface for symbols, occurrences, and navigation selection.
-//!
-//! Exposes read-only lookups and navigation candidate selection over ingested SCIP records so MCP
-//! tools and graph-channel expansion can prefer precise anchors when they are available.
+//! Resolves navigation targets from SCIP symbols, source positions and relationships.
+//! Frigg-generated indexes distinguish unresolved names from known external references.
 
 use super::precise_store::StoredOccurrence;
 use super::*;
@@ -13,19 +11,16 @@ impl SymbolGraph {
         parts.map(Arc::as_ref)
     }
 
-    /// The part that knows a symbol.
     fn part_with_symbol(&self, repository_id: &str, symbol: &str) -> Option<&PreciseRepository> {
         self.precise_parts(repository_id)
             .find(|precise| precise.symbols.find(symbol).is_some())
     }
 
-    /// The part that has occurrences in a file.
     fn part_with_file(&self, repository_id: &str, path: &str) -> Option<&PreciseRepository> {
         self.precise_parts(repository_id)
             .find(|precise| !precise.occurrences_in(path).is_empty())
     }
 
-    /// Cardinality of currently loaded precise symbols, occurrences, and relationships.
     pub fn precise_counts(&self) -> PreciseGraphCounts {
         self.precise
             .values()
@@ -44,13 +39,12 @@ impl SymbolGraph {
         self.precise.clear();
     }
 
-    /// Looks up one precise symbol by repository and SCIP symbol identifier.
     pub fn precise_symbol(&self, repository_id: &str, symbol: &str) -> Option<PreciseSymbolRecord> {
         let precise = self.part_with_symbol(repository_id, symbol)?;
         precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
     }
 
-    /// All precise symbols registered for a repository, sorted for stable consumers.
+    /// Symbols with metadata, ordered by SCIP identifier across all repository parts.
     pub fn precise_symbols_for_repository(&self, repository_id: &str) -> Vec<PreciseSymbolRecord> {
         let mut symbols = self
             .precise_parts(repository_id)
@@ -94,7 +88,7 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// Non-definition occurrences for a symbol (references and other non-definition roles).
+    /// Includes every role combination except those with the definition bit set.
     pub fn precise_references_for_symbol(
         &self,
         repository_id: &str,
@@ -104,7 +98,6 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// Occurrences of a symbol whose roles pass the filter, sorted by path/range.
     fn occurrences_of<'g>(
         &'g self,
         repository_id: &'g str,
@@ -140,7 +133,7 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// Where names stand in a line of a file, in bytes from its start.
+    /// Zero-based, half-open byte ranges of names on a one-based line.
     pub(crate) fn precise_names_in_line(
         &self,
         repository_id: &str,
@@ -154,7 +147,6 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// The definitions that start in a line of a file, sorted by range.
     pub(crate) fn precise_definitions_in_line<'g>(
         &'g self,
         repository_id: &'g str,
@@ -188,11 +180,9 @@ impl SymbolGraph {
         })
     }
 
-    /// What the name at a place means, or the one right before it.
-    ///
-    /// Of several names, the one that starts last wins. A name has two meanings if it refers to a field
-    /// and to a variable, as `port` in `Server { port }`. The field comes first. Where there is no name,
-    /// there is nothing: one nearby says nothing about the place.
+    /// Selects the latest-starting name covering the cursor, including the position just
+    /// after the name. A shorthand reference such as `Server { port }` can resolve to both
+    /// a field and a local variable, in that order. Nearby names are not a fallback.
     pub(crate) fn precise_symbols_at_location(
         &self,
         repository_id: &str,
@@ -239,8 +229,8 @@ impl SymbolGraph {
         Some((precise, selected))
     }
 
-    /// The names at these columns, if the repository declares nothing that any of them means, as far
-    /// as precise data can tell. The columns are in order.
+    /// Requires sorted columns. Returns occurrences only if every column matches a name
+    /// and every overlapping symbol is external.
     pub(crate) fn outside_name_at(
         &self,
         repository_id: &str,
@@ -256,8 +246,7 @@ impl SymbolGraph {
         };
         let found = occurrences_at(precise, path, line, None).filter(is_asked);
         let found = found.collect::<Vec<_>>();
-        // One place can have two meanings. A field of a Go struct that embeds `net.Conn` is
-        // declared there, and refers to a type from outside.
+        // An embedded Go field can declare a local member and reference an external type.
         let mut symbols = found.iter().map(|found| found.symbol).collect::<Vec<_>>();
         symbols.sort_unstable();
         symbols.dedup();
@@ -277,7 +266,7 @@ impl SymbolGraph {
         names.collect()
     }
 
-    /// The name at a place, if Frigg's own index knows that it does not know what it means.
+    /// Only Frigg-generated indexes explicitly mark unresolved names as open.
     pub(crate) fn open_name_at(
         &self,
         repository_id: &str,
@@ -294,9 +283,8 @@ impl SymbolGraph {
         Some(precise.to_record(repository_id, path, found))
     }
 
-    /// Whether a symbol stands for something that nothing in the repository declares. Frigg's own
-    /// indexes say so. In those of other tools, it is a symbol of a package that defines nothing.
-    /// If its package does define something, only this definition is missing.
+    /// Honor Frigg's explicit external marker. For other indexes, infer an external package
+    /// only when the repository provides no symbol metadata or definitions for it.
     fn is_outside(&self, repository_id: &str, symbol: &str) -> bool {
         if symbol.starts_with(frigg_scip::SYMBOL_PREFIX) {
             return symbol.starts_with(frigg_scip::OUTSIDE_PREFIX);
@@ -316,12 +304,10 @@ impl SymbolGraph {
         })
     }
 
-    /// Whether precise data says anything about a file.
     pub(crate) fn has_precise_file(&self, repository_id: &str, path: &str) -> bool {
         self.part_with_file(repository_id, path).is_some()
     }
 
-    /// The languages of all source files with occurrences.
     pub(crate) fn precise_languages(&self, repository_id: &str) -> BTreeSet<SymbolLanguage> {
         self.precise_parts(repository_id)
             .flat_map(|precise| (0..precise.paths.len() as u32).map(|path| precise.paths.get(path)))
@@ -329,7 +315,7 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// The language of the file that defines a symbol, or that uses one from outside.
+    /// Infer language from the definition path, falling back to the first occurrence.
     pub(crate) fn language_of_precise_symbol(
         &self,
         repository_id: &str,
@@ -341,9 +327,8 @@ impl SymbolGraph {
         SymbolLanguage::of_names_in(Path::new(&place.path))
     }
 
-    /// Whether a file is in an index that Frigg made itself.
     pub(crate) fn is_file_of_own_index(&self, repository_id: &str, path: &str) -> bool {
-        // The first occurrence in the documents of that index is the file itself.
+        // Frigg emits the file symbol as the first occurrence in each document.
         let precise = self.part_with_file(repository_id, path);
         precise.is_some_and(|precise| {
             let first = precise.occurrences_in(path).first();
@@ -351,9 +336,8 @@ impl SymbolGraph {
         })
     }
 
-    /// Number of places with the name of a symbol that Frigg's own index leaves open. References to
-    /// the symbol can be among them. If the symbol is from outside, that is also so where only this
-    /// much is known. Other indexes do not tell what they leave out.
+    /// Counts unresolved occurrences sharing the display name. For external targets, include
+    /// external name-only references. Returns `None` for indexes without these markers.
     pub(crate) fn open_places_with_name_of(
         &self,
         repository_id: &str,
@@ -370,8 +354,8 @@ impl SymbolGraph {
         Some(count(resolver_of_symbol(&target.symbol)?.open_symbol(name)))
     }
 
-    /// The places that [`Self::open_places_with_name_of`] counts, as far as their file has to do with
-    /// that of the symbol. None if something else in this index has the same name.
+    /// Restricts unresolved references to nearby files. Another nonlocal symbol with the
+    /// same display name in this part suppresses the fallback.
     pub(crate) fn open_places_near(
         &self,
         repository_id: &str,
@@ -404,7 +388,7 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// Outgoing precise relationships from a SCIP symbol (definition/reference/implementation/…).
+    /// Outgoing relationships ordered by target and kind.
     pub fn precise_relationships_from_symbol(
         &self,
         repository_id: &str,
@@ -437,7 +421,7 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// All precise symbols matching a navigation query, ordered by match quality then symbol id.
+    /// Orders matches by quality, then nonlocal before local, then SCIP identifier.
     pub fn matching_precise_symbols_for_navigation(
         &self,
         repository_id: &str,
@@ -452,7 +436,6 @@ impl SymbolGraph {
                 )
             })
             .collect::<Vec<_>>();
-        // A variable in some file is less likely meant than a symbol that other files can use.
         ranked
             .sort_unstable_by_key(|(rank, parts, _, _)| (*rank, is_local_symbol(parts[0]), *parts));
         ranked
@@ -462,23 +445,20 @@ impl SymbolGraph {
     }
 }
 
-/// Whether an index that Frigg made itself declares a symbol.
 pub(crate) fn is_symbol_of_own_index(symbol: &str) -> bool {
     resolver_of_symbol(symbol).is_some()
 }
 
-/// Whether a symbol stands for places that an index that Frigg made itself leaves open.
 pub(crate) fn is_open_in_own_index(symbol: &str) -> bool {
     symbol.starts_with(frigg_scip::OPEN_PREFIX)
 }
 
-/// The start of a symbol up to the name of its package. The version is left out, because two uses
-/// can have different ones.
+/// Package identity excludes the version so references across versions match.
 fn package_of(symbol: &str) -> Option<&str> {
     let mut spaces = 0;
     let mut bytes = symbol.bytes().enumerate().peekable();
     while let Some((at, byte)) = bytes.next() {
-        // Two spaces are one in a name.
+        // Doubled spaces escape literal spaces in SCIP names.
         if byte == b' ' && bytes.next_if(|(_, next)| *next == b' ').is_none() {
             spaces += 1;
             if spaces == 3 {
@@ -489,7 +469,6 @@ fn package_of(symbol: &str) -> Option<&str> {
     None
 }
 
-/// The occurrences of names at a place, or right before it.
 fn occurrences_at<'g>(
     precise: &'g PreciseRepository,
     path: &str,
@@ -499,8 +478,7 @@ fn occurrences_at<'g>(
     let is_there = move |occurrence: &StoredOccurrence| {
         let [start, end] = [occurrence.start_column, occurrence.end_column];
         let columns = start as usize + 1..=end as usize + 1;
-        // Names are in one line. A module can have its whole file as its definition, or an empty range
-        // at the start of it.
+        // Empty or multiline module ranges must not shadow names under the cursor.
         occurrence.start_line == occurrence.end_line
             && start < end
             && occurrence.start_line as usize + 1 == line
@@ -513,7 +491,7 @@ fn occurrences_at<'g>(
         .filter(is_there)
 }
 
-/// Whether a symbol says what a name means. That of an open place does not.
+/// Local symbols need no metadata; unresolved placeholders are not navigation targets.
 fn is_selectable(precise: &PreciseRepository, symbol: u32) -> bool {
     precise.symbol_labels[symbol as usize].is_some()
         || is_local_symbol(precise.symbols.parts(symbol)[0])
@@ -523,7 +501,6 @@ pub(super) fn is_definition(roles: u32) -> bool {
     roles & SCIP_SYMBOL_ROLE_DEFINITION != 0
 }
 
-/// Match rank and number of every symbol that matches a navigation query.
 fn ranked_navigation_symbols(
     precise: &PreciseRepository,
     symbol_query: &str,

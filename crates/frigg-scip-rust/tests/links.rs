@@ -1,4 +1,4 @@
-//! What names lead to, for the rules that decide between a link and an open name.
+//! Rust navigation cases distinguishing exact, open, outside and absent references.
 
 use frigg_scip::check::{Texts, run};
 use frigg_scip_rust::Rust;
@@ -8,7 +8,7 @@ const MANIFEST: (&str, &str) = (
     "[package]\nname = \"demo\"\nedition = \"2021\"\n[dependencies]\noutside = \"1\"\n",
 );
 
-/// What the names between `<<` and `>>` lead to, in the order of the files.
+/// Short targets of `<<marked>>` references in input order.
 fn links(files: &[(&str, &str)]) -> Vec<String> {
     let short = |symbol: String| match symbol.strip_prefix("frigg rust demo . ") {
         Some(symbol) => symbol.to_owned(),
@@ -92,7 +92,6 @@ fn names_follow_imports_types_and_signatures() {
         "lib/shapes/Circle#size.",
         "lib/shapes/traits/Area#",
         "lib/shapes/traits/Area#area().",
-        // Nothing in the project has this name.
         "outside",
     ];
     assert_eq!(found, expected);
@@ -140,7 +139,7 @@ fn what_cfg_removes_hides_nothing_that_is_kept() {
          #[cfg(not(other))] use std::sync::Condvar as Guard;\n\
          fn run(one: <<Shape>>, two: <<Guard>>) {}\n",
     )]);
-    // `Condvar` has no public constructor, but `Pair` does.
+    // `Pair` introduces a tuple constructor in the value namespace; `Condvar` does not.
     assert_eq!(found, ["lib/a/Shape#", "outside"]);
 }
 
@@ -151,7 +150,7 @@ fn an_import_from_outside_shares_its_name_with_a_declaration() {
                   fn run() -> Result<(), <<Error>>> { Err(<<Error>>::<<Io>>) }\n";
     let own = ["lib/Error#", "lib/Error#", "lib/Error#Io#"];
     assert_eq!(links(&[("src/lib.rs", source)]), own);
-    // Here the condition can choose between the two.
+    // A build script can select either binding.
     let source = "#[cfg(fast)] use outside::Error;\n\
                   #[cfg(not(fast))] pub struct Error;\n\
                   fn run(one: <<Error>>) {}\n";
@@ -185,7 +184,7 @@ fn a_trait_from_outside_can_have_more_impls_than_the_project_shows() {
         "lib/impl#[`Stream for Numbers`]size_hint().",
         "lib/impl#[`Stream for Numbers`]poll().",
     ];
-    // `&mut S` and `Box<S>` can be streams too, and their `size_hint` comes first.
+    // Stream impls for `&mut S` and `Box<S>` can take precedence over the inner `size_hint`.
     let lent = ["lib/impl#[`Stream for Numbers`]poll().", "open", "open"];
     assert_eq!(found, [&own[..], &lent].concat());
 }
@@ -195,7 +194,7 @@ const SHAPES: &str = "pub struct A; impl A { pub fn m(&self) {} }\n\
 const A_M: &str = "lib/impl#[A]m().";
 const B_M: &str = "lib/impl#[B]m().";
 
-/// Like [`links`], for one file that declares `A` and `B`, both with a method `m`.
+/// `A` and `B` both define `m`, so the target distinguishes inferred receiver types.
 fn links_of(source: &str) -> Vec<String> {
     links(&[("src/lib.rs", &format!("{SHAPES}{source}"))])
 }
@@ -311,7 +310,7 @@ fn items_in_the_arguments_of_a_macro_belong_to_their_block() {
          }\n",
     );
     let other = ["lib/other/pick().", "lib/other/pick().", B_M];
-    // It is not known what a function in there returns.
+    // A function declared inside a macro argument has no known return type.
     let unknown = ["open", "open"];
     let glob = ["lib/other/pick().", B_M];
     assert_eq!(
@@ -386,8 +385,8 @@ fn lifetimes_labels_and_underscores_are_not_open() {
 
 #[test]
 fn an_attempt_to_find_a_method_leaves_nothing_behind() {
-    // Which integer the `2` is stays open, so every look at `length` asks again with new variables.
-    // The pattern does not tell whether `list` is a reference, so both are tried.
+    // Ambiguous integer multiplication needs fresh variables on retry. The pattern
+    // also requires trying both owned and borrowed bindings for `list`.
     let found = links(&[(
         "src/lib.rs",
         "use std::ops::Mul;
@@ -425,7 +424,7 @@ fn a_type_that_is_not_known_proves_nothing() {
     ];
     let lists = [
         "lib/impl#[`P for Vec<A>`]p().",
-        // The slice behind the vector.
+        // Autoderef from `Vec` to its slice.
         "lib/impl#[`P for [B]`]p().",
     ];
     assert_eq!(found, [&unknown[..], &known, &lists].concat());
@@ -464,7 +463,6 @@ fn a_derived_impl_does_not_hide_those_that_are_written_for_other_types() {
     assert_eq!(found, expected);
 }
 
-/// All places with one of these symbols count as uses of the same thing.
 #[test]
 fn a_name_of_the_standard_library_has_the_symbol_of_what_it_means() {
     let found = symbols(&[(
@@ -481,20 +479,20 @@ fn a_name_of_the_standard_library_has_the_symbol_of_what_it_means() {
         "outside rust . std/impl#[`HashMap<K, V, S>`]insert().",
         "outside rust . std/impl#[`HashSet<T, S>`]insert().",
         "outside rust . insert.",
-        // Something else than what is here tells of which type the number is.
+        // An ambiguous numeric type prevents a method-specific symbol.
         "outside rust . pow.",
         "outside rust . pow.",
         "outside rust . std/Option#None#",
-        // Nobody knows what the macro does with it, so the uses are not all known.
+        // Opaque macro input may still refer to a project symbol.
         "open rust . HashSet.",
     ];
-    // A number tells the impls of one type apart.
+    // Ignore duplicate impl ordinals when comparing standard library paths.
     let found = found.iter().map(|symbol| symbol.replace("[2]`", "`"));
     let expected = expected.map(|symbol| format!("frigg {symbol}"));
     assert_eq!(found.collect::<Vec<_>>(), expected);
 }
 
-/// `std` passes on most modules of `core` and `alloc`, but it has some of its own.
+/// Re-exports share identity; distinct modules with the same name do not.
 #[test]
 fn core_and_alloc_are_other_crates_than_std() {
     let found = symbols(&[(
@@ -523,8 +521,7 @@ fn core_and_alloc_are_other_crates_than_std() {
     );
 }
 
-/// The list of what the standard library declares has no macros, and not what only some systems have.
-/// Still nothing below `std` can be in the project.
+/// Missing macros and platform-specific APIs under `std` are still external.
 #[test]
 fn what_is_missing_in_the_standard_library_is_outside() {
     let found = links(&[(
@@ -648,14 +645,14 @@ fn more_members_than_a_number_can_count_lead_to_no_wrong_one() {
     let source =
         format!("enum Many {{ {variants} }}\nfn run() {{ Many::<<V65536>>; Many::<<V7>>; }}\n");
     assert_eq!(links(&[("src/lib.rs", &source)]), ["open", "lib/Many#V7#"]);
-    // This number means that there is no variant.
+    // `u16::MAX` is reserved for `NO_VARIANT`.
     let source = source.replace("<<V65536>>", "<<V65535>>");
     assert_eq!(links(&[("src/lib.rs", &source)]), ["open", "lib/Many#V7#"]);
 }
 
 #[test]
 fn code_that_asks_for_endless_work_ends_and_leaves_names_open() {
-    // Every macro calls the next one twice, and every trait requires the next ones.
+    // Naive expansion and supertrait traversal both grow exponentially.
     let mut source = String::from("fn last() {}\n");
     for number in 0..40 {
         source += &format!(
@@ -672,12 +669,12 @@ fn code_that_asks_for_endless_work_ends_and_leaves_names_open() {
         );
     }
     source += "trait T400 {} trait T401 {}\n";
-    // A pattern whose repetitions look ahead from within each other.
+    // Repetition lookahead can recursively probe subsequent repetitions.
     let parts = (0..20_000).map(|number| format!("$($n{number}:ident)* a "));
     let parts = parts.collect::<String>();
     source += &format!("macro_rules! ahead {{ ({parts}) => {{}}; }}\n");
     source += &format!("ahead!({});\n", "a ".repeat(20_000));
-    // A chain of modules that is deeper than any stack.
+    // Deep module paths must not require proportional stack space.
     let path = |number: u32| format!("src/f{number}.rs");
     let chain = |number: u32| format!("#[path = \"f{}.rs\"] mod next;\n", number + 1);
     source += "#[path = \"f0.rs\"] mod next;\n";
@@ -692,7 +689,7 @@ fn code_that_asks_for_endless_work_ends_and_leaves_names_open() {
 
 #[test]
 fn small_projects_that_ask_for_too_much_leave_all_names_open() {
-    // Every module gets the names of all others.
+    // Cyclic glob imports propagate every declaration to every module.
     let mut source = String::from("fn helper() {} fn run() { <<helper>>(); }\n");
     for number in 0..1200 {
         let names = (0..5).map(|name| format!("pub struct S{number}x{name};"));
@@ -705,7 +702,7 @@ fn small_projects_that_ask_for_too_much_leave_all_names_open() {
     assert_eq!(links(&[("src/lib.rs", &source)]), ["open"]);
 }
 
-/// Several threads read the types, and which ones they still read before they stop is chance.
+/// Worker scheduling may change which types finish before exhaustion, never the saved state.
 #[test]
 fn a_project_that_asks_for_too_many_types_has_the_same_state_in_every_run() {
     let mut source = format!("type A0<T> = ({});\n", "T, ".repeat(400));
@@ -723,7 +720,7 @@ fn a_project_that_asks_for_too_many_types_has_the_same_state_in_every_run() {
 
 #[test]
 fn a_pattern_binds_by_reference_where_rust_does() {
-    // `value.go()` is the method of the type itself, and `reference.go()` that of the trait.
+    // By-value receivers select the inherent method; references select the trait method.
     let run = |body: &str| {
         let source = format!(
             "struct Of; struct In<T>(T); struct Named {{ of: Of }}
@@ -747,7 +744,7 @@ fn a_pattern_binds_by_reference_where_rust_does() {
         ("let Named { mut of } = named; of.<<go>>();", own),
         ("let Named { of: mut a } = named; a.<<go>>();", own),
         ("let [a, ..] = &[Of]; a.<<go>>();", other),
-        // What comes from outside can be a value or a reference.
+        // The external result may bind by value or by reference.
         ("let In(a) = outside::get(); a.<<go>>();", "open"),
         ("let Named { of } = outside::get(); of.<<go>>();", "open"),
         ("outside::each(|Named { of }| of.<<go>>());", "open"),

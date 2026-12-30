@@ -1,7 +1,4 @@
-//! Index planning: manifest diffing, snapshot selection, and semantic refresh assembly.
-//!
-//! Plans record which repository paths changed, which manifest snapshot to advance from,
-//! and whether semantic embedding work stays incremental or must run as a full refresh.
+//! Plans snapshot reuse, path changes and semantic refreshes before index execution.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -28,8 +25,7 @@ use super::semantic::build_semantic_refresh_plan;
 use super::store::ManifestStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Selects whether a refresh should rebuild the whole repository view or advance it from changed
-/// paths only.
+/// Changed-only indexing can still require a full semantic rebuild.
 pub enum IndexMode {
     Full,
     ChangedOnly,
@@ -46,8 +42,7 @@ impl IndexMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Outcome of a completed refresh, used by watch runtime and user-facing tooling to describe how
-/// repository state advanced.
+/// Completed refresh, including the file list used to update watch validation.
 pub struct IndexSummary {
     pub repository_id: String,
     pub snapshot_id: String,
@@ -56,7 +51,7 @@ pub struct IndexSummary {
     pub files_scanned: usize,
     pub files_changed: usize,
     pub files_deleted: usize,
-    /// Every file of the snapshot, as the run found it.
+    /// Full snapshot, not just the files read during this run.
     pub files: Arc<Vec<FileDigest>>,
     pub changed_paths: Vec<String>,
     pub deleted_paths: Vec<String>,
@@ -69,8 +64,7 @@ pub struct IndexSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Planning-time decision about how the manifest snapshot should advance and whether a later
-/// semantic failure must roll it back.
+/// Snapshot identity and rollback policy for this refresh.
 pub enum ManifestSnapshotPlan {
     ReuseExisting {
         snapshot_id: String,
@@ -91,7 +85,7 @@ impl ManifestSnapshotPlan {
         }
     }
 
-    /// Whether a failed semantic refresh must delete the newly persisted manifest snapshot.
+    /// Allows rollback on semantic failure only if no other run intervened.
     pub fn rollback_on_semantic_failure(&self) -> bool {
         match self {
             Self::ReuseExisting { .. } => false,
@@ -112,7 +106,7 @@ impl ManifestSnapshotPlan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Policy for how semantic artifacts move relative to the manifest refresh.
+/// How the active embedding partition advances relative to the manifest.
 pub enum SemanticRefreshMode {
     Disabled,
     FullRebuild,
@@ -150,7 +144,7 @@ impl SemanticRefreshMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Coarse domain phases emitted while a repository index is actively doing work.
+/// Index phases reported independently of whether they run or are skipped.
 pub enum IndexProgressPhase {
     InitializeStorage,
     LoadManifest,
@@ -202,7 +196,7 @@ impl IndexProgressStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// UI-agnostic progress snapshot for index work; renderers decide how to display it.
+/// Phase transition with optional metrics. Missing counts are distinct from zero.
 pub struct IndexProgressEvent {
     pub repository_id: String,
     pub mode: IndexMode,
@@ -225,7 +219,6 @@ pub struct IndexProgressEvent {
 }
 
 impl IndexProgressEvent {
-    /// Builds a phase event with required identity fields; optional metrics attach via builders.
     pub fn new(
         repository_id: impl Into<String>,
         mode: IndexMode,
@@ -254,19 +247,16 @@ impl IndexProgressEvent {
         }
     }
 
-    /// Attaches the manifest snapshot id this phase is operating on.
     pub fn with_snapshot(mut self, snapshot_id: impl Into<String>) -> Self {
         self.snapshot_id = Some(snapshot_id.into());
         self
     }
 
-    /// Attaches the prior snapshot id when the plan advances from an existing head.
     pub fn with_previous_snapshot(mut self, previous_snapshot_id: Option<&str>) -> Self {
         self.previous_snapshot_id = previous_snapshot_id.map(ToOwned::to_owned);
         self
     }
 
-    /// Attaches scanned/changed/deleted file counts from the index plan.
     pub fn with_file_counts(
         mut self,
         files_scanned: usize,
@@ -279,19 +269,17 @@ impl IndexProgressEvent {
         self
     }
 
-    /// Attaches the number of non-fatal manifest-build diagnostics.
     pub fn with_diagnostics(mut self, diagnostics: usize) -> Self {
         self.diagnostics = Some(diagnostics);
         self
     }
 
-    /// Attaches semantic record or projection row counts written in this phase.
+    /// Index progress counts planned semantic files, not the resulting chunks.
     pub fn with_records(mut self, records: usize) -> Self {
         self.records = Some(records);
         self
     }
 
-    /// Attaches a bounded file-level snapshot for semantic embedding work.
     pub fn with_semantic_file_progress(
         mut self,
         files_completed: usize,
@@ -302,26 +290,22 @@ impl IndexProgressEvent {
         self
     }
 
-    /// Attaches the semantic refresh policy selected by the index plan.
     pub fn with_semantic_refresh_mode(mut self, mode: SemanticRefreshMode) -> Self {
         self.semantic_refresh_mode = Some(mode);
         self
     }
 
-    /// Attaches normalized changed/deleted path counts for incremental progress.
     pub fn with_path_counts(mut self, changed_paths: usize, deleted_paths: usize) -> Self {
         self.changed_paths = Some(changed_paths);
         self.deleted_paths = Some(deleted_paths);
         self
     }
 
-    /// Attaches how many superseded manifest snapshots retention prune removed.
     pub fn with_pruned_snapshots(mut self, pruned_snapshots: usize) -> Self {
         self.pruned_snapshots = Some(pruned_snapshots);
         self
     }
 
-    /// Attaches wall-clock duration for the completed phase or overall index.
     pub fn with_duration_ms(mut self, duration_ms: u128) -> Self {
         self.duration_ms = Some(duration_ms);
         self
@@ -329,8 +313,7 @@ impl IndexProgressEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Concrete semantic work derived from the index plan, including the manifest view and path
-/// delta that embedding refresh should consume.
+/// The semantic delta starts at the embedding head, which can lag the latest manifest.
 pub struct SemanticRefreshPlan {
     pub mode: SemanticRefreshMode,
     pub provider: Option<String>,
@@ -342,8 +325,7 @@ pub struct SemanticRefreshPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Precomputed refresh plan that ties manifest, projection, and semantic work into one explainable
-/// unit before writes begin.
+/// Manifest and semantic work exposed to callbacks before execution.
 pub struct IndexPlan {
     pub repository_id: String,
     pub mode: IndexMode,
@@ -362,19 +344,16 @@ pub struct IndexPlan {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-/// Non-fatal issues collected during refresh planning so callers can surface degraded freshness
-/// without inventing a separate error channel.
+/// Non-fatal walk, read and parse failures reported alongside the refresh.
 pub struct IndexDiagnostics {
     pub entries: Vec<ManifestBuildDiagnostic>,
 }
 
 impl IndexDiagnostics {
-    /// Returns the total number of manifest-build diagnostics attached to a plan.
     pub fn total_count(&self) -> usize {
         self.entries.len()
     }
 
-    /// Counts manifest-build diagnostics of one kind, such as walk or read failures.
     pub fn count_by_kind(&self, kind: ManifestDiagnosticKind) -> usize {
         self.entries
             .iter()

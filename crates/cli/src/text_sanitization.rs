@@ -1,7 +1,4 @@
-//! Line-preserving scrubbing of leading HTML and metadata comment blocks.
-//!
-//! Replaces comment interiors with spaces while keeping newlines intact so lexical scans and
-//! path-witness excerpts ignore generator metadata without shifting line numbers.
+//! Hide leading HTML metadata from lexical scans and path witnesses without shifting line numbers.
 
 use std::borrow::Cow;
 
@@ -17,7 +14,7 @@ pub(crate) fn leading_html_comment_bounds(raw: &str) -> Option<(usize, usize)> {
     Some((bom_len, bom_len + close_index + 3))
 }
 
-/// Space-out a leading HTML comment while preserving newlines so line numbers stay stable.
+/// Replaces non-newline characters, including comment delimiters, with spaces.
 pub(crate) fn scrub_leading_html_comment<'a>(raw: &'a str) -> Cow<'a, str> {
     let Some((start, end)) = leading_html_comment_bounds(raw) else {
         return Cow::Borrowed(raw);

@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Integration regressions for Kotlin/Android hybrid retrieval across activity entrypoints and UI module witnesses.
+//! Android hybrid ranking under competition from Gradle files, resources, and test modules.
 
 use std::fs;
 use std::path::{Path, PathBuf};

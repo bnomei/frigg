@@ -1,18 +1,12 @@
-//! Finds what the names in the PHP files of a repository refer to.
+//! SCIP name resolution for PHP and Blade from repository sources and Composer manifests.
 //!
-//! [`Php`] is a [`Language`] for [`frigg_scip::update`]. It reads the files and every
-//! `composer.json` of a repository, and nothing else. What PHP itself declares comes with the
-//! crate, in `std/php.php`. `std/laravel.php` has the part of Laravel that says which class of a
-//! project a value has. It counts for repositories that ask for Laravel and do not contain it.
+//! Native declarations, PHPDoc, PHPStan and Psalm annotations inform flow-sensitive type
+//! inference. Unresolved parents and dynamic dispatch can leave names open. `std/php.php`
+//! supplies built-ins; `std/laravel.php` models Laravel when a project depends on it but
+//! does not include the framework sources.
 //!
-//! Types come from declarations, from comments in the notation of PHPDoc, PHPStan and Psalm, and
-//! from the code in between: assignments, conditions, calls and what they return. A name whose
-//! meaning depends on something else is open: a parent class of another package, a method that only
-//! `__call` answers to, a value that nothing declares.
-//!
-//! Blade templates are read as the PHP code that they stand for. The names of templates and
-//! components lead to the files and classes that Laravel finds for them, as far as the repository
-//! says where it looks. The symbol of a template is that of its file.
+//! Blade expressions use the PHP resolver with spans mapped back to the template. View
+//! references target the template file's symbol.
 
 mod blade;
 mod body;
@@ -54,7 +48,7 @@ use crate::project::{Answer, Project, Question};
 use crate::syntax::parse;
 use crate::view::ProjectView;
 
-/// PHP code of any version.
+/// Indexes `.php` sources and `composer.json` manifests with [`frigg_scip::update`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Php;
 
@@ -62,7 +56,7 @@ fn is_manifest(path: &str) -> bool {
     path == "composer.json" || path.ends_with("/composer.json")
 }
 
-/// What PHP and Laravel declare.
+/// The order matches the reserved file IDs in `project`.
 const LIBRARY: &[(&str, &str)] = &[
     ("php.php", include_str!("../std/php.php")),
     ("laravel.php", include_str!("../std/laravel.php")),
@@ -88,8 +82,7 @@ impl Language for Php {
         LIBRARY
     }
 
-    /// PHP ignores the case of classes, functions and methods, and nothing tells here whether the
-    /// name is one of them.
+    /// Open names lack a symbol kind, so normalize for case-insensitive class and method lookup.
     fn open_name<'n>(&self, written: &'n str) -> Cow<'n, str> {
         let name = written.strip_prefix('$').unwrap_or(written);
         match name.bytes().any(|byte| byte.is_ascii_uppercase()) {
@@ -102,10 +95,7 @@ impl Language for Php {
         guess::is_likely(guess)
     }
 
-    /// In seven projects, about one in 410 of 256,564 such names that the project has too is wrong.
-    /// PHPStan and nikic/php-parser confirm 233,757 of them, and 399 random others were read. It goes
-    /// wrong where a value is said to be of a class from outside, but is an object of the project's
-    /// own class below it. A variable that a template gets can be a property of a view component.
+    /// A Blade variable can refer to a view component property supplied by the project.
     fn is_sure_of_outside(&self, written: &str) -> bool {
         !written.starts_with('$')
     }
@@ -177,7 +167,7 @@ fn resolve_code(path: &str, text: &str, view: ProjectView<'_, '_>, mut out: Out<
         return;
     };
     let lowered = lower(path, &tree, text, view.budget);
-    // Without the keys, nobody knows what the file declares.
+    // Without declaration keys, report open names rather than guessing targets.
     let Some(keys) = view.own_keys() else {
         return open_names(tree.root_node(), text, &lowered, view.budget, &mut out);
     };

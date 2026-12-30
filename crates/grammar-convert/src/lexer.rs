@@ -1,4 +1,4 @@
-//! Reads the lex functions that Tree-sitter generated.
+//! Parses Tree-sitter's generated C lexers into ordered transition rules.
 
 use crate::Result;
 use crate::grammar::Constants;
@@ -16,8 +16,7 @@ pub(crate) struct Lexer {
     pub(crate) states: Vec<Option<LexState>>,
 }
 
-/// A `case` of a lex function: it accepts a token or not, and then takes the first transition whose
-/// condition holds. Without one, lexing ends.
+/// One lexer `case`. Acceptance precedes the first matching transition; no match ends lexing.
 #[derive(Default)]
 pub(crate) struct LexState {
     pub(crate) accept: Option<u16>,

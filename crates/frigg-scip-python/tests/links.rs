@@ -1,4 +1,4 @@
-//! What names lead to, for the rules of the language and for those between a link and an open name.
+//! Python link targets, including ambiguous bindings and external names.
 
 use std::collections::BTreeMap;
 
@@ -6,8 +6,8 @@ use frigg_scip::Occurrence;
 use frigg_scip::check::run;
 use frigg_scip_python::Python;
 
-/// What the names between `<<` and `>>` lead to, in the order of the files. `-` is a name that has
-/// nothing to do with the project, `?` an open one, and `local 3` leads to line 3.
+/// Checks `<<name>>` positions in input order. `-` means no project link, `?` an open name,
+/// and `local N` a local definition on one-based line N.
 #[track_caller]
 fn check(files: &[(&str, &str)], expected: &[&str]) {
     let mut wanted = Vec::new();
@@ -70,11 +70,10 @@ fn check(files: &[(&str, &str)], expected: &[&str]) {
     assert_eq!(found.len(), expected.len(), "the number of names");
 }
 
-/// Two classes with the same method, to tell what something is.
+/// Shared method spelling distinguishes receiver inference from name-only lookup.
 const A_OR_B: &str = "class A:\n    def run(self): pass\nclass B:\n    def run(self): pass\n";
 
-/// Checks programs of one file after [`A_OR_B`]. `|` is between what the names lead to, which has no
-/// path here.
+/// Prepends [`A_OR_B`]. Expected targets omit the path; ` | ` separates marked positions.
 #[track_caller]
 fn check_each(programs: &[(&str, &str)]) {
     for (text, expected) in programs {
@@ -129,7 +128,6 @@ fn imports_find_modules_and_what_they_pass_on() {
             "pkg/__init__.py/",
             "pkg/shapes.py/Circle#",
             "pkg/tools/__init__.py/",
-            // The package has nothing with this name.
             "?",
             "pkg/__init__.py/",
             "pkg/shapes.py/",
@@ -141,7 +139,7 @@ fn imports_find_modules_and_what_they_pass_on() {
             "pkg/tools/hands.py/bend().",
             "pkg/tools/__init__.py/cut().",
             "pkg/tools/hands.py/bend().",
-            // `__all__` leaves it out, and a star never passes names with an underscore on.
+            // Explicit `__all__` and implicit underscore filtering both restrict star imports.
             "?",
             "?",
             "pkg/shapes.py/Circle#",
@@ -174,9 +172,9 @@ fn relative_imports_start_at_the_package_of_the_file() {
             "app/sub/base.py/",
             "app/sub/base.py/Other#",
             "app/base.py/",
-            // This leaves the repository.
+            // Relative import above the repository root.
             "?",
-            // Packages do not see their own modules without a dot, but something has this name.
+            // Absolute import, not a sibling lookup.
             "?",
         ],
     );
@@ -204,7 +202,7 @@ fn modules_are_found_in_the_roots_of_every_package() {
         &[
             "one/src/first/__init__.py/",
             "one/src/first/__init__.py/start().",
-            // Two packages have such a module, and none is nearer.
+            // Equally ranked import roots.
             "?",
             "one/tests/helpers.py/help_one().",
             "one/src/first/__init__.py/start().",
@@ -301,7 +299,7 @@ fn values_tell_the_types_of_variables_attributes_and_results() {
             "a.py/Car#all.",
             "a.py/Wheel#turn().",
             "a.py/Wheel#turn().",
-            // A list does not turn, so the code knows better what this is.
+            // A list does not inherit its element's methods.
             "?",
             "a.py/Wheel#turn().",
             "a.py/Car#make().",
@@ -475,7 +473,7 @@ fn scopes_follow_the_rules_of_the_language() {
             "local 3",
             "a.py/size.",
             "a.py/size.",
-            // Methods do not see the names in their class.
+            // Method bodies skip the class namespace.
             "a.py/size.",
             "a.py/Shape#size.",
             "a.py/size.",
@@ -513,12 +511,11 @@ fn arguments_with_names_lead_to_parameters() {
              print(<<sep>>='')\n",
         )],
         &[
-            // It can only be given by its place, so this is one for `e`.
+            // The keyword goes to `**e`, not to positional-only `a`.
             "?",
             "a.py/f().(b)",
             "?",
             "a.py/f().(d)",
-            // Fields can have a value by their name as well.
             "?",
             "a.py/Point#x.",
             "a.py/Point#y.",
@@ -606,9 +603,8 @@ fn what_the_code_does_not_tell_is_open() {
         )],
         &[
             "?",
-            // Nothing in the project has this name.
             "-",
-            // No text runs, so it is something else.
+            // `str` has no `run`; a project candidate prevents external classification.
             "?",
             "-",
             "-",
@@ -623,11 +619,10 @@ fn what_the_code_does_not_tell_is_open() {
     );
 }
 
-/// Names that the project has as well only count as from outside if nothing speaks for the project.
 #[test]
 fn outside_is_only_what_is_sure_to_be_there() {
     check_each(&[
-        // The type is from outside, but not what it is about.
+        // External generic types can carry project arguments.
         (
             "import outside\n\
              def f(a: outside.Mapped[A], b: outside.Mapped[int], c: outside.Mapped[list[A]]):\n\
@@ -635,7 +630,7 @@ fn outside_is_only_what_is_sure_to_be_there() {
              \x20   a.inner.<<run>>(); b.inner.<<run>>()\n",
             "? | - | ? | ? | -",
         ),
-        // Classes that a call makes.
+        // Dynamic class factories can introduce project attributes.
         (
             "from enum import Enum\n\
              from typing import NamedTuple\n\
@@ -643,14 +638,14 @@ fn outside_is_only_what_is_sure_to_be_there() {
              C.<<run>>; D.<<run>>; E(1).<<run>>; type(A()).<<run>>\n",
             "? | ? | ? | A#run().",
         ),
-        // Any class can be a `type`, and any object an `object`.
+        // Broad built-in annotations permit project subclasses.
         (
             "def f(a: type, b: object, c: Exception):\n\
              \x20   a.<<run>>; b.<<run>>; c.<<run>>; a.<<__name__>>; c.<<args>>\n\
              class C: args = 1\n",
             "? | ? | ? | - | -",
         ),
-        // The code gives something to an object from outside.
+        // Project code can patch external objects.
         (
             "import outside\n\
              outside.place.run = 1\n\
@@ -668,7 +663,7 @@ fn outside_is_only_what_is_sure_to_be_there() {
              C().one.<<run>>; D().one.<<run>>\n",
             "- | A#run().",
         ),
-        // These have whatever somebody puts there.
+        // Dynamic namespaces and mocks may expose project attributes.
         (
             "from argparse import Namespace\n\
              from types import ModuleType\n\
@@ -684,13 +679,13 @@ fn outside_is_only_what_is_sure_to_be_there() {
              def f(context: click.Context): context.<<run>>; context.obj.<<run>>\n",
             "- | ?",
         ),
-        // `self.run = ...` says nothing about what it was before.
+        // Reading an attribute before writing it requires a prior binding.
         (
             "class C:\n\
              \x20   def f(self): self.<<run>> = g(self.<<run>>)\n",
             "? | ?",
         ),
-        // One of the possibilities has it. The others do not, unless they answer for everything.
+        // Dynamic `__getattr__` keeps unresolved alternatives open.
         (
             "class C: pass\n\
              class D:\n\
@@ -702,7 +697,7 @@ fn outside_is_only_what_is_sure_to_be_there() {
             "A#run(). | A#run(). | ?",
         ),
     ]);
-    // What has the name of the project in its own is made for it.
+    // Project-specific package and attribute prefixes weaken external classification.
     check(
         &[
             ("app/__init__.py", "def app_run(): pass\ndef run(): pass\n"),
@@ -716,7 +711,7 @@ fn outside_is_only_what_is_sure_to_be_there() {
         ],
         &["?", "-", "?"],
     );
-    // Directories without a file of their own have no symbol.
+    // Namespace package directories have no definition symbol.
     check(
         &[
             ("app/parts/wheel.py", "class Wheel: pass\n"),
@@ -744,7 +739,6 @@ fn outside_is_only_what_is_sure_to_be_there() {
     );
 }
 
-/// Arguments that go on to something else than what is called.
 #[test]
 fn arguments_with_names_are_passed_on() {
     check_each(&[
@@ -767,7 +761,7 @@ fn arguments_with_names_are_passed_on() {
              def f(point: Point): replace(point, <<x>>=1); copy.replace(point, <<x>>=1)\n",
             "Point#x. | Point#x.",
         ),
-        // Something from outside can call what it gets.
+        // An external wrapper may forward keywords to a project callback.
         (
             "import outside\n\
              def f(size): pass\n\
@@ -775,7 +769,7 @@ fn arguments_with_names_are_passed_on() {
              def g(a): outside.call(a, <<size>>=1); outside.call(cls=a, <<size>>=1)\n",
             "? | - | - | - | ?",
         ),
-        // The project can have a fixture that reads what its own markers get.
+        // Project fixtures can read custom pytest marker arguments.
         (
             "import pytest\n\
              def f(size, reason): pass\n\
@@ -784,7 +778,7 @@ fn arguments_with_names_are_passed_on() {
              def test_f(): pass\n",
             "? | -",
         ),
-        // `super()` goes on in the order of the object, not in that of the class around it.
+        // `super()` follows the receiver's MRO, not the mixin's standalone MRO.
         (
             "class Plain:\n\
              \x20   def __init__(self, size): pass\n\
@@ -796,7 +790,7 @@ fn arguments_with_names_are_passed_on() {
              Unclear(<<size>>=1)\n",
             "Plain#__init__().(size) | ? | ?",
         ),
-        // The method that this means has the parameter, or it becomes something else.
+        // An override may accept a keyword absent from the base signature.
         (
             "class Base:\n\
              \x20   def go(self): self.go(<<speed>>=1)\n\
@@ -822,7 +816,7 @@ fn arguments_with_names_are_passed_on() {
              Point(1)._replace(<<x>>=2)\n",
             "Point#x.",
         ),
-        // Who keeps names can pass them on.
+        // Stored keywords can flow to later calls.
         (
             "from unittest.mock import Mock\n\
              def f(size, name): pass\n\
@@ -1051,7 +1045,7 @@ fn a_base_that_is_not_known_hides_the_bases_after_it() {
              B().<<run>>(); C().<<run>>(); D().<<run>>()\n\
              B().<<size>>\n",
         )],
-        // Attributes that methods give to an instance come before those of any class.
+        // Instance attributes take precedence over ordinary class attributes.
         &["?", "a.py/A#run().", "?", "a.py/A#size."],
     );
 }
@@ -1084,12 +1078,11 @@ fn the_first_overload_that_fits_counts() {
              g(False).<<run>>()\n",
         )],
         &[
-            // The last one also takes a number.
             "a.py/A#run(). a.py/B#run().",
             "a.py/B#run().",
             "a.py/A#run().",
             "a.py/B#run().",
-            // Types do not tell which value it is.
+            // Types alone cannot select a literal value.
             "a.py/A#run(). a.py/B#run().",
         ],
     );
@@ -1157,7 +1150,6 @@ fn other_files_see_what_a_module_holds_at_its_end() {
             "one.py/Task#",
             "app.py/Task#",
             "app.py/run().",
-            // Both can be there.
             "one.py/stop(). two.py/stop().",
             "app.py/Task#",
         ],
@@ -1230,10 +1222,10 @@ fn a_star_replaces_what_was_there_before() {
             "after.py/d().",
             "one.py/a(). two.py/a().",
             "one.py/c().",
-            // The file that is not there can have the same name.
+            // The missing module may export the same name.
             "?",
             "pkg/lost.py/_a().",
-            // `after` has the one from the star at its end.
+            // Unconditional imports shadow earlier bindings; conditional ones retain both.
             "one.py/a().",
             "one.py/a(). two.py/a().",
             "two.py/a().",
@@ -1261,7 +1253,7 @@ fn where_several_things_fit_no_first_one_wins() {
              Own().<<run>>(); Own().<<stop>>()\n",
         ),
         ("many.py", &many),
-        // Nothing tells which of these directories comes first in the path.
+        // Import roots have no known relative precedence.
         ("tools.py", "def cut(): pass\n"),
         ("src/tools.py", "def cut(): pass\n"),
         ("src/alone.py", "def cut(): pass\n"),
@@ -1309,7 +1301,7 @@ fn where_several_things_fit_no_first_one_wins() {
 #[test]
 fn code_elsewhere_can_replace_what_is_known() {
     check_each(&[
-        // A method that the call runs, also in turn.
+        // Include transitive method writes, but not writes to unrelated attributes.
         (
             "class P:\n\
              \x20   def swap(self): self.x = B()\n\
@@ -1319,7 +1311,7 @@ fn code_elsewhere_can_replace_what_is_known() {
              \x20       self.x = A(); self.x.<<run>>(); self.other(); self.x.<<run>>(); self.twice(); self.x.<<run>>()\n",
             "A#run(). | A#run(). | A#run(). B#run().",
         ),
-        // Code that nobody knows, if it gets the object.
+        // An unknown call can mutate an object passed to it.
         (
             "class P:\n\
              \x20   def go(self, call):\n\
@@ -1327,7 +1319,7 @@ fn code_elsewhere_can_replace_what_is_known() {
              \x20   def set(self): self.x = B()\n",
             "A#run(). | A#run(). B#run().",
         ),
-        // An object with two names, and one without its own value.
+        // Parameters can alias; deletion exposes the class attribute.
         (
             "class P:\n\
              \x20   x = A()\n\
@@ -1337,7 +1329,7 @@ fn code_elsewhere_can_replace_what_is_known() {
              \x20   one.x = B(); one.x.<<run>>(); del one.x; one.x.<<run>>()\n",
             "? | B#run(). | ?",
         ),
-        // Any call can run the function with `global`.
+        // A function with `global` can rebind the module variable.
         (
             "x = A()\n\
              x.<<run>>()\n\
@@ -1347,7 +1339,7 @@ fn code_elsewhere_can_replace_what_is_known() {
              swap(); x.<<run>>()\n",
             "A#run(). B#run(). | A#run(). B#run().",
         ),
-        // Assignments from outside.
+        // External writes invalidate inferred but not annotated attributes.
         (
             "class P:\n\
              \x20   def __init__(self): self.x = A(); self.y: A = A()\n\
@@ -1355,7 +1347,7 @@ fn code_elsewhere_can_replace_what_is_known() {
              def patch(p): p.x = B(); p.y = B()\n",
             "? | A#run().",
         ),
-        // A setter does not keep the value.
+        // A property setter need not store the assigned value.
         (
             "class P:\n\
              \x20   @property\n\
@@ -1365,7 +1357,7 @@ fn code_elsewhere_can_replace_what_is_known() {
              p = P(); p.x = B(); p.x.<<run>>()\n",
             "A#run().",
         ),
-        // A list gets more.
+        // Mutation invalidates the inferred list element type.
         (
             "xs = [A()]\n\
              xs[0].<<run>>()\n\
@@ -1380,7 +1372,7 @@ fn code_elsewhere_can_replace_what_is_known() {
 #[test]
 fn any_line_can_be_the_last_one_that_runs() {
     check_each(&[
-        // `finally` runs after an exception, and what comes later does not.
+        // Exceptional paths enter `finally` but do not continue past it.
         (
             "def f():\n\
              \x20   x = A()\n\
@@ -1389,14 +1381,14 @@ fn any_line_can_be_the_last_one_that_runs() {
              \x20   x.<<run>>()\n",
             "A#run(). B#run(). | B#run().",
         ),
-        // `with` can keep an exception.
+        // A context manager can suppress an exception.
         (
             "x = A()\n\
              with lock: x = B()\n\
              x.<<run>>()\n",
             "A#run(). B#run().",
         ),
-        // A loop with a longer way than there are rounds.
+        // Propagation through this chain exceeds the loop iteration limit.
         (
             "a = b = c = d = e = A()\n\
              for i in range(9):\n\
@@ -1405,7 +1397,7 @@ fn any_line_can_be_the_last_one_that_runs() {
              a.<<run>>()\n",
             "? | ?",
         ),
-        // A header runs where the definition is, and the end of a comparison sometimes.
+        // Defaults execute at definition time; chained comparisons short-circuit.
         (
             "x = A()\n\
              f = lambda a=(x := B()): a\n\
@@ -1415,7 +1407,7 @@ fn any_line_can_be_the_last_one_that_runs() {
              y.<<run>>()\n",
             "B#run(). | A#run(). B#run().",
         ),
-        // `except` takes the name away at its end.
+        // Handler exit removes the exception binding.
         (
             "error = A()\n\
              class C:\n\
@@ -1430,7 +1422,6 @@ fn any_line_can_be_the_last_one_that_runs() {
 #[test]
 fn classes_below_have_a_say_in_what_self_has() {
     check_each(&[
-        // Methods, attributes and static methods.
         (
             "class P:\n\
              \x20   part = A()\n\
@@ -1446,7 +1437,7 @@ fn classes_below_have_a_say_in_what_self_has() {
              \x20   def plain(self): return B()\n",
             "P#make(). | A#run(). B#run(). | A#run(). B#run(). | A#run(). B#run(). | A#run(). | A#run().",
         ),
-        // What methods of any base assign comes before what the class has.
+        // Base initializers can shadow plain class attributes on instances.
         (
             "class Base:\n\
              \x20   def __init__(self): self.x = A()\n\
@@ -1461,7 +1452,7 @@ fn classes_below_have_a_say_in_what_self_has() {
              Q.x.<<run>>(); Q().x.<<run>>(); R().x.<<run>>(); T().x.<<run>>()\n",
             "B#run(). | A#run(). B#run(). | B#run(). | B#run().",
         ),
-        // A class has what its metaclass has if it does not always have its own.
+        // Conditional class bindings can fall back to the metaclass.
         (
             "class M(type):\n\
              \x20   def one(cls): return A()\n\
@@ -1473,7 +1464,7 @@ fn classes_below_have_a_say_in_what_self_has() {
              P.<<one>>; P.<<two>>; P().<<one>>\n",
             "M#one(). P#one(). | P#two(). | P#one().",
         ),
-        // Code that needs the old value does not define it.
+        // A read-modify-write cannot establish the initial definition.
         (
             "class One:\n\
              \x20   def go(self):\n\
@@ -1492,7 +1483,6 @@ fn classes_below_have_a_say_in_what_self_has() {
 #[test]
 fn methods_with_a_meaning_of_their_own_are_asked_first() {
     check_each(&[
-        // Operators.
         (
             "class C:\n\
              \x20   def __iadd__(self, other): return A()\n\
@@ -1502,7 +1492,6 @@ fn methods_with_a_meaning_of_their_own_are_asked_first() {
              c = C(); (c + 1).<<run>>(); (c + D()).<<run>>(); c += 1; c.<<run>>()\n",
             "B#run(). | ? | A#run().",
         ),
-        // A metaclass.
         (
             "class M(type):\n\
              \x20   def __call__(cls): return A()\n\
@@ -1511,7 +1500,6 @@ fn methods_with_a_meaning_of_their_own_are_asked_first() {
              C().<<run>>()\n",
             "?",
         ),
-        // Decorators.
         (
             "def replaced(function):\n\
              \x20   def inner(): return B()\n\
@@ -1529,7 +1517,7 @@ fn methods_with_a_meaning_of_their_own_are_asked_first() {
              make().<<run>>(); P().x.<<run>>(); C().<<run>>()\n",
             "B#run(). | B#run(). | A#run().",
         ),
-        // A function without an object.
+        // `staticmethod` must not bind the receiver.
         (
             "def same(value): return value\n\
              class P:\n\
@@ -1543,7 +1531,7 @@ fn methods_with_a_meaning_of_their_own_are_asked_first() {
 #[test]
 fn headers_and_classes_see_names_in_their_own_way() {
     check_each(&[
-        // Decorators and default values are outside of the function.
+        // Defaults use the enclosing scope; annotations see type parameters.
         (
             "T = name = A()\n\
              def f[T](a=T.<<run>>(), b=lambda: name.<<run>>(), c: <<T>> = 1):\n\
@@ -1552,7 +1540,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20   T.<<run>>()\n",
             "A#run(). | A#run(). | f().[T] | A#run().",
         ),
-        // A name of the class that has no value yet is the one of the module.
+        // Unbound class locals fall back to the module, not the enclosing function.
         (
             "x = A(); y = A()\n\
              def f(x, y):\n\
@@ -1562,7 +1550,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20       del y\n",
             "x. | y. | x. | y.",
         ),
-        // The same when the class has lost its value again.
+        // Deleting a class binding restores module fallback.
         (
             "x = A()\n\
              class C:\n\
@@ -1579,7 +1567,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20   def one(self, a=<<x>>): pass\n",
             "C#x. x.",
         ),
-        // A comprehension sees what is around the class.
+        // Comprehensions skip class locals but retain type parameters.
         (
             "T = x = A()\n\
              def f():\n\
@@ -1590,7 +1578,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20       [(x.<<run>>(), <<T>>) for one in [1]]\n",
             "B#run(). | f().C#[T]",
         ),
-        // The name of an exception is gone after the code that handles it.
+        // Exception targets are cleared at handler exit.
         (
             "def e(): pass\n\
              try: pass\n\
@@ -1607,7 +1595,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20       one()\n",
             "e. | e. | A#run(). | e. | B#run(). | A#run(). B#run().",
         ),
-        // `global` counts for the functions inside of a function, but not for those of a class.
+        // Nested functions inherit function-level `global`, not class-level `global`.
         (
             "x = A()\n\
              def f():\n\
@@ -1620,7 +1608,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20       def h(self, a=x.<<run>>()): x.<<run>>()\n",
             "A#run(). | A#run(). | B#run().",
         ),
-        // A definition replaces an argument only from there on.
+        // Rebinding a parameter affects subsequent references only.
         (
             "def f(value):\n\
              \x20   <<value>>\n\
@@ -1628,7 +1616,7 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20   <<value>>\n",
             "f().(value) | f().value().",
         ),
-        // Letters that look different are the same.
+        // NFKC normalization makes the ligature equivalent to `fi`.
         (
             "def fi(): pass\n\
              def g():\n\
@@ -1684,7 +1672,7 @@ fn a_module_can_have_something_else_under_a_name() {
             ),
         ],
         &[
-            // `remove` can take each of them out.
+            // Either export may be removed.
             "?",
             "?",
             "pairs.py/f().",
@@ -1693,10 +1681,10 @@ fn a_module_can_have_something_else_under_a_name() {
             "stars.py/h().",
             "lists.py/g(). some.py/f().",
             "lists.py/g(). some.py/f(). ways.py/C#g().",
-            // The import of the module replaced the function.
+            // Importing `pkg.run` can replace the function of the same name.
             "?",
             "pkg/__init__.py/go().",
-            // Who runs the test decides which one it is.
+            // Test runner path configuration determines which `util` is visible.
             "?",
             "?",
             "patched.py/g().",
@@ -1706,7 +1694,7 @@ fn a_module_can_have_something_else_under_a_name() {
     );
 }
 
-/// Limits keep the work small. A name behind one is open, even if a part of the answer is known.
+/// Truncation must not preserve a seemingly unique partial answer.
 #[test]
 fn names_behind_a_limit_are_open() {
     let lines = |line: fn(usize) -> String| (0..120).map(line).collect::<String>();
@@ -1734,7 +1722,6 @@ fn names_behind_a_limit_are_open() {
             "a.py/B#m().",
         ],
     );
-    // Conditions with too many parts, functions with too many arguments, and too long chains.
     let parts = " and isinstance(a, B)".repeat(100);
     let condition = format!(
         "class A:\n    def m(self): pass\nclass B:\n    def m(self): pass\n\
@@ -1763,7 +1750,7 @@ fn recursion_does_not_keep_what_seemed_right_at_first() {
                  def pick(x): return x\n\
                  class Far:\n    def go(self): return Real()\n";
     let files = [
-        // It takes some rounds until the names arrive, and all of them lead back to `main`.
+        // All paths eventually recurse through `main` after several inference rounds.
         (
             "pkg/__init__.py",
             "from .far import thing, make, Far\nimport main\nend = main.name(1), main.test(1), main.call(1)\n",

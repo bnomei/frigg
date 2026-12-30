@@ -1,14 +1,12 @@
-//! A symbol can repeat its file path thousands of times, as in `local src/main.rs:local 7`.
-//! Keep two string numbers instead. Both the path and the rest can be shared across symbols.
+//! Interns SCIP symbols as prefix and suffix pairs so local ids can share a file path.
 
 use rustc_hash::FxHashMap;
 
 use super::is_local_symbol;
 use super::string_table::{Interner, StringTable, TableFull};
 
-/// Split after the *first* separator, keeping it in the prefix. If a symbol starts with a
-/// complete prefix, it splits there too. So pairs sort exactly as the original strings do,
-/// even if a path contains separators or is the start of another path.
+/// Keeping the first separator in the prefix preserves whole-symbol sort order even
+/// when paths contain separators or one path prefixes another.
 fn split(symbol: &str) -> [&str; 2] {
     let separator = if is_local_symbol(symbol) { ":" } else { "`/" };
     let suffix = symbol.split_once(separator).map_or("", |(_, rest)| rest);
@@ -58,8 +56,7 @@ impl SymbolTable {
         })
     }
 
-    /// As in `StringTable::merge`, the old and new numbers both follow string order. So once the
-    /// parts have their new numbers, the two lists of pairs can be merged without sorting again.
+    /// Remapping preserves lexical order, so the two key lists need no further sorting.
     pub(super) fn merge(&mut self, other: &Self) -> Result<[Vec<u32>; 2], TableFull> {
         let [own, added] = self.parts.merge(&other.parts)?;
         let mut keys = Vec::with_capacity(self.len() + other.len());
@@ -92,7 +89,7 @@ impl SymbolTable {
     }
 }
 
-/// Split in the parallel part of loading, so the serial part gets the pieces already hashed.
+/// Splits and hashes symbols during parallel decode, before the serial merge.
 pub(super) struct DocumentSymbols {
     parts: Interner,
     keys: Vec<[u32; 2]>,
@@ -110,7 +107,7 @@ impl DocumentSymbols {
     }
 }
 
-/// While loading, use the order of arrival, just as `Interner` does.
+/// Temporary ids follow insertion order until the overlay is finalized.
 pub(super) struct SymbolInterner {
     parts: Interner,
     numbers: FxHashMap<[u32; 2], u32>,

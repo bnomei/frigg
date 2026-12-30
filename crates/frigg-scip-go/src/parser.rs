@@ -1,7 +1,5 @@
-//! Reads Go files, also those that somebody is in the middle of changing.
-//!
-//! Every bracket already knows its end, so a mistake inside of a block does not reach further than
-//! the block. The names in what is left out are kept, because they can be declarations.
+//! Parses Go declarations and bodies with error recovery bounded by lexer delimiter pairs.
+//! Skipped identifiers can shadow valid declarations, so recovery preserves possible bindings.
 
 use std::mem::{replace, take};
 
@@ -13,46 +11,42 @@ use crate::ast::{
 use crate::lexer::{Tok, Token};
 use crate::names::Name;
 
-/// How many tokens a declaration can have if several names get their types from it.
+/// Token limit for declarations whose type inference repeats across names.
 const MAX_SHARED: usize = 500;
 
-/// How deep code can be nested. What is deeper is left out.
 const MAX_DEPTH: u32 = 150;
 
 struct Parser<'t> {
     text: &'t str,
     tokens: &'t [Token],
     at: usize,
-    /// The tokens from here on belong to what is around.
+    /// First token belonging to the enclosing construct.
     limit: usize,
-    /// Whether to leave out what other files cannot see.
     is_brief: bool,
     depth: u32,
-    /// Whether `T {` starts a literal and not the block of a statement.
+    /// Disambiguates `T {` as a literal or the start of a statement block.
     allows_literals: bool,
-    /// Whether this is inside of a function or a value.
+    /// Function bodies and values hide nested type literals from other files.
     is_hidden: bool,
-    /// How many struct and interface types of the declaration other files can see.
+    /// Next externally visible struct or interface literal index in this declaration.
     literals: u32,
-    /// Names in what the block left out so far.
+    /// Potential declarations skipped in this block.
     skipped: Vec<Name>,
-    /// Whether this is directly between the brackets of parameters.
     is_in_params: bool,
-    /// The bracket around that misses its end, unless another kind of bracket is in between.
+    /// Unmatched enclosing delimiter, reset across a different delimiter kind.
     unclosed: Option<Tok>,
-    /// Whether a constant before the current one has a value.
+    /// A preceding const spec supplies a repeatable initializer.
     has_value: bool,
-    /// How many mistakes there are so far.
     mistakes: u32,
-    /// How many tokens were left out because nobody asks for them.
+    /// Hidden tokens excluded from the shared declaration size.
     left_out: usize,
-    /// Names that a statement without its block can declare.
+    /// Potential bindings from a header with no block.
     unclear: Vec<Name>,
-    /// How many names with a text there are so far.
+    /// Declaration names charged to the file budget.
     names: u32,
 }
 
-/// Reads the declarations of a file, or everything in it.
+/// Brief mode retains cross-file declarations; full mode also records bodies and positions.
 pub(crate) fn parse(text: &str, tokens: &[Token], is_brief: bool) -> File {
     let mut parser = Parser {
         text,
@@ -76,10 +70,8 @@ pub(crate) fn parse(text: &str, tokens: &[Token], is_brief: bool) -> File {
     parser.file()
 }
 
-/// The comments that hold the build constraint: `//go:build` alone, or all `// +build` lines.
-///
-/// The old lines only count before any other kind of comment, and if an empty line comes after them.
-/// `go list` was asked for all of this.
+/// `//go:build` takes precedence over legacy `// +build` lines. As in `go list`, legacy
+/// directives require a following blank line and must precede block comments.
 fn constraint(header: &str) -> Box<str> {
     let after = |text: &str, keyword: &str| {
         let rest = text.strip_prefix(keyword)?;
@@ -97,7 +89,7 @@ fn constraint(header: &str) -> Box<str> {
         }
         if !is_comment && let Some(text) = line.strip_prefix("//") {
             if let Some(constraint) = after(text, "go:build") {
-                // Go does not accept two, and neither does it accept an empty one.
+                // Go rejects duplicate or empty `//go:build` directives.
                 new = Some(new.map_or(constraint, |_| String::new()));
             }
             if is_start && let Some(words) = after(text.trim_start(), "+build") {
@@ -127,7 +119,6 @@ fn constraint(header: &str) -> Box<str> {
     }
 }
 
-/// The name of an embedded field with this type.
 fn last_name(mut ty: &Expr) -> Option<Ident> {
     loop {
         match (&ty.first, &ty.after[..]) {
@@ -141,7 +132,6 @@ fn last_name(mut ty: &Expr) -> Option<Ident> {
     }
 }
 
-/// Whether braces after an operand can belong to a literal of this type.
 fn is_literal_type(operand: &Expr, allows_names: bool) -> bool {
     let after = match &operand.after[..] {
         [after @ .., After::Index(_)] => after,
@@ -156,7 +146,7 @@ fn is_literal_type(operand: &Expr, allows_names: bool) -> bool {
     }
 }
 
-/// The names that the start of a statement declares, or can declare once it is finished.
+/// Includes possible bindings in unfinished statements.
 fn declared_names(stmt: &Stmt) -> impl Iterator<Item = Name> {
     let named = match stmt {
         Stmt::Decl(decl) => &decl.names[..],
@@ -173,7 +163,7 @@ fn declared_names(stmt: &Stmt) -> impl Iterator<Item = Name> {
     idents.map(|ident| ident.name)
 }
 
-/// Leaves out the type and values of something, because the rest of them is somewhere else.
+/// Discard partial type information when trailing text may extend a declaration.
 fn forget(decl: &mut Decl) {
     let unknown = First::Unknown.into();
     match &mut decl.data {
@@ -186,7 +176,6 @@ fn forget(decl: &mut Decl) {
     }
 }
 
-/// The bracket that belongs to an opening one.
 fn closing(opening: Tok) -> Tok {
     match opening {
         Tok::OpenParen => Tok::CloseParen,
@@ -247,7 +236,6 @@ impl Parser<'_> {
         Some(Ident { name, at })
     }
 
-    /// A name that is declared here.
     fn named(&mut self) -> Option<Named> {
         let number = self.at;
         let ident = self.ident()?;
@@ -256,8 +244,7 @@ impl Parser<'_> {
         Some(Named { ident, text })
     }
 
-    /// Leaves out a token that should not be there, and with an opening bracket everything up to its
-    /// end.
+    /// Recover past one unexpected token or an entire delimited group.
     fn skip_one(&mut self) {
         self.mistakes += 1;
         let start = self.at;
@@ -273,7 +260,7 @@ impl Parser<'_> {
             return;
         }
         if token.kind == Tok::Define {
-            // The names before it were read as the value of a line that is not finished.
+            // An unfinished expression may have consumed the next declaration's left side.
             let before = self.tokens[..start].iter().rev();
             let names = before.take_while(|token| matches!(token.kind, Tok::Ident | Tok::Comma));
             return self.skip_names(start - names.count());
@@ -285,7 +272,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Keeps all names from a token up to here as something that can be declared there.
+    /// Treat every skipped identifier as a potential declaration.
     fn skip_names(&mut self, start: usize) {
         if self.is_brief {
             return;
@@ -297,7 +284,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Leaves out what is in a bracket, because nobody asks for it.
+    /// Skip a hidden group without counting its contents against the shared token limit.
     fn skip_inside(&mut self) {
         let start = self.at;
         let token = self.tokens[start];
@@ -306,9 +293,8 @@ impl Parser<'_> {
         self.left_out += self.at - start;
     }
 
-    /// Whether a token that is left out can be a name that is declared there.
     fn can_declare(&self, number: usize) -> bool {
-        /// How far to look for the end or start of names with commas between them.
+        /// Bound lookaround in comma-separated identifier lists.
         const NEAR: usize = 16;
         if self.tokens[number].kind != Tok::Ident {
             return false;
@@ -323,21 +309,18 @@ impl Parser<'_> {
             || last.is_some_and(|token| matches!(token.kind, Tok::Const | Tok::Type | Tok::Var))
     }
 
-    /// Goes on after a bracket that ends at this token. It can miss its closing one.
     fn leave(&mut self, opening: Tok, end: usize) {
         self.at = end.clamp(self.at, self.limit);
         let is_closed = self.eat(closing(opening));
         self.mistakes += u32::from(!is_closed);
     }
 
-    /// Something that is no Go, where something else has to be.
     fn unknown(&mut self) -> Expr {
         self.mistakes += 1;
         First::Unknown.into()
     }
 
-    /// Gives back what was read, unless something follows that cannot come after it. Then a mistake
-    /// is around, and the names can mean anything.
+    /// Unexpected trailing tokens invalidate the parsed expression.
     fn followed(&mut self, expr: Expr, by: &[Tok]) -> Expr {
         match self.kind() {
             Tok::Comma | Tok::End => expr,
@@ -352,7 +335,6 @@ impl Parser<'_> {
         }
     }
 
-    /// Goes on inside of a bracket, up to its end.
     fn inside<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let opening = self.kind();
         let end = (self.tokens[self.at].end as usize).min(self.limit);
@@ -374,7 +356,6 @@ impl Parser<'_> {
         value
     }
 
-    /// Reads what commas separate, up to the end of a bracket.
     fn separated(&mut self, mut read: impl FnMut(&mut Self)) {
         loop {
             self.skip_lines();
@@ -383,7 +364,7 @@ impl Parser<'_> {
             }
             let start = self.at;
             read(self);
-            // Go wants a comma at the end of a line. These can be the statements of a block.
+            // Without a trailing comma the next line may start a statement.
             self.mistakes += u32::from(self.kind() == Tok::Newline);
             self.skip_lines();
             if self.kind() != Tok::End && !self.eat(Tok::Comma) {
@@ -396,13 +377,13 @@ impl Parser<'_> {
         }
     }
 
-    /// Runs what goes one level deeper, or leaves out the rest of the bracket or block.
+    /// Skip the rest of the enclosing delimiter at the nesting limit.
     fn deeper<T>(&mut self, too_deep: T, read: impl FnOnce(&mut Self) -> T) -> T {
         if self.depth >= MAX_DEPTH {
             self.mistakes += 1;
             let start = self.at;
             self.skip_until(|_| false);
-            // What declares a name is not looked for here.
+            // At the depth limit, treat every skipped identifier as a potential binding.
             self.skip_names(start);
             return too_deep;
         }
@@ -412,7 +393,6 @@ impl Parser<'_> {
         value
     }
 
-    /// Runs what other files cannot see.
     fn hidden<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let is_hidden = replace(&mut self.is_hidden, true);
         let value = read(self);
@@ -456,7 +436,7 @@ impl Parser<'_> {
                     });
                     if self.has_rest() {
                         if is_alone {
-                            // The name is missing, and this is the inside of the declaration.
+                            // Missing declaration name before the body.
                             decls.truncate(start);
                         }
                         decls[start..].iter_mut().for_each(forget);
@@ -477,14 +457,12 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the line ends after this token.
     fn is_alone(&self) -> bool {
         let next = self.tokens[(self.at + 1).min(self.tokens.len() - 1)];
         let end = self.tokens[self.at].end as usize;
         self.text[end..(next.start as usize).max(end)].contains('\n')
     }
 
-    /// Reads one or, in parentheses, several of what follows a keyword.
     fn group(&mut self, mut read: impl FnMut(&mut Self, u32)) {
         self.next();
         self.has_value = false;
@@ -513,7 +491,7 @@ impl Parser<'_> {
 
     fn end_of_line(&mut self) {
         if !is_line_end(self.kind()) {
-            // With a mistake in the line, a `;` can belong to something like `for`.
+            // A semicolon may belong to a malformed `for` header.
             self.skip_until(|kind| matches!(kind, Tok::Newline | Tok::Case | Tok::Default));
         }
         self.next_line();
@@ -553,7 +531,6 @@ impl Parser<'_> {
 
     // Declarations
 
-    /// Reads names with commas between them.
     fn names(&mut self) -> Vec<Named> {
         let mut names = Vec::new();
         while let Some(name) = self.named() {
@@ -565,7 +542,7 @@ impl Parser<'_> {
         names
     }
 
-    /// Leaves out a declaration that ends after its names. Somebody can still be writing them.
+    /// A declaration ending at its names may end mid-identifier.
     fn unfinished(&mut self, names: &[Named]) -> Option<Decl> {
         self.mistakes += 1;
         self.unclear
@@ -591,7 +568,7 @@ impl Parser<'_> {
             false => Vec::new(),
         };
         if !values.is_empty() && !matches!(self.kind(), Tok::End | Tok::Newline | Tok::Semicolon) {
-            // They can be the names of a definition in the next line.
+            // A short declaration on the next line may own these names.
             values = vec![self.unknown()];
         }
         let data = match keyword {
@@ -648,7 +625,7 @@ impl Parser<'_> {
         }
         match self.kind_at(2) {
             Tok::Comma
-            // Somebody is still writing the list.
+            // Allow incomplete parameter lists.
             | Tok::Newline
             | Tok::End
             | Tok::Ident
@@ -660,7 +637,7 @@ impl Parser<'_> {
             | Tok::Tilde
             | Tok::OpenBracket
             | Tok::Arrow => true,
-            // `[P *C]` could be both, and then it is the length of an array.
+            // Go parses ambiguous `[P *C]` as an array length.
             Tok::Star | Tok::OpenParen => {
                 let end = self.tokens[self.at].end as usize;
                 let mut at = self.at + 2;
@@ -699,7 +676,7 @@ impl Parser<'_> {
             true => self.type_params(),
             false => Vec::new(),
         };
-        // With a mistake up to here, any name can be the one of a type parameter.
+        // A malformed receiver or parameter list can hide type parameters.
         let has_more = self.kind() == Tok::OpenParen && self.mistakes == mistakes;
         let Some(name) = name.filter(|_| has_more) else {
             self.skip_until(is_line_end);
@@ -709,7 +686,7 @@ impl Parser<'_> {
         let mut signature = self.whole_signature(&[Tok::OpenBrace, Tok::Newline, Tok::Semicolon]);
         let mut body = None;
         if self.kind() != Tok::OpenBrace {
-            // Something is wrong with the signature, or the function is written in assembly.
+            // A bodyless declaration can refer to an assembly implementation.
             self.skip_until(|kind| is_line_end(kind) || kind == Tok::OpenBrace);
         }
         let has_body = self.kind() == Tok::OpenBrace;
@@ -719,21 +696,21 @@ impl Parser<'_> {
             }
             match self.is_brief {
                 true => self.skip_inside(),
-                // Parameters that could not be read can be used in the body.
+                // Skipped parameter names still shadow outer bindings in the body.
                 false => body = Some(self.hidden(Self::block_with_skipped)),
             }
         }
         let is_closed = self.tokens[self.at - 1].kind == Tok::CloseBrace;
-        // With another block after it, the first one can be a result like `struct { … }`.
+        // With two blocks, the first may be an anonymous struct result.
         let knows_results = has_body && self.kind() != Tok::OpenBrace;
         self.next_line();
         let has_rest = self.has_rest();
         if !is_closed || has_rest {
-            // A brace is missing somewhere, so nobody knows which blocks the names are in.
+            // Missing braces make all block boundaries in the body uncertain.
             body = None;
         }
         if has_rest && !knows_results {
-            // Something of the line is missing, and results can be in it.
+            // The trailing fragment may contain result types.
             let names = vec![Ident::none()];
             let ty = First::Unknown.into();
             signature.results = vec![Params { names, ty }];
@@ -750,7 +727,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Whether what follows can be the rest of the declaration before it, which ended too early.
+    /// Detects trailing fragments that could extend the previous declaration.
     fn has_rest(&mut self) -> bool {
         self.skip_lines();
         let token = self.tokens[self.at.min(self.tokens.len() - 1)];
@@ -760,7 +737,7 @@ impl Parser<'_> {
             token.kind,
             Tok::Const | Tok::End | Tok::Func | Tok::Import | Tok::Type | Tok::Var
         );
-        // At the start of a line, somebody can be writing the keyword of the next one.
+        // A column-zero identifier may be a partial declaration keyword.
         !is_declaration && !(is_first && token.kind == Tok::Ident)
     }
 
@@ -831,7 +808,6 @@ impl Parser<'_> {
         }
     }
 
-    /// A signature with nothing after it but these.
     fn whole_signature(&mut self, by: &[Tok]) -> Signature {
         let mut signature = self.signature();
         if let [result] = &mut signature.results[..] {
@@ -841,27 +817,24 @@ impl Parser<'_> {
         signature
     }
 
-    /// The token that comes after a bracket and everything in it.
     fn after_bracket(&self, number: usize) -> usize {
         let end = (self.tokens[number].end as usize).max(number + 1);
         end + usize::from(self.has_end(number))
     }
 
-    /// Whether the bracket at a token has a closing one.
     fn has_end(&self, number: usize) -> bool {
         let opening = self.tokens[number];
         let last = self.tokens.get(opening.end as usize);
         last.is_some_and(|last| last.kind == closing(opening.kind))
     }
 
-    /// Whether a bracket after a name belongs to the type of something with this name, as in
-    /// `a [3]int`, and not to the name, as in `List[int]`. `is_end` tells what follows a type.
+    /// Distinguishes an array parameter (`a [3]int`) from an instantiated type (`List[int]`).
     fn is_array_after_name(&self, is_end: impl Fn(Tok) -> bool) -> bool {
         if self.kind_at(2) == Tok::CloseBracket {
             return true;
         }
         if !self.has_end(self.at + 1) {
-            // It is more likely that somebody writes the type of a name.
+            // Favor an incomplete parameter type over a generic instantiation.
             return true;
         }
         let after = self.after_bracket(self.at + 1);
@@ -872,9 +845,8 @@ impl Parser<'_> {
         kind != Tok::End && !is_end(kind)
     }
 
-    /// Reads parameters, and whether the last one takes any number of values.
     fn params(&mut self, are_types: bool) -> (Vec<Params>, bool) {
-        // Without a type if it is a name or a type.
+        // Defer classifying bare identifiers as parameter names or unnamed types.
         let mut entries = Vec::<(Ident, Option<Expr>)>::new();
         let is_around = replace(&mut self.is_in_params, true);
         let mut is_variadic = false;
@@ -905,7 +877,7 @@ impl Parser<'_> {
             let ty = parser.followed(ty, &[]);
             entries.push((name, Some(ty)));
         });
-        // What is left over before the bracket ends also belongs to it.
+        // Remaining tokens may still introduce parameter names.
         self.skip_until(|_| false);
         self.is_in_params = is_around;
         let end = self.tokens.get(self.limit).map(|token| token.kind);
@@ -927,7 +899,7 @@ impl Parser<'_> {
                     names.push(Ident::none());
                     match is_closed {
                         true => First::Ident(name).into(),
-                        // Its type can still come.
+                        // A type may still follow the identifier.
                         false => First::Unknown.into(),
                     }
                 }
@@ -936,7 +908,7 @@ impl Parser<'_> {
             all.push(Params { names, ty });
         }
         if !names.is_empty() {
-            // Either all have a name or none. With a mistake, nobody knows which are the names.
+            // Mixed named and unnamed entries make all parameter bindings uncertain.
             self.mistakes += 1;
             let known = all.iter().flat_map(|params| &params.names).chain(&names);
             self.skipped.extend(known.map(|ident| ident.name));
@@ -950,7 +922,7 @@ impl Parser<'_> {
             let ty = First::Unknown.into();
             all.push(Params { names, ty });
         }
-        // Another name for a parameter makes no difference to other files.
+        // Renaming ordinary parameters must not invalidate other files.
         if self.is_brief && !are_types {
             let names = all.iter_mut().flat_map(|params| &mut params.names);
             names.for_each(|name| *name = Ident::none());
@@ -1025,7 +997,6 @@ impl Parser<'_> {
         types
     }
 
-    /// Types that start with a keyword or bracket, except functions.
     fn type_literal(&mut self) -> Expr {
         let first = match self.kind() {
             Tok::OpenBracket => {
@@ -1078,7 +1049,7 @@ impl Parser<'_> {
                 let literal = self.literal();
                 let mut fields = Vec::new();
                 let is_whole = self.lines(|parser| fields.extend(parser.fields()));
-                // Without a `}`, the last line can end in the middle of a name.
+                // An unclosed struct may end mid-identifier.
                 let is_closed = self.tokens[self.at - 1].kind == Tok::CloseBrace;
                 fields.pop_if(|fields| !is_closed && fields.is_embedded);
                 First::Struct(Box::new(Struct {
@@ -1093,8 +1064,7 @@ impl Parser<'_> {
         first.into()
     }
 
-    /// Reads the parts of a struct or interface, which have a line each. Returns whether there is
-    /// nothing else in it.
+    /// Returns false if recovery may have skipped a struct or interface member.
     fn lines(&mut self, mut read: impl FnMut(&mut Self)) -> bool {
         let mistakes = self.mistakes;
         if self.kind() != Tok::OpenBrace {
@@ -1134,7 +1104,7 @@ impl Parser<'_> {
         let ty = self.ty();
         if !is_named {
             let ident = last_name(&ty)?;
-            // The name is the last one outside of brackets.
+            // Embedded field names exclude type arguments.
             let mut last = start;
             let mut at = start;
             while at < self.at && self.tokens[at].kind != Tok::OpenBracket {
@@ -1174,7 +1144,7 @@ impl Parser<'_> {
             }
         });
         let is_closed = self.tokens[self.at - 1].kind == Tok::CloseBrace;
-        // The last line can end in the middle of a name.
+        // An unclosed interface may end mid-identifier.
         elements.pop_if(|_| !is_closed);
         First::Interface(Box::new(Interface {
             methods,
@@ -1184,7 +1154,6 @@ impl Parser<'_> {
         }))
     }
 
-    /// A type, or several with `|` between them.
     fn constraint(&mut self) -> Expr {
         let mut all = self.constraint_term();
         while self.eat(Tok::Pipe) {
@@ -1288,7 +1257,7 @@ impl Parser<'_> {
                 return First::Ident(ident).into();
             }
             Tok::Int => First::Int(match self.token_text(self.at) {
-                // `010` is 8.
+                // Leading zeroes can indicate octal, not decimal.
                 text if text.len() > 1 && text.starts_with('0') => u64::MAX,
                 text => text.parse().unwrap_or(u64::MAX),
             }),
@@ -1306,7 +1275,7 @@ impl Parser<'_> {
                     let inner = parser.expr();
                     match parser.kind() {
                         Tok::End => inner,
-                        // `(a, b)` can become the arguments of something.
+                        // A tuple-like fragment may be an incomplete call argument list.
                         _ => parser.unknown(),
                     }
                 });
@@ -1321,7 +1290,7 @@ impl Parser<'_> {
                     return First::FunctionType(Box::new(signature)).into();
                 }
                 let mut body = None;
-                // With a mistake in the signature, any name in the body can be a parameter.
+                // A malformed signature can shadow any name in a function literal.
                 match self.is_brief || self.mistakes != mistakes {
                     true => self.skip_inside(),
                     false => body = Some(self.hidden(Self::block)),
@@ -1337,8 +1306,7 @@ impl Parser<'_> {
         first.into()
     }
 
-    /// Forgets what the value of an operand is, if the bracket that it ends with has no end. A
-    /// selector can still follow.
+    /// An unclosed operand can still take a selector, changing its type.
     fn unsettled_without_end(&self, mut operand: Expr, opening: usize) -> Expr {
         if !self.has_end(opening) {
             operand.after.push(After::Unsettled(Ident::none()));
@@ -1346,7 +1314,6 @@ impl Parser<'_> {
         operand
     }
 
-    /// Reads selectors, calls and the like after an operand.
     fn after_operand(&mut self, mut operand: Expr) -> Expr {
         loop {
             let opening = self.at + usize::from(self.kind() == Tok::Dot);
@@ -1368,7 +1335,6 @@ impl Parser<'_> {
                         }))
                     }
                     _ => {
-                        // Somebody is writing the name right now.
                         self.mistakes += 1;
                         self.next();
                         After::Selector(Ident::none())
@@ -1392,7 +1358,7 @@ impl Parser<'_> {
                 }
                 Tok::OpenBrace if is_literal_type(&operand, self.allows_literals) => {
                     if self.unclosed == Some(Tok::OpenBracket) {
-                        // The type can be what is before the bracket.
+                        // An unclosed type argument list can change the literal's type.
                         operand.after.push(After::Unsettled(Ident::none()));
                     }
                     After::Elements(self.elements())
@@ -1425,7 +1391,7 @@ impl Parser<'_> {
                         let start = parser.at;
                         let mut expr = parser.expr();
                         if parser.unclosed.is_some() && parser.kind() == Tok::Colon {
-                            // It can also be the key in a literal around.
+                            // The key may belong to an enclosing composite literal.
                             expr = First::Unknown.into();
                         }
                         all.push(parser.followed(expr, &[Tok::Colon]));
@@ -1437,7 +1403,7 @@ impl Parser<'_> {
             }
         });
         if self.mistakes != mistakes {
-            // It can also be the start of a slice.
+            // An incomplete index can still become a slice.
             all.push(First::Unknown.into());
             return After::Index(all);
         }
@@ -1447,7 +1413,6 @@ impl Parser<'_> {
         }
     }
 
-    /// The elements of a literal between its braces.
     fn elements(&mut self) -> Vec<Element> {
         let mut elements = Vec::new();
         if self.is_brief {
@@ -1462,7 +1427,7 @@ impl Parser<'_> {
                     if parser.eat(Tok::Colon) {
                         parser.skip_lines();
                         key = Some(replace(&mut value, First::Unknown.into()));
-                        // With another `:` the value is missing, and this is the next key.
+                        // A second colon suggests a missing value followed by the next key.
                         value = parser.element();
                     }
                     value = parser.followed(value, &[]);
@@ -1489,7 +1454,7 @@ impl Parser<'_> {
         block
     }
 
-    /// Reads a block that gets the names that were left out before it.
+    /// Includes potential bindings skipped in the preceding signature.
     fn block_with_skipped(&mut self) -> Block {
         let mut stmts = Vec::new();
         if self.kind() == Tok::OpenBrace {
@@ -1504,10 +1469,9 @@ impl Parser<'_> {
         Block { stmts, skipped }
     }
 
-    /// Reads statements up to the end of the block or the next case.
     fn stmts(&mut self) -> Vec<Stmt> {
         let mut stmts = Vec::<Stmt>::new();
-        // The first one in the line, and the first one after the last clause without `case`.
+        // Statement indices at the last line and inferred clause boundaries.
         let (mut line, mut clause) = (0, 0);
         loop {
             self.skip_lines();
@@ -1525,16 +1489,16 @@ impl Parser<'_> {
             let has_more = !is_complete && !is_over;
             let mut lost = Vec::new();
             if has_more && self.kind() == Tok::Colon {
-                // This is a clause without `case`, so nothing before it is declared here.
+                // A missing `case` may put earlier bindings in a different clause.
                 let before = &stmts[replace(&mut clause, count)..count];
                 lost.extend(before.iter().flat_map(declared_names));
             } else if has_more || self.mistakes != mistakes {
-                // `a := b; c {` can miss an `if`, and then `a` is only declared in the block.
+                // A missing `if` in `a := b; c {` would limit `a` to the conditional.
                 let before = &stmts[replace(&mut line, count)..count];
                 lost.extend(before.iter().flat_map(declared_names));
             }
             if has_more {
-                // With a mistake in the line, the names in it can mean anything.
+                // Trailing tokens invalidate the apparent bindings of a simple statement.
                 if let [last] = &mut stmts[count..]
                     && !last.has_block()
                 {
@@ -1554,8 +1518,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads a statement, or only its label. Returns whether the end of the line was read too, or
-    /// does not matter.
+    /// Returns true when the caller need not consume a line terminator.
     fn stmt(&mut self, stmts: &mut Vec<Stmt>) -> bool {
         match self.kind() {
             Tok::Ident if self.kind_at(1) == Tok::Colon => {
@@ -1594,12 +1557,12 @@ impl Parser<'_> {
                 stmts.push(Stmt::Expr(self.expr()));
             }
             _ => match self.simple_stmt() {
-                // The `for` before it is missing.
+                // Recover a range clause without `for`.
                 Some(stmt @ Stmt::Range(_)) => {
                     self.mistakes += 1;
                     self.unclear.extend(declared_names(&stmt));
                 }
-                // Nobody would write only a name, so there is more to come.
+                // A bare name can still become a declaration.
                 Some(Stmt::Expr(name))
                     if name.as_ident().is_some() && self.tokens[self.at - 1].kind == Tok::Ident =>
                 {
@@ -1631,8 +1594,7 @@ impl Parser<'_> {
             )
     }
 
-    /// Reads an expression, assignment, definition or the like. A `range` clause is left with an
-    /// empty body.
+    /// Leaves the body of a `range` clause for the enclosing loop parser.
     fn simple_stmt(&mut self) -> Option<Stmt> {
         if !self.starts_expr() {
             return None;
@@ -1667,7 +1629,6 @@ impl Parser<'_> {
                 self.eat(Tok::Step);
                 match left.len() {
                     1 => Stmt::Expr(left.swap_remove(0)),
-                    // This is an assignment that somebody has not finished.
                     _ => Stmt::Assign {
                         left,
                         right: Vec::new(),
@@ -1690,8 +1651,8 @@ impl Parser<'_> {
         }))
     }
 
-    /// Reads the statements in front of a block: `init; condition; post`, or only the condition. The
-    /// end of a line could stand for a `;` too, but most likely somebody is still writing the line.
+    /// Parses `init; condition; post` or a lone condition. Treat a newline as an incomplete
+    /// header rather than an implicit separator.
     fn header(&mut self) -> [Option<Stmt>; 3] {
         self.allows_literals = false;
         let mut condition = match self.kind() {
@@ -1713,7 +1674,7 @@ impl Parser<'_> {
         if has_block && self.at == end {
             return all;
         }
-        // It is not finished. Without a block, nobody knows how far its names reach.
+        // A missing block leaves the scope of header bindings unknown.
         let names = all.iter().flatten().flat_map(declared_names);
         let names = names.collect::<Vec<_>>();
         if !has_block {
@@ -1723,7 +1684,7 @@ impl Parser<'_> {
     }
 
     fn if_stmt(&mut self) -> Stmt {
-        // Nearly all have one, and an arm is large.
+        // Avoid spare capacity for large arms in the common single-arm case.
         let mut arms = Vec::with_capacity(1);
         let mut other = None;
         loop {
@@ -1770,14 +1731,14 @@ impl Parser<'_> {
         let is_guard = |value: &Expr| matches!(value.after[..], [.., After::Assert(None)]);
         let (bound, mut value) = match tag {
             Some(Stmt::Expr(value)) if is_guard(&value) => (None, value),
-            // `=` is a mistake for `:=` there.
+            // Recover `=` as `:=` in a type switch guard.
             Some(Stmt::Define { left, mut right } | Stmt::Assign { left, mut right })
                 if matches!(&right[..], [value] if is_guard(value)) && left.len() == 1 =>
             {
                 (left[0].as_ident(), right.swap_remove(0))
             }
             mut tag => {
-                // Only a type switch can declare a name there, and this one is not finished.
+                // A declaration here indicates an incomplete type switch.
                 if let Some(stmt @ (Stmt::Define { .. } | Stmt::Assign { .. })) = &mut tag {
                     *stmt = Stmt::Unclear(declared_names(stmt).collect());
                 }
@@ -1811,7 +1772,6 @@ impl Parser<'_> {
         clauses
     }
 
-    /// Whether a `:` comes before the end of the line.
     fn has_colon(&self) -> bool {
         let mut at = self.at;
         while at < self.limit {
@@ -1833,7 +1793,7 @@ impl Parser<'_> {
         let (mut values, mut communication) = (Vec::new(), None);
         match (is_default, is_select) {
             (true, _) => {}
-            // What follows can also be the first statement.
+            // Without a colon the next expression may start the clause body.
             _ if !self.has_colon() => {}
             (_, true) => communication = self.simple_stmt(),
             (_, false) => values = self.expr_list(),

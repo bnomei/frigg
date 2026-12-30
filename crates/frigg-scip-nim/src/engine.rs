@@ -1,7 +1,5 @@
-//! What a file knows while it is read from top to bottom: the names in scope, and what types are.
-//!
-//! [`crate::code`] goes through the code with it, and [`crate::overloads`] chooses between
-//! routines with the same name.
+//! Per-file Nim scope, candidate lookup and type inference for [`crate::code`]
+//! and [`crate::overloads`].
 
 use std::cell::OnceCell;
 use std::ops::Deref;
@@ -25,10 +23,9 @@ use crate::types::{
     Signature, Ty,
 };
 
-/// How far aliases and parent types are followed. They can lead back to themselves.
+/// Bound traversal of cyclic aliases and inheritance chains.
 const MAX_STEPS: usize = 64;
 
-/// A declaration that a name can refer to.
 #[derive(Debug, Clone)]
 pub(crate) enum DeclRef<'p> {
     Project(&'p Decl),
@@ -46,22 +43,20 @@ impl Deref for DeclRef<'_> {
     }
 }
 
-/// Which names are looked up again where the code around them is used.
+/// Names subject to a second lookup at the instantiation site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Again {
     Never,
-    /// In a generic routine: those that several routines have.
+    /// Generic routines reconsider overloads.
     Shared,
-    /// In a template: also those in `value.name`.
+    /// Templates also reconsider dotted names such as `value.name`.
     Dotted,
 }
 
-/// What a name in scope stands for.
 #[derive(Debug, Clone)]
 pub(crate) enum Binding<'p> {
     Decl(DeclRef<'p>),
-    /// Something without a declaration in the code, such as `result`, or a name that a template
-    /// declares around the code that it gets.
+    /// No source declaration, e.g. `result` or a template-injected name.
     Implicit(Ty, Mention),
 }
 
@@ -72,25 +67,24 @@ struct Entry<'p> {
     binding: Binding<'p>,
 }
 
-/// Everything that a name can mean at some place, from the inside to the outside.
+/// Visible bindings ordered from innermost to outermost scope.
 #[derive(Debug, Default)]
 pub(crate) struct Candidates<'p> {
-    /// With a number that is the same for those of the same scope.
+    /// Equal depths denote the same scope.
     pub all: Vec<(u32, DeclRef<'p>)>,
-    /// Those of them that are there only if a `when` says so. Without them the name means
-    /// something else.
+    /// Conditional declarations from `when` branches.
     pub maybe: Vec<Id>,
-    /// The type of something without a declaration, which hides everything further outside.
+    /// Implicit binding that shadows outer scopes.
     pub implicit: Option<(Ty, Mention)>,
-    /// Whether something without a declaration is further outside than all of them.
+    /// An implicit binding lies outside the explicit candidates.
     pub is_behind: bool,
-    /// Whether a module that is not part of the project could have the name too.
+    /// Lookup may have missed external or excess candidates.
     pub is_open: bool,
-    /// Whether anything in the project has the name.
+    /// The name may occur elsewhere in the project, even if not visible here.
     pub exists: bool,
     /// Whether the standard library declares the name.
     pub is_common: bool,
-    /// Whether everything is declared later in the file.
+    /// Only later declarations were found.
     pub is_late: bool,
 }
 
@@ -108,28 +102,26 @@ impl<'p> Candidates<'p> {
         self.is_common = names.is_common;
     }
 
-    /// Whether this is what the name means only if a `when` says so, and there is something else.
+    /// A conditional binding matters only if another target could take its place.
     pub(crate) fn is_maybe(&self, decl: &Decl) -> bool {
         (self.all.len() > 1 || self.is_behind) && self.maybe.contains(&decl.id)
     }
 
-    /// Whether only a package that is not in the repository can have the name.
     pub(crate) fn is_outside(&self) -> bool {
         self.all.is_empty() && self.implicit.is_none() && self.is_open && !self.exists
     }
 }
 
-/// What is known about a place in the text.
+/// Resolution status of a source occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mention {
     Refer(Id),
     Outside,
-    /// Nothing that is seen from here has the name. It is open if another part of the file does.
+    /// No visible binding. Keep the reference open if the name is known elsewhere.
     Nowhere,
     Open,
 }
 
-/// Something that the file declares.
 #[derive(Debug, Clone)]
 pub(crate) struct Defined {
     pub at: (u32, u32),
@@ -139,13 +131,12 @@ pub(crate) struct Defined {
     pub implements: Vec<Key>,
 }
 
-/// The routine around the current place.
 #[derive(Debug, Clone)]
 pub(crate) struct Frame {
     pub result: Ty,
 }
 
-/// Converters by the declared type that they take. Those that can take several are under `None`.
+/// Converters by nominal input type. `None` is the fallback for non-specific inputs.
 type Converters<'p> = FxHashMap<Option<Id>, Vec<&'p Decl>>;
 
 pub(crate) struct Engine<'a, 'p> {
@@ -153,65 +144,56 @@ pub(crate) struct Engine<'a, 'p> {
     world: &'a dyn World<'p>,
     pub path: Name,
     pub file: Option<FileAnswer<'p>>,
-    /// Symbols of the names that an item declares, by their [`address`].
+    /// Declaration IDs keyed by transient [`address`].
     pub ids: FxHashMap<usize, Id>,
-    /// The type parameters of the declaration that is read.
     generics: Vec<Name>,
     scopes: FxHashMap<Name, Vec<Entry<'p>>>,
-    /// All names that were in a scope, and words that a macro could make a name of.
+    /// Includes names from closed scopes and possible macro-generated bindings.
     pub words: FxHashSet<Name>,
-    /// The names of every open scope.
+    /// Names to unbind when each scope closes.
     opened: Vec<Vec<Name>>,
-    /// All declarations of the file, for what is used before its place.
+    /// File-wide index for forward references.
     own: Option<FxHashMap<Name, Vec<(usize, &'p Decl)>>>,
-    /// The number of the declaration whose code is read, which sees only those before it.
+    /// Declaration index limiting source-order visibility.
     pub before: usize,
-    /// Members and declarations of types that only this file knows.
     members: FxHashMap<(Id, Name), Rc<Member>>,
     local_types: FxHashMap<u32, Rc<Decl>>,
     pub locals: u32,
-    /// Types that were found since the project was put together.
+    /// Type refinements not present in the project index.
     inferred: FxHashMap<Id, Ty>,
     pub branches: Rc<[Branch]>,
     pub frames: Vec<Frame>,
     pub mentions: Vec<(u32, u32, Mention)>,
     pub defined: Vec<Defined>,
-    /// Nothing is said about the names while this is set.
+    /// Suppress occurrence output during speculative inference.
     pub is_silent: bool,
-    /// Whether the module is only read for what it declares. Then everything in it is seen from
-    /// everywhere.
+    /// Outline mode permits lookup across the entire module.
     is_outline: bool,
-    /// Names that a template declares only for the code that it gets.
+    /// Template bindings visible only in supplied code.
     pub lent: Vec<Name>,
-    /// The types of the module whose declaration was read, of which the values are there for sure.
+    /// Module types already visited, whose enum values are in scope.
     pub read_types: FxHashSet<Id>,
-    /// Whether something was nested too deep. What it declares is not known, so from then on no
-    /// name is certain.
+    /// A nesting cutoff can hide declarations, invalidating subsequent definite links.
     pub is_cut: bool,
-    /// What the file declares for others, by the places of the names.
+    /// Module declarations by source offset.
     pub items: FxHashMap<u32, (&'a Item, &'p Decl)>,
-    /// Those of them that were found in the current block after a call.
+    /// Module declarations found in the current trailing block.
     pub found_items: Vec<&'p Decl>,
-    /// The parameters of the templates around the current place. They take the place of any name.
+    /// Enclosing template parameters can substitute even declaration names.
     pub placeholders: Vec<(Name, Id)>,
-    /// The names of the blocks around the current place.
     pub labels: Vec<(Name, Id)>,
-    /// What the routines around the current place do with names.
     pub again: Again,
-    /// Whether the names in it mean what they mean at the place of the call.
+    /// A dirty template resolves names at the call site.
     pub is_dirty: bool,
-    /// Whether the next expression is what a loop goes through.
+    /// Prefer iterator overloads for the next loop source expression.
     pub is_loop: bool,
-    /// Whether the last call was one of an iterator.
     pub was_iterator: bool,
-    /// The number of the last `when`.
     pub whens: u32,
-    /// How many macros are around that can make anything of the code.
+    /// Nesting depth of macros that can reinterpret their arguments.
     pub macros: u32,
     converters: OnceCell<Converters<'p>>,
 }
 
-/// Words of the language that stand for types.
 fn keyword(name: Name) -> Option<Basic> {
     static WORDS: OnceLock<FxHashMap<Name, Basic>> = OnceLock::new();
     let words = WORDS.get_or_init(|| {
@@ -271,7 +253,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Reads a module for what it declares, and nothing else.
     pub(crate) fn outline(world: &'a dyn World<'p>, path: Name, text: &'a str) -> Self {
         Self {
             is_outline: true,
@@ -288,7 +269,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.file.map_or(self.path, |file| file.home)
     }
 
-    /// Whether a module shows this one its private fields.
     fn is_home(&self, module: Name) -> bool {
         let friends = self.file.map_or(&[][..], |file| file.friends);
         let is_counted = self.budget().spend(friends.len() / 8);
@@ -299,7 +279,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.world.ask(question)
     }
 
-    /// Whether anything in the project has a name.
     pub(crate) fn is_known(&self, node: Node<'_>) -> bool {
         let name = name_of(node.text(self.text));
         if self.words.contains(&name) {
@@ -335,9 +314,8 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.opened.push(Vec::new());
     }
 
-    /// Returns the names that were declared in it.
     pub(crate) fn close_scope(&mut self) -> Vec<Name> {
-        // The scope of the module stays.
+        // Never pop the module scope.
         if self.opened.len() < 2 {
             return Vec::new();
         }
@@ -363,7 +341,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Whether the last thing with this name in the scope is one that is not known.
+    /// Check for an open binding in this exact scope and `when` branch.
     pub(crate) fn is_hidden(&self, name: Name) -> bool {
         let entry = self.scopes.get(&name).and_then(|entries| entries.last());
         entry.is_some_and(|entry| {
@@ -373,7 +351,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         })
     }
 
-    /// The local variable that another alternative of a `when` declares under this name.
+    /// Same-scope variable in a mutually exclusive `when` branch.
     pub(crate) fn twin(&self, name: Name) -> Option<&Decl> {
         let depth = self.opened.len() as u32;
         let entry = self.scopes.get(&name)?.last()?;
@@ -392,7 +370,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// What makes other types out of arguments.
     pub(crate) fn converters(&self) -> &Converters<'p> {
         self.converters.get_or_init(|| {
             let mut found = Converters::default();
@@ -417,7 +394,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         })
     }
 
-    /// What the module declares under a name, wherever that is, with the numbers.
+    /// Include later declarations and retain their source-order indices.
     fn own(&mut self, name: Name) -> Vec<(usize, &'p Decl)> {
         let decls = self.file.map_or(&[][..], |file| file.decls);
         let budget = self.world.budget();
@@ -430,14 +407,12 @@ impl<'a, 'p> Engine<'a, 'p> {
             own
         });
         let found = own.get(&name).map_or(&[][..], Vec::as_slice);
-        // Whoever asked looks at all of them, and they lie apart in memory.
         match budget.spend(32 * found.len()) {
             true => found.to_vec(),
             false => Vec::new(),
         }
     }
 
-    /// Whether the module declares a type before the declaration with this number.
     fn is_before(&mut self, ty: &Ty, before: usize) -> bool {
         let Ty::Named { id, .. } = ty else {
             return false;
@@ -447,8 +422,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         own.iter().any(|(at, decl)| decl.id == *id && *at < before)
     }
 
-    /// Everything that a name can mean. The search ends at the first thing that hides all others,
-    /// unless `all` asks for more.
+    /// Stop at the first shadowing binding unless `all` requests outer candidates too.
     pub(crate) fn candidates(&mut self, name: Name, all: bool) -> Candidates<'p> {
         let mut found = Candidates::default();
         let mut seen = FxHashSet::default();
@@ -457,7 +431,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         if !budget.spend(entries.len()) {
             return found;
         }
-        // What all alternatives declare is there for certain.
+        // A binding shared by all branches is unconditional.
         let mut twins = FxHashSet::default();
         let each = 1 + self.branches.len();
         if entries.iter().any(|entry| !entry.branches.is_empty())
@@ -471,7 +445,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                     let shared = both.take_while(|(one, other)| one == other).count();
                     let rest = &entry.branches[shared..];
                     all.entry(decl.id).or_default().push(rest);
-                    // For the project it is not certain if the alternatives differ.
+                    // Preserve uncertainty when project declarations differ between branches.
                     if !rest.is_empty() && decl.is_maybe && matches!(decl.id, Id::Key(_)) {
                         uneven.insert(decl.id);
                     }
@@ -484,7 +458,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             twins.extend(certain.map(|(id, _)| *id));
         }
         for entry in entries.iter().rev() {
-            // Another alternative of a `when` is never there together with this one.
+            // Exclude mutually exclusive `when` branches.
             if !entry.branches.is_empty()
                 && budget.spend(self.branches.len())
                 && excludes(&entry.branches, &self.branches)
@@ -502,7 +476,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 }
                 Binding::Decl(decl) => {
                     let is_maybe = !entry.branches.is_empty() && !twins.contains(&decl.id);
-                    // A template that makes a name of an argument can make a routine of it.
+                    // An injected argument may declare an overload.
                     let is_unknown = matches!(
                         decl.meaning,
                         Meaning::Value {
@@ -525,7 +499,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         if self.is_outline {
             let before = self.before;
             for (at, decl) in self.own(name) {
-                // The values of enumerations come after everything else.
+                // Enum values follow the item list, so use the enum's declaration position.
                 let is_seen = match &decl.meaning {
                     Meaning::EnumValue { ty, .. } => self.is_before(ty, before),
                     _ => at < before,
@@ -548,7 +522,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             }
         }
         if !self.is_outline {
-            // Generic code and templates can use the values of types that come later.
+            // Generic routines and templates can use later enum declarations.
             for (_, decl) in self.own(name) {
                 if let Meaning::EnumValue { ty, .. } = &decl.meaning
                     && seen.insert(decl.id)
@@ -570,7 +544,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             found.add(&names, &mut seen, budget);
         }
         if found.all.is_empty() {
-            // Templates and generic code can use what comes later.
+            // Instantiation can expose later declarations.
             let later = self
                 .own(name)
                 .into_iter()
@@ -581,12 +555,11 @@ impl<'a, 'p> Engine<'a, 'p> {
             found.is_late |= !found.all.is_empty();
         }
         found.exists |= !found.all.is_empty() || self.words.contains(&name);
-        // Whoever asked goes through them several times.
         let _ = budget.spend(8 * found.all.len());
         found
     }
 
-    /// The module that a name stands for. `Some(None)` is one that is not part of the project.
+    /// `Some(None)` distinguishes an external module from a missing binding.
     pub(crate) fn module(&self, name: Name) -> Option<Option<ModuleAnswer>> {
         match self.ask(Question::Module {
             file: self.path,
@@ -597,7 +570,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// What a module shows under a name.
     pub(crate) fn exported(&self, module: &ModuleAnswer, name: Name) -> Candidates<'p> {
         let mut found = Candidates::default();
         let question = Question::Exported {
@@ -608,12 +580,10 @@ impl<'a, 'p> Engine<'a, 'p> {
         if let Some(Answer::Names(names)) = self.ask(question) {
             found.add(&names, &mut FxHashSet::default(), self.budget());
         }
-        // Whoever asked goes through them several times.
         let _ = self.budget().spend(8 * found.all.len());
         found
     }
 
-    /// The declaration of a type.
     pub(crate) fn type_decl(&self, id: Id) -> Option<DeclRef<'p>> {
         match id {
             Id::Local(number) => self.local_types.get(&number).cloned().map(DeclRef::Local),
@@ -624,7 +594,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// What a value holds, with what was found out about it since.
+    /// Refine unknown value types without losing mutability.
     pub(crate) fn value_type(&self, decl: &Decl) -> Ty {
         let Meaning::Value { ty, is_var } = &decl.meaning else {
             return Ty::Unknown;
@@ -639,14 +609,12 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// What was found out about the type of something since the project was put together.
     pub(crate) fn found_type(&self, id: Id) -> &Ty {
         self.inferred.get(&id).unwrap_or(&Ty::Unknown)
     }
 
-    /// Keeps the type of something that the project does not know.
     pub(crate) fn infer(&mut self, id: Id, ty: Ty) {
-        // Alternatives of a `when` can give the same name different types.
+        // Conflicting `when` branches invalidate an inferred type.
         let is_other = |known: &Ty| !self.branches.is_empty() && *known != ty;
         let ty = match self.inferred.get(&id) {
             Some(known) if is_other(known) => Ty::Unknown,
@@ -657,7 +625,6 @@ impl<'a, 'p> Engine<'a, 'p> {
 
     // ---- types ----
 
-    /// The type that some code describes.
     pub(crate) fn ty(&mut self, code: &TypeCode) -> Ty {
         let budget = self.budget();
         budget
@@ -758,7 +725,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Whether a parameter of this type belongs to the routine, which is not part of its type.
+    /// `sink` affects ownership but is erased from the resolved type.
     pub(crate) fn is_sink(&mut self, ty: &TypeCode) -> bool {
         let sink = name_of("sink");
         matches!(ty, TypeCode::Apply { base, .. } if **base == TypeCode::Name(sink))
@@ -766,7 +733,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 .is_some_and(|decl| decl.meaning == Meaning::Type(Nominal::Basic(Basic::Sink)))
     }
 
-    /// What a package that is not in the repository makes of some types.
+    /// An external result stays unknown if an input could carry a repository type.
     pub(crate) fn outside(&self, types: &[Ty]) -> Ty {
         match types.iter().all(|ty| self.is_foreign(ty)) {
             true => Ty::Outside,
@@ -774,7 +741,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Whether a type has nothing to do with those that the project declares.
     fn is_foreign(&self, ty: &Ty) -> bool {
         let all = |types: &[Ty]| types.iter().all(|ty| self.is_foreign(ty));
         let is_foreign = self.budget().deeper(|| match self.expanded(ty) {
@@ -792,7 +758,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         is_foreign.unwrap_or(false)
     }
 
-    /// Follows other names for a type to the type itself.
     pub(crate) fn expanded(&self, ty: &Ty) -> Ty {
         let mut ty = ty.clone();
         for _ in 0..MAX_STEPS {
@@ -810,7 +775,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         Ty::Unknown
     }
 
-    /// What a type is without the names that `distinct` gives it, and without the limits of a range.
+    /// Strip `distinct` and range wrappers to recover the base type.
     pub(crate) fn in_memory(&self, ty: &Ty) -> Ty {
         let mut ty = self.expanded(ty);
         for _ in 0..MAX_STEPS {
@@ -838,7 +803,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         ty
     }
 
-    /// The type that an object or a reference to one inherits from.
     pub(crate) fn parent(&self, ty: &Ty) -> Option<Ty> {
         let Ty::Named { id, arguments } = ty else {
             return None;
@@ -854,7 +818,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         Some(self.expanded(&parent.with(arguments, self.budget())))
     }
 
-    /// The object behind references, and whether there was one.
+    /// Return the underlying type and whether a reference or pointer was involved.
     pub(crate) fn object(&self, ty: &Ty) -> (Ty, bool) {
         let mut ty = self.expanded(ty.plain());
         let mut is_reference = false;
@@ -884,8 +848,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Whether a type could have members that are not known, because it or one that it inherits
-    /// from is not part of the project.
+    /// External ancestors can introduce members absent from the project index.
     pub(crate) fn is_unclear(&self, ty: &Ty) -> bool {
         let (mut object, _) = self.object(ty);
         for _ in 0..MAX_STEPS {
@@ -914,7 +877,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         true
     }
 
-    /// A field that code can use here, with its type.
     pub(crate) fn field(&self, ty: &Ty, name: Name) -> Option<FieldRef> {
         let (mut object, is_reference) = self.object(ty);
         let is_var = is_reference || matches!(ty, Ty::Var(_));
@@ -951,7 +913,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 });
             }
             object = self.parent(&object)?;
-            // The parent can be another name for a reference to the object.
+            // A parent type may alias an object reference.
             if let Ty::Ref(inner) | Ty::Ptr(inner) = &object {
                 object = self.expanded(inner);
             }
@@ -959,7 +921,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         None
     }
 
-    /// A value of an enumeration.
     pub(crate) fn enum_value(&self, ty: &Ty, name: Name) -> Option<(Id, Ty, bool)> {
         let ty = self.expanded(ty.plain());
         let Ty::Named { id, .. } = &ty else {
@@ -974,7 +935,6 @@ impl<'a, 'p> Engine<'a, 'p> {
 
     // ---- declarations ----
 
-    /// Everything that an item says, with the types that its names lead to.
     pub(crate) fn declaration(
         &mut self,
         item: &Item,
@@ -1026,7 +986,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 let is_meta = matches!(routine.kind, RoutineKind::Template | RoutineKind::Macro);
                 let parameters = routine.parameters.iter().map(|parameter| {
                     let ty = match parameter.says().map(|ty| (ty, ty.typedesc())) {
-                        // In `T: typedesc[int]` the name is also one for the type that it gets.
+                        // `T: typedesc[int]` also binds `T` as a type name.
                         Some((_, Some(wanted))) => {
                             let constraint = wanted.map_or_else(any, |wanted| self.ty(wanted));
                             match has_parameter(&constraint) {
@@ -1042,7 +1002,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                         None if is_meta => Ty::basic(Basic::Untyped),
                         None => Ty::Unknown,
                     };
-                    // A template puts the argument itself there, which can be a value.
+                    // Template substitution may supply a value instead of a type.
                     let is_sink = !is_meta && parameter.says().is_some_and(|ty| self.is_sink(ty));
                     ParameterDecl {
                         is_sink,
@@ -1057,7 +1017,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                     }
                 });
                 let parameters = parameters.collect();
-                // A damaged state can have more of them than are ever kept.
+                // Corrupt stored facts can exceed the injection limit.
                 let is_vast = routine.is_vast || routine.injects.len() > MAX_INJECTS;
                 Meaning::Routine(Box::new(RoutineDecl {
                     kind: routine.kind,
@@ -1108,7 +1068,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 Body::Magic | Body::Unknown => Nominal::Unknown,
             }),
         };
-        // The compiler knows some types better than their declaration does.
+        // Compiler intrinsics take precedence over their source declarations.
         let meaning = match (
             &meaning,
             self.type_decl(id).map(|decl| decl.meaning.clone()),
@@ -1129,10 +1089,9 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// The type of what a routine returns, which its macros can change.
     fn result_of(&mut self, result: Option<&TypeCode>, macros: &[Name]) -> Ty {
         let Some(result) = result else {
-            // The macro `async` makes a future of nothing.
+            // A macro such as `async` can turn an implicit `void` into a non-void result.
             return if macros.is_empty() {
                 Ty::Void
             } else {
@@ -1143,7 +1102,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.changed(ty, macros)
     }
 
-    /// What macros can make of the type that a routine returns.
+    /// A pragma macro can narrow a named result to a subtype.
     pub(crate) fn changed(&mut self, result: Ty, macros: &[Name]) -> Ty {
         match result {
             ty @ Ty::Named { .. } if macros.iter().any(|name| self.can_change(*name)) => {
@@ -1153,7 +1112,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Whether a pragma can be a macro that makes something else of a routine.
     fn can_change(&mut self, pragma: Name) -> bool {
         let found = self.candidates(pragma, true);
         let mut routines = found
@@ -1163,12 +1121,11 @@ impl<'a, 'p> Engine<'a, 'p> {
             .peekable();
         match routines.peek() {
             None => found.is_open,
-            // The macros of the standard library keep the type.
+            // Assume standard library macros preserve the result type.
             Some(_) => routines.any(|(_, decl)| !decl.is_library),
         }
     }
 
-    /// Keeps what only this file declares.
     pub(crate) fn add_local(&mut self, decl: Decl, members: Vec<((Id, Name), Member)>) -> Rc<Decl> {
         for (place, member) in members {
             self.members.entry(place).or_insert_with(|| Rc::new(member));
@@ -1180,7 +1137,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         decl
     }
 
-    /// Finds out what a template of this file declares because it uses others.
+    /// Propagate possible injections from nested template calls.
     pub(crate) fn declare_through(&mut self, item: &Item, decl: &mut Decl) {
         let (What::Routine(routine), Meaning::Routine(known)) = (&item.what, &mut decl.meaning)
         else {
@@ -1188,7 +1145,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         };
         for (name, _) in &routine.uses {
             let mut others = self.candidates(*name, true).all;
-            // If it sees nothing with the name then the code around its call has it.
+            // Unbound names may resolve at the call site.
             if others.is_empty()
                 && let Some(Answer::Names(names)) = self.ask(Question::Routines(*name))
             {
@@ -1205,13 +1162,13 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Reads the code of a value or a routine to find the type that it has.
+    /// Infer a type by reparsing a retained initializer or routine.
     pub(crate) fn type_from_code(&mut self, item: &Item, decl: &'p Decl) -> Option<Ty> {
         let mut ty = match (&item.what, &decl.meaning) {
             (What::Variable { code, .. }, _) => {
                 self.read_code("let x = ", code.as_ref()?, &[], &[])?
             }
-            // The code there only says which names a template declares.
+            // Bundled bodies preserve template injections, not result expressions.
             (What::Routine(_), _) if decl.is_library => return None,
             (What::Routine(routine), Meaning::Routine(known)) => {
                 let (code, parameters) = (routine.code.as_ref()?, &known.parameters);
@@ -1233,7 +1190,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         Some(ty)
     }
 
-    /// Reads the default value of a parameter to find the type that it has.
     pub(crate) fn type_from_default(
         &mut self,
         item: &Item,
@@ -1244,13 +1200,12 @@ impl<'a, 'p> Engine<'a, 'p> {
             return None;
         };
         let code = routine.parameters.get(number)?.code.as_ref()?;
-        // The value can use the parameters before this one.
+        // A default expression can reference earlier parameters.
         let earlier = known.parameters.get(..number)?;
         let ty = self.read_code("let x = ", code, &item.generics, earlier)?;
         self.as_found(&ty)
     }
 
-    /// The type of something that has this value, if it is known.
     fn as_found(&self, ty: &Ty) -> Option<Ty> {
         let ty = ty.of_variable().without_locals(self.budget());
         (ty != Ty::Unknown).then_some(ty)
@@ -1263,14 +1218,13 @@ impl<'a, 'p> Engine<'a, 'p> {
         generics: &[Generic],
         parameters: &[ParameterDecl],
     ) -> Option<Ty> {
-        // Reading it takes as long as declaring it did, and more for each name that it can use.
         let names = generics.len() + parameters.len();
         if code.len() > MAX_CODE || !self.budget().spend(code.len() + 16 * names) {
             return None;
         }
         let code = format!("{before}{code}");
         let tree = parse(&code)?;
-        // Another text needs another engine, but what this one found stays known.
+        // The fragment has distinct source offsets but shares the file's type refinements.
         let mut engine = Engine::outline(self.world, self.path, &code);
         engine.before = self.before;
         engine.again = self.again;
@@ -1282,7 +1236,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         (!engine.is_cut).then_some(ty)
     }
 
-    /// What a routine does with the names in its code.
     pub(crate) fn again_in(&self, routine: &RoutineDecl) -> Again {
         let mut types = routine.parameters.iter().map(|parameter| &parameter.ty);
         match routine.kind {
@@ -1295,9 +1248,8 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Whether a parameter of this type makes a routine generic.
     fn is_class(&self, ty: &Ty) -> bool {
-        // A type can be a reference to itself.
+        // Type references can cycle.
         let is_class = self
             .budget()
             .deeper(|| match self.expanded(wanted(ty).plain()) {
@@ -1316,7 +1268,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         is_class.unwrap_or(true)
     }
 
-    /// One part of a tuple.
     pub(crate) fn part(&self, ty: &Ty, position: u32) -> Ty {
         match self.expanded(ty.plain()) {
             Ty::Tuple(parts) => {
@@ -1327,7 +1278,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// The kind and the relations of everything that an item declares.
     pub(crate) fn define_item(&mut self, item: &Item, decl: &Decl) {
         if self.is_silent {
             return;
@@ -1378,7 +1328,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.defined.extend(defined);
     }
 
-    /// The declared type behind references that belongs to the project.
     pub(crate) fn key_of(&self, ty: &Ty) -> Option<Key> {
         let mut ty = ty;
         while let Ty::Ref(inner) | Ty::Ptr(inner) | Ty::Var(inner) | Ty::Below(inner) = ty {
@@ -1394,16 +1343,14 @@ impl<'a, 'p> Engine<'a, 'p> {
     }
 }
 
-/// A field of a value.
 pub(crate) struct FieldRef {
-    /// Tuples of the library have none.
+    /// Standard library tuple fields have no symbol ID.
     pub id: Option<Id>,
     pub ty: Ty,
     pub is_library: bool,
     pub is_maybe: bool,
 }
 
-/// A field or value, from the project or only of the file.
 enum MemberRef<'p> {
     Project(&'p Member),
     Local(Rc<Member>),
@@ -1420,7 +1367,7 @@ impl Deref for MemberRef<'_> {
     }
 }
 
-/// The type among the candidates, if only one can be meant.
+/// Choose the innermost unambiguous type, accounting for conditional declarations.
 pub(crate) fn only_type<'c, 'p>(candidates: &'c Candidates<'p>) -> Option<&'c DeclRef<'p>> {
     let is_type = |decl: &&(u32, DeclRef<'p>)| matches!(decl.1.meaning, Meaning::Type(_));
     let mut types = candidates.all.iter().filter(is_type);

@@ -1,7 +1,5 @@
-//! Manifest freshness validation and watch-time reuse of validated digest snapshots.
-//!
-//! Rebuilds lightweight metadata digests for candidate paths and caches validated snapshots so
-//! hybrid search can trust manifest-backed universes without repeating full content walks.
+//! Checks stored manifests against workspace metadata and content hashes. Requests share a
+//! file list internally; only watched roots can reuse a validation across requests without a walk.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -36,34 +34,32 @@ pub(crate) fn system_time_to_unix_nanos(system_time: SystemTime) -> Option<u64> 
         .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
 }
 
-/// The files of a repository as one walk found them.
+/// Repository file metadata from a single walk or index plan.
 #[derive(Debug)]
 pub(crate) struct LiveFiles {
     pub entries: Arc<Vec<FileMetadataDigest>>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
-    /// The state in which the walk found each of `entries`. An index run does not know it.
+    /// Per-entry states from a live walk, absent for lists supplied by the indexer.
     pub states: Option<Vec<Option<FileState>>>,
-    /// From before the walk.
+    /// Captured before the walk to detect concurrent edits.
     pub listed_at: Moment,
     listed_at_seconds: i64,
     number: u64,
 }
 
-/// What one request has found out about the files of a repository. The rest is by repository id.
+/// Request-local file list for one root, with validation results keyed by repository id.
 #[derive(Default)]
 struct FileChecks {
     files: Option<Arc<LiveFiles>>,
     latest: BTreeMap<String, Arc<RepositoryManifestSnapshot>>,
-    /// Whether the files have the names, sizes and dates of `latest`.
+    /// Metadata matches against `latest`, not content comparisons.
     matches_latest: BTreeMap<String, bool>,
     checked: BTreeMap<String, Option<Arc<CheckedManifest>>>,
 }
 
 impl LiveFiles {
-    /// The files that an index run has just found in `root`.
-    ///
-    /// Returns `None` if its list is not the one that [`live_files`] would make: files that nobody
-    /// could read are missing in it, and it can have another path for the same directory.
+    /// Reuses an index plan's file list unless read failures or a different root path
+    /// would make it diverge from [`live_files`].
     pub(crate) fn of_index(plan: &IndexPlan, root: &Path) -> Option<Arc<Self>> {
         let files = &plan.current_manifest;
         if plan.diagnostics.count_by_kind(ManifestDiagnosticKind::Read) > 0
@@ -82,13 +78,12 @@ impl LiveFiles {
             states: None,
             listed_at: Moment::now(),
             listed_at_seconds: seconds_now(),
-            // Older than any other list.
+            // Zero orders an index plan before every live walk.
             number: 0,
         }))
     }
 
-    /// The state of a file, if every later change gives it another one. It does not if the last change
-    /// is very recent.
+    /// Recent changes can share a filesystem timestamp, so their state cannot justify hash reuse.
     fn settled_state_of(&self, place: usize) -> Option<FileState> {
         let state = match &self.states {
             Some(states) => states[place],
@@ -101,7 +96,7 @@ impl LiveFiles {
         state.changed.0 < self.listed_at_seconds - 2
     }
 
-    /// The files that can still change without getting another state.
+    /// Files still within the timestamp uncertainty window at the start of the walk.
     pub(crate) fn unsettled_files(&self) -> impl Iterator<Item = &Path> {
         let states = self.states.iter().flatten();
         let files = self.entries.iter().zip(states);
@@ -110,7 +105,7 @@ impl LiveFiles {
             .map(|(file, _)| file.path.as_path())
     }
 
-    /// Differs if a file changed, also one that kept its size and date.
+    /// Includes change times where available, even for edits preserving size and mtime.
     pub(crate) fn states_hash(&self) -> u64 {
         FxBuildHasher.hash_one(&self.states)
     }
@@ -122,15 +117,14 @@ tokio::task_local! {
     static REQUEST_CHECKS: RequestChecks;
 }
 
-/// Runs a request that lists and checks the files of each repository once. The next request does
-/// it again, so it sees every edit made before it. Not for requests that index in the middle.
+/// Reuses file lists and checks within a request. Do not span an index update with this scope.
 pub(crate) async fn sharing_file_checks<F: Future>(request: F) -> F::Output {
     REQUEST_CHECKS
         .scope(RequestChecks::default(), request)
         .await
 }
 
-/// Makes `task` share the checks of the current request on another thread too.
+/// Propagates request-local checks to a worker thread with its own SQLite connections.
 pub(crate) fn with_file_checks_of_request<T>(task: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let checks = REQUEST_CHECKS.try_with(Arc::clone);
     move || match checks {
@@ -139,7 +133,7 @@ pub(crate) fn with_file_checks_of_request<T>(task: impl FnOnce() -> T) -> impl F
     }
 }
 
-/// Runs a task that takes `files` for the files of `root`. Without them it lists them once itself.
+/// Seeds a new request scope with a file list, or defers the walk until first use.
 pub(crate) fn with_listed_files<T>(
     root: &Path,
     files: Option<Arc<LiveFiles>>,
@@ -162,12 +156,12 @@ fn in_request<T>(root: &Path, use_checks: impl FnOnce(&mut FileChecks) -> T) -> 
     REQUEST_CHECKS.try_with(use_locked).ok()
 }
 
-/// Makes the current request list and check the files of `root` again.
+/// Invalidates the request's checks for `root` without triggering a walk.
 pub(crate) fn forget_file_checks(root: &Path) {
     in_request(root, |checks| *checks = FileChecks::default());
 }
 
-/// Lists the files of `root`, unless the current request has done so before.
+/// Reuses the first successful walk of `root` within the request.
 pub(crate) fn live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
     in_request(root, |checks| match &checks.files {
         Some(files) => Ok(Arc::clone(files)),
@@ -190,13 +184,12 @@ fn walk_live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
     }))
 }
 
-/// The files of `root` as the current request listed them, if it has done so.
+/// Request-local lookup without a filesystem walk.
 pub(crate) fn list_of_request(root: &Path) -> Option<Arc<LiveFiles>> {
     in_request(root, |checks| checks.files.clone()).flatten()
 }
 
-/// The list of the current request, if it has made one with the files of `files`: `files` comes from
-/// that list, or the request has checked it against the list.
+/// Accepts only the exact file list this request collected or validated, by `Arc` identity.
 pub(crate) fn live_files_in_request(
     root: &Path,
     files: &Arc<Vec<FileMetadataDigest>>,
@@ -210,15 +203,13 @@ pub(crate) fn live_files_in_request(
     .flatten()
 }
 
-/// Orders the lists of all requests. The list that [`live_files`] returns next has every edit made
-/// before this number was given out for the first time.
+/// Orders walks across requests. Without a list, reserves a lower bound for the next walk.
 pub(crate) fn live_files_number(root: &Path) -> u64 {
     in_request(root, |checks| Some(checks.files.as_ref()?.number))
         .flatten()
         .unwrap_or_else(next_list_number)
 }
 
-/// Loads the latest snapshot, unless the current request has done so before.
 fn latest_manifest(
     storage: &Storage,
     repository_id: &str,
@@ -244,7 +235,7 @@ fn next_list_number() -> u64 {
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// Compares the live files of `root` and returns digests only when they still match the snapshot.
+/// Matches normalized paths, sizes and mtimes without comparing content hashes.
 pub(crate) fn validate_manifest_digests_for_root(
     root: &Path,
     file_digests: &[FileMetadataDigest],
@@ -287,15 +278,14 @@ type SharedFiles = Arc<Vec<FileMetadataDigest>>;
 pub(crate) struct CheckedManifest {
     snapshot_id: String,
     digests: Arc<Vec<FileMetadataDigest>>,
-    /// Content hash of each file of `digests`, and the state in which it was read.
+    /// Hash and read-time file state at each position in `digests`.
     contents: Vec<(String, Option<FileState>)>,
-    /// The files of `digests` and those that nobody can read. An index run leaves the latter out, but
-    /// whoever searches has to know that they are there.
+    /// Includes unreadable files omitted from `digests`.
     files: SharedFiles,
 }
 
 impl CheckedManifest {
-    /// Takes over the files of an index run that read all files which differ from `last`.
+    /// Assumes the run read every file that differs from `last`.
     fn from_index_run(root: &Path, run: &IndexSummary, last: Option<&Self>) -> Option<Self> {
         let digests = run
             .files
@@ -308,7 +298,7 @@ impl CheckedManifest {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        // The run does not have all files then, so the next question has to list them.
+        // Walk and read failures can omit paths. Parse failures leave the list intact.
         let mut diagnostics = run.diagnostics.entries.iter();
         if diagnostics.any(|diagnostic| diagnostic.kind != ManifestDiagnosticKind::Parse) {
             return None;
@@ -345,8 +335,8 @@ impl CheckedManifest {
     }
 }
 
-/// When a file last changed in any way, in seconds and nanoseconds. Programs can set a modification
-/// time back, but not this one. Other systems than Unix only have the modification time.
+/// Unix ctime in seconds and nanoseconds detects edits that restore mtime.
+/// Other platforms fall back to mtime.
 pub(crate) fn last_change(path: &Path) -> Option<(i64, i64)> {
     change_time(&path.metadata().ok()?)
 }
@@ -364,9 +354,8 @@ pub(crate) fn change_time(found: &Metadata) -> Option<(i64, i64)> {
     Some((modified.as_secs() as i64, modified.subsec_nanos().into()))
 }
 
-/// Checks the live files of `root` against a snapshot. Files are read only once their names, sizes
-/// and dates all match, and only those that did not stay as they were since `checked` or since
-/// `checked_at_ns`, the time of the hashes in the snapshot.
+/// Rejects metadata mismatches before hashing. A matching settled state or a change time
+/// safely before the snapshot check permits reuse of the recorded hash.
 fn check_manifest_snapshot(
     root: &Path,
     snapshot: &RepositoryManifestSnapshot,
@@ -389,7 +378,6 @@ fn check_manifest_snapshot(
     let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
     let digests = Arc::new(digests);
 
-    // Looked up before the contents, so a later write always shows up as another state.
     let (states, files) = settled_states_of_live_files(root, &digests)?;
     let contents = digests
         .par_iter()
@@ -414,10 +402,9 @@ fn check_manifest_snapshot(
     })
 }
 
-/// Checks the live files of `root` against the snapshot that `last` has checked. Returns `last` itself
-/// if no file has changed since, and the same files cannot be read.
+/// Reuses `last` by identity only when file states and the full list, including unreadable
+/// files, still match.
 fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<CheckedManifest>> {
-    // Looked up before the contents, so a later write always shows up as another state.
     let (states, files) = settled_states_of_live_files(root, &last.digests)?;
     let checked = last.digests.par_iter().zip(&last.contents);
     let is_current = checked
@@ -444,10 +431,8 @@ fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<
     }))
 }
 
-/// The state of each file of `digests`, and the files together with those that nobody can read. Index
-/// runs skip the latter, so a snapshot can lack them.
-///
-/// Returns `None` if the other live files of `root` have other names, sizes or dates than `digests`.
+/// Capture states before reading contents so a concurrent write cannot pair an old hash
+/// with a newer state. The returned file list includes unreadable paths omitted from `digests`.
 fn settled_states_of_live_files(
     root: &Path,
     digests: &SharedFiles,
@@ -461,8 +446,7 @@ fn settled_states_of_live_files(
     Some((states, Arc::clone(files)))
 }
 
-/// Where each file of `digests` is in the list of `live` files, or `None` if those have other names,
-/// sizes or dates. Indexing leaves out new files that it cannot read, so a snapshot can lack those.
+/// Maps digests to live positions. Only unreadable new files may be absent from the snapshot.
 fn places_in_live_files(
     root: &Path,
     digests: &[FileMetadataDigest],
@@ -548,14 +532,14 @@ struct ValidatedManifestCandidateCacheEntry {
     state: ValidatedManifestCandidateCacheState,
     /// Whether a watcher marks the root dirty when a file changes.
     watched: bool,
-    /// Last check that succeeded. The next one reads only files that changed after it.
+    /// Last successful check, retained for hash reuse even after invalidation.
     checked: Option<Arc<CheckedManifest>>,
     /// Whether the watcher has reported every change since `checked`.
     changes_reported: bool,
     read_files: Arc<ReadFiles>,
 }
 
-/// State and content hash of the files that the last question read to compare them with a snapshot.
+/// Hashes from the last snapshot comparison, reusable only for matching file states.
 type ReadFiles = HashMap<PathBuf, (FileState, String)>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -563,7 +547,6 @@ struct ValidatedManifestCandidateCacheKey {
     root: PathBuf,
 }
 
-/// Cache hit/miss counters for validated manifest digest reuse.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ValidatedManifestCandidateCacheStats {
     pub hits: usize,
@@ -571,13 +554,12 @@ pub(crate) struct ValidatedManifestCandidateCacheStats {
     pub dirty_bypasses: usize,
 }
 
-/// Outcome of a validated manifest digest cache lookup for a workspace root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValidatedManifestCandidateCacheLookup {
     Hit(Arc<CheckedManifest>),
     Miss,
     Dirty,
-    /// Nobody reports changes, so every lookup must check the live files.
+    /// Without change notifications, each request must check the live files.
     Unwatched,
 }
 
@@ -641,8 +623,7 @@ impl ValidatedManifestCandidateCache {
         }
     }
 
-    /// Takes over the files that an index run of the watcher found. Later lookups use them without
-    /// looking at the live files, unless some have `changed_since` the run began.
+    /// Adopts a complete watch refresh. Edits during the run keep the root dirty.
     pub(crate) fn end_index_run(&mut self, root: &Path, run: &IndexSummary, changed_since: bool) {
         self.set_state(
             root,
@@ -653,10 +634,9 @@ impl ValidatedManifestCandidateCache {
             },
         );
         let entry = self.entries.entry(Self::cache_key(root)).or_default();
-        // The hashes of the new snapshot are newer.
         entry.read_files = Arc::default();
-        // The run took over the files that nobody reported from the snapshot before it, without
-        // reading them. So that one must have been checked, unless there was none.
+        // Incremental runs may reuse hashes for unreported paths. Trust them only if the
+        // previous snapshot was checked and change notifications have been continuous.
         let previous = run.previous_snapshot_id.as_ref();
         let last = entry
             .checked
@@ -674,7 +654,6 @@ impl ValidatedManifestCandidateCache {
         }
     }
 
-    /// The last check, if it is one of `snapshot_id` and still counts.
     fn trusted(&self, root: &Path, snapshot_id: &str) -> Option<Arc<CheckedManifest>> {
         let entry = self.entries.get(&Self::cache_key(root))?;
         let ready = entry.watched && entry.state == ValidatedManifestCandidateCacheState::Ready;
@@ -682,8 +661,7 @@ impl ValidatedManifestCandidateCache {
         (ready && checked.snapshot_id == snapshot_id).then(|| Arc::clone(checked))
     }
 
-    /// Tells whether changes to the files of `root` mark it dirty from now on. What was checked
-    /// before says nothing about changes that nobody reported.
+    /// Changing watch coverage breaks the notification history required for reuse.
     pub(crate) fn set_watched(&mut self, root: &Path, watched: bool) {
         let entry = self.entries.entry(Self::cache_key(root)).or_default();
         entry.watched = watched;
@@ -695,8 +673,7 @@ impl ValidatedManifestCandidateCache {
         self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
     }
 
-    /// Forgets the last check. Only the watcher itself knows whether it still watches `root` and
-    /// whether files have changed since the last index run.
+    /// Evicts the checked snapshot without changing the watcher's dirty flag.
     pub(crate) fn forget_root(&mut self, root: &Path) {
         if let Some(entry) = self.entries.get_mut(&Self::cache_key(root)) {
             entry.checked = None;
@@ -707,8 +684,7 @@ impl ValidatedManifestCandidateCache {
         self.set_state(root, ValidatedManifestCandidateCacheState::Dirty);
     }
 
-    /// Some changes were not reported. A file that the next index run takes for unchanged can be
-    /// among them.
+    /// Lost events invalidate the base for the next incremental refresh.
     pub(crate) fn mark_changes_lost(&mut self, root: &Path) {
         self.mark_dirty_root(root);
         let entry = self.entries.entry(Self::cache_key(root)).or_default();
@@ -762,7 +738,7 @@ impl ValidatedManifestCandidateCache {
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedManifestSnapshot {
     pub snapshot_id: String,
-    /// Also has the files that nobody can read, which the snapshot lacks.
+    /// Includes unreadable paths omitted from the stored snapshot.
     pub files: SharedFiles,
 }
 
@@ -777,9 +753,8 @@ impl From<&CheckedManifest> for ValidatedManifestSnapshot {
 
 type SharedValidatedManifestCandidateCache = Arc<RwLock<ValidatedManifestCandidateCache>>;
 
-/// Returns the latest snapshot when the live files still match it. While a watcher reports changes,
-/// a snapshot in `cache` counts as checked until its root is marked dirty or a newer snapshot is
-/// stored. Without a watcher, every call looks at the live files.
+/// Dirty roots return `None` immediately. A clean watched root can reuse a check of the
+/// latest snapshot; unwatched roots require validation within each request.
 pub(crate) fn latest_validated_manifest_snapshot(
     storage: &Storage,
     repository_id: &str,
@@ -831,7 +806,7 @@ pub(crate) fn recheck_latest_manifest_snapshot(
     Ok(checked.map(|checked| (&*checked).into()))
 }
 
-/// `snapshot_id` is the latest one.
+/// The caller must supply the latest snapshot id; request-local checks are keyed by repository.
 fn check_latest_manifest(
     storage: &Storage,
     repository_id: &str,
@@ -871,16 +846,15 @@ fn check_latest_manifest(
     Ok(checked)
 }
 
-/// The files of a repository as they are now and how they differ from a snapshot.
+/// Content and membership changes relative to a stored snapshot.
 pub(crate) struct ChangesSinceSnapshot {
-    /// Every file of the repository as it is now.
     pub files: SharedFiles,
-    /// Which of `files` are new and cannot be read, by their place. Indexing leaves those out.
+    /// Positions of unreadable new files that indexing skips.
     pub not_readable: BTreeSet<usize>,
-    /// New files and files with other content, with the hash of what they contain now. A file with
-    /// a new date but the same bytes is not one.
+    /// New or modified files, excluding mtime-only changes. An empty hash marks an
+    /// unreadable file that was present in the snapshot.
     pub changed: Vec<(PathBuf, String)>,
-    /// Whether files were added or removed, apart from those that are `not_readable`.
+    /// Membership changes excluding new unreadable files.
     pub other_files: bool,
 }
 
@@ -890,11 +864,10 @@ impl ChangesSinceSnapshot {
     }
 }
 
-/// A file of a snapshot, its content hash, and the state in which this process read it.
+/// Snapshot metadata, content hash and optional process-local file state.
 type StoredFile<'a> = (&'a FileMetadataDigest, &'a str, Option<FileState>);
 
-/// Compare a snapshot with the files on disk. Returns `None` when the files cannot all be listed, or
-/// the snapshot has none, as after another process deleted it.
+/// Returns `None` when the snapshot is unavailable or empty, or the live walk has diagnostics.
 pub(crate) fn changes_since_snapshot(
     storage: &Storage,
     snapshot_id: &str,
@@ -939,9 +912,8 @@ pub(crate) fn changes_since_snapshot(
     changes_since(root, stored, checked_at_ns, cache)
 }
 
-/// `stored` has the files of a snapshot in the order of their paths. A file can be replaced by another
-/// one of the same size and date. So those that have changed in any way since `checked_at_ns` are read,
-/// and `cache` keeps what they contain for the next question.
+/// `stored` must be in path order. On Unix, check file state as well as size and mtime
+/// because a replacement can preserve both. Other platforms rely on size and mtime alone.
 fn changes_since<'a>(
     root: &Path,
     stored: impl ExactSizeIterator<Item = StoredFile<'a>>,
@@ -1045,12 +1017,10 @@ pub(crate) enum RepositorySemanticFreshness {
     Ready,
 }
 
-/// Active semantic embedding provider and model for freshness checks.
+/// Canonical provider and model identifying the active semantic partition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RepositorySemanticTarget {
-    /// Canonical provider id matching the active semantic runtime partition.
     pub provider: String,
-    /// Embedding model id for the active provider-model corpus.
     pub model: String,
 }
 
@@ -1127,8 +1097,8 @@ fn last_check_of(
     last.filter(|last| last.snapshot_id == snapshot_id)
 }
 
-/// Compute manifest and semantic freshness for one repository. Looks at the live files, unless a
-/// watcher reports changes and `cache` has a check of the latest snapshot.
+/// Computes manifest and semantic freshness. A trusted check of the latest snapshot
+/// avoids another live file comparison.
 pub(crate) fn repository_freshness_status<F>(
     storage: &Storage,
     repository_id: &str,
@@ -1420,8 +1390,7 @@ mod tests {
         );
     }
 
-    /// Frigg's own SCIP indexes keep a signature of the list, so with another one they would count as
-    /// outdated.
+    /// A different file list would invalidate the generated SCIP index signature.
     #[cfg(unix)]
     #[test]
     fn an_index_run_knows_the_same_files_as_a_new_list() {
@@ -1457,11 +1426,10 @@ mod tests {
             assert_eq!(files_of_index(mode, &root).as_ref(), Some(&list().entries));
             fs::write(root.join("a.rs"), "fn other() {}\n").expect("source should be writable");
         }
-        // The generators know the directory by another path.
         let elsewhere = directory.join("link");
         assert_eq!(files_of_index(IndexMode::Full, &elsewhere), None);
 
-        // The index leaves this file out. Without it, a name could seem to have one meaning only.
+        // Omitting an unreadable file could make an ambiguous symbol appear unique.
         let unreadable = root.join("a/b.rs");
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))
             .expect("permissions should be changeable");
@@ -1481,7 +1449,7 @@ mod tests {
         sharing_file_checks(async {
             let first = list();
             fs::write(root.join("b.rs"), "fn b() {}\n").expect("source should be writable");
-            // Another request that starts now must not accept what this one builds from its list.
+            // A later request must reject results built from the first request's stale list.
             let started_later = next_list_number();
             assert!(Arc::ptr_eq(&first, &list()));
             assert!(live_files_number(&root) < started_later);
@@ -1549,7 +1517,7 @@ mod tests {
         assert_eq!(stats.misses, 1);
         assert_eq!(stats.hits, 1);
 
-        // Nobody reports the new file anymore, and the check from before does not know it.
+        // Losing the watch must invalidate the cached result even without a dirty event.
         cache
             .write()
             .expect("validated manifest candidate cache should not be poisoned")
@@ -1783,7 +1751,7 @@ mod tests {
 
     #[test]
     fn questions_read_files_that_changed_after_the_snapshot_once() -> FriggResult<()> {
-        // Nobody can set the time of the last change, so these are files that nobody has just written.
+        // Use existing files because fresh fixtures cannot be backdated to a settled Unix ctime.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/graph");
         let files = ManifestBuilder::default().build(&root)?;
         let entries = files.iter().map(|file| ManifestEntry {
@@ -1808,14 +1776,14 @@ mod tests {
             ))
         };
 
-        // Nobody knows when these hashes were made.
+        // Missing check times force an initial read of every file.
         let (none, read_files) = changed()?;
         assert_eq!((none, read_files.len()), (Vec::new(), files.len()));
         let mut other_files = (*read_files).clone();
         let (edited, other) = (&files[0].path, &files[1].path);
         let other_state = other_files[edited].0;
         other_files.get_mut(edited).expect("a file that was read").1 = "other".to_owned();
-        // This one was read in another state than it has now.
+        // A cached hash for the wrong file state must be ignored.
         other_files.insert(other.clone(), (other_state, "other".to_owned()));
         cache
             .write()
@@ -1823,7 +1791,6 @@ mod tests {
             .store_read_files(&root, other_files);
         assert_eq!(changed()?.0, [(edited.clone(), "other".to_owned())]);
 
-        // This check reads all files too.
         assert!(latest_validated_manifest_snapshot(&storage, "repo-001", &root, &cache)?.is_some());
         assert_eq!(changed()?, (Vec::new(), Arc::default()));
 
@@ -1833,7 +1800,7 @@ mod tests {
         session.save_files_checked_at("snapshot-001", now)?;
         assert_eq!(changed()?, (Vec::new(), Arc::default()));
 
-        // A check does not read them either, so it cannot see that this hash is wrong.
+        // A settled file predating the snapshot check is trusted even with a synthetic bad hash.
         entries[0].sha256 = "other".to_owned();
         storage.upsert_manifest("repo-001", "snapshot-002", &entries)?;
         let is_current =
@@ -2093,7 +2060,7 @@ mod tests {
             }),
         );
         cache.trust_checked(&workspace_root);
-        // The caches of an unused repository go, but its files are still not indexed.
+        // Evicting an idle repository must not clear pending edits.
         cache.forget_root(&workspace_root);
 
         assert!(cache.is_dirty_root(&workspace_root));

@@ -4,8 +4,8 @@
 //! reads strings with interpolation, nested block comments and names in backticks. Upstream took its
 //! semicolons from tree-sitter-javascript and its strings and comments from tree-sitter-julia.
 //!
-//! Most of the work is to look ahead, past comments and annotations, for the token that decides whether
-//! a statement goes on. The parser asks again before each comment, so [`Known`] keeps what was read.
+//! [`Known`] caches lookahead across comments and annotations so repeated semicolon checks
+//! do not rescan the same suffix.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,31 +20,30 @@ const PRIMARY_CONSTRUCTOR_KEYWORD: u16 = 5;
 const IMPORT_DOT: u16 = 6;
 const INTERPOLATION_EXPRESSION_START: u16 = 7;
 const INTERPOLATION_IDENTIFIER_START: u16 = 8;
-/// Never found. The grammar allows it where a `by` can follow.
+/// Parser-only hint: `by` may follow.
 const BY_DELEGATION_HINT: u16 = 9;
 const PRIMARY_CONSTRUCTOR_HINT: u16 = 10;
 const CALLABLE_REFERENCE_QUEST: u16 = 11;
 /// An empty token before a comment, after which the statement goes on.
 const COMMENT_CONTINUATION_HINT: u16 = 12;
-/// Never found. The grammar allows it where a `catch` or `finally` can follow.
+/// Parser-only hint: `catch` or `finally` may follow.
 const TRY_CLAUSE_HINT: u16 = 13;
-/// Never found. The grammar allows it where the `field` of a property can follow.
+/// Parser-only hint: a property's `field` may follow.
 const BACKING_FIELD_HINT: u16 = 14;
-/// Never found. The grammar allows it after a name, which takes no `{` on the next line.
+/// Parser-only hint: a name cannot take a `{` on the next line.
 const EXPRESSION_END_HINT: u16 = 15;
 const DELEGATE_START_HINT: u16 = 16;
 const DELEGATE_END_HINT: u16 = 17;
 const QUOTED_IDENTIFIER: u16 = 18;
-/// Never found. The grammar allows it after a call, which can take a lambda on the next line.
+/// Parser-only hint: a call can take a lambda on the next line.
 const CALL_LAMBDA_HINT: u16 = 19;
 const TOKENS: usize = 20;
 
-/// More `$` than this before a string count as this many.
+/// Interpolation prefix lengths saturate at this limit.
 const MAX_DOLLARS: usize = 1024;
-/// So many open strings fit into the saved state.
+/// Reserve one flag byte and up to four comment-length bytes before the string stack.
 const MAX_STRINGS: usize = (SERIALIZATION_BUFFER_SIZE - 5) / 2;
 
-/// A string that is open here.
 struct OpenString {
     /// How many `$` start an interpolation. `$$"` asks for two.
     dollars: u16,
@@ -67,13 +66,12 @@ struct Scanner {
     unclosed_comments: UnclosedComments,
 }
 
-/// Where the stretches of code end that a look ahead has read: comments, annotations, brackets, `$` signs
-/// and backslashes. It is no state of the scanner, because it depends only on the file.
+/// Lookahead depends only on source bytes, so it survives backtracking without serialization.
 #[derive(Default)]
 struct Known {
-    /// The stretch that starts at a position. A run of comments or annotations has many starts.
+    /// Multiple starts in a comment or annotation run share one end entry.
     stretches: HashMap<usize, usize>,
-    /// The end of each stretch, and whether it is what the look ahead wants.
+    /// End offset and completion flag for each scan.
     ends: Vec<(usize, bool)>,
 }
 
@@ -170,7 +168,6 @@ impl ExternalScanner for Scanner {
     fn deserialize(&mut self, buffer: &[u8]) {
         self.strings.clear();
         self.comment = None;
-        // Nearly always. This runs before each token.
         let Some((&flags, mut rest)) = buffer.split_first() else {
             self.constructor_newline = false;
             self.in_delegate = false;
@@ -213,8 +210,7 @@ fn is_wide_space(c: i32) -> bool {
         )
 }
 
-/// Whether a name can have the character. Outside of ASCII this takes too many, but only the end of a
-/// keyword depends on it.
+/// Approximate non-ASCII identifier characters for keyword boundary checks.
 fn is_name(c: i32) -> bool {
     match c {
         0x80.. => !is_wide_space(c),
@@ -377,8 +373,8 @@ impl Scanner {
         if valid.has(AUTOMATIC_SEMICOLON) {
             match self.automatic_semicolon(lexer, valid) {
                 End::Token(token) => return Some(token),
-                // A token from here on would have the text before it as blank space. That is still better
-                // than none in code that is broken anyway.
+                // After nonblank lookahead, another token could absorb code as whitespace.
+                // Allow that fallback only in strings or error recovery.
                 End::No { read: true } if !valid.in_string() => return None,
                 End::No { .. } => {}
             }
@@ -433,7 +429,7 @@ impl Scanner {
             lexer.advance(false);
         }
         let end = lexer.position();
-        // Short runs are read again as fast as they are found.
+        // Avoid cache entries for short runs that are cheap to rescan.
         if end - start > 8 {
             self.known.add(start..end, end, true);
         }
@@ -485,8 +481,7 @@ impl Scanner {
                     if has_content {
                         return Some(STRING_CONTENT);
                     }
-                    // Without a quote the string ends with the line, as in Kotlin's lexer. So a missing
-                    // quote does not turn the code of the rest of the file into strings.
+                    // Recover a missing closing quote at the line boundary, as Kotlin does.
                     self.strings.pop();
                     if sees(lexer, b'"') {
                         lexer.advance(false);
@@ -495,7 +490,7 @@ impl Scanner {
                     return Some(STRING_END);
                 }
                 Some(b'\\') if !triple => {
-                    // Two backslashes are one that is text. A single one takes the next character with it.
+                    // Only an odd run of backslashes escapes the next character.
                     has_content = true;
                     let pairs = self.run(lexer, b'\\').is_multiple_of(2);
                     if pairs || is_line_break(lexer.lookahead()) || lexer.eof() {
@@ -660,7 +655,6 @@ impl Scanner {
         } else if sees(lexer, b'/') {
             lexer.reset(start);
         } else {
-            // A division.
             return End::No { read: true };
         }
         if !self.pass_blanks(lexer, true) || self.goes_on(lexer, valid) {
@@ -835,8 +829,8 @@ impl Scanner {
 
     /// Reads a block comment from its first `*` on. False if the grammar's own lexer cannot read it.
     ///
-    /// A comment that has no end goes on to the end of the file for Kotlin. Here it ends at the first `*/`
-    /// or with the line, so that the code after it stays code.
+    /// Recover an unterminated comment at the first `*/` or line boundary rather than
+    /// consuming the rest of the file as Kotlin does.
     fn block_comment(&mut self, lexer: &mut Lexer<'_>, skip: bool) -> bool {
         let start = lexer.position();
         if !self.unclosed_comments.starts.contains(&start) {
@@ -967,7 +961,6 @@ impl Scanner {
         !sees(lexer, b'(') || self.pass_brackets(lexer)
     }
 
-    /// Passes a name in backticks.
     fn pass_quoted(&mut self, lexer: &mut Lexer<'_>) -> bool {
         lexer.advance(false);
         while !lexer.eof() && !sees(lexer, b'`') && !is_line_break(lexer.lookahead()) {
@@ -978,8 +971,7 @@ impl Scanner {
         closed
     }
 
-    /// Passes the bracket here and all up to the one that closes it, with strings and comments. This
-    /// uses no recursion, because the brackets can nest deeply.
+    /// Match deeply nested brackets iteratively, ignoring delimiters in strings and comments.
     fn pass_brackets(&mut self, lexer: &mut Lexer<'_>) -> bool {
         enum Open {
             Bracket {

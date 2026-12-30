@@ -1,6 +1,4 @@
-//! Runtime-witness language and navigation bias for query-language alignment.
-//!
-//! Aligns runtime witnesses with query language and navigation-runtime intent signals.
+//! Runtime selection favors the requested language and live navigation pivots over text-only noise.
 
 use super::super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::super::facts::SelectionFacts;

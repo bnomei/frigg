@@ -1,10 +1,9 @@
-//! The tests that every builder needs, see [`frigg_scip::check`].
+//! Python incremental equivalence, invalid state recovery, recursion and nesting limits.
 
 use frigg_scip::check::{self, Texts};
 use frigg_scip_python::Python;
 
-/// Files with the variants of their parts. There is something here for everything that one file can
-/// learn from another.
+/// Alternative source fragments exercise cross-file dependencies.
 const PARTS: &[(&str, &[&[&str]])] = &[
     ("pyproject.toml", &[&["[project]\n"]]),
     ("lib/pyproject.toml", &[&["[project]\n"]]),
@@ -204,7 +203,6 @@ fn texts(files: &[(&str, &str)]) -> Texts {
         .collect()
 }
 
-/// Every file with the first variant of all its parts.
 fn project() -> Texts {
     let files = PARTS.iter();
     let files = files.map(|(path, parts)| {
@@ -226,8 +224,7 @@ fn code_that_only_moves_changes_nothing_elsewhere() {
 
 #[test]
 fn an_unreadable_file_could_contain_anything() {
-    // An attribute that a class sets itself counts as its own although a base is not known, and a
-    // stub is enough without its module.
+    // Direct attributes survive unknown bases; a sibling stub can replace a missing module.
     let except = ["lib/src/pkg/base.py", "lib/src/pkg/tools.py"];
     check::unreadable_files(&Python, &project(), &except);
 }
@@ -280,7 +277,7 @@ fn types_that_are_nested_too_deep_stay_open() {
 fn blocks_that_are_nested_too_deep_stay_open() {
     let nested = |heads: &'static [&'static str]| {
         move |depth: usize| {
-            // Lines with many spaces make the text too long.
+            // Indentation makes the fixture size quadratic in depth.
             let depth = depth.min(600);
             let mut app = NESTED.to_owned();
             for level in 0..depth {
@@ -297,7 +294,6 @@ fn blocks_that_are_nested_too_deep_stay_open() {
     check::nesting(&Python, nested(&["def f#():", "class C#:", "def g#():"]));
 }
 
-/// What the names in the last line lead to.
 fn last_links(app: &str) -> String {
     let run = check::run(&Python, &texts(&[("app.py", app)]), None);
     let document = &run.documents["app.py"];
@@ -326,7 +322,7 @@ fn definitions_that_lead_to_each_other_end() {
     let value = |number| format!("v{number} = lambda: v{}\n", number + 1);
     for depth in [3, 30, 300, 3_000, 30_000] {
         let found = chain(depth, function, "def f#(): return z\nf0().x.y()\n");
-        // Of code that takes too long, nothing is known.
+        // Budget exhaustion must not produce a partial target chain.
         assert!(
             ["f0(). A#x. A#y().", "? ? ?"].contains(&found.as_str()),
             "{depth}: {found}"
@@ -339,7 +335,7 @@ fn definitions_that_lead_to_each_other_end() {
         let found = chain(depth, value, "v# = z\nv0().x\n");
         assert_eq!(found, "v0. ?", "{depth}");
     }
-    // The last one leads back to the first.
+    // Cycles must terminate regardless of chain length.
     for depth in [1, 2, 3_000] {
         let found = chain(depth, function, "def f#(): return f0()\nf0().x.y()\n");
         assert_eq!(found, "f0(). ? ?", "{depth}");

@@ -1,7 +1,4 @@
-//! PHP namespace and use-alias resolution for class-like symbol names.
-//!
-//! Builds namespace and use-alias context so PHP declaration and graph edges reference
-//! canonical class-like names, not raw source tokens.
+//! PHP class-like name resolution and declaration edge lookup.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +10,7 @@ use crate::indexer::{SymbolDefinition, SymbolKind, SymbolsByName};
 use super::super::registry::{SymbolLanguage, node_field_text};
 use super::declarations::PhpDeclarationRelation;
 
-/// Namespace and `use` alias state used to canonicalize PHP class-like names during graph analysis.
+/// Namespace and case-insensitive `use` aliases, excluding function and constant imports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PhpNameResolutionContext {
     pub(crate) namespace: Option<String>,
@@ -21,6 +18,8 @@ pub(crate) struct PhpNameResolutionContext {
 }
 
 impl PhpNameResolutionContext {
+    /// Expands aliases before applying the namespace. `self` and `static` need a current
+    /// class; `parent` and built-in types have no canonical target here.
     pub(crate) fn resolve_class_like_name(
         &self,
         raw_name: &str,
@@ -281,12 +280,15 @@ fn collect_php_namespace_use_clause(
         .insert(alias.to_ascii_lowercase(), canonical);
 }
 
+/// Path and name indexes into the same symbol slice.
 pub(crate) struct PhpSymbolLookup<'a> {
     pub(crate) symbols: &'a [SymbolDefinition],
     pub(crate) symbols_by_relative_path: &'a BTreeMap<String, Vec<usize>>,
     pub(crate) symbols_by_name: SymbolsByName<'a>,
 }
 
+/// Requires unique, distinct endpoints. Case-insensitive target lookup runs only
+/// when no exact name of an allowed kind matches.
 pub(crate) fn resolve_php_declaration_relation_indices(
     lookup: &PhpSymbolLookup<'_>,
     relative_path: &str,

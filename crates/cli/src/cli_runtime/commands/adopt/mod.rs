@@ -1,7 +1,5 @@
-//! CLI `adopt` command: plans and applies Frigg-managed entries across agent docs, MCP JSON, and Claude hooks.
-//!
-//! Supports dry-run, check, uninstall, and force modes while preserving sibling config content and
-//! rejecting symlink escapes before writes.
+//! Plan and apply managed agent docs, MCP entries, Claude hooks, and bundled skills.
+//! Project edits preserve unrelated content and reject symlink escapes before writing.
 
 use std::error::Error;
 use std::fs;
@@ -29,7 +27,7 @@ use skill_install::{
 };
 use targets::select_targets;
 
-/// Plans adopt work for every configured repository, then applies or reports changes through `CliOutput`.
+/// Build plans for every workspace before applying edits. `--check` and `--dry-run` never write.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_adopt_command_with_output(
     config: &FriggConfig,
@@ -200,12 +198,7 @@ pub(crate) fn run_adopt_command_with_output(
     Ok(())
 }
 
-/// Warn when the Claude plugin and the standalone project targets would both wire Claude up.
-///
-/// The skills-directory plugin already carries an MCP server and a PreToolUse hook. Adding
-/// `--target mcp-project` or `--target hook` on top registers a second Frigg server under a
-/// separate plugin namespace and a second copy of the nudge, which doubles the tool surface in
-/// context — the opposite of what Frigg is for. Advisory only: both configurations still work.
+/// Warn without blocking when standalone targets duplicate the plugin's MCP server or hook.
 fn warn_on_duplicate_claude_wiring(
     output: &CliOutput,
     config: &FriggConfig,
@@ -217,8 +210,7 @@ fn warn_on_duplicate_claude_wiring(
         return Ok(());
     }
 
-    // Present after this run, not merely written by it: the overlap matters just as much when the
-    // plugin is already current and the user is adding the standalone targets on a later invocation.
+    // An unchanged plugin also duplicates newly selected targets.
     let claude_plugin_present = skill_plans.iter().any(|skill_plan| {
         skill_plan.provider == SkillProvider::Claude
             && matches!(
@@ -232,9 +224,7 @@ fn warn_on_duplicate_claude_wiring(
         return Ok(());
     }
 
-    // Two sources of overlap: a target in this run's plan, and wiring an earlier run already left
-    // on disk. The second is the common case and the plan alone cannot see it — `Hook` is excluded
-    // from marker detection, so a previously adopted hook never appears in `plan.entries`.
+    // Check disk as well as the plan: marker detection excludes standalone hooks.
     let mut overlapping: Vec<&'static str> = Vec::new();
     for (target, label) in [
         (AdoptTarget::McpProject, "mcp-project"),
@@ -254,8 +244,7 @@ fn warn_on_duplicate_claude_wiring(
         return Ok(());
     }
 
-    // A result event, not a progress event: progress output is suppressed unless verbose, and a
-    // user who is about to double their tool surface needs to see this by default.
+    // Use a result event so non-interactive callers see the warning without `--verbose`.
     output.result_event(
         OutputLevel::Warn,
         "adopt",
@@ -275,17 +264,13 @@ fn warn_on_duplicate_claude_wiring(
     Ok(())
 }
 
-/// True when a Frigg-managed entry for `target` is already present on disk under `root`.
-///
-/// Read-only: a missing or unparseable file simply means "not wired".
+/// Missing or unparseable files do not trigger the duplicate warning.
 fn target_is_already_wired(root: &Path, target: AdoptTarget) -> bool {
     let Ok(contents) = fs::read_to_string(root.join(target.path())) else {
         return false;
     };
     match target {
-        // The mode is irrelevant here: this asks whether a Frigg hook is present at all, and
-        // both Desired and Diverged mean yes. An ask-mode install reads as Diverged under Nudge
-        // and is still detected. Narrowing this to Desired would silently miss those installs.
+        // Ask-mode hooks count as present even though they diverge from the nudge command.
         AdoptTarget::Hook => matches!(
             json_merge::classify_claude_hook(&contents, HookMode::Nudge),
             Ok(json_merge::ClaudeHookState::Desired | json_merge::ClaudeHookState::Diverged)
@@ -298,12 +283,8 @@ fn target_is_already_wired(root: &Path, target: AdoptTarget) -> bool {
     }
 }
 
-/// Warn when `--hook-mode` was asked for but the install it would apply to is the plugin.
-///
-/// The plugin's `hooks/hooks.json` is a bundled file copied byte-for-byte, so it always carries
-/// the advisory command. Rewriting it per mode would make the installed tree differ from the
-/// built-in files, and the skill install would never settle on Unchanged. Until that is templated,
-/// a mode the plugin cannot honor is stated rather than dropped.
+/// Only standalone hooks honor `--hook-mode`. The advisory plugin hook must match the bundled
+/// bytes or each later adoption would detect a changed skill tree.
 fn warn_when_hook_mode_cannot_reach_the_plugin(
     output: &CliOutput,
     plan: &AdoptPlan,
@@ -506,7 +487,6 @@ fn adopt_level_for_action(action: AdoptPlanAction) -> OutputLevel {
     }
 }
 
-// Same shape as `run_adopt_command_with_output` above: one knob per adopt flag, threaded down.
 #[allow(clippy::too_many_arguments)]
 fn build_adopt_plan(
     config: &FriggConfig,

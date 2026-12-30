@@ -1,4 +1,4 @@
-"""Run one Frigg binary in a sealed environment and talk MCP to it over stdio or HTTP."""
+"""Run Frigg CLI commands and MCP sessions over stdio or HTTP for the proving ground."""
 
 import http.client
 import json
@@ -17,20 +17,24 @@ PROTOCOL = "2025-11-25"
 
 
 class ToolTimeout(RuntimeError):
+    """The client deadline expired without a response, distinct from a server RPC error."""
+
     pass
 
 
 class CommandFailed(RuntimeError):
+    """Retain stdout and stderr from a failed CLI command for comparison across binaries."""
+
     def __init__(self, message: str, output: str):
         super().__init__(message)
         self.output = output
 
 
 def sealed_environment(home: pathlib.Path) -> dict[str, str]:
-    """Expose only `rg` and `git`.
+    """Isolate HOME and expose only `rg` and `git` on PATH.
 
-    Frigg starts SCIP generators such as rust-analyzer when it finds them on PATH, and that changes
-    navigation answers, so a recording must not depend on what else the machine has installed.
+    Auto-discovered SCIP generators such as rust-analyzer would make navigation
+    answers depend on the host's installed tools.
     """
     tools = home / "path"
     tools.mkdir(parents=True, exist_ok=True)
@@ -38,7 +42,7 @@ def sealed_environment(home: pathlib.Path) -> dict[str, str]:
         target = shutil.which(name)
         if target is None:
             raise SystemExit(f"{name} is required on PATH")
-        # Other threads replace the same link, and the servers of other runs use it meanwhile.
+        # Replace the symlink atomically: concurrent runs share this PATH.
         with tempfile.TemporaryDirectory(dir=home) as own:
             link = pathlib.Path(own) / name
             link.symlink_to(target)
@@ -88,7 +92,7 @@ def run_cli(binary, root, env, *command: str, extra=(), timeout=3600) -> dict:
 
 
 class Session:
-    """One MCP session. Calls are strictly sequential within a session."""
+    """Issue MCP calls sequentially. Concurrent clients each need their own session."""
 
     def __init__(self):
         self._next_id = 0
@@ -124,7 +128,7 @@ class Session:
 
 
 class StdioServer(Session):
-    """Frigg as a stdio child, which is how a single local client runs it."""
+    """Own a Frigg child process for a single stdio session."""
 
     def __init__(self, binary, root, env, extra=()):
         super().__init__()
@@ -181,7 +185,7 @@ class StdioServer(Session):
 
 
 class HttpServer:
-    """`frigg serve`, the shared process that many agent sessions use at once."""
+    """Share one loopback `frigg serve` process across independent MCP sessions."""
 
     def __init__(self, binary, root, env, extra=()):
         with socket.socket() as probe:
@@ -221,6 +225,8 @@ class HttpServer:
 
 
 class HttpSession(Session):
+    """Track one MCP session ID and close it without stopping the shared server."""
+
     def __init__(self, port: int):
         super().__init__()
         self._connection = http.client.HTTPConnection("127.0.0.1", port)
@@ -233,8 +239,7 @@ class HttpSession(Session):
     def _post(self, payload: dict, timeout: float) -> bytes:
         if self._connection.sock is None:
             self._connection.connect()
-        # The server sends events that keep a waiting connection open, and each one would restart a
-        # timeout of the socket. A server that hangs keeps sending them.
+        # Enforce a request deadline: SSE keepalives can reset a socket timeout indefinitely.
         expired = threading.Event()
         connection = self._connection.sock
 
@@ -288,7 +293,7 @@ class HttpSession(Session):
 
 
 def process_memory(pid: int) -> dict:
-    """Peak and current resident memory in KB."""
+    """Read peak and current resident memory in KiB from Linux procfs."""
     fields = dict(
         line.split(":", 1)
         for line in pathlib.Path(f"/proc/{pid}/status").read_text().splitlines()

@@ -1,7 +1,4 @@
-//! Top-level Frigg configuration for workspace roots, budgets, and runtime subsystems.
-//!
-//! Aggregates watch, lexical, and semantic runtime sections into one serde-backed profile that CLI
-//! dispatch, indexing, and MCP startup deserialize from flags, env vars, and config files.
+//! Workspace validation and repository ID resolution for utility commands and MCP serving.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +11,7 @@ use crate::domain::{
 
 use super::{LexicalRuntimeConfig, SemanticRuntimeConfig, WatchConfig};
 
-/// Default workspace root when callers omit explicit roots.
+/// Default for commands requiring a workspace. MCP can start without one.
 pub const DEFAULT_WORKSPACE_ROOT: &str = ".";
 /// Default maximum search result count for lexical and hybrid tools.
 pub const DEFAULT_MAX_SEARCH_RESULTS: usize = 200;
@@ -59,9 +56,7 @@ impl FriggConfig {
         RepositoryId(format!("repo-{:03}", index + 1))
     }
 
-    /// Builds config from explicit roots, defaulting to `"."` when the list is empty.
-    ///
-    /// Requires at least one existing Git workspace root after defaults are applied.
+    /// Validate each root as a path in a Git workspace, defaulting to `.` for an empty list.
     pub fn from_workspace_roots(workspace_roots: Vec<PathBuf>) -> FriggResult<Self> {
         Self::from_workspace_roots_with_mode(workspace_roots, true)
     }
@@ -164,7 +159,7 @@ impl FriggConfig {
             .any(|ancestor| ancestor.join(".git").exists())
     }
 
-    /// Materializes repository records from configured workspace roots.
+    /// Assign legacy `repo-NNN` IDs in configuration order, starting at `repo-001`.
     pub fn repositories(&self) -> Vec<RepositoryRecord> {
         self.workspace_roots
             .iter()
@@ -181,7 +176,7 @@ impl FriggConfig {
             .collect()
     }
 
-    /// Resolves a workspace root by stable, legacy, or display repository id.
+    /// Resolve a stable path-derived ID or a legacy positional ID, not a display name.
     pub fn root_by_repository_id(&self, repository_id: &str) -> Option<&Path> {
         self.repositories()
             .into_iter()

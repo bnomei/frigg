@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests that Frigg error codes map to stable MCP transport errors for agents.
+//! MCP error translation and hybrid channel warnings.
 
 use super::*;
 

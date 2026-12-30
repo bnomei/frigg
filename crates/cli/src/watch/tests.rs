@@ -1,4 +1,4 @@
-//! Unit tests for watch scheduler debouncing, refresh coalescing, repository invalidation, and supervisor-driven index cycles.
+//! Watch scheduling, cache invalidation and filesystem-driven refresh tests.
 #![allow(clippy::panic)]
 
 use std::collections::BTreeSet;
@@ -587,7 +587,7 @@ fn files_of_an_index_run_count_as_checked_while_every_change_is_reported() {
             &scheduler, "repo-000", &root, summary, &cache,
         );
     };
-    // The snapshot that a question may use, and whether it had to list the files for it.
+    // A cache miss indicates that validation needed a fresh file list.
     let question = || {
         let listed_before = cache
             .read()
@@ -671,7 +671,6 @@ fn a_new_file_that_cannot_be_read_does_not_make_the_index_outdated() {
     let run = index_changed_files(&root, &db_path, &[edited, unreadable.clone()]);
     assert_eq!(run.changed_paths, ["a.rs"]);
     assert!(!is_outdated());
-    // After a question, the server knows the files of the index.
     let known = latest_validated_manifest_snapshot(&storage, "repo-001", &root, &cache);
     assert!(known.expect("the index should be readable").is_some());
     assert!(!is_outdated());
@@ -684,8 +683,7 @@ fn a_new_file_that_cannot_be_read_does_not_make_the_index_outdated() {
     cleanup_workspace(&root);
 }
 
-/// As if the clock was set back after the last index run. The next runs then miss an edit that keeps
-/// the size and the time of a file, and only a watcher can report it.
+/// A future check time hides same-size, same-mtime edits from all but the watcher.
 fn set_clock_back(db_path: &Path) {
     let year_2200_ns = 7_258_118_400_000_000_000_i64;
     rusqlite::Connection::open(db_path)
@@ -1228,7 +1226,7 @@ fn an_edit_is_indexed_beside_the_embeddings_and_embedded_after_them() {
     let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
     let retry = Duration::from_secs(5);
     let debounce = Duration::from_millis(750);
-    // The embeddings end before the index run of the edit, after it, or fail after it.
+    // Order the embedding result relative to the concurrent manifest refresh.
     for case in ["before", "after", "failed"] {
         let mut scheduler = WatchSchedulerState::new(1);
         let mut now = Instant::now();
@@ -2221,7 +2219,7 @@ async fn a_deleted_index_is_rebuilt_once_while_the_repository_is_open() {
     cleanup_workspace(&root);
 }
 
-/// The changes are not injected, so only the events of the operating system can make it pass.
+/// Real OS events drive the file changes; only the queue overflow is simulated.
 #[tokio::test(flavor = "current_thread")]
 async fn watch_runtime_hears_of_every_kind_of_change_but_not_of_reads() {
     const ALL_FILES: &str = "all files";
@@ -2302,7 +2300,7 @@ async fn watch_runtime_hears_of_every_kind_of_change_but_not_of_reads() {
         assert!(!reported.read().expect("log").contains(path), "{path}");
     }
 
-    // What the system reports when its queue was full. It names no path.
+    // Queue overflow carries no paths, so every file needs rechecking.
     runtime.inject_test_event(Event::new(EventKind::Other).set_flag(Flag::Rescan));
     assert_eq!(missing(&[ALL_FILES]).await, [""; 0], "lost events");
 

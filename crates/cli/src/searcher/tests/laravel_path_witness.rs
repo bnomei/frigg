@@ -1,4 +1,4 @@
-//! Regression tests for Laravel hybrid ranking that surfaces Livewire components, Blade views, and UI path witnesses.
+//! Laravel UI and route witnesses, snapshot authority, and fallback anchor selection.
 
 use super::*;
 use crate::searcher::PATH_WITNESS_PROJECTION_HEURISTIC_VERSION;

@@ -1,4 +1,4 @@
-//! Runs over a repository, and what one run leaves for the next.
+//! Parallel indexing with deterministic document delivery and reusable per-file state.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -20,74 +20,69 @@ use crate::{
 /// Raise this when the layout of the state or of documents changes.
 const VERSION: u64 = 4;
 
-/// Resolving follows the nesting of the code. Only what is used of a stack takes memory.
+/// Worker stacks must accommodate the recursion limits for resolution and decoding.
 const STACK_BYTES: usize = 32 << 20;
 
-/// A file of the repository.
+/// Repository metadata for change detection and work limits.
 #[derive(Debug, Clone)]
 pub struct File {
-    /// Relative to the root of the repository, with `/` between the parts.
+    /// Repository-relative path with `/` separators.
     pub path: String,
     pub bytes: u64,
-    /// Changes whenever the text does, for example a hash of the size and time of the file. The
-    /// text is read only for a new signature.
+    /// Must change with the text. A match permits reuse without reading the file.
     pub signature: u64,
 }
 
-/// What a run had to do.
+/// Indexing work and reuse for one [`update`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Summary {
     /// Files with a document.
     pub files: usize,
-    /// Files whose declarations were read from the source, also without a document.
+    /// New or changed texts processed, including manifests and consumers.
     pub read: usize,
-    /// Files whose names were resolved.
+    /// Documents encoded rather than reused.
     pub resolved: usize,
-    /// Files that were read or resolved, but not completely: the text cannot be read, their
-    /// declarations are not known, a budget was spent, or the document became too large. If this
-    /// happens with ordinary code, something takes more steps than it should.
+    /// Files with newly missing text or facts, exhausted budgets or truncated documents.
     pub unfinished: usize,
-    /// Every file has the same text as before, so everything said earlier is still true.
+    /// All documents were reused without calling `take`.
     pub is_unchanged: bool,
 }
 
-/// What is known about a file from an earlier run.
+/// Borrowed file record from the previous state.
 #[derive(Debug, Clone, Copy)]
 struct Record<'a> {
     signature: u64,
-    /// Where the signature is in the state.
+    /// Byte offset for updating signatures without reserializing the state.
     signature_at: usize,
     text: u64,
     facts: Option<&'a [u8]>,
-    /// The positions of its questions, or `None` if the file has to be resolved again anyway.
+    /// Delta-encoded question positions. `None` forces resolution.
     asked: Option<&'a [u8]>,
-    /// How much it took of what the files share.
+    /// Shared steps to charge even when reusing this document.
     shared: u64,
 }
 
 struct Earlier<'a, L: Language> {
-    /// The state without its hash.
+    /// Excludes the trailing checksum.
     state: &'a [u8],
-    /// Facts of the files that come with the language.
     library: Vec<Option<&'a [u8]>>,
-    /// Questions, sorted by their bytes, with the prints and costs of their answers.
+    /// Questions in byte order, with answer fingerprints and costs.
     questions: Vec<(L::Question, u64, u64)>,
-    /// How many files there were, also without a record because nobody could read them.
+    /// Includes unreadable or concurrently changed files omitted from `files`.
     count: u64,
     files: FxHashMap<&'a str, Record<'a>>,
 }
 
-/// Facts from this run or an earlier one, or `None` if they are not known.
+/// Serialized facts borrowed from prior state or owned by this run.
 type Bytes<'a> = Option<Cow<'a, [u8]>>;
 
-/// A file in this run.
 struct Current<'a> {
     file: &'a File,
     role: Role,
-    /// The hash of the text, or `None` if it cannot be read.
+    /// Content hash, absent for unreadable files.
     text: Option<u64>,
     facts: Bytes<'a>,
-    /// How much memory the facts take.
+    /// Estimated allocation for decoded facts.
     memory: Option<usize>,
     is_new: bool,
 }
@@ -98,19 +93,16 @@ impl Current<'_> {
     }
 }
 
-/// What a file leaves for the next run besides its facts.
 struct Resolved {
-    /// The numbers of its questions, or `None` if a budget was spent. Then the next run tries
-    /// again, because nothing says whether it would end the same.
+    /// Exhaustion leaves no reusable dependency list: the next run must retry.
     asked: Option<Vec<u32>>,
-    /// How much it took of what the files share.
     shared: u64,
     /// False if the file changed after its facts were read.
     is_current: bool,
     is_unfinished: bool,
 }
 
-/// Another number means that the same files can give other results.
+/// State compatibility fingerprint covering format, language, crate version and library.
 pub fn version<L: Language>(language: &L) -> u64 {
     let mut mixer = Mixer::new(VERSION);
     mixer.bytes(L::NAME.as_bytes());
@@ -123,25 +115,22 @@ pub fn version<L: Language>(language: &L) -> u64 {
     mixer.finish()
 }
 
-/// How many bytes the facts of a file can have. Facts repeat only a part of the text.
 fn facts_limit(bytes: u64) -> usize {
     usize::try_from(bytes).map_or(usize::MAX, |bytes| bytes.saturating_mul(16) + 512)
 }
 
-/// Facts as bytes, or `None` if they are not known or take too much work or memory.
 fn declare<L: Language>(language: &L, path: &str, text: &str) -> Option<Vec<u8>> {
     let budget = Budget::for_text(text.len() as u64);
     let facts = language.declare(path, text, &budget)?;
     let mut out = Out::new(facts_limit(text.len() as u64));
     facts.write(&mut out);
     let mut bytes = out.finish().filter(|_| !budget.is_spent())?;
-    // They are kept until the state is written.
+    // Retained for every file until state serialization.
     bytes.shrink_to_fit();
     Some(bytes)
 }
 
-/// Reads the facts of a file with this many bytes and says how much memory they take, or returns
-/// `None` if they are damaged or take too much. Real ones need 39 % of the limit at most.
+/// Bound both serialized size and decoded allocations by source size. Reject trailing bytes.
 fn read_facts<L: Language>(bytes: &[u8], file: u64) -> Option<(L::Facts, usize)> {
     let limit = facts_limit(file);
     if bytes.len() > limit {
@@ -163,14 +152,14 @@ fn put_number(out: &mut Vec<u8>, number: u64) {
     out.extend_from_slice(number_bytes(number, &mut [0; 10]));
 }
 
-/// `None` as an empty slice, and others after a byte.
+/// Length zero means `None`; length one represents `Some([])`.
 fn put_option(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
     put_number(out, bytes.map_or(0, |bytes| bytes.len() as u64 + 1));
     out.extend_from_slice(bytes.unwrap_or_default());
 }
 
 impl<'a, L: Language> Earlier<'a, L> {
-    /// Reads a state. Returns `None` if it is damaged or from another version.
+    /// Reject checksum, version and structural mismatches before reusing records.
     fn read(state: &'a [u8], language: &L) -> Option<Self> {
         let (state, sum) = state.split_last_chunk::<8>()?;
         if hash_bytes(state) != u64::from_le_bytes(*sum) {
@@ -222,7 +211,7 @@ impl<'a> In<'a> {
     }
 }
 
-/// Hands over results in the order of their numbers.
+/// Reorder worker results by input position and stop delivery on the first error.
 struct InOrder<T, F> {
     next: usize,
     waiting: BTreeMap<usize, T>,
@@ -242,18 +231,17 @@ impl<T, F: FnMut(usize, T) -> io::Result<()>> InOrder<T, F> {
     }
 }
 
-/// Resolves the names of a repository, and only what is necessary after an earlier run.
+/// Updates repository documents and returns the state for the next run.
 ///
-/// `files` are sorted by path. Those without a [`Role`] are left out. `earlier` is the state that the
-/// last run returned; if it does not fit, everything is done again.
+/// Supply `files` in path order. Files without a [`Role`] are ignored. Missing or
+/// incompatible `earlier` state triggers a fresh run.
 ///
-/// `read` returns the text of a file. If it returns `None`, nobody knows what the file declares, and
-/// the next run reads it again whatever its signature is.
+/// Workers can call `read` more than once per file. `None` during declaration means
+/// unknown facts and forces a retry next run, even with the same signature.
 ///
-/// `encode` is called on several threads for the document of every file that was resolved. `take` then
-/// gets the results in the order of `files`, and `None` for a file about which everything said
-/// earlier is still true. When that is so for all files because no text changed, `take` is not called
-/// at all, and [`Summary::is_unchanged`] tells.
+/// `encode` runs in parallel. `take` receives documents in path order, with `None`
+/// for reuse. Manifests produce no callback. If [`Summary::is_unchanged`] is true,
+/// `take` is never called. Worker pool creation and `take` errors propagate.
 pub fn update<L: Language, T: Send>(
     language: &L,
     threads: usize,
@@ -298,8 +286,7 @@ where
         self.earlier?.files.get(path).copied()
     }
 
-    /// Reads what a file declares, from the earlier run if that is still true. A
-    /// [`Role::Consumer`] is no source, because it declares nothing.
+    /// Reuse facts on a signature or content match. Consumers never contribute sources.
     fn current(&self, file: &'a File) -> Option<(Current<'a>, Option<Source<L::Facts>>)> {
         let role = self.language.role(&file.path)?;
         let can_declare = role != Role::Consumer;
@@ -312,7 +299,7 @@ where
         let same = |record: Record<'a>| {
             let facts = match record.facts {
                 Some(_) if !can_declare => return None,
-                // Facts that cannot be read are read from the source again.
+                // Decoding failure falls back to fresh declarations.
                 Some(bytes) => Some(read_facts::<L>(bytes, file.bytes)?),
                 None => None,
             };
@@ -334,7 +321,7 @@ where
             return Some(same);
         }
         let Some(text) = (self.read)(&file.path) else {
-            // Without the file, others would look as if they were the whole project.
+            // Preserve the path: unknown declarations differ from a deleted file.
             let current = Current {
                 file,
                 role,
@@ -351,7 +338,7 @@ where
         {
             return Some(same);
         }
-        // The next run only has the bytes, so this one uses nothing else.
+        // Fresh and incremental runs must use the same decoded representation.
         let bytes = can_declare.then(|| declare(self.language, &file.path, &text));
         let bytes = bytes.flatten();
         let facts = bytes.as_deref();
@@ -368,8 +355,7 @@ where
         Some((current, source(facts)))
     }
 
-    /// The state after a run in which all files have the same text as before, or `None` if one has
-    /// not or was not finished. Only signatures can differ then.
+    /// Refresh only signatures and checksum if every text and dependency list is reusable.
     fn state_of_same_texts(&self, files: &[&File]) -> Option<Vec<u8>> {
         let earlier = self
             .earlier
@@ -447,7 +433,7 @@ where
             .unzip();
         sources.extend(facts.into_iter().flatten());
 
-        // Without another fact there is no other answer.
+        // Identical paths and facts imply identical project answers.
         let is_same_project = self.earlier.is_some_and(|earlier| {
             earlier.count == files.len() as u64
                 && files.iter().all(|current| {
@@ -461,11 +447,9 @@ where
         let own = files.iter().map(|current| count(&current.facts));
         let with_facts = files.iter().filter(|file| file.role != Role::Consumer);
         let text = with_facts.map(|current| current.file.bytes).sum::<u64>();
-        // They have less than the text in real projects, but many times as much for small files
-        // that are made for it.
+        // Inflated facts must not buy extra project work.
         let own = own.sum::<u64>().min(text);
         let budget = Budget::for_text(library.iter().map(count).sum::<u64>() + own);
-        // In memory they take up to six times as much as the text in real projects.
         let memory = files
             .iter()
             .filter_map(|current| current.memory)
@@ -511,8 +495,7 @@ where
             waiting: BTreeMap::new(),
             take: |number: usize, (value, state): (Option<T>, Resolved)| {
                 let current: &Current<'_> = &files[number];
-                // Other threads could have begun with it before the files in front of it had taken
-                // everything.
+                // Charge in path order. Retry speculative work if earlier files drained the pool.
                 let has_shared = resolver.has_shared.load(Ordering::Relaxed);
                 let (value, state) = match has_shared || state.shared == 0 {
                     true => (value, state),
@@ -536,7 +519,7 @@ where
             },
             result: Ok(()),
         });
-        // The files are started in order, so that few results have to wait for others.
+        // Dispatch in path order to limit the reorder buffer.
         (0..files.len()).par_bridge().for_each(|number| {
             let value = resolver.resolve(number);
             let mut collect = collect.lock().unwrap_or_else(PoisonError::into_inner);
@@ -546,7 +529,7 @@ where
         collect.unwrap_or_else(PoisonError::into_inner).result?;
         drop(resolver);
 
-        // The state needs memory, too. These are large, and nothing uses them any more.
+        // Release project data before allocating the serialized state.
         let asked = ground.asked;
         rayon::in_place_scope(|scope| {
             scope.spawn(|_| drop(symbols));
@@ -555,8 +538,7 @@ where
         Ok((self.state(&library, &files, &mut resolved, asked), summary))
     }
 
-    /// Writes down what the next run needs. The result does not depend on the order in which the
-    /// threads did something, or on what the earlier run knew.
+    /// Persist only live dependencies, independent of worker order and prior state.
     fn state(
         &self,
         library: &[Bytes<'_>],
@@ -589,7 +571,7 @@ where
             state.extend(known.print.to_le_bytes());
             put_number(&mut state, known.cost);
         }
-        // Only the positions in the sorted table matter from here on. Reuse each file's list.
+        // Replace run-local IDs with stable positions before delta encoding.
         resolved.par_iter_mut().for_each(|resolved| {
             if let Some(asked) = &mut resolved.asked {
                 for number in &mut *asked {
@@ -599,7 +581,7 @@ where
             }
         });
         put_number(&mut state, files.len() as u64);
-        // The next run treats the others as new files.
+        // Omit unstable and unreadable records to force a retry next run.
         let files = files.iter().zip(resolved.iter());
         let files = files.filter(|(_, resolved)| resolved.is_current);
         let files =
@@ -636,9 +618,9 @@ struct Resolver<'a, L: Language, R, E> {
     symbols: &'a Symbols,
     can_link: bool,
     is_same_project: bool,
-    /// Whether the files in front did not take everything that all of them share.
+    /// Cleared by ordered delivery when earlier files overdraw the shared pool.
     has_shared: AtomicBool,
-    /// What the answers to the earlier questions are now, as far as somebody looked.
+    /// Lazily refreshed answers indexed by previous question position.
     known: Vec<OnceLock<Known>>,
 }
 
@@ -649,14 +631,14 @@ where
     R: Fn(&str) -> Option<String> + Sync,
     E: Fn(Document) -> T + Sync,
 {
-    /// The questions of a file, if all answers are the same as before.
+    /// Return current question IDs only if all saved answer fingerprints still match.
     fn settled(&self, current: &Current<'_>) -> Option<Vec<u32>> {
         let earlier = self.run.earlier?;
         let record = self.run.record(&current.file.path)?;
         if current.is_new || !self.can_link {
             return None;
         }
-        // Whoever wrote the state must not decide how long this takes.
+        // Bound answer recomputation even for untrusted state.
         let budget = Budget::for_text(current.file.bytes);
         let from = &mut In::new(record.asked?);
         let mut position = 0usize;
@@ -717,7 +699,7 @@ where
         let file = (path.as_str(), current.role);
         let mut out = Writer::new(language, self.symbols, &budget, can_link, file, &text);
         if Some(hash_bytes(text.as_bytes())) != current.text {
-            // Places in another text would be wrong. The next run reads the file again.
+            // Offsets from the declaration snapshot are invalid after a concurrent edit.
             leaves.is_current = false;
             return (Some((self.run.encode)(out.finish())), leaves);
         }
@@ -738,7 +720,6 @@ mod tests {
     use super::*;
     use crate::view::tests::Greedy;
 
-    /// Facts that were not made from the text are read from it again, if that shows.
     #[test]
     fn impossible_facts_in_a_state_are_not_used() {
         let text = "1";
@@ -771,7 +752,7 @@ mod tests {
         assert_eq!(read_with(Some(&copies(1))), Some(0));
         assert_eq!(read_with(None), Some(0));
         assert_eq!(read_with(Some(&copies(10_000))), Some(1));
-        // Empty ones are one byte each, but take sixteen bytes of memory.
+        // Empty strings exercise the allocation limit separately from serialized size.
         let empty = |count: u16| {
             let mut out = Out::new(usize::MAX);
             vec![Box::<str>::from(""); count.into()].write(&mut out);

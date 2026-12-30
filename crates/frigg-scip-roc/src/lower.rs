@@ -1,4 +1,4 @@
-//! Reads what a file declares from its syntax tree.
+//! Extracts Roc headers, imports and declarations without resolving names.
 
 use frigg_scip::{Budget, Name};
 use frigg_syntax::{Node, Tree};
@@ -9,7 +9,7 @@ use crate::facts::{
 };
 use crate::syntax::{Kind, NodeExt, parse, words};
 
-/// What the file declares. `None` if the parser gave up or the file has too much in it.
+/// Returns `None` if parsing fails or extraction exhausts the work budget.
 pub(crate) fn declare(text: &str, budget: &Budget) -> Option<Facts> {
     let tree = parse(text)?;
     declare_tree(text, &tree, budget)
@@ -41,7 +41,7 @@ pub(crate) fn declare_tree(text: &str, tree: &Tree, budget: &Budget) -> Option<F
     (!budget.is_spent()).then_some(facts)
 }
 
-/// The names of the values in types that functions declare.
+/// Function-local members can rule out a unique project-wide method match.
 fn inner_values(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     let mut found = Vec::new();
     // The end of the last such type.
@@ -78,7 +78,7 @@ fn inner_values(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     found
 }
 
-/// The words in everything that the parser could not read.
+/// Words in parse errors are potential declarations.
 fn broken_words(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     let mut found = Vec::new();
     if !root.has_error() {
@@ -103,15 +103,14 @@ fn broken_words(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     found
 }
 
-/// Reads types and declarations.
 pub(crate) struct Lower<'a> {
     text: &'a str,
     budget: &'a Budget,
-    /// What the type that is read says about its variables.
+    /// Constraints from the current type annotation.
     wheres: Vec<WhereCode>,
-    /// How many `_` there were in the annotation that is read.
+    /// Wildcard counter scoped to one annotation.
     unnamed: Option<u32>,
-    /// Whether something was nested too deep to be read.
+    /// A nested type exceeded the depth limit.
     pub is_cut: bool,
 }
 
@@ -126,7 +125,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The text of a node, which is copied.
     fn copy(&self, node: Node<'_>) -> Box<str> {
         let text = node.text(self.text);
         match self.budget.spend(1 + text.len() / 16) {
@@ -154,7 +152,7 @@ impl<'a> Lower<'a> {
 
     // ---- headers and imports ----
 
-    /// Things that the platform requires from an app are names in it like others.
+    /// Platform requirements introduce names in the platform's own scope.
     fn header(&mut self, node: Node<'_>, items: &mut Vec<Item>) -> Header {
         let mut header = Header {
             kind: match node.k() {
@@ -196,8 +194,7 @@ impl<'a> Lower<'a> {
                         .map(|variable| self.name(variable))
                         .zip(names.iter().map(|name| self.name(*name)))
                         .collect();
-                    // The name of the type stands for the same as the variable, which has its name
-                    // only in this requirement.
+                    // The type aliases a variable scoped to this requirement.
                     items.extend(names.into_iter().map(|name| {
                         Item::Type(TypeItem {
                             name: self.ident(name),
@@ -235,7 +232,6 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// What is in quotes.
     fn path_text(&self, node: Node<'_>) -> Box<str> {
         self.copy(node).trim_matches('"').into()
     }
@@ -277,7 +273,7 @@ impl<'a> Lower<'a> {
                 (Kind::ImportName, Kind::Identifier) => root = Root::Shorthand(self.copy(part)),
                 (_, Kind::Module) => modules.push(part),
                 (_, Kind::Identifier) => directories.push(self.copy(part)),
-                // A sign after a word says whether it was a directory.
+                // A following slash reclassifies the preceding module name as a directory.
                 (Kind::ImportPath, _) if part.text(self.text) == "/" => {
                     directories.extend(modules.pop().map(|module| self.copy(module)));
                 }
@@ -368,7 +364,7 @@ impl<'a> Lower<'a> {
     /// `name = value`
     fn single_value(&mut self, node: Node<'_>) -> Option<Value> {
         let name = single_name(node)?;
-        // This gives another value to a variable that is there.
+        // Reassignment does not declare a new variable.
         if name.text(self.text).starts_with('$') {
             return None;
         }
@@ -418,7 +414,6 @@ impl<'a> Lower<'a> {
         }))
     }
 
-    /// The declaration of a type.
     pub(crate) fn type_item(&mut self, node: Node<'_>) -> Option<Item> {
         let head = node.part(Kind::ApplyType)?;
         let name = head.part(Kind::ConcreteType)?;
@@ -520,7 +515,7 @@ impl<'a> Lower<'a> {
             }
             Kind::TupleType => {
                 let mut parts: Vec<_> = node.parts().map(|part| self.ty(part)).collect();
-                // `(state, item -> state)` is a function that gets both.
+                // `(state, item -> state)` is a two-argument function, not a tuple.
                 let last = node
                     .parts()
                     .last()
@@ -567,7 +562,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type in brackets.
     fn inner(&mut self, node: Node<'_>) -> TypeCode {
         node.parts()
             .next()
@@ -645,7 +639,7 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// Where the name of a tag is in `Name(Str)`.
+/// Exclude payload types from the tag's source range in `Name(Str)`.
 pub(crate) fn tag_name(node: Node<'_>, text: &str) -> std::ops::Range<usize> {
     let start = node.start_byte();
     let word = words(node.text(text))
@@ -654,15 +648,13 @@ pub(crate) fn tag_name(node: Node<'_>, text: &str) -> std::ops::Range<usize> {
     start..start + word
 }
 
-/// Whether a value is written as a function.
 pub(crate) fn is_lambda(declaration: Node<'_>) -> bool {
     let body = declaration.field("body");
     let value = body.and_then(|body| body.parts().next());
     value.is_some_and(|value| value.k() == Kind::Lambda)
 }
 
-/// Whether each use of a value in a function can have another type: only of a function, and of
-/// another name for something.
+/// Only lambdas and aliases can be instantiated at different types per use.
 pub(crate) fn is_general(declaration: Node<'_>) -> bool {
     let mut value = declaration.field("body");
     while let Some(around) = value
@@ -682,17 +674,15 @@ pub(crate) fn single_name(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-/// Places where the parser could not read something. Without a `)` all that follows is one statement,
-/// whatever functions it belongs to. So from there to the end of the statement, a name can mean
-/// something that was declared before only if the code were right.
-///
-/// Each entry says from which place on that is so for which place, and 0 stands for none.
+/// A missing delimiter can merge unrelated scopes into one statement. After a parse
+/// error, earlier declarations are unreliable until that statement ends. Each pair
+/// records a byte offset and the active cutoff there (zero for no cutoff).
 pub(crate) fn cuts(root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     if !root.has_error() {
         return found;
     }
-    // The statements around a node: where they end, and the last such place in them.
+    // Enclosing statement ends and their most recent error offsets.
     let mut around: Vec<(usize, u32)> = Vec::new();
     for node in root.descendants() {
         if !budget.spend(1) {
@@ -719,7 +709,6 @@ pub(crate) fn cuts(root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
     found
 }
 
-/// Every place where a pattern gives something a name.
 fn declared_names<'t>(pattern: Node<'t>, budget: &Budget) -> Vec<Node<'t>> {
     let mut found = Vec::new();
     for part in pattern.descendants() {

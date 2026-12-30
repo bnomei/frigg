@@ -1,4 +1,4 @@
-//! Parse trees of the Lua grammar, with node kinds and fields as numbers.
+//! Lua grammar IDs, source spans and syntax traversal for lowering.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use frigg_grammar_lua::LANGUAGE;
 use frigg_syntax::{Node, Parser, Tree};
 
-/// A range of bytes in a file.
+/// Byte offsets in the original Lua source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct Span {
     pub start: u32,
@@ -69,7 +69,7 @@ node_kinds! {
     While = "while_statement",
 }
 
-/// The kinds by the number that a node has for its kind.
+/// Cached translation from grammar IDs to the node kinds used during lowering.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -86,7 +86,6 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Sized {
     fn k(self) -> Kind;
     fn text(self, source: &str) -> &str;

@@ -1,4 +1,4 @@
-//! Expressions: what their names lead to, and what type their value has.
+//! Resolve PHP expressions and propagate types through assignments, branches and calls.
 
 use std::borrow::Cow;
 
@@ -18,25 +18,23 @@ use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
 use crate::view::Choice;
 
-/// The longest way to a property whose type is remembered, in bytes and in steps.
+/// Bound both the byte length and depth of tracked access paths.
 const MAX_PATH: usize = 400;
 const MAX_STEPS: usize = 64;
-/// Arrays with more known keys than this are taken for lists.
+/// Widen larger shapes to arrays rather than tracking individual keys.
 const MAX_KEYS: usize = 24;
 
-/// What it takes to walk through an expression, in steps of the budget.
 const NODE: usize = 16;
 
-/// Why there is no way to a value.
 #[derive(Clone, Copy)]
 enum NoPath {
-    /// The value can be another one each time.
+    /// Re-evaluation can select a different value.
     Changes,
-    /// The code can have found out something about it, but that was not remembered.
+    /// Exceeded the tracking budget; earlier refinements may be missing.
     TooLong,
 }
 
-/// The text of the way to a value, such as `this->name`.
+/// Flow key for a variable, property or array element, e.g. `this->name`.
 #[derive(Default)]
 struct Path {
     text: String,
@@ -54,8 +52,7 @@ impl Path {
     }
 }
 
-/// Functions of PHP that sort an array, take something out of it or go through it. What the others
-/// add is an argument too.
+/// Built-ins whose by-reference array arguments retain element types, not necessarily keys.
 const KEEPS_ELEMENTS: [&str; 25] = [
     "array_multisort",
     "array_pop",
@@ -84,7 +81,7 @@ const KEEPS_ELEMENTS: [&str; 25] = [
     "usort",
 ];
 
-/// `call(...)` and `call(1, ?)` call nothing. They make a closure that does.
+/// First-class callable syntax and partial application create closures without invoking them.
 fn is_placeholder(arguments: Option<Node<'_>>) -> bool {
     let is_left_out = |part: Node<'_>| match part.k() {
         Kind::VariadicPlaceholder => true,
@@ -109,7 +106,6 @@ fn is_property(kind: Kind) -> bool {
     )
 }
 
-/// What is in front of `->`.
 fn object_of_link(node: Node<'_>) -> Option<Node<'_>> {
     let is_link = matches!(
         node.k(),
@@ -122,7 +118,7 @@ fn object_of_link(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 impl<'v> Body<'v, '_, '_> {
-    /// The text of the way to a value, if it stays the same until something is assigned.
+    /// Build a flow key only for expressions stable between assignments.
     fn path(&self, node: Node<'_>) -> Result<Path, NoPath> {
         let mut steps = Vec::new();
         let mut length = 0;
@@ -143,7 +139,6 @@ impl<'v> Body<'v, '_, '_> {
         Ok(path)
     }
 
-    /// The last step on the way to a value, and the value before it.
     fn path_step<'t>(&self, node: Node<'t>) -> Option<(Option<Node<'t>>, Cow<'_, str>)> {
         let name = || {
             let name = node.field("name").filter(|name| name.k() == Kind::Name)?;
@@ -187,8 +182,7 @@ impl<'v> Body<'v, '_, '_> {
         })
     }
 
-    /// The type of a property or a result: what the code has found out about it, or else what is
-    /// declared.
+    /// A path beyond the tracking limit may have missed writes, so its declaration is not enough.
     fn known_or(&self, path: &Result<Path, NoPath>, declared: Ty) -> Ty {
         match path {
             Err(NoPath::TooLong) => Ty::Unknown,
@@ -200,7 +194,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// The key of an array element if the code spells it out.
     fn key(&self, node: Node<'_>) -> Option<Name> {
         self.key_text(node).map(|key| Name::of(&key))
     }
@@ -216,11 +209,10 @@ impl<'v> Body<'v, '_, '_> {
             _ if self.is_bare_key(node) => Some(node.text(self.source).to_owned()),
             _ => literal(node, self.source),
         };
-        // Every element around this one reads the key again.
         text.filter(|text| self.view.budget.spend(text.len() / 16))
     }
 
-    /// Whether a name is a text, as in `"$array[key]"`. In `"{$array[key]}"` it is a constant.
+    /// In `"$array[key]"`, `key` is a string; in `"{$array[key]}"`, it is a constant.
     fn is_bare_key(&self, name: Node<'_>) -> bool {
         let subscript = name.parent().filter(|_| name.k() == Kind::Name);
         let Some(subscript) = subscript.filter(|node| node.k() == Kind::Subscript) else {
@@ -240,12 +232,11 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Walks through an expression and returns the type of its value.
     pub(crate) fn expr(&mut self, node: Node<'_>) -> Ty {
         if self.is_useless() {
             return Ty::Unknown;
         }
-        // Some code is walked through several times, and such code can be inside of other such code.
+        // Charge repeated inference passes, including nested passes over the same expression.
         let budget = self.view.budget;
         let ty = budget
             .spend(NODE)
@@ -259,8 +250,7 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Walks through calls on the results of calls one after the other. There can be hundreds of
-    /// them, and each is inside of the next one.
+    /// Resolve chained calls iteratively to bound stack use on fluent APIs.
     fn chain(&mut self, node: Node<'_>) -> Ty {
         let Some(mut first) = object_of_link(node) else {
             return self.value(node);
@@ -279,7 +269,7 @@ impl<'v> Body<'v, '_, '_> {
             }
             None => self.expr(first),
         };
-        // After `$object?->`, nothing runs if there is no object.
+        // A nullsafe receiver can skip the rest of the chain.
         let mut left_out = None;
         for node in links.into_iter().rev() {
             if matches!(
@@ -294,7 +284,6 @@ impl<'v> Body<'v, '_, '_> {
                 None => Err(NoPath::Changes),
             };
             if !self.view.budget.spend(1) {
-                // Only what comes behind the object is left.
                 let parts = [node.field("name"), node.field("arguments")];
                 parts.into_iter().flatten().for_each(|part| self.skip(part));
                 ty = Ty::Unknown;
@@ -402,7 +391,6 @@ impl<'v> Body<'v, '_, '_> {
                     None => inner.map_or(Ty::Unknown, |inner| self.expr(inner)),
                 }
             }
-            // Those of `exit`.
             Kind::Arguments => {
                 self.arguments(Some(node), &[]);
                 Ty::Unknown
@@ -432,13 +420,13 @@ impl<'v> Body<'v, '_, '_> {
             }
             Kind::Include | Kind::IncludeOnce | Kind::Require | Kind::RequireOnce => {
                 self.each(node);
-                // The other file has the same variables.
+                // Included files execute in the caller's variable scope.
                 self.forget_variables();
                 Ty::Unknown
             }
             Kind::Integer | Kind::Float | Kind::Boolean | Kind::Null => Ty::Scalar,
             Kind::DynamicVariable => {
-                // `${name}` in a text is `$name`.
+                // Interpolated `${name}` refers to `$name`.
                 if let [name] = node.parts()[..] {
                     if name.k() == Kind::Name {
                         let text = name.text(self.source);
@@ -476,20 +464,18 @@ impl<'v> Body<'v, '_, '_> {
         if name == "this" {
             return self.frame.this.clone().unwrap_or(Ty::Unknown);
         }
-        // Blade makes an object about the loop.
+        // Blade supplies the implicit loop object.
         match name == "loop" && self.out.is_template() {
             true => Ty::of_php("stdclass"),
             false => Ty::Unknown,
         }
     }
 
-    /// Puts a value into a variable, a property, an array element or a list of them.
     pub(crate) fn assign(&mut self, node: Node<'_>, ty: Ty) {
         self.assign_place(node, ty, false);
     }
 
-    /// Puts a value into something. If that makes it a reference to something else, what it was a
-    /// reference to until now does not change.
+    /// Rebinding a reference must not propagate the new value to its former aliases.
     fn assign_place(&mut self, node: Node<'_>, ty: Ty, is_reference: bool) {
         match node.k() {
             Kind::VariableName => {
@@ -522,7 +508,7 @@ impl<'v> Body<'v, '_, '_> {
                 self.frame.hints.clear();
                 let path = self.path(node);
                 if let Ok(path) = &path {
-                    // What it was until now says nothing about what it can be.
+                    // Read the declaration without a previous write's refinement.
                     self.flow.forget(&path.text, self.view.budget);
                 }
                 let declared = self.expr(node);
@@ -542,8 +528,7 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Puts a value into a variable. Returns what the variable is then, which a comment can say
-    /// better.
+    /// A statement-level `@var` hint can refine the assigned type.
     pub(crate) fn write(&mut self, node: Node<'_>, name: &str, mut ty: Ty) -> Ty {
         if name == "this" {
             return Ty::Unknown;
@@ -557,8 +542,7 @@ impl<'v> Body<'v, '_, '_> {
         ty
     }
 
-    /// The name under which the type of a property is remembered. If the way to it can lead to
-    /// another object each time, this is only good for forgetting.
+    /// An unstable property path permits invalidation but not type refinement.
     fn property(&self, node: Node<'_>, path: Result<Path, NoPath>) -> String {
         let name = node.field("name").filter(|name| {
             name.k() == Kind::Name || variable(*name, self.source).is_some() && is_static(node)
@@ -590,7 +574,6 @@ impl<'v> Body<'v, '_, '_> {
                     [key, value] => (Some(key), value),
                     _ => continue,
                 },
-                // `list('key' => $value)` has the key as a part of its own.
                 _ if is_list && is_key => {
                     key = Some(child);
                     continue;
@@ -626,7 +609,6 @@ impl<'v> Body<'v, '_, '_> {
         self.put_element(*base, key, old, ty, is_reference);
     }
 
-    /// Puts a value into the array `base`, whose type was `old`.
     fn put_element(
         &mut self,
         base: Node<'_>,
@@ -642,7 +624,6 @@ impl<'v> Body<'v, '_, '_> {
         if let Some(name) = variable(base, self.source)
             && !self.has_definition(name)
         {
-            // `$list[] = $value` makes a new list.
             self.link_variable(base.place(), name, true);
         }
         let key = key.first().and_then(|key| self.key(*key));
@@ -704,7 +685,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Whether anything is known about what is in a variable.
     fn is_known(&self, node: Node<'_>) -> bool {
         match variable(node, self.source) {
             Some(name) => self.flow.get(name).is_some() || self.is_dry() || self.is_written(name),
@@ -727,7 +707,6 @@ impl<'v> Body<'v, '_, '_> {
         let ty = match () {
             () if is_default => {
                 self.join(before);
-                // `null` is what the assignment is there for.
                 old.without_null().or(right)
             }
             () if node.has_token("+=") && matches!(old, Ty::Array(_) | Ty::Shape(_)) => {
@@ -737,7 +716,7 @@ impl<'v> Body<'v, '_, '_> {
             () => Ty::Scalar,
         };
         if let Some(left) = left {
-            // The names were linked already.
+            // Update flow without emitting duplicate links for the left operand.
             self.dry += 1;
             self.assign(left, ty.clone());
             self.dry -= 1;
@@ -754,7 +733,7 @@ impl<'v> Body<'v, '_, '_> {
             self.flow = yes.join(no, self.view.budget);
             return Ty::Scalar;
         }
-        // Long sums and texts are deep on their left side.
+        // Avoid recursive descent along the left spine of sums and concatenations.
         let mut spine = vec![node];
         let mut first = node.field("left");
         while let Some(left) = first.filter(|left| left.k() == Kind::Binary && !is_logical(*left)) {
@@ -786,7 +765,7 @@ impl<'v> Body<'v, '_, '_> {
         ty
     }
 
-    /// Walks through a condition. Returns what is known if it holds, and if it does not.
+    /// Split type refinements into true and false branches.
     pub(crate) fn condition(&mut self, node: Node<'_>) -> (Flow, Flow) {
         let split = match self.is_useless() {
             true => None,
@@ -872,7 +851,6 @@ impl<'v> Body<'v, '_, '_> {
                         let ty = self.expr(object);
                         let class = self.expr(class);
                         self.dry -= 1;
-                        // With a third argument, the first one can be a name.
                         if values.len() == 2 || has_object(&ty) {
                             let class = self.object_of(&class);
                             return self.split(object, &ty, &class);
@@ -887,7 +865,6 @@ impl<'v> Body<'v, '_, '_> {
         (self.flow.clone(), self.flow.clone())
     }
 
-    /// The object of `get_class($object)` and `$object::class`.
     fn class_of<'t>(&self, node: Node<'t>) -> Option<Node<'t>> {
         match node.k() {
             Kind::ClassConstant => match node.parts()[..] {
@@ -925,7 +902,6 @@ impl<'v> Body<'v, '_, '_> {
         Some((yes, self.flow.clone()))
     }
 
-    /// What is known about a value after a check for its class.
     fn split(&mut self, node: Node<'_>, ty: &Ty, class: &Ty) -> (Flow, Flow) {
         let (mut yes, mut no) = (self.flow.clone(), self.flow.clone());
         if let Ok(path) = self.path(node) {
@@ -935,7 +911,6 @@ impl<'v> Body<'v, '_, '_> {
         (yes, no)
     }
 
-    /// The right side of `instanceof`, as the type of the object.
     fn class_operand(&mut self, node: Node<'_>) -> Ty {
         if let Some(ty) = self.class_reference(node) {
             return ty;
@@ -944,13 +919,11 @@ impl<'v> Body<'v, '_, '_> {
         self.object_of(&ty)
     }
 
-    /// The objects of a class that a value names.
     pub(crate) fn object_of(&self, ty: &Ty) -> Ty {
         let parts = ty.alternatives().iter().filter_map(|part| match part {
             Ty::ClassName(class) => Some((**class).clone()),
             Ty::Text(text) => Some(Ty::class(text.class)),
             Ty::Class(..) | Ty::Intersection(_) | Ty::Parameter(_) => Some(part.clone()),
-            // `null` in the place of a name is an error.
             Ty::Scalar if matches!(ty, Ty::Union(_)) => None,
             _ => Some(Ty::Unknown),
         });
@@ -966,7 +939,6 @@ impl<'v> Body<'v, '_, '_> {
         let (yes, no) = match body {
             Some(_) => self.condition(condition),
             None => {
-                // `$value ?: $other` gives the condition itself.
                 first = self.expr(condition);
                 (self.flow.clone(), self.flow.clone())
             }
@@ -1057,7 +1029,6 @@ impl<'v> Body<'v, '_, '_> {
                     self.expr(key);
                     keys.push(Ty::AnyText);
                     let text = self.key_text(key);
-                    // What comes next without a key has the next number.
                     if let Some(Ok(number)) = text.as_ref().map(|text| text.parse::<u64>()) {
                         position = position.max(number.saturating_add(1));
                     }
@@ -1075,7 +1046,7 @@ impl<'v> Body<'v, '_, '_> {
             };
             match (&mut shape, name) {
                 (Some(shape), Some(name)) if shape.len() < MAX_KEYS => {
-                    // The last value counts.
+                    // Duplicate keys retain the last value.
                     shape.retain(|(known, _)| *known != name);
                     shape.push((name, ty.clone()));
                 }
@@ -1093,7 +1064,7 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// `[&$value]` can take the reference anywhere.
+    /// A reference stored in an array can escape local tracking.
     fn lost_reference(&mut self, node: Node<'_>) -> Ty {
         let Some(place) = node.parts().into_iter().next() else {
             return Ty::Unknown;
@@ -1159,7 +1130,6 @@ impl<'v> Body<'v, '_, '_> {
         self.settled(&ty)
     }
 
-    /// A class that is written as a name, or `self`, `static` or `parent`.
     pub(crate) fn class_reference(&mut self, node: Node<'_>) -> Option<Ty> {
         if !is_name(node.k()) && node.k() != Kind::RelativeScope {
             return None;
@@ -1189,7 +1159,6 @@ impl<'v> Body<'v, '_, '_> {
         Some(Ty::class(class))
     }
 
-    /// The left side of `::`.
     fn scope(&mut self, node: Option<Node<'_>>) -> Ty {
         let Some(node) = node else {
             return Ty::Unknown;
@@ -1206,8 +1175,8 @@ impl<'v> Body<'v, '_, '_> {
         self.infer.members(ty, wanted, &self.frame.bounds)
     }
 
-    /// The members that a name behind `::` can mean. `self` in a trait is the class that uses it,
-    /// and that class can have something else than the trait. Only constants have to be the same.
+    /// In a trait, `self` is the consuming class. It can replace methods and properties
+    /// but must keep compatible constants.
     fn scoped_members(
         &self,
         node: Option<Node<'_>>,
@@ -1233,7 +1202,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Links a name to the members that it can mean, or marks it as open.
     fn link_members(&mut self, place: Span, targets: &Targets<'v>, space: Space, name: &str) {
         if self.is_dry() {
             return;
@@ -1241,19 +1209,18 @@ impl<'v> Body<'v, '_, '_> {
         for (found, _) in &targets.found {
             self.link_member(place, found);
         }
-        // An object can have a member that its class does not have.
         let is_open = match targets.others {
             Others::None | Others::Model => targets.is_empty(),
             Others::Laravel | Others::Outside => false,
             Others::Partly | Others::Unknown => true,
         };
-        // A property that no class declares often comes from a method.
+        // Accessors and magic getters can expose undeclared properties.
         let is_made = || {
             space == Space::Property
                 && (self.view.has_accessor(name)
                     || targets.others == Others::Unknown && self.view.has_method(name))
         };
-        // Classes from outside get methods of the project too.
+        // A project macro can extend a class outside the repository.
         let is_macro = || space == Space::Method && targets.is_empty() && self.view.is_macro(name);
         if is_open && (self.view.is_declared(space, space.name(name)) || is_made()) || is_macro() {
             self.link_open(place);
@@ -1262,7 +1229,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// The type that all of the members have together.
     fn member_types(&self, targets: &Targets<'v>) -> Ty {
         if !targets.is_complete() || targets.is_empty() {
             return Ty::Unknown;
@@ -1278,7 +1244,6 @@ impl<'v> Body<'v, '_, '_> {
         Ty::union(types.chain(targets.known.iter().cloned()))
     }
 
-    /// The type parameters around the code stand for themselves.
     fn own_solution(&self) -> Solution {
         let bounds = self.frame.bounds.iter();
         bounds.map(|(key, _)| (*key, Ty::Parameter(*key))).collect()
@@ -1322,7 +1287,6 @@ impl<'v> Body<'v, '_, '_> {
         let Some(name) = rest.first() else {
             return Ty::Unknown;
         };
-        // `Some::{$name}` has a value in place of the name, or inside of it.
         if name.k() != Kind::Name {
             self.expr(*name);
             return Ty::Unknown;
@@ -1368,7 +1332,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Walks through the arguments of a call to one of several methods.
     fn call_members(&mut self, targets: &Targets<'v>, arguments: Option<Node<'_>>) -> Ty {
         let callees = targets.found.iter();
         let callees = callees
@@ -1385,7 +1348,6 @@ impl<'v> Body<'v, '_, '_> {
         self.called(&callees, &arguments, is_placeholder)
     }
 
-    /// What a call gives that can go to several functions.
     fn called(
         &mut self,
         callees: &[Callee<'v>],
@@ -1403,7 +1365,7 @@ impl<'v> Body<'v, '_, '_> {
             self.flow.is_dead = true;
             return Ty::Never;
         }
-        // It is nothing that an empty array has, for example.
+        // An empty element type does not imply that the call never returns.
         match ty {
             Ty::Never => Ty::Unknown,
             ty => ty,
@@ -1446,7 +1408,7 @@ impl<'v> Body<'v, '_, '_> {
         ty
     }
 
-    /// `(function () { ... })->call($object)` runs the closure as if it was inside of the object.
+    /// `Closure::call` binds `$this` and visibility to the supplied object.
     fn bound_closure(&mut self, node: Node<'_>) -> Option<Ty> {
         let (object, name) = (node.field("object")?, node.field("name")?);
         let method = name.text(self.source).to_ascii_lowercase();
@@ -1487,7 +1449,7 @@ impl<'v> Body<'v, '_, '_> {
         self.view_facade(&scope, text, arguments);
         let mut targets = self.scoped_members(scope_node, &scope, Space::Method, text);
         self.link_members(name.place(), &targets, Space::Method, text);
-        // `parent::create()` and `self::create()` keep the class that `static` stands for.
+        // `parent::create()` and `self::create()` preserve the late-bound class.
         if scope_node.is_some_and(|scope| scope.k() == Kind::RelativeScope)
             && let Some(this) = &self.frame.this
         {
@@ -1500,7 +1462,7 @@ impl<'v> Body<'v, '_, '_> {
         ty
     }
 
-    /// `assertInstanceOf(Some::class, $value)` of PHPUnit ends the test for other values.
+    /// A successful PHPUnit `assertInstanceOf` narrows the value for subsequent statements.
     fn assert_class(&mut self, name: &str, arguments: Option<Node<'_>>) {
         let is_first = name.eq_ignore_ascii_case("assertInstanceOf");
         if !is_first && !name.eq_ignore_ascii_case("isInstanceOf") {
@@ -1557,7 +1519,7 @@ impl<'v> Body<'v, '_, '_> {
         self.construct(place, &ty, arguments)
     }
 
-    /// Walks through the arguments of a constructor. They can settle type parameters of the class.
+    /// Infer class type arguments from the constructor call.
     fn construct(&mut self, place: Option<Span>, ty: &Ty, arguments: Option<Node<'_>>) -> Ty {
         let mut open = ty.clone();
         if let Ty::Class((name, parts)) = ty
@@ -1570,7 +1532,7 @@ impl<'v> Body<'v, '_, '_> {
             open = Ty::Class((*name, parts.collect()));
         }
         let targets = self.members(&open, Space::Method, "__construct");
-        // `new self` is about this class, even if the constructor comes from outside.
+        // `new self` fixes the class even when the constructor is inherited.
         if let Some(place) = place
             && let [(found, _)] = &targets.found[..]
             && found.origin == Origin::Project
@@ -1617,7 +1579,7 @@ impl<'v> Body<'v, '_, '_> {
         if let Some(fallback) = name.fallback {
             match self.view.function(full) {
                 Choice::Nothing => full = fallback,
-                // The other one is called if this one is not there.
+                // A conditional declaration can leave the global fallback callable.
                 Choice::One(function)
                     if function.facts.declares != Declares::Always
                         && !matches!(self.view.function(fallback), Choice::Nothing) =>
@@ -1701,7 +1663,7 @@ impl<'v> Body<'v, '_, '_> {
                 let is_plain = |value: &Argument| value.name.is_none() && !value.is_unpacked;
                 let added = match &values[..] {
                     values if !values.iter().all(is_plain) => Ty::Unknown,
-                    // What is no array counts as its only element.
+                    // Treat a non-array as a singleton.
                     [_, _, _, added, ..] => {
                         Ty::union(added.ty.alternatives().iter().map(|part| match part {
                             Ty::Array(_) | Ty::Shape(_) => part.clone().items().1,
@@ -1717,7 +1679,6 @@ impl<'v> Body<'v, '_, '_> {
         self.called(callees, &values, is_placeholder(arguments))
     }
 
-    /// Puts something into the first argument, which is an array.
     fn add_elements(&mut self, arguments: Option<Node<'_>>, ty: Ty) {
         let first = arguments.and_then(|all| all.parts().into_iter().next());
         let array = first.and_then(|first| first.parts().into_iter().last());
@@ -1750,7 +1711,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Calls what is in a variable.
     fn call_value(&mut self, ty: &Ty, arguments: Option<Node<'_>>) -> Ty {
         if let Ty::Callable((_, result)) = ty {
             let result = (**result).clone();
@@ -1779,7 +1739,6 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Walks through arguments and returns their types. A call can go to several functions.
     pub(crate) fn arguments(
         &mut self,
         node: Option<Node<'_>>,
@@ -1842,7 +1801,7 @@ impl<'v> Body<'v, '_, '_> {
         if !closures.is_empty() {
             self.closure_arguments(closures, &mut all, callees);
         }
-        // Functions of PHP run other code only if they get some.
+        // Assume built-ins without callable parameters cannot invoke user code.
         let runs_code = |ty: &Ty| {
             let mut parts = ty.alternatives().iter();
             parts.any(|part| matches!(part, Ty::Callable(..)))
@@ -1857,8 +1816,7 @@ impl<'v> Body<'v, '_, '_> {
         all
     }
 
-    /// Walks through the closures in some arguments. What they get can depend on the other
-    /// arguments.
+    /// Defer callbacks until other arguments have constrained the generic types.
     fn closure_arguments(
         &mut self,
         closures: Vec<(usize, Node<'_>, usize)>,
@@ -1880,7 +1838,6 @@ impl<'v> Body<'v, '_, '_> {
             });
             let mut calls = calls.collect::<Vec<_>>().into_iter();
             let first = calls.next().flatten().unwrap_or_default();
-            // Any of the functions can call it.
             let (expected, this) = calls.fold(first, |(types, this), other| {
                 let (others, other_this) = other.unwrap_or_default();
                 let types = types
@@ -1899,8 +1856,7 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// What a function gives to a closure that it gets for a parameter: the types of the parameters
-    /// and `$this`.
+    /// Instantiate callback parameters and the bound `$this` for this call.
     fn expected(
         &self,
         callee: &Callee<'v>,
@@ -1918,7 +1874,7 @@ impl<'v> Body<'v, '_, '_> {
             Ty::Callable((parameters, _)) => Some(parameters),
             _ => None,
         });
-        // With several of them, nobody knows which one it is.
+        // Infer parameters only from a unique callback signature.
         let types = match (callables.next(), callables.next()) {
             (Some(only), None) => only.iter().map(settle).collect(),
             _ => Vec::new(),
@@ -1929,7 +1885,7 @@ impl<'v> Body<'v, '_, '_> {
         )
     }
 
-    /// A variable that the called function can write to.
+    /// Return the pre-call type and apply possible writes through a by-reference argument.
     fn reference_argument(&mut self, value: Node<'_>, declared: Ty, keeps_elements: bool) -> Ty {
         let is_place = matches!(
             value.k(),
@@ -1943,7 +1899,7 @@ impl<'v> Body<'v, '_, '_> {
         self.dry -= 1;
         let new = match (&old, declared) {
             (Ty::Array(_) | Ty::Shape(_), _) if keeps_elements => {
-                // Another element can be behind each key.
+                // Reordering preserves element types but not their association with keys.
                 let (key, value) = old.clone().items();
                 Ty::array(key, value)
             }
@@ -1956,9 +1912,8 @@ impl<'v> Body<'v, '_, '_> {
         old
     }
 
-    /// A text in the place of a callable names a function. Where any text fits as well, only a
-    /// function of the project tells that it does. It is no function if the callable is described,
-    /// as in `callable(Item): bool|string`: `->where('name', 'Ada')` is about a column.
+    /// For `callable|string`, exclude non-project functions. With a typed callback and
+    /// a string alternative, treat literals as data, e.g. the column in `where('name', ...)`.
     fn link_function_text(&mut self, node: Node<'_>, parameter: Option<&Ty>) {
         let parts = parameter.map_or(&[][..], Ty::alternatives);
         let is_any_text = parts.contains(&Ty::AnyText);
@@ -1984,7 +1939,6 @@ impl<'v> Body<'v, '_, '_> {
     }
 }
 
-/// Whether an operator tells its two sides apart by what holds.
 fn is_logical(node: Node<'_>) -> bool {
     let operator = node
         .field("operator")

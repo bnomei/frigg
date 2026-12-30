@@ -1,8 +1,5 @@
-//! The texts of a stored block in one allocation.
-//!
-//! Rows stay for as long as a repository is in use, which can be weeks. The allocator gives only whole
-//! free pages back to the system, so thousands of small texts of that age would keep much more memory
-//! than they take, in the pages between the memory that questions have freed.
+//! Pack projection strings into one buffer per table so long-lived cached rows do not pin
+//! allocator pages shared with short-lived query data.
 
 use std::borrow::Cow;
 

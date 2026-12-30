@@ -1,7 +1,4 @@
-//! Selection rules for contract, error-taxonomy, and tool-contract witness intent.
-//!
-//! Adjusts scores for contract docs, error taxonomies, and tool-contract paths under
-//! witness-recall intent.
+//! Contract queries reward exact identifier matches and supporting runtime or test evidence.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

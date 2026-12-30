@@ -1,13 +1,9 @@
-//! Adopt planning types: per-repository target classification and roll-up counts for pending changes.
-//!
-//! Classifies adopt targets per repository and rolls up pending managed-block and JSON merge
-//! changes for dry-run output.
+//! Per-target actions and pending change counts for `adopt --check`, dry runs, and writes.
 
 use std::path::PathBuf;
 
 use crate::cli_args::AdoptTarget;
 
-/// One adopt target under a repository root with the planned action and optional classification reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AdoptPlanEntry {
     pub(crate) repository_id: String,
@@ -18,7 +14,6 @@ pub(crate) struct AdoptPlanEntry {
     pub(crate) reason: Option<String>,
 }
 
-/// Planned adopt outcome for one target file before any write is attempted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdoptPlanAction {
     Create,
@@ -41,6 +36,7 @@ impl AdoptPlanAction {
         }
     }
 
+    /// Errors prevent a clean check even though they are not writable changes.
     pub(crate) fn is_pending_change(self) -> bool {
         matches!(
             self,
@@ -49,7 +45,6 @@ impl AdoptPlanAction {
     }
 }
 
-/// Full adopt plan across repositories and targets, used for check, dry-run, and apply flows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AdoptPlan {
     pub(crate) entries: Vec<AdoptPlanEntry>,

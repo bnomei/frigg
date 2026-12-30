@@ -1,11 +1,4 @@
-//! Routing scorecard for the production frigg-first skill.
-//!
-//! Reads `skills/frigg-first-code-search/SKILL.md` (workspace-relative from
-//! `CARGO_MANIFEST_DIR/../..`) and asserts the compact intent map / scenario
-//! picker still routes to the expected first tools. Fails if the skill regresses.
-//!
-//! EXP-policy-consistency B: first-route tool identifiers extracted from the
-//! compact intent map and decision table must be ⊆ `PUBLIC_TOOL_NAMES`.
+//! Check the Frigg-first skill's intent map and guidance against expected public MCP tools.
 
 #![allow(clippy::panic)]
 
@@ -27,7 +20,6 @@ fn production_skill_markdown() -> String {
         .unwrap_or_else(|err| panic!("failed to read production skill {}: {err}", path.display()))
 }
 
-/// Extract the compact intent-map fenced block that follows the scenario picker.
 fn compact_intent_map(skill: &str) -> &str {
     const MARKER: &str = "Compact intent map (same routing, shorter):";
     let after_marker = skill
@@ -50,25 +42,19 @@ fn decision_table_section(skill: &str) -> &str {
         .split_once(MARKER)
         .unwrap_or_else(|| panic!("skill must include decision table heading"))
         .1;
-    // Until next ## heading or EOF
     after.split("\n## ").next().unwrap_or(after)
 }
 
-/// Known public tool tokens that may appear as first-route identifiers in skill maps.
 fn known_public_tool_tokens() -> BTreeSet<&'static str> {
     PUBLIC_TOOL_NAMES.iter().copied().collect()
 }
 
-/// Extract tool-name tokens from free text by matching against PUBLIC_TOOL_NAMES.
+/// Count known names by substring; this cannot detect unknown tool names or routing order.
 fn extract_public_tool_mentions(text: &str) -> BTreeSet<&'static str> {
     let public = known_public_tool_tokens();
     let mut found = BTreeSet::new();
     for tool in &public {
-        // Prefer longer names first is unnecessary with exact substring on word-ish boundaries.
         if text.contains(tool) {
-            // Avoid matching `search_text` inside unrelated prose — require tool-ish context.
-            // PUBLIC_TOOL_NAMES are unique snake_case identifiers; substring is enough when
-            // restricted to intent map / decision table sections.
             found.insert(*tool);
         }
     }
@@ -105,17 +91,11 @@ fn futura_routing_scorecard_skill_intent_map_and_shell_card() {
 
     let map = compact_intent_map(&skill);
 
-    // Known string/regex → search_text
     assert_intent_line_routes(map, "Known string or regex", "search_text");
-    // Known function/type → search_symbol
     assert_intent_line_routes(map, "Known function/type", "search_symbol");
-    // Vague where is X → search_hybrid
     assert_intent_line_routes(map, "where is X", "search_hybrid");
-    // Several guesses → search_batch
     assert_intent_line_routes(map, "Several guesses", "search_batch");
-    // Need proof → read_match
     assert_intent_line_routes(map, "Need proof", "read_match");
-    // Need impact → find_references OR impact_bundle
     {
         let line = map
             .lines()
@@ -127,10 +107,8 @@ fn futura_routing_scorecard_skill_intent_map_and_shell_card() {
             "Need impact must route to impact_bundle or find_references, got: {line}"
         );
     }
-    // Wrong repo/zero → workspace
     assert_intent_line_routes(map, "Wrong repo", "workspace");
 
-    // BAD list contains hybrid -> grep anti-pattern
     assert!(
         skill.contains("BAD: hybrid -> grep") || skill.contains("hybrid -> grep"),
         "skill BAD list must contain hybrid -> grep anti-pattern"
@@ -155,7 +133,6 @@ fn futura_routing_scorecard_skill_intent_map_and_shell_card() {
     assert!(!skill.contains("run_next_action") && !skill.contains("execute_action"));
 }
 
-/// EXP-policy-consistency B: skill first-route surfaces only public MCP tools.
 #[test]
 fn futura_routing_scorecard_first_route_tools_subset_of_public_names() {
     let skill = production_skill_markdown();
@@ -178,14 +155,13 @@ fn futura_routing_scorecard_first_route_tools_subset_of_public_names() {
             public.contains(tool),
             "skill first-route tool `{tool}` must be in PUBLIC_TOOL_NAMES"
         );
-        // Playbook is never a first-route skill target (feature-gated, not default).
+        // The default skill must not depend on feature-gated playbook tools.
         assert!(
             !tool.starts_with("playbook_"),
             "skill first-route must not primary-route playbook tools; found `{tool}`"
         );
     }
 
-    // Core product tools the scorecard expects present.
     for required in [
         "search_text",
         "search_symbol",

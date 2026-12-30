@@ -1,4 +1,4 @@
-//! Goes through the code of a file and says what its names refer to.
+//! Links Goose declarations, local references and calls using program-visible candidates.
 
 use std::rc::Rc;
 
@@ -22,7 +22,7 @@ use crate::types::{ListKind, Type};
 
 pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Writer<'_, Goose>) {
     let Some(tree) = parse(source) else {
-        // Nobody knows where the names are. Without a budget, the file counts as unfinished.
+        // Exhaust the budget to report an unfinished file, not an empty index.
         _ = view.budget().spend(usize::MAX);
         return;
     };
@@ -53,8 +53,7 @@ pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Write
     if let Some(Answer::File(info)) = view.ask(Question::File(code.file)) {
         code.file(path, root, info);
     }
-    // Whatever was left out is not known: code that is broken or nested too deep, and everything
-    // after the budget was spent.
+    // Leave names skipped by error recovery, depth limits or budget exhaustion open.
     for node in root.descendants() {
         if is_name(node, source) && !code.said.contains(&node.start_byte()) {
             code.out.open(node.byte_range());
@@ -67,54 +66,47 @@ struct Code<'a, 'v, 'w> {
     view: &'a View<'v, Goose>,
     out: &'a mut Writer<'w, Goose>,
     file: Name,
-    /// The namespace of the declaration.
     namespace: &'a str,
     /// Target and number of `namespace g = image;`
     aliases: FxHashMap<&'a str, (&'a str, u32)>,
     scopes: Scopes<'a>,
-    /// What is around a default value. It cannot use these names, and they hide others.
+    /// Locals hidden from a default expression still shadow other declarations.
     around: Option<Scopes<'a>>,
-    /// Names in broken code of the item. They can be declared there.
+    /// Potential declarations in damaged parts of this item.
     damaged: FxHashSet<&'a str>,
-    /// Names in broken code before the item that could be the start of a function around it.
+    /// Names from a possible enclosing function lost during error recovery.
     damaged_around: FxHashSet<&'a str>,
-    /// Variables that broken code of the item could declare, and where.
+    /// Potential local declarations by name and byte offset.
     broken_variables: FxHashMap<&'a str, Vec<usize>>,
-    /// The names next to a word or value that the parser left out, and whether that comes before the
-    /// name.
+    /// Name offset to gap direction; `true` means the gap precedes the name.
     at_gaps: FxHashMap<usize, bool>,
-    /// Whether anything is broken. A brace too many can end a function too early, and then the rest
-    /// of it does not see what the function declares.
+    /// An extra brace may end a function early and hide its locals.
     is_damaged: bool,
-    /// Where another function begins in the broken code of the item. The names after that are not
-    /// known.
+    /// A missed function boundary invalidates subsequent local references.
     end: usize,
-    /// Starts of the names about which something was said.
+    /// Start offsets already handled, excluded from the final open-name pass.
     said: FxHashSet<usize>,
-    /// Where the names with the numbers of local ones are declared.
+    /// Declaration offsets indexed by local symbol number.
     locals: Vec<usize>,
-    /// Number for the next block, and how many functions are around the code.
+    /// Next block ID and current function depth.
     blocks: u32,
     level: u32,
 }
 
-/// The head of a function, for its body.
 struct Head<'a> {
     signature: Rc<Signature>,
     type_parameters: Vec<(&'a str, Local)>,
-    /// Names and types, as the body sees them.
     parameters: Vec<(Node<'a>, Type)>,
 }
 
-/// What a name stands for in a call.
 enum Callee<'v> {
     Functions {
         all: Vec<Candidate<'v>>,
         rival: Rival,
-        /// Whether all of them are from outside, and all that nobody knows.
+        /// All candidates, including unresolved alternatives, are external.
         is_outside: bool,
     },
-    /// Everything that there is to say about the name is said.
+    /// The name already has an occurrence.
     Said,
     BuiltIn,
     /// No program with the file has it in these namespaces.
@@ -207,7 +199,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
         let namespace = self.namespace;
         let errors = errors(root).collect::<Vec<_>>();
-        // The errors between the brace around the items and the last one of them.
+        // Include errors between the opening brace and the last enclosed item.
         let mut around = 0..0;
         for Item { node: item, inside } in &found {
             let end = errors.partition_point(|error| error.start_byte() <= item.start_byte());
@@ -223,7 +215,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 self.damaged_around.extend(names);
             }
             around.end = end;
-            // Every item starts from nothing.
             self.scopes.close(0);
             self.damaged = FxHashSet::default();
             self.broken_variables = FxHashMap::default();
@@ -239,7 +230,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// Collects the names in code that the parser did not understand.
     fn damaged_names(&self, around: Node<'a>) -> FxHashSet<&'a str> {
         let mut end = 0;
         let names = around.descendants().filter(|node| {
@@ -292,7 +282,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     fn item(&mut self, item: Node<'a>) {
         let name = item.child_by_field_name("name");
         if let Some(name) = name.filter(|name| name.kind() == "scoped_identifier") {
-            // The names in it are looked for in the same namespace.
             self.namespace = name
                 .child_by_field_name("namespace")
                 .map_or("", |namespace| {
@@ -363,10 +352,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.out.open(name.byte_range());
     }
 
-    /// For a name that no program with the file has. If the repository declares it for another
-    /// program, or in another namespace, that can still be what it means: the compiler does not
-    /// check a generic function that nobody calls, and lets a function use the types of the
-    /// namespace that calls it.
+    /// An invisible project declaration can still be relevant: the compiler skips unused
+    /// generics, and a function may use types from its caller's namespace.
     fn nothing(&mut self, name: Node<'a>, spaces: &[Space], within: Within) {
         let is_declared = |space: &Space| {
             let question = Question::Declared {
@@ -392,8 +379,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// For a name that stands for one of several things. If all of them are from outside, it does
-    /// not matter which.
+    /// Ambiguity matters only if at least one target could be local to the project.
     fn open_unless(&mut self, name: Node<'a>, is_outside: bool) {
         if is_outside {
             self.say(name, None)
@@ -429,7 +415,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.scopes.add(self.text(name), Local { number, kind, ty });
     }
 
-    /// From here on, nobody knows what the name stands for.
+    /// Shadows previous bindings without selecting a target.
     fn add_unclear(&mut self, name: &'a str) {
         let (number, kind, ty) = (0, Kind::Unclear, Type::Unknown);
         self.scopes.add(name, Local { number, kind, ty });
@@ -452,7 +438,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// The name itself and where to look for it. Says what the namespace before it is.
+    /// Links the namespace prefix and returns the unqualified name and lookup context.
     fn within(&mut self, node: Node<'a>) -> (Node<'a>, Within, bool) {
         let (namespace, name) = split_name(node);
         let within = match namespace {
@@ -475,8 +461,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         (name, within, namespace.is_none())
     }
 
-    /// The variable or type parameter that a name stands for, unless broken code after it could
-    /// declare another one.
+    /// Rejects locals that a damaged declaration between definition and use could shadow.
     fn local(&self, name: Node<'a>) -> Option<Local> {
         let text = self.text(name);
         let local = self.scopes.local(text)?;
@@ -484,7 +469,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         (!self.is_broken_between(text, start, name)).then(|| local.clone())
     }
 
-    /// Whether broken code between a place and a name could declare a variable for the name.
     fn is_broken_between(&self, text: &str, start: usize, name: Node<'a>) -> bool {
         let starts = self
             .broken_variables
@@ -494,13 +478,12 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         next.is_some_and(|next| *next < name.start_byte())
     }
 
-    /// Whether something that is not known can hide what other files declare.
     fn is_hidden(&self, name: &str) -> bool {
         let is_around = self.around.as_ref().is_some_and(|scopes| scopes.has(name));
         is_around || self.damaged.contains(name) || self.damaged_around.contains(name)
     }
 
-    /// A variable outside of functions, unless only a missing file could have one.
+    /// A missing file alone is not evidence of a global variable.
     fn ask_variable(&self, name: &str, within: Within) -> Option<Answer<'v>> {
         let answer = self.view.ask(Question::Variable {
             file: self.file,
@@ -516,7 +499,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         types.map(|ty| self.ty(ty)).collect()
     }
 
-    /// Says what the names in a type refer to, and what type it is.
     fn ty(&mut self, node: Node<'a>) -> Type {
         let budget = self.view.budget();
         budget
@@ -674,8 +656,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     // --- Declarations inside of functions ---
 
-    /// Declares type parameters. In the head of a function they stand for themselves, and in
-    /// everything else for a type that is not known.
+    /// Preserve generic placeholders in signatures; the body has no concrete bindings.
     fn type_parameters(&mut self, node: Node<'a>, is_head: bool) -> Vec<(&'a str, Local)> {
         let mut parameters = Vec::new();
         for parameter in entries(node, "type_parameters") {
@@ -749,7 +730,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// The default values and the body of a function.
     fn function(&mut self, node: Node<'a>, head: &Head<'a>) {
         let add_type_parameters = |scopes: &mut Scopes<'a>| {
             for (name, local) in &head.type_parameters {
@@ -767,7 +747,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             .filter_map(|parameter| parameter.child_by_field_name("default"));
         let defaults = defaults.collect::<Vec<_>>();
         if !defaults.is_empty() {
-            // They only see what is outside of functions.
+            // Default expressions cannot capture locals.
             let mut own = Scopes::default();
             add_type_parameters(&mut own);
             let mut around = std::mem::replace(&mut self.scopes, own);
@@ -799,7 +779,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.scopes.close(start);
     }
 
-    /// The code in a block, a `{ x => … }` or the like. Returns the type of its last value.
+    /// The last value determines the block type.
     fn block(&mut self, node: Node<'a>) -> Type {
         let start = self.scopes.open();
         let ty = self.statements(node);
@@ -886,7 +866,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             let ty = match (&written, ty) {
                 (Some(ty), _) => ty.clone(),
-                // It is still a constant that can take another type.
+                // Constants retain their contextual literal type.
                 (None, Type::Float) if is_constant => Type::Float,
                 // `var list = [];`
                 (None, Type::List(list)) if *list.element == Type::Unknown && !is_constant => {
@@ -933,7 +913,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     // --- Values ---
 
-    /// Says what the names in a value or statement refer to, and what type the value has.
     fn value(&mut self, node: Node<'a>) -> Type {
         let budget = self.view.budget();
         let ty = budget
@@ -1059,7 +1038,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 }
                 Type::Unknown
             }
-            // Nobody knows what is in it, so its names stay open.
             "ERROR" => Type::Unknown,
             kind => {
                 let mut last = Type::Unknown;
@@ -1075,7 +1053,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// Goes through `a + b + c` from the left without calling itself for every operator.
+    /// Walks the left spine of a binary expression without recursion per operator.
     fn binary(&mut self, node: Node<'a>) -> Type {
         let mut operations = Vec::new();
         let mut first = node;
@@ -1148,7 +1126,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         if found.is_empty() {
             return ty;
         }
-        // The fields tell what the type parameters stand for.
+        // Infer generic arguments from the field initializers.
         match ty {
             Type::Named(mut named) => {
                 named.arguments = found.into();
@@ -1203,7 +1181,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     fn condition(&mut self, node: Node<'a>) -> Type {
         let mut ty = None;
         let mut next = Some(node);
-        // There can be hundreds of `else if` after each other.
+        // Avoid recursive descent through long `else if` chains.
         while let Some(node) = next.take()
             && self.view.budget().spend(1)
         {
@@ -1364,7 +1342,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.skip_words(node);
     }
 
-    /// A name that stands for a value.
     fn name(&mut self, node: Node<'a>) -> Type {
         let (name, within, is_alone) = self.within(node);
         let text = self.text(name);
@@ -1384,7 +1361,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     self.say(name, Some(Target::Local(number)));
                     return Type::Function;
                 }
-                // It stands for all of them, and only the calls tell which one is used.
+                // A function value can represent an entire overload set until called.
                 _ => {
                     self.open(name);
                     return Type::Function;
@@ -1439,7 +1416,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// The functions with this name in the functions around the code.
     fn nested(&self, name: Node<'a>) -> Vec<&Nested> {
         let text = self.text(name);
         if self.is_broken_between(text, 0, name) {
@@ -1465,7 +1441,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             if !is_local {
                 match self.enum_name(value) {
                     Some(Type::Unknown) => {
-                        // Its name and that of the variant stay open.
                         self.within(value);
                         return Type::Unknown;
                     }
@@ -1482,8 +1457,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.member(&of, field)
     }
 
-    /// The enum that a name stands for, unless a variable has the same name. The type is not known
-    /// if there could be an enum.
+    /// A variable shadows a same-named enum. A possible enum with no unique target
+    /// yields `Some(Type::Unknown)` rather than ruling out variant syntax.
     fn enum_name(&mut self, node: Node<'a>) -> Option<Type> {
         let (namespace, name) = split_name(node);
         let text = self.text(name);
@@ -1512,7 +1487,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.member_types(of, name).0
     }
 
-    /// Links a field. Returns its type, and the same with the type parameters of the struct.
+    /// Returns both the instantiated field type and its generic declaration, when available.
     fn member_types(&mut self, of: &Type, name: Node<'a>) -> (Type, Option<&'v Type>) {
         let text = self.text(name);
         // `const for <N, A> in fields<T>` declares names for fields.
@@ -1554,8 +1529,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// A field of something that is not known. If only one struct of the program has a field with
-    /// the name, nothing else can be meant.
+    /// An unknown receiver requires a unique field across programs and no competing
+    /// built-in property such as `len`.
     fn any_member(&mut self, name: Node<'a>) -> (Type, Option<&'v Type>) {
         let text = self.text(name);
         let is_property = builtins::is_property(text);
@@ -1581,12 +1556,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     // --- Calls ---
 
-    /// The results of a call, or the value of anything else.
     fn results(&mut self, node: Node<'a>) -> Vec<Type> {
         if node.kind() != "call_expression" {
             return vec![self.value(node)];
         }
-        // This is also called without `value` around it.
+        // Some callers bypass `value`, so charge recursion here too.
         let budget = self.view.budget();
         budget.deeper(|| self.call(node)).unwrap_or_default()
     }
@@ -1660,7 +1634,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                             false => self.open_unless(name, is_outside),
                         }
                     }
-                    // The value decides which of them is called.
+                    // Enum dispatch depends on the runtime variant.
                     Choice::Cases(cases) => {
                         let cases = cases.iter().map(|case| &all[*case]).collect::<Vec<_>>();
                         results = cases[0].signature.results.clone();
@@ -1691,7 +1665,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         results
     }
 
-    /// What the name in a call can stand for. `receiver` is the type of `x` in `x.f()`.
+    /// Resolves the callee before ranking overloads. `receiver` is the type of `x` in `x.f()`.
     fn callee(&mut self, node: Node<'a>, receiver: Option<&Type>) -> (Node<'a>, Callee<'v>) {
         let (name, mut within, is_alone) = self.within(node);
         let text = self.text(name);
@@ -1763,7 +1737,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         (name, callee)
     }
 
-    /// Whether the code around a block declares something with the name `it`.
     fn has_it(&self) -> bool {
         match self.scopes.local("it") {
             Some(local) => local.kind != Kind::Implicit,

@@ -1,10 +1,9 @@
-//! Which function a call means.
+//! Goose overload ranking, generic argument inference and enum dispatch.
 
 use crate::builtins;
 use crate::project::Signature;
 use crate::types::{EXACT, Fit, GENERIC, ListKind, TO_FLOAT, Type};
 
-/// What a call writes.
 pub struct Call {
     /// `f<i64>(…)`
     pub types: Vec<Type>,
@@ -16,43 +15,40 @@ pub struct Call {
 }
 
 impl Call {
-    /// Whether this is something like `list.push(1)`, for which the project cannot declare anything.
+    /// Array built-ins take precedence only with receiver syntax.
     pub fn is_of_array(&self, name: &str) -> bool {
         let is_array = self.arguments.first().is_some_and(Type::is_array);
         self.has_receiver && is_array && builtins::is_of_arrays(name)
     }
 
-    /// What [`choose`] costs.
+    /// Budget charge per signature and argument comparison.
     pub fn steps(&self, all: &[&Signature]) -> usize {
         all.len().saturating_mul(self.arguments.len() + 1)
     }
 }
 
-/// What else the call could mean besides the functions that are known.
+/// Candidates not represented by a known signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rival {
     Nothing,
-    /// What the language has itself. It is used if no function fits.
+    /// Built-in fallback when no project overload matches.
     BuiltIn,
-    /// Functions from code that nobody knows.
+    /// Unavailable sources may contribute overloads.
     Unknown,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Choice {
-    /// The position of the function, and what its type parameters stand for.
+    /// Signature index and inferred type arguments.
     One(usize, Vec<Type>),
-    /// One function for every variant of an enum, of which the value selects one.
+    /// Runtime dispatch by enum variant.
     Cases(Vec<usize>),
-    /// No function fits.
     Nothing,
     Unclear,
 }
 
-/// Selects one of several functions with the same name, as the compiler does.
-///
-/// The code is expected to be correct, so what remains when all others are ruled out is the right
-/// one, even if not everything is known about it.
+/// Assumes a valid call: the sole remaining candidate wins even with incomplete types.
+/// Otherwise its worst possible rank must beat every rival's best rank.
 pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
     let fits = all.iter().enumerate();
     let mut fits = fits
@@ -61,11 +57,11 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
             Some((position, fit, types))
         })
         .collect::<Vec<_>>();
-    // An integer becomes a floating-point number only if there is no other way.
+    // Enum dispatch precedes integer-to-float conversion.
     if fits.iter().all(|(_, fit, _)| fit.best == TO_FLOAT)
         && let Some(cases) = cases(call, all)
     {
-        // Code that nobody knows could have the function for another variant.
+        // An unknown overload could handle another variant.
         return if fits.is_empty() && rival != Rival::Unknown {
             cases
         } else {
@@ -89,8 +85,8 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
     let is_certain = match rival {
         Rival::Nothing => is_alone || worst.is_some_and(is_best),
         Rival::BuiltIn => worst.is_some_and(|worst| worst < TO_FLOAT && is_best(worst)),
-        // Another function that fits exactly would be the same one. Code from outside does not
-        // know the types of the project, so it can only be generic for them.
+        // Valid signatures cannot duplicate an exact match. External code can accept
+        // project types only through generic parameters.
         Rival::Unknown => worst.is_some_and(|worst| {
             let has_own = || call.arguments.iter().any(Type::is_of_project);
             (worst == EXACT || worst == GENERIC && has_own()) && is_best(worst)
@@ -103,8 +99,7 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
     Choice::One(position, types)
 }
 
-/// What a function passes to the block of a call, if that is known. `types` is what its type
-/// parameters stand for.
+/// Instantiates the argument types passed to a trailing block.
 pub fn passed(signature: &Signature, types: &[Type]) -> Option<Vec<Type>> {
     // The last type parameter that is left stands for the block.
     let mut parameters = signature.type_parameters.iter().zip(types).rev();
@@ -113,7 +108,7 @@ pub fn passed(signature: &Signature, types: &[Type]) -> Option<Vec<Type>> {
     Some(receives.iter().map(|ty| ty.with(types)).collect())
 }
 
-/// Whether a call can mean a function, and what its type parameters stand for then.
+/// Returns the possible match ranks and inferred type arguments, or `None` for a mismatch.
 fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
     let parameters = &signature.parameters;
     let arguments = &call.arguments;
@@ -139,7 +134,7 @@ fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
     }
     let mut types = call.types.clone();
     types.resize(signature.type_parameters.len(), Type::Unknown);
-    // Constants take the type that the other arguments give to a type parameter.
+    // Bind typed arguments before literals, which adapt to an existing binding.
     let is_later = |argument: &Type| match argument {
         Type::Float => 1,
         Type::Integer => 2,
@@ -160,7 +155,7 @@ fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
             None => Type::Parameter(u32::MAX).fits(argument)?,
         });
     }
-    // Whatever type parameters are left stand for the functions.
+    // Type parameters absent from the arguments correspond to trailing functions.
     let mut left = 0;
     for number in call.types.len()..signature.type_parameters.len() {
         let mut mentions = parameters[..given]
@@ -173,7 +168,7 @@ fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
         let mut is_mentioned = false;
         let is_known = mentions.any(|(_, argument)| {
             is_mentioned = true;
-            // `[]` and `null` tell no type.
+            // Neither `[]` nor `null` constrains a type parameter.
             let is_empty = matches!(argument, Type::List(list) if *list.element == Type::Unknown && list.kind == ListKind::Fixed);
             !is_empty && *argument != Type::Null
         });
@@ -186,7 +181,7 @@ fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
     (left == functions).then_some((fit, types))
 }
 
-/// Finds the functions for the variants of an enum that is an argument.
+/// Rejects duplicate matches for a variant or dispatch on more than one argument.
 fn cases(call: &Call, all: &[&Signature]) -> Option<Choice> {
     let mut found = None;
     for (number, argument) in call.arguments.iter().enumerate() {

@@ -1,9 +1,5 @@
-//! CLI `index` command: full or changed-only manifest rebuild across configured workspace roots.
-//!
-//! After each repository index completes, changed and deleted paths may trigger synchronous
-//! SCIP precise-artifact generation when configured generators need refresh. Existing databases
-//! remain authoritative for their sole repository partition, which lets a loaded portable cache
-//! continue incrementally without creating a second partition from startup configuration.
+//! Full or changed-only indexing across workspace roots. The manifest plan's changed and
+//! deleted paths determine which SCIP generators need a refresh.
 
 use std::error::Error;
 use std::time::Instant;
@@ -24,7 +20,7 @@ use crate::cli_runtime::{
     format_output_event_line, report_storage_failure, reported_error,
 };
 
-/// So many files that could not be read are named without `--verbose`.
+/// Limit on unreadable paths printed without `--verbose`.
 const MAX_NAMED_FILES: usize = 10;
 
 #[cfg(test)]
@@ -40,7 +36,6 @@ pub(crate) fn run_index_command_with_embedding_validation(
     run_index_command_with_output(config, changed, true, &CliOutput::normal())
 }
 
-/// Runs full or changed-only indexing for every configured repository and reports structured progress.
 pub(crate) fn run_index_command_with_output(
     config: &FriggConfig,
     changed: bool,
@@ -117,8 +112,7 @@ pub(crate) fn run_index_command_with_output(
                 db_path.display()
             )));
         }
-        // Durable rows define the runtime partition after cache load; falling back to config is
-        // valid only for a newly initialized database with no repository row yet.
+        // Reuse a loaded cache's partition. Only an empty database needs the configured ID.
         let repository_id = storage
             .sole_repository_id()?
             .unwrap_or_else(|| repo.repository_id.0.clone());
@@ -288,7 +282,7 @@ pub(crate) fn run_index_command_with_output(
             )?;
         }
 
-        // A server can answer from this index now. The generators below can take much longer.
+        // Report the usable lexical index before waiting for SCIP generators.
         output.result_event(
             OutputLevel::Ok,
             "index",

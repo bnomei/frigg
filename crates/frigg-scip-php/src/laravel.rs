@@ -1,11 +1,5 @@
-//! What Laravel does with names that no class declares, and which classes of a project belong
-//! together.
-//!
-//! Laravel hands names on: a model answers for its queries, a query for the scopes of the model, and
-//! a property of a model can stand for one of its methods. A model finds its factory, its builder
-//! and its collection by what the project says, or by their names. `std/laravel.php` has the types
-//! for that, and this module says what they mean. What a project can change in a way that its code
-//! does not show stays open.
+//! Resolve Laravel and Livewire magic members and infer Eloquent model dependencies.
+//! Prefer explicit project declarations over conventions; leave dynamic overrides unresolved.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -27,19 +21,17 @@ const FACTORY: &str = "Illuminate\\Database\\Eloquent\\Factories\\Factory";
 const RELATION: &str = "Illuminate\\Database\\Eloquent\\Relations\\Relation";
 const ATTRIBUTE: &str = "Illuminate\\Database\\Eloquent\\Casts\\Attribute";
 const FACADE: &str = "Illuminate\\Support\\Facades\\Facade";
-/// What `$collection->each->name()` and `tap($object)->name()` go through.
+/// Higher-order proxies for `$collection->each->name()` and `tap($object)->name()`.
 const EACH: &str = "Illuminate\\Support\\HigherOrderCollectionProxy";
 const TAP: &str = "Illuminate\\Support\\HigherOrderTapProxy";
-/// What `optional($object)->name()` goes through.
 const OPTIONAL: &str = "Illuminate\\Support\\Optional";
 
-/// The model for who is logged in if no `config/auth.php` says another one.
+/// Default auth model when `config/auth.php` supplies no override.
 const USER: &str = "App\\Models\\User";
 
-/// What it takes to find something for a class, in steps of the budget.
 const RELATED: usize = 32;
 
-/// How many methods are asked for what the code of others returns.
+/// Bound recursive inference through methods that return other calls.
 const MAX_CHAINED: usize = 5;
 
 static RELATIONS: LazyLock<FxHashSet<Name>> = LazyLock::new(|| {
@@ -62,7 +54,7 @@ static RELATIONS: LazyLock<FxHashSet<Name>> = LazyLock::new(|| {
     relations.iter().map(|name| class_name(name)).collect()
 });
 
-/// Other classes of Laravel whose name alone says too little about an object.
+/// Framework classes whose bare names omit the concrete model or value type.
 static VAGUE: LazyLock<[Name; 6]> = LazyLock::new(|| {
     [
         ATTRIBUTE,
@@ -75,12 +67,10 @@ static VAGUE: LazyLock<[Name; 6]> = LazyLock::new(|| {
     .map(class_name)
 });
 
-/// Whether a type is a relation between two models.
 pub(crate) fn is_relation(ty: &Ty) -> bool {
     matches!(ty, Ty::Class((name, _)) if RELATIONS.contains(name))
 }
 
-/// Whether a type names a class of Laravel, but not for which model it is.
 pub(crate) fn is_vague(ty: &Ty) -> bool {
     let mut parts = ty.alternatives().iter();
     parts.any(|ty| match ty {
@@ -91,7 +81,6 @@ pub(crate) fn is_vague(ty: &Ty) -> bool {
     })
 }
 
-/// The methods of a model that make a relation.
 const RELATES: [&str; 11] = [
     "belongsTo",
     "belongsToMany",
@@ -106,8 +95,7 @@ const RELATES: [&str; 11] = [
     "morphedByMany",
 ];
 
-/// The other name that Laravel or Livewire knows a method by: `active()` for `scopeActive()`, and a
-/// property for an accessor or a relation, as `full_name` for `getFullNameAttribute()`.
+/// Index scopes and computed properties under their call-site names, e.g. `scopeActive` as `active`.
 pub(crate) fn other_name(member: &Member) -> Option<(Space, Name)> {
     if member.space != Space::Method {
         return None;
@@ -131,12 +119,12 @@ pub(crate) fn other_name(member: &Member) -> Option<(Space, Name)> {
     is_property.then(|| (Space::Property, accessor(text)))
 }
 
-/// The name of all properties that an accessor or a relation is for. No real property has it.
+/// Use a synthetic key so accessor aliases cannot collide with declared properties.
 pub(crate) fn accessor(property: &str) -> Name {
     class_name(&format!("->{}", as_method(property)))
 }
 
-/// How the method behind a property is called: `fullName()` for `full_name`.
+/// Normalize `full_name` for case-insensitive matching against `fullName()`.
 pub(crate) fn as_method(property: &str) -> Cow<'_, str> {
     match property.trim_start_matches('_').contains('_') {
         true => property.replace('_', "").into(),
@@ -144,12 +132,12 @@ pub(crate) fn as_method(property: &str) -> Cow<'_, str> {
     }
 }
 
-/// The ways to say which class a model uses.
+/// Alternative ways to customize an Eloquent model's factory, builder or collection.
 struct Said {
     method: &'static str,
     property: &'static str,
     attribute: &'static str,
-    /// The trait that a comment can say it for.
+    /// Trait whose generic argument names the related class in PHPDoc.
     through: &'static str,
 }
 
@@ -172,7 +160,6 @@ const SAYS_COLLECTION: Said = Said {
     through: "Illuminate\\Database\\Eloquent\\HasCollection",
 };
 
-/// The object of a class that a value names.
 fn named_by(ty: &Ty) -> Option<Name> {
     match ty {
         Ty::ClassName(class) => match &**class {
@@ -185,7 +172,6 @@ fn named_by(ty: &Ty) -> Option<Name> {
 }
 
 impl<'v> ProjectView<'v, '_> {
-    /// The object behind another one, as the comment of its class says it.
     pub(crate) fn behind(&self, mixin: &Ty, instance: &Instance<'v>) -> Ty {
         let mixin = self.fill(mixin, &instance.meaning).without_null();
         let Ty::Related((kind, of)) = &mixin else {
@@ -196,7 +182,7 @@ impl<'v> ProjectView<'v, '_> {
         self.related(*kind, &of)
     }
 
-    /// What Laravel finds for a class.
+    /// Interpret the related-type markers from `std/laravel.php` for a concrete receiver.
     pub(crate) fn related(&self, kind: Related, of: &Ty) -> Ty {
         if !self.budget.spend(RELATED + of.work()) {
             return Ty::Unknown;
@@ -231,8 +217,8 @@ impl<'v> ProjectView<'v, '_> {
         Ty::union(parts)
     }
 
-    /// A factory with its model, and with whether it makes several objects. For this, an array
-    /// stands for several. A factory whose type does not say it can do both.
+    /// Encode factory cardinality in the second type argument: scalar for one, array for many.
+    /// An unknown count allows either a model or a collection.
     fn counted(&self, factory: &Ty, count: Ty) -> Ty {
         match factory {
             Ty::Class((name, _)) => Ty::Class((*name, vec![self.model(factory), count])),
@@ -240,7 +226,7 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    /// The class of a model, which can be one of several that an object has.
+    /// An intersection can include both a model and unrelated interfaces.
     fn model_class(&self, model: &Ty) -> Option<Instance<'v>> {
         let parts = match model {
             Ty::Intersection(parts) => parts,
@@ -259,12 +245,12 @@ impl<'v> ProjectView<'v, '_> {
         })
     }
 
-    /// The class that a model says it uses. `Unclear` if it says one that nobody can read.
+    /// Distinguish an unreadable override from an absent one before applying conventions.
     fn said(&self, model: &Instance<'v>, said: &Said) -> Choice<Name> {
         if let Some(found) = self.of_project(model, Space::Method, said.method) {
             let signature = &found.member.facts.signature;
             let start = match &signature.chains[..] {
-                // `PostFactory::new()` gives an object of the class.
+                // `PostFactory::new()` identifies the concrete factory despite a generic return type.
                 [chain]
                     if chain
                         .calls
@@ -308,7 +294,7 @@ impl<'v> ProjectView<'v, '_> {
         matches!(self.class(class), Choice::One(class) if class.origin == Origin::Project)
     }
 
-    /// A member that the project declares for a class. Laravel also uses those that are protected.
+    /// Framework hooks may be protected; require project provenance, not public visibility.
     fn of_project(&self, instance: &Instance<'v>, space: Space, name: &str) -> Option<Found<'v>> {
         let found = self.found(instance, space, space.name(name))?;
         let is_usable = found.origin == Origin::Project
@@ -317,7 +303,6 @@ impl<'v> ProjectView<'v, '_> {
         is_usable.then_some(found)
     }
 
-    /// The builder or the collection for a model, with its type parameters.
     fn class_for<const N: usize>(
         &self,
         model: &Ty,
@@ -336,14 +321,13 @@ impl<'v> ProjectView<'v, '_> {
         };
         let count = entry.header.templates.len();
         let arguments = match count <= N {
-            // A collection with one type parameter has it for the model.
+            // A single collection type argument represents the model, not the key.
             true => arguments.into_iter().skip(N - count).collect(),
             false => Vec::new(),
         };
         Ty::Class((class, arguments))
     }
 
-    /// The factory of a model.
     fn factory(&self, model: &Ty) -> Ty {
         let Some(instance) = self.model_class(model) else {
             return Ty::Unknown;
@@ -354,14 +338,14 @@ impl<'v> ProjectView<'v, '_> {
             Choice::Nothing => match self.counterpart(&instance) {
                 Choice::One(class) if self.is_a(class, class_name(FACTORY)) == Some(true) => class,
                 Choice::Unclear => return Ty::Unknown,
-                // It is somewhere that the repository does not show.
+                // Retain the model binding even if the concrete factory is unavailable.
                 _ => class_name(FACTORY),
             },
         };
         Ty::Class((class, vec![model.clone(), Ty::Scalar]))
     }
 
-    /// The model of a factory.
+    /// Prefer an explicit model, then naming conventions, then the factory's generic binding.
     fn model(&self, factory: &Ty) -> Ty {
         let Ty::Class((name, arguments)) = factory else {
             return Ty::Unknown;
@@ -384,7 +368,7 @@ impl<'v> ProjectView<'v, '_> {
         model.map_or(Ty::Unknown, |(_, model)| model)
     }
 
-    /// The factory with the name for a model, or the model with the name for a factory.
+    /// Apply Laravel's model and factory naming conventions in either direction.
     fn counterpart(&self, instance: &Instance<'v>) -> Choice<Name> {
         if !matches!(self.setup(SetupKind::FactoryNames, ""), Choice::Nothing) {
             return Choice::Unclear;
@@ -399,7 +383,6 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    /// The model for who is logged in.
     fn user(&self) -> Ty {
         let class = match self.setup(SetupKind::User, "") {
             Choice::One(class) => class,
@@ -415,15 +398,13 @@ impl<'v> ProjectView<'v, '_> {
 }
 
 impl<'v> Infer<'v, '_> {
-    /// Whether the project uses Laravel.
     pub(crate) fn has_laravel(&self) -> bool {
         *self
             .has_laravel
             .get_or_init(|| matches!(self.view.class(class_name(MODEL)), Choice::One(_)))
     }
 
-    /// Finds what Laravel does with a name that the class of an object does not have. Returns false
-    /// if that is not known.
+    /// Try Laravel magic dispatch after ordinary lookup. False leaves other fallbacks available.
     pub(crate) fn add_magic(
         &self,
         object: &Ty,
@@ -442,7 +423,7 @@ impl<'v> Infer<'v, '_> {
             return match is_method {
                 true => {
                     let query = self.view.related(Related::Builder, object);
-                    // Laravel's own code does not say that a model has the methods of its queries.
+                    // Model calls can forward to the builder without a declared model method.
                     if self.view.is_of_project(class_name(BUILDER)) {
                         let from = None;
                         add(&query, Wanted { from, ..wanted }, targets);
@@ -500,7 +481,7 @@ impl<'v> Infer<'v, '_> {
             let start = targets.found.len();
             let from = None;
             add(inner, Wanted { from, ..wanted }, targets);
-            // What it gives back is the object itself, or a collection of all results.
+            // `tap` returns the receiver; a collection proxy need not return the invoked method's type.
             for (found, object) in &mut targets.found[start..] {
                 found.way = Way::Passed;
                 if !is_tap {
@@ -512,7 +493,7 @@ impl<'v> Infer<'v, '_> {
         false
     }
 
-    /// Adds the scope of a model that a method of a query calls. The call gives the query.
+    /// Bind the implicit query argument when a builder dispatches to a model scope.
     fn add_scope(&self, model: &Ty, query: Ty, name: &str, targets: &mut Targets<'v>) -> bool {
         let Some(instance) = self.view.model_class(model) else {
             targets.add(Others::Unknown);
@@ -539,7 +520,7 @@ impl<'v> Infer<'v, '_> {
         false
     }
 
-    /// The query that a scope gets as its first parameter, if its type leaves the model open.
+    /// Supply the model binding for a scope's unparameterized query argument.
     pub(crate) fn scoped_query(&self, found: &Found<'v>, declared: &Ty) -> Option<Ty> {
         let member = &found.member.facts;
         let is_scope = member.is_scope
@@ -559,8 +540,7 @@ impl<'v> Infer<'v, '_> {
         }
     }
 
-    /// Adds what a model has for a property that no class declares. Usually it is a column of its
-    /// table, which nothing in the code says.
+    /// Try accessors, casts and relations in order. Database-only columns stay unresolved.
     fn add_attribute(
         &self,
         object: &Ty,
@@ -601,13 +581,12 @@ impl<'v> Infer<'v, '_> {
                 found.way = Way::Relation;
                 targets.found.push((found, object.clone()));
             }
-            // What the method returns is not known.
             false if relation.is_unknown() => targets.add(Others::Unknown),
             false => targets.add(Others::Partly),
         }
     }
 
-    /// What a model turns the value of a column into, as `$casts` or `casts()` says it.
+    /// Resolve column casts declared in `$casts` or `casts()`.
     fn cast(&self, instance: &Instance<'v>, name: &str) -> Option<Ty> {
         let method = self.view.of_project(instance, Space::Method, "casts");
         let method = method.and_then(|found| match &found.member.facts.signature.chains[..] {
@@ -638,13 +617,12 @@ impl<'v> Infer<'v, '_> {
         Some(ty.map_or(Ty::Unknown, |ty| self.settled_for(&ty, &Ty::class(class))))
     }
 
-    /// What a type means for an object, without anything about a call.
     fn settled_for(&self, ty: &Ty, object: &Ty) -> Ty {
         let nothing = |_| Passed::Unknown;
         self.settle(ty, object, &Vec::new(), &Vec::new(), &nothing)
     }
 
-    /// What one of the type parameters of an attribute or a relation stands for.
+    /// Extract the readable property type from an `Attribute` or relation's generic bindings.
     pub(crate) fn part_of(&self, ty: &Ty, object: &Ty, way: Way) -> Option<Ty> {
         let (class, position) = match way {
             Way::Attribute => (ATTRIBUTE, 0),
@@ -662,8 +640,7 @@ impl<'v> Infer<'v, '_> {
         }
     }
 
-    /// The type of a member that only a comment declares. `@method static Builder active()` at a
-    /// model means the builder for this model.
+    /// A virtual `@method static Builder active()` returns the current model's builder.
     pub(crate) fn described(&self, found: &Found<'v>, object: &Ty, ty: Ty) -> Ty {
         let is_builder = |ty: &Ty| *ty == Ty::class(class_name(BUILDER));
         let has_builder = ty.alternatives().iter().any(is_builder);
@@ -677,7 +654,7 @@ impl<'v> Infer<'v, '_> {
         }))
     }
 
-    /// What the code of a method returns, if that says more than the declaration.
+    /// Refine incomplete return declarations from bounded chains of method calls.
     pub(crate) fn chained(
         &self,
         found: &Found<'v>,

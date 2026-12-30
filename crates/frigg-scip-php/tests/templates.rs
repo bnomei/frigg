@@ -1,4 +1,4 @@
-//! Blade templates: their PHP, and the names of templates and components.
+//! Blade expression links, component lookup and source-span mapping.
 
 mod support;
 
@@ -91,7 +91,7 @@ fn broken_php_stays_where_it_is() {
     ]);
 }
 
-/// What a template is given has no declaration.
+/// Injected template variables have no local declaration.
 #[test]
 fn variables_come_from_elsewhere() {
     expect(&[
@@ -268,7 +268,7 @@ $this->loadViewComponentsAs('our', [\App\View\Components\Nav\MainMenu::class, 'c
     ]);
 }
 
-/// `nav.main-menu` is the class `Nav\MainMenu` in the namespace for Livewire.
+/// Livewire maps `nav.main-menu` to `Nav\MainMenu` under its configured namespace.
 #[test]
 fn livewire_components_have_names() {
     let composer = (
@@ -328,7 +328,7 @@ Livewire::component('form', $class); Livewire::component('lost', \Vendor\Lost::c
     }
 }
 
-/// Places are bytes in lines of the template, whatever stands in front of a name.
+/// Template columns count source bytes, including multibyte prefixes.
 #[test]
 fn places_are_those_of_the_template() {
     for (start, end) in [("", "\n"), ("\u{feff}", "\r\n")] {
@@ -417,7 +417,7 @@ fn places_are_those_of_the_template() {
     }
 }
 
-/// Another file refers to a template with the symbol that the template defines.
+/// A template definition and cross-file references must share a symbol.
 #[test]
 fn templates_have_one_symbol() {
     let long = format!("resources/views/{}long.blade.php", "a/".repeat(90));
@@ -432,7 +432,7 @@ fn templates_have_one_symbol() {
     let symbols = |path: &str| run.documents[path].symbols.clone();
     let own = &symbols("resources/views/x/y.blade.php")[0];
     assert!(symbols("a.php").contains(own), "{:?}", symbols("a.php"));
-    // Only a part of such a path would be in the symbol.
+    // Truncating a long path could alias another template's symbol.
     assert!(
         symbols("a.php")
             .iter()

@@ -1,7 +1,4 @@
-//! Lookup of symbols by name in an ordered list of their positions.
-//!
-//! The list does not store the names again. In a large repository, maps with names as keys take
-//! more memory than the symbols.
+//! Indexes symbol positions in ASCII case-insensitive name order without copying names.
 
 use std::cmp::Ordering;
 
@@ -9,7 +6,6 @@ use rayon::prelude::*;
 
 use super::SymbolDefinition;
 
-/// Names that belong to positions of symbols.
 pub(crate) trait Names {
     fn name(&self, position: usize) -> &str;
 }
@@ -59,7 +55,7 @@ impl<'a, N: Names + ?Sized> NameLookup<'a, N> {
             .take_while(move |position| self.names.name(*position).eq_ignore_ascii_case(name))
     }
 
-    /// Symbols whose name starts with `prefix`, ignoring case, in the order of the names.
+    /// Prefix matching folds ASCII case only.
     pub(crate) fn starting_with(self, prefix: &str) -> impl Iterator<Item = usize> {
         self.from(prefix).take_while(move |position| {
             let start = self.names.name(*position).as_bytes().get(..prefix.len());
@@ -81,7 +77,6 @@ pub(crate) fn name_order(left: &str, right: &str) -> Ordering {
     left.cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
-/// Brings `positions` into the order that [`NameLookup`] needs.
 pub(crate) fn order_by_name<N: Names + Sync + ?Sized>(
     names: &N,
     positions: impl Iterator<Item = usize>,

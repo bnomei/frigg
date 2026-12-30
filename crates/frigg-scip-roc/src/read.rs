@@ -1,5 +1,5 @@
-//! Goes through a file: what it declares, and which names its types, imports and headers have.
-//! [`crate::code`] reads the code of values.
+//! File-local scopes and links for Roc declarations, annotations, imports and headers.
+//! [`crate::code`] resolves expressions using the same scope and inference table.
 
 use std::rc::Rc;
 
@@ -18,10 +18,10 @@ use crate::solve::{Mark, Table};
 use crate::syntax::{Kind, NodeExt, words};
 use crate::types::{Definition, Id, PART, Required, Scheme, Scope, Ty, WhereSet};
 
-/// Where something begins and ends in the text.
+/// Half-open byte range in the source file.
 pub(crate) type At = (u32, u32);
 
-/// What there is to say about a name.
+/// Distinguishes external names from references that remain unresolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mention {
     Refer(Id),
@@ -33,7 +33,6 @@ pub(crate) fn local_mention(id: Option<u32>) -> Mention {
     id.map_or(Mention::Open, |id| Mention::Refer(Id::Local(id)))
 }
 
-/// A place where something is declared.
 #[derive(Debug)]
 pub(crate) struct Defined {
     pub at: At,
@@ -42,7 +41,6 @@ pub(crate) struct Defined {
     pub ty: Option<Ty>,
 }
 
-/// What the name of a type means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Named {
     Key {
@@ -50,9 +48,9 @@ pub(crate) enum Named {
         is_builtin: bool,
         is_alias: bool,
     },
-    /// Declared in a function, with the number of its symbol.
+    /// Function-local symbol number.
     Local(u32),
-    /// `Thing : thing`, with the number of the variable and that of the symbol.
+    /// `Thing : thing` pairs a rigid type variable with a local symbol.
     Rigid {
         number: u32,
         symbol: u32,
@@ -61,49 +59,45 @@ pub(crate) enum Named {
     Unknown,
 }
 
-/// A type that is declared in a function.
 #[derive(Debug)]
 pub(crate) struct LocalType {
     pub definition: Definition,
-    /// Without a number if there are more with the name.
+    /// Duplicate names have no unique symbol number.
     pub members: FxHashMap<Name, (Option<u32>, Scheme)>,
 }
 
-/// A variable of an annotation in the code that it belongs to.
+/// An annotation variable and its method constraints inside the annotated body.
 #[derive(Debug, Default)]
 pub(crate) struct Rigid {
-    /// The number of its symbol.
     symbol: u32,
     pub methods: Vec<Required>,
 }
 
-/// A name that is declared in a function.
 #[derive(Debug, Clone)]
 pub(crate) struct Local {
-    /// `None` if nobody knows what it is, because the code there cannot be read.
+    /// `None` for a possible binding in unreadable code.
     pub id: Option<u32>,
-    /// Where it is declared.
+    /// Declaration byte offset.
     pub at: u32,
     pub scheme: Rc<Scheme>,
-    /// How many functions are around the declaration.
+    /// Function nesting depth, used to restrict `$` variable capture.
     pub functions: u32,
-    /// The pattern that it is in.
     pub pattern: u32,
 }
 
-/// What is in scope at some place in the code.
+/// Lexical bindings and undo log for nested scopes.
 #[derive(Debug, Default)]
 pub(crate) struct Place {
-    /// The types whose `.{ }` are around it.
+    /// Enclosing type blocks.
     around: Rc<[Key]>,
     pub names: FxHashMap<Name, Vec<Local>>,
     types: FxHashMap<Name, Vec<Named>>,
-    /// Variables of annotations by their numbers.
+    /// Annotation variable IDs by name, innermost last.
     variables: FxHashMap<Name, Vec<u32>>,
     undo: Vec<(Space, Name)>,
-    /// What the functions around it return.
+    /// Return types of enclosing functions.
     pub returns: Vec<Ty>,
-    /// What does not see itself, but something else with its name.
+    /// Skip the current alias when its target has the same name.
     besides: Option<Key>,
 }
 
@@ -114,7 +108,7 @@ enum Space {
     Variable,
 }
 
-/// How far the code of a declaration was read.
+/// `Reading` exposes an in-progress type to recursive references.
 #[derive(Debug, Clone)]
 enum State {
     Waiting,
@@ -131,7 +125,6 @@ struct Own<'t> {
     state: State,
 }
 
-/// A part of the file at the top or in a type.
 struct Step<'t> {
     node: Node<'t>,
     around: Rc<[Key]>,
@@ -141,30 +134,30 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub view: &'v View<'p, Roc>,
     pub budget: &'v Budget,
     pub file: Name,
-    /// The name of the type that other files can import, and so get values of the types in it.
+    /// Importable module type.
     pub module: Option<Name>,
     pub text: &'t str,
     is_app: bool,
-    /// The types that the platform does not know, by the names that it has for them.
+    /// App-defined types keyed by their platform names.
     required: FxHashMap<Name, Ty>,
     pub table: Table,
     pub place: Place,
     pub said: Vec<(At, Mention)>,
     pub defined: Vec<Defined>,
-    /// Methods of values about whose type nothing is known, by their sites.
+    /// Method sites whose receiver types remain unknown.
     pub unclear: Vec<u32>,
-    /// Code that is nested too deep.
+    /// Source ranges skipped at the nesting limit.
     pub cut: Vec<At>,
-    /// From which place on names mean nothing that is declared before another place.
+    /// Parse-error cutoffs from [`cuts`].
     broken: Vec<(u32, u32)>,
-    /// What is declared where a name begins.
+    /// Symbol by declaration byte offset.
     pub idents: FxHashMap<u32, Id>,
     pub local_types: FxHashMap<u32, LocalType>,
     pub rigids: Vec<Rigid>,
     own: FxHashMap<Key, Own<'t>>,
     symbols: u32,
     pub patterns: u32,
-    /// What `|>` and `->` put in front of the arguments of a call, by the node of the call.
+    /// Implicit leading arguments supplied by `|>` and `->`, keyed by call node.
     pub piped: FxHashMap<usize, Ty>,
     pub sent: FxHashMap<usize, Ty>,
 }
@@ -201,7 +194,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// Whether a type comes with Roc.
     pub(crate) fn is_builtin(&self, key: Key) -> bool {
         self.definition(Id::Key(key))
             .is_none_or(|definition| definition.is_builtin)
@@ -226,7 +218,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         Name::of(text)
     }
 
-    /// The words in a node with their places.
     pub(crate) fn words(&self, node: Node<'_>) -> Vec<(Name, At)> {
         let text = node.text(self.text);
         if !self.budget.spend(1 + text.len() / 8) {
@@ -240,8 +231,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         words.collect()
     }
 
-    /// The names in `Type.name`. What comes after an error is not a part of it: in `Type., name` the
-    /// name stands for itself.
+    /// Stop at parse errors: in `Type., name`, `name` is not a member of `Type`.
     pub(crate) fn path(&self, node: Node<'_>) -> Vec<(Name, At)> {
         let mut words = self.words(node);
         if node.has_error()
@@ -252,7 +242,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         words
     }
 
-    /// Reads the whole file.
     pub(crate) fn read(&mut self, root: Node<'t>, facts: &Facts) {
         let header = facts.header.as_ref();
         self.is_app = header.is_some_and(|header| header.kind == HeaderKind::App);
@@ -272,7 +261,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             match node.k() {
                 Kind::AppHeader | Kind::PackageHeader | Kind::PlatformHeader => self.header(node),
                 Kind::Import => {
-                    // An import that cannot be read has no number.
+                    // Only successfully lowered imports receive indices.
                     if let Some(import) = Lower::new(self.text, self.budget).import(node) {
                         self.import(node, imports, &import.root);
                         imports += 1;
@@ -289,7 +278,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     let name = node.part(Kind::ApplyType);
                     let name = name.and_then(|head| head.part(Kind::ConcreteType));
                     let id = name.and_then(|name| self.idents.get(&at(name).0)).copied();
-                    // A type sees what is in it, and another name for a type does not see itself.
+                    // Types see their members; aliases exclude their own name from lookup.
                     if let Some(Id::Key(key)) = id {
                         if node.k() == Kind::Alias {
                             self.place.besides = Some(key);
@@ -307,9 +296,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// Everything at the top of the file and in its types, in the order of the text.
+    /// Collect top-level and nested declarations in source order.
     fn collect(&mut self, around: Node<'t>, keys: Rc<[Key]>, steps: &mut Vec<Step<'t>>) {
-        // The annotation of the value that follows.
         let mut before: Option<(Name, Node<'t>)> = None;
         for node in around.parts() {
             if !self.budget.spend(1) {
@@ -386,7 +374,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    // ---- what the file declares ----
+    // ---- declarations ----
 
     pub(crate) fn define(&mut self, ident: &Ident, kind: SymbolKind) {
         let id = match ident.mark.key {
@@ -448,7 +436,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// Fields and tags of a type.
     pub(crate) fn define_parts(&mut self, code: &TypeCode) {
         let mut waiting = vec![code];
         while let Some(code) = waiting.pop() {
@@ -482,7 +469,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
 
     // ---- scopes ----
 
-    /// Reads something whose names are not visible after it.
+    /// Restore shadowed bindings when leaving a nested scope.
     pub(crate) fn scoped<T>(&mut self, inner: impl FnOnce(&mut Self) -> T) -> T {
         let mark = self.place.undo.len();
         let result = inner(self);
@@ -513,7 +500,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.place.variables.get(&name)?.last().copied()
     }
 
-    /// A variable in a type. The first place where it is written declares it.
+    /// The first occurrence of a type variable declares it.
     fn type_variable(&mut self, node: Node<'_>) {
         if node.text(self.text).starts_with('_') {
             return self.say(at(node), Mention::Outside);
@@ -537,7 +524,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.place.undo.push((Space::Variable, name));
     }
 
-    /// The type as the code sees it that its annotation belongs to.
+    /// Fix annotation variables while checking the annotated body.
     pub(crate) fn fixed(&mut self, ty: &Ty) -> Ty {
         let (budget, table) = (self.budget, &mut self.table);
         let variables = &self.place.variables;
@@ -556,7 +543,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         })
     }
 
-    /// The type with the variables from outside of a declaration that has these parameters.
+    /// Fix outer annotation variables without capturing the declaration's own parameters.
     pub(crate) fn outer(&self, ty: &Ty, parameters: &[Name]) -> Ty {
         let parameters: FxHashSet<_> = parameters.iter().collect();
         ty.map(self.budget, &mut |ty| match ty {
@@ -583,7 +570,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// Asks from the inside to the outside, and leaves out what does not see itself.
+    /// Search enclosing scopes from the inside out, excluding self-shadowing aliases.
     fn ask_around(
         &self,
         make: impl Fn(Option<Key>) -> Question,
@@ -612,13 +599,12 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 _ => None,
             },
         );
-        // `Str : Str`, which the whole file sees if it is in the type of the module.
+        // A module alias such as `Str : Str` can shadow the built-in throughout the file.
         let is_itself = answer.is_none() && self.place.besides.is_some();
         let builtin = || self.view.ask(Question::Builtin(name));
         Self::found(answer.or_else(|| is_itself.then(builtin)?))
     }
 
-    /// A type that every file sees.
     pub(crate) fn builtin(&self, name: &str, arguments: Vec<Ty>) -> Ty {
         let named = Self::found(self.view.ask(Question::Builtin(Name::of(name))));
         self.type_of(named, arguments)
@@ -634,8 +620,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// The first type of a path in a type. The name of the module means the module there, whatever
-    /// else is called like it.
+    /// A module prefix takes precedence over a local type in a qualified type path.
     fn first_type(&self, name: Name, is_alone: bool) -> Named {
         if is_alone || self.module != Some(name) {
             return self.find_type(name);
@@ -647,8 +632,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }))
     }
 
-    /// The type that the words of a path mean, and what each of them means. Code can have the path
-    /// in front of something else.
+    /// Resolve each path segment, including type prefixes of qualified value references.
     pub(crate) fn type_path(&mut self, path: &[(Name, At)], is_code: bool) -> Named {
         let mut found = Named::Unknown;
         for (position, (name, at)) in path.iter().enumerate() {
@@ -701,7 +685,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// The type with any arguments, for a value that is made from it.
     pub(crate) fn any_of(&mut self, named: Named) -> Ty {
         let id = match named {
             Named::Key { key, .. } => Some(Id::Key(key)),
@@ -717,7 +700,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.type_of(named, arguments)
     }
 
-    /// Says what the names in a type mean.
     pub(crate) fn type_names(&mut self, node: Option<Node<'t>>) {
         let Some(node) = node else {
             return;
@@ -809,14 +791,14 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
 
     // ---- values ----
 
-    /// The place in front of which nothing is declared that a name here could mean for certain.
+    /// Declarations before this byte offset are unreliable at `at` due to parse errors.
     pub(crate) fn broken_before(&self, at: At) -> u32 {
         let next = self.broken.partition_point(|(from, _)| *from <= at.0);
         let last = next.checked_sub(1).map(|last| self.broken[last]);
         last.map_or(0, |(_, before)| before)
     }
 
-    /// Starts to read something that others can use with its own types. [`Self::finish`] ends it.
+    /// Opens an inference level for later generalization by [`Self::finish`].
     pub(crate) fn start(&mut self) -> Mark {
         self.table.level += 1;
         self.table.mark()
@@ -834,20 +816,19 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let id = name.and_then(|name| self.idents.get(&at(name).0)).copied();
         match id {
             Some(Id::Key(key)) if self.own.contains_key(&key) => drop(self.own_scheme(key)),
-            // The value that follows an annotation reads it.
+            // The following value consumes its annotation.
             _ if matches!(node.k(), Kind::Annotation | Kind::DerivedMethod) => {}
             _ => self.alone(node),
         }
     }
 
-    /// Reads code that nothing else refers to.
     fn alone(&mut self, node: Node<'t>) {
         let mark = self.start();
         self.scoped(|reader| reader.statement(node));
         self.finish(&Ty::Unknown, mark, false);
     }
 
-    /// The type of a value of this file, whose code is read if that has not happened yet.
+    /// Infer a file-local value's type on first use.
     fn own_scheme(&mut self, key: Key) -> Option<Scheme> {
         let own = self.own.get(&key)?.clone();
         match own.state {
@@ -892,7 +873,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         if is_shared {
             self.share(&scheme);
         }
-        // A function can have other types elsewhere.
+        // Other files may instantiate the function at different types.
         if let (Some(required), true) = (&required, is_function) {
             let used = self.instance(&scheme);
             self.unify(&used, required);
@@ -904,7 +885,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         scheme
     }
 
-    /// The type of a value whose code was read.
     pub(crate) fn read_scheme(&self, key: Key) -> Option<Scheme> {
         match &self.own.get(&key)?.state {
             State::Read(scheme) => Some(scheme.clone()),
@@ -916,7 +896,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.set_state(key, State::Read(scheme));
     }
 
-    /// The type that the platform requires for a value of an app.
+    /// Platform requirements apply only to top-level app values.
     fn required(&mut self, own: &Own<'t>) -> Option<Ty> {
         if !self.is_app || !own.around.is_empty() {
             return None;
@@ -942,7 +922,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    /// Notes the type of something that a pattern at the top of the file declares.
+    /// Record the inferred type of a top-level pattern binding.
     pub(crate) fn set_own_type(&mut self, key: Key, ty: Ty) {
         self.own.insert(
             key,
@@ -955,20 +935,19 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         );
     }
 
-    /// The type that an annotation gives the code of a value, and the one that others see. There is
-    /// none if the compiler derives it.
+    /// Returns the body's fixed type and the scheme visible to callers, unless derived.
     pub(crate) fn annotation(&mut self, node: Node<'t>) -> (Ty, Option<Scheme>) {
         let ty = node.parts().find(|part| part.is_type());
         let annotation = Lower::new(self.text, self.budget).annotation_of(node);
         let Some(annotation) = annotation else {
             return (self.fresh(), None);
         };
-        // The fields and tags at the top of the file are known already.
+        // Top-level fields and tags already have project symbols.
         let is_known = self.is_defined(&annotation);
         if !is_known {
             self.define_annotation(&annotation);
         }
-        // Variables that are declared further outside stay what they are.
+        // Preserve the identity of rigid variables from outer scopes.
         let first = self.rigids.len() as u32;
         self.type_names(ty);
         let scheme = self.scheme(&annotation);
@@ -1026,7 +1005,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         ident.is_none_or(|ident| self.idents.contains_key(&ident.mark.start))
     }
 
-    /// What a value is called from the place where the code is.
     pub(crate) fn find_value(&mut self, name: Name, at: At) -> Option<Ty> {
         let answer = self.value_answer(name);
         self.answered_at(answer, at)
@@ -1043,14 +1021,13 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         )
     }
 
-    /// Says what the name of a value means, and returns the type of the value for this use of it.
+    /// Link the reference and instantiate the value's type for this use.
     pub(crate) fn answered_at(&mut self, answer: Option<Answer<'p>>, at: At) -> Option<Ty> {
         let (mention, scheme) = self.answered(answer);
         self.said.extend(mention.map(|mention| (at, mention)));
         scheme.map(|scheme| self.instance(&scheme))
     }
 
-    /// What the name of a value means, and the type of the value.
     pub(crate) fn answered(
         &mut self,
         answer: Option<Answer<'p>>,
@@ -1124,7 +1101,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                         let word = self.text.get(at.0 as usize..at.1 as usize);
                         match word.is_some_and(|word| word.starts_with(char::is_uppercase)) {
                             true => drop(self.type_path(&[(name, at)], false)),
-                            // The type that the platform requires says how it is used.
                             false => {
                                 let answer = self.value_answer(name);
                                 let (mention, _) = self.answered(answer);
@@ -1283,7 +1259,6 @@ fn value_kind(value: &Value, is_member: bool) -> SymbolKind {
     }
 }
 
-/// Where the name of a tag in a type is.
 pub(crate) fn tag_at(node: Node<'_>, text: &str) -> At {
     let range = tag_name(node, text);
     (range.start as u32, range.end as u32)

@@ -1,4 +1,4 @@
-//! Links the names in types.
+//! Resolves references in Nim type annotations and declarations.
 
 use frigg_scip::SymbolKind;
 use frigg_syntax::Node;
@@ -11,7 +11,7 @@ use crate::syntax::{Kind, NodeExt};
 use crate::types::{Decl, Id, Meaning, Ty};
 
 impl Engine<'_, '_> {
-    /// Reads a type that is not part of what the module declares, and links the names in it.
+    /// Tuple fields outside module declarations need fresh local symbols.
     pub(crate) fn type_of(&mut self, node: Node<'_>) -> Ty {
         let code = Lower::new(self.text, self.budget()).type_code(node);
         let mut fields = Vec::new();
@@ -29,7 +29,7 @@ impl Engine<'_, '_> {
         ty
     }
 
-    /// The type of something that the module declares, whose names are defined already.
+    /// Module declarations already have symbols from project indexing.
     pub(crate) fn item_type(&mut self, node: Node<'_>) -> Ty {
         let code = Lower::new(self.text, self.budget()).type_code(node);
         let ty = self.ty(&code);
@@ -37,7 +37,6 @@ impl Engine<'_, '_> {
         ty
     }
 
-    /// Links the names in a type.
     pub(crate) fn type_names(&mut self, node: Node<'_>) {
         let budget = self.budget();
         let done = budget.deeper(|| self.read_type_names(node));
@@ -191,7 +190,7 @@ impl Engine<'_, '_> {
         }
         let name = self.name_in(node);
         let mut found = self.candidates(name, false);
-        // In `foo: string, bar: foo` the second one is the type.
+        // In `foo: string, bar: foo` only the second `foo` names a type.
         let is_value = |decl: &Decl| match &decl.meaning {
             Meaning::Value { ty, .. } => !matches!(ty.plain(), Ty::Typedesc(_)),
             _ => false,
@@ -208,8 +207,7 @@ impl Engine<'_, '_> {
         }
     }
 
-    /// The types and values around the fields of an object. `selector` is the type of the value
-    /// that decides which fields there are.
+    /// `selector` is the discriminant type for variant object fields.
     fn field_types(&mut self, node: Node<'_>, selector: &Ty) {
         let mut selector = selector.clone();
         for part in node.parts() {

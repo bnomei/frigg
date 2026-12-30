@@ -1,7 +1,5 @@
-//! Turns the parse tree of a file into its [`FileIr`].
-//!
-//! This only looks at the syntax. It finds out which declaration in the same unit a name means, and
-//! remembers what is known at every place because of conditions around it or before it.
+//! Lower TypeScript syntax into [`FileIr`], resolving unit-local bindings and recording
+//! control-flow facts for later narrowing without consulting other files.
 
 use std::ops::Range;
 
@@ -18,7 +16,7 @@ use crate::ir::{
 };
 use crate::syntax::{Dialect, Kind, Parsed, has_token, parse, text_of, words};
 
-/// Everything about a file that its text says. `None` if the parser gives up.
+/// Return `None` if the parser cannot recover a usable tree.
 pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> {
     let dialect = Dialect::of(path);
     let is_declaration =
@@ -86,7 +84,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     let declared = sorted(&lowerer.declared);
     let lost = sorted(&lowerer.hidden);
     let mut modules = lowerer.modules;
-    // A gap can also go on with something that is declared around it.
+    // A gap may contain another declaration that merges with a visible one.
     let units = modules.iter_mut().flat_map(|module| &mut module.units);
     for decl in units.flat_map(|unit| &mut unit.decls) {
         let can_go_on = matches!(
@@ -101,7 +99,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     for (number, module) in (0..).zip(&mut modules) {
         module.names.locals.sort_by_key(|(name, _)| *name);
         module.names.exports.sort_by_key(|(name, _)| *name);
-        // What others call something that is imported here only matters if it is exported again.
+        // Imported aliases affect other files only when re-exported.
         for (_, export) in &module.names.exports {
             if let Export::Local(name) = export
                 && let Some(own) = lowerer.imported.get(&(number, *name))
@@ -120,8 +118,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     })
 }
 
-/// What is known in a `switch` behind some of its cases. A long list would be repeated for each of
-/// them, so an empty one stands for it.
+/// Use an empty case list to signal omitted values rather than copying a large list per case.
 fn case_of(subject: u32, values: &[u32], is_one: bool) -> Fact {
     let most = if is_one { 64 } else { 256 };
     let values = if values.len() > most { &[] } else { values };
@@ -136,14 +133,13 @@ fn case_of(subject: u32, values: &[u32], is_one: bool) -> Fact {
 fn lost_names(text: &str, gap: &Range<usize>) -> impl Iterator<Item = Name> {
     let bytes = text.as_bytes();
     let words = words(text, gap.clone()).into_iter().filter(|word| {
-        // `a` and `b` in `a.b` are no declarations.
+        // Neither side of `a.b` declares a binding.
         let before = &bytes[..word.start];
         bytes.get(word.end) != Some(&b'.') && (!before.ends_with(b".") || before.ends_with(b"..."))
     });
     words.map(|word| Name::of(&text[word]))
 }
 
-/// Reads what the comments at the start of a file say about JSX.
 fn read_pragmas(text: &str, names: &mut Names) {
     let mut rest = text.trim_start_matches('\u{feff}').trim_start();
     loop {
@@ -179,12 +175,12 @@ fn read_pragmas(text: &str, names: &mut Names) {
     }
 }
 
-/// The module whose `JSX` describes the elements, for a `jsxImportSource`.
+/// JSX runtime module for a `jsxImportSource` pragma.
 pub(crate) fn jsx_module(source: &str) -> String {
     format!("{}/jsx-runtime", source.trim_end_matches('/'))
 }
 
-/// The name that has to be known for a factory such as `React.createElement`.
+/// Root binding of a JSX factory such as `React.createElement`.
 pub(crate) fn factory_name(factory: &str) -> Name {
     Name::of(factory.split('.').next().unwrap_or(factory))
 }
@@ -194,7 +190,7 @@ enum ScopeKind {
     /// The top of a module. Its names are in [`Names::locals`].
     Module,
     Function,
-    /// The body of a function, where every `var` in it goes.
+    /// Function body, the hoisting scope for `var`.
     Body,
     Block,
     Namespace,
@@ -204,21 +200,20 @@ enum ScopeKind {
 struct Scope {
     parent: u32,
     kind: ScopeKind,
-    /// The namespace.
+    /// Enclosing namespace declaration.
     decl: u32,
     members: Vec<u32>,
-    /// There is a gap in it that could declare something.
+    /// A parse gap may hide declarations in this scope.
     is_broken: bool,
 }
 
-/// The declarations of one name in a scope: the first ones that are a value, a type and a
-/// namespace, and the first and last of all.
+/// First binding per meaning (value, type, namespace) and endpoints of the declaration chain.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     by_meaning: [u32; 3],
     first: u32,
     last: u32,
-    /// A constant has the name of another value, which only broken code does.
+    /// A `const` conflicts with another value binding in this scope.
     is_double: bool,
 }
 
@@ -229,23 +224,22 @@ enum Pending {
     Mention(u32),
 }
 
-/// What is around the place that is being read.
+/// Lexical and control-flow context while lowering a node.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     scope: u32,
-    /// The declaration around.
     parent: u32,
     flow: u32,
-    /// Whose `this` it is: a member of a class, a function, or a class for static blocks.
+    /// Owner of `this`: a class member, function or class for static blocks.
     this: u32,
     /// The class or interface whose `this` type it is.
     this_type: u32,
-    /// The function whose results are collected.
+    /// Function collecting returns and yields.
     function: u32,
     is_local: bool,
     is_const: bool,
     is_ambient: bool,
-    /// Where `infer X` declares `X`: the scope and what is around the conditional type.
+    /// Scope and enclosing declaration for `infer X` in a conditional type.
     infers: (u32, u32),
 }
 
@@ -266,7 +260,7 @@ impl Default for Walk {
     }
 }
 
-/// The values that are assigned to a variable say what its type is, if they are not more.
+/// Bound the assignments retained for inference of unannotated variables.
 const MAX_ASSIGNED: usize = 16;
 
 /// A `break` or `continue`.
@@ -277,12 +271,12 @@ struct Jump<'a> {
     flow: u32,
 }
 
-/// How the names in a pattern are used.
+/// Binding mode for destructuring patterns.
 #[derive(Debug, Clone, Copy)]
 enum Target {
-    /// They are declared with these flags in this scope.
+    /// Declare bindings with the given flags and scope.
     Declare(u32, u32),
-    /// They exist already.
+    /// Assign to existing bindings.
     Assign,
 }
 
@@ -296,44 +290,42 @@ struct Lowerer<'a> {
     specifiers: Vec<FxHashMap<&'a str, u32>>,
     mentions: Vec<Mentioned>,
     declared: FxHashSet<Name>,
-    /// What imports have another name for, by the number of the module and that name.
+    /// Original names keyed by module and local import alias.
     imported: FxHashMap<(u32, Name), Own>,
-    /// The functions of the file, and members that something is assigned to: `a.b = c`.
+    /// Match function names with assignments such as `Menu.Item = Item` in `given`.
     functions: FxHashSet<Name>,
     given: Vec<(Name, Name)>,
-    /// Constants of the unit with the bits of the names in their values.
+    /// Name mask per constant initializer, used for aliased conditions.
     constants: FxHashMap<Name, u64>,
     module: u32,
     unit: Unit,
-    /// The names of the declarations of the unit.
+    /// Source spellings indexed by declaration number.
     texts: Vec<&'a str>,
-    /// What `infer` declares in the conditional type that is being read.
+    /// `infer` bindings in the current conditional type.
     inferred: Vec<u32>,
     scopes: Vec<Scope>,
     names: FxHashMap<(u32, Name), Slot>,
-    /// Names in this unit that have to be looked up when all of it was read.
+    /// References awaiting declarations later in the same unit.
     pending: Vec<(Pending, u32, Meaning)>,
-    /// What functions of this unit return, and what they yield.
     results: Vec<(u32, u32)>,
     yields: Vec<(u32, u32)>,
     walk: Walk,
-    /// The names in every assignment so far, by their bits.
+    /// Name mask per assignment, in traversal order.
     assigned: Vec<u64>,
-    /// `break` and `continue` that lead out of what is being read.
+    /// Pending `break` and `continue` edges.
     jumps: Vec<Jump<'a>>,
-    /// The subject of the `switch` that was read last, and the names in it.
+    /// Most recent switch subject and its name mask.
     last_subject: (u32, u64),
-    /// The call that is the statement that was read last.
+    /// Call ending the preceding statement, if any.
     last_call: u32,
     is_in_decorator: bool,
-    /// Where code begins that is nested too deep to read.
+    /// Start offsets of subtrees omitted at the depth limit.
     left_out: FxHashSet<usize>,
-    /// Broken code, in the order of the text.
+    /// Parse gaps in source order.
     gaps: Gaps,
-    /// What `#name` is called in the classes around.
+    /// Class-specific bindings for `#name` in enclosing classes.
     privates: FxHashMap<Name, Name>,
-    /// The names in all of that. It could declare and set them, so nobody knows what
-    /// they mean elsewhere.
+    /// Names that skipped regions may declare or assign, invalidating other lookups.
     hidden: FxHashSet<Name>,
 }
 
@@ -366,7 +358,7 @@ impl<'a> Lowerer<'a> {
         !self.hidden.is_empty() && self.hidden.contains(&Name::of(name))
     }
 
-    /// Mentions all names that nothing was said about.
+    /// Preserve unclassified names as unresolved mentions.
     fn mention_rest(&mut self, root: Node<'_>) {
         let known = self.mentions.iter().map(|mention| mention.span.start);
         let known = known.collect::<FxHashSet<_>>();
@@ -393,7 +385,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Named children without comments.
     fn parts<'t>(&self, node: Node<'t>) -> impl Iterator<Item = Node<'t>> + use<'t> {
         node.named_children().filter(|child| !child.is_extra())
     }
@@ -416,7 +407,7 @@ impl<'a> Lowerer<'a> {
         &gaps[start..start + count]
     }
 
-    /// Whether a gap can contain a part of a node that is not inside of its other parts.
+    /// Check for gaps in the node itself, excluding those inside its children.
     fn has_gap(&self, node: Node<'_>) -> bool {
         let gaps = self.gaps_in(node);
         let (Some(first), Some(last)) = (gaps.first(), gaps.last()) else {
@@ -444,7 +435,7 @@ impl<'a> Lowerer<'a> {
         inside < gaps.len()
     }
 
-    /// Notes that something with this body can have more members than those that are read.
+    /// Mark declarations whose body may contain unparsed members.
     fn check_members(&mut self, decl: u32, body: Node<'_>) {
         if self.has_gap(body) {
             self.decl(decl).flags |= flags::BROKEN;
@@ -485,7 +476,7 @@ impl<'a> Lowerer<'a> {
         Name::of(&names.specifiers[number as usize])
     }
 
-    /// Reads the text of a module specifier. The place of the text is one that names a module.
+    /// Intern the module specifier and record a reference at its source span.
     fn module_specifier(&mut self, node: Node<'_>) -> Option<u32> {
         let (text, span) = self.string(node)?;
         let number = self.specifier(text);
@@ -517,7 +508,7 @@ impl<'a> Lowerer<'a> {
                 ..Walk::default()
             };
             self.statement(statement);
-            // Statements that declare nothing share a unit, because every unit takes memory.
+            // Group statements without declarations to avoid allocating a unit per statement.
             if self.unit.decls.len() > 1 || self.unit.exprs.len() > 1_000 {
                 self.finish_unit();
             }
@@ -604,8 +595,8 @@ impl<'a> Lowerer<'a> {
         module.texts.push(texts);
     }
 
-    /// Finds a name in the scopes of this unit. Names behind a namespace are not looked for here,
-    /// because other parts of the namespace can declare them too. `None` if a gap could declare it.
+    /// Defer namespace lookup because declarations may merge across units.
+    /// `None` indicates a possible hidden declaration or conflicting value bindings.
     fn look_up(&self, name: Name, mut scope: u32, meaning: Meaning) -> Option<(u32, u32)> {
         let mut steps = 0;
         while let Some(at) = some(scope) {
@@ -637,7 +628,7 @@ impl<'a> Lowerer<'a> {
         Some((NONE, NONE))
     }
 
-    // Adding to the lists.
+    // Unit tables and flow facts.
 
     fn mention(&mut self, span: Span, what: Mention) {
         let (module, unit) = (self.module, self.unit_number());
@@ -664,7 +655,6 @@ impl<'a> Lowerer<'a> {
         self.unit.contexts.len() as u32 - 1
     }
 
-    /// Gives an object its context.
     fn object_context(&mut self, context: u32, object: u32) -> u32 {
         let context = match some(context) {
             Some(context) => self.add_context(Context::Object { context, object }),
@@ -688,7 +678,7 @@ impl<'a> Lowerer<'a> {
             Fact::Case {
                 subject, values, ..
             } => match &self.unit.exprs[*subject as usize] {
-                // `switch (true)` tests its cases.
+                // In `switch (true)`, case expressions act as conditions.
                 Expr::Keyword(Keyword::True) => {
                     let names = values.iter().map(|value| self.names_in(*value, 0));
                     names.fold(0, |all, names| all | names)
@@ -707,7 +697,7 @@ impl<'a> Lowerer<'a> {
         }
         let before = self.walk.flow;
         let earlier = some(before).map_or(0, |before| self.unit.flows[before as usize].names);
-        // It says nothing, or nothing is known yet that could be forgotten.
+        // A join or function boundary matters only if it invalidates earlier facts.
         let forgotten = match fact {
             Fact::Join { names } => names & earlier,
             Fact::Function => earlier,
@@ -724,7 +714,7 @@ impl<'a> Lowerer<'a> {
         self.walk.flow = self.unit.flows.len() as u32 - 1;
     }
 
-    /// The names in a condition that something is said about.
+    /// Bitmask of names the condition can narrow.
     fn names_in(&self, expr: u32, depth: u32) -> u64 {
         if depth > 40 {
             return u64::MAX;
@@ -786,7 +776,6 @@ impl<'a> Lowerer<'a> {
         &mut self.unit.decls[number as usize]
     }
 
-    /// Makes a declaration visible in a scope.
     fn bind(&mut self, number: u32, scope: u32) {
         let Decl {
             kind, name, flags, ..
@@ -794,8 +783,8 @@ impl<'a> Lowerer<'a> {
         if flags & flags::NAMED == 0 {
             return;
         }
-        // `var a` in the body goes on with the parameter `a`. Other names of the body are not
-        // visible in the defaults of parameters.
+        // `var a` in the body shares the parameter binding `a`. Other body declarations
+        // are not visible in parameter defaults.
         let around = &self.scopes[scope as usize];
         let is_parameter =
             around.kind == ScopeKind::Body && self.names.contains_key(&(around.parent, name));
@@ -872,7 +861,7 @@ impl<'a> Lowerer<'a> {
         self.scopes.len() as u32 - 1
     }
 
-    /// Where a `var` goes.
+    /// Hoisting target for `var` declarations.
     fn function_scope(&self) -> u32 {
         let mut at = self.walk.scope;
         while self.scopes[at as usize].kind == ScopeKind::Block {
@@ -916,7 +905,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The expression in a computed name.
     fn computed_name(&mut self, node: Node<'_>) {
         if self.k(node) == Kind::ComputedName
             && let Some(inner) = self.parts(node).next()
@@ -926,7 +914,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    // Statements. They return whether the next statement can run.
+    // Statement visitors return whether control can reach the next statement.
 
     fn statements(&mut self, body: Node<'_>) -> bool {
         let mut goes_on = true;
@@ -953,7 +941,7 @@ impl<'a> Lowerer<'a> {
         goes_on
     }
 
-    /// Anything can be assigned in a gap.
+    /// A parse gap can hide assignments to any name.
     fn forget(&mut self) {
         self.assigned.push(u64::MAX);
         self.add_flow(Fact::Join { names: u64::MAX });
@@ -970,21 +958,20 @@ impl<'a> Lowerer<'a> {
         goes_on
     }
 
-    /// Goes on after several ways that started with `flow`.
+    /// Merge branches that diverged at `flow`.
     fn join(&mut self, flow: u32, assignments: usize) {
         self.walk.flow = flow;
         self.forget_assigned(assignments);
     }
 
-    /// What was assigned since then can have been assigned or not.
+    /// Invalidate narrowing for names that may have changed since `assignments`.
     fn forget_assigned(&mut self, assignments: usize) {
         let since = self.assigned[assignments..].iter();
         let names = since.fold(0, |all, names| all | names);
         self.add_flow(Fact::Join { names });
     }
 
-    /// Goes on where some ways lead that started with `flow`. If it is only one of them, everything
-    /// that is known there stays true.
+    /// Preserve narrowing for a single incoming path; otherwise merge at `flow`.
     fn join_ways(&mut self, ways: &[u32], flow: u32, assignments: usize) -> bool {
         match ways {
             [only] => self.walk.flow = *only,
@@ -993,7 +980,7 @@ impl<'a> Lowerer<'a> {
         !ways.is_empty()
     }
 
-    /// Takes out the jumps since then that something catches.
+    /// Extract matching `break` and `continue` edges since `jumps`.
     fn caught(&mut self, jumps: usize, is_caught: impl Fn(&Jump<'_>) -> bool) -> Vec<u32> {
         let mut ways = Vec::new();
         for jump in self.jumps.split_off(jumps) {
@@ -1006,7 +993,7 @@ impl<'a> Lowerer<'a> {
         ways
     }
 
-    /// The start of a loop, where everything can have changed that [`Self::end_loop`] finds.
+    /// Reserve a join for loop writes discovered later by [`Self::end_loop`].
     fn start_loop(&mut self) -> u32 {
         let before = self.walk.flow;
         if let Some(earlier) = some(before) {
@@ -1030,8 +1017,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Reads the condition of a loop. Returns where it goes on if the condition is false, and
-    /// `None` if it never is.
+    /// Flow on a false loop condition, or `None` for an unconditional loop.
     fn loop_condition(&mut self, condition: Option<Node<'_>>) -> Option<u32> {
         let condition = condition.map(|condition| self.expr(condition, NONE))?;
         if matches!(
@@ -1053,7 +1039,7 @@ impl<'a> Lowerer<'a> {
         Some(way)
     }
 
-    /// Goes on behind a loop, to where its condition and the `break`s in it lead.
+    /// Merge loop exits from a false condition and matching `break` statements.
     fn leave_loop(&mut self, end: Option<u32>, start: (u32, usize, usize)) -> bool {
         let (flow, assignments, jumps) = start;
         let mut ways = self.caught(jumps, |jump| jump.label.is_none() && !jump.is_continue);
@@ -1113,14 +1099,13 @@ impl<'a> Lowerer<'a> {
                 let (flow, assignments, jumps) = start;
                 let body = node.child_by_field_name("body");
                 let goes_on = body.is_none_or(|body| self.block(body));
-                // What leads to the condition.
                 let mut ways = match goes_on {
                     true => vec![self.walk.flow],
                     false => Vec::new(),
                 };
                 ways.extend(self.caught(jumps, |jump| jump.label.is_none() && jump.is_continue));
                 if self.jumps[jumps..].iter().any(|jump| jump.is_continue) {
-                    // One with a label can mean this loop.
+                    // A labeled `continue` may also target this loop.
                     ways.push(flow);
                 }
                 self.join_ways(&ways, flow, assignments);
@@ -1176,7 +1161,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Kind::WithStatement => {
-                // Every name in it can be a property of the object.
+                // `with` can redirect any name to an object property.
             }
             _ => {
                 self.declaration(node, 0);
@@ -1185,7 +1170,7 @@ impl<'a> Lowerer<'a> {
         true
     }
 
-    /// A function can assert something about its arguments.
+    /// Record calls whose first argument may be narrowed by an assertion signature.
     fn asserted(&mut self, call: u32) {
         let Expr::Call {
             callee, arguments, ..
@@ -1201,7 +1186,7 @@ impl<'a> Lowerer<'a> {
             | Expr::In { .. }
             | Expr::And { .. }
             | Expr::Or { .. } => true,
-            // Methods take calls for many other reasons.
+            // Recognize `assert(test(x))` but not arbitrary method calls.
             Expr::Call { arguments, .. } => {
                 matches!(self.unit.exprs[*callee as usize], Expr::Name { .. })
                     && matches!(&arguments[..], [only] if is_name(only))
@@ -1214,7 +1199,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Whether an expression is a name or `this`, with a few members behind it.
+    /// A bounded chain of property accesses rooted at a name or `this`.
     fn is_dotted_name(&self, expr: u32) -> bool {
         let mut expr = &self.unit.exprs[expr as usize];
         for _ in 0..4 {
@@ -1230,8 +1215,7 @@ impl<'a> Lowerer<'a> {
         false
     }
 
-    /// The call that ends the code that was read last, if the function could be one that never
-    /// returns.
+    /// Trailing call that may prevent control from reaching the next statement.
     fn ending_call(&mut self) -> Option<u32> {
         let call = some(std::mem::replace(&mut self.last_call, NONE))?;
         match self.unit.exprs[call as usize] {
@@ -1291,7 +1275,7 @@ impl<'a> Lowerer<'a> {
             ways.push(self.walk.flow);
         }
         if let Some(handler) = node.child_by_field_name("handler") {
-            // Any part of the block can have run.
+            // An exception can occur after any prefix of the `try` block.
             self.join(flow, assignments);
             if self.catch_clause(handler) {
                 ways.push(self.walk.flow);
@@ -1301,7 +1285,7 @@ impl<'a> Lowerer<'a> {
         if let Some(finalizer) = node.child_by_field_name("finalizer")
             && let Some(body) = finalizer.child_by_field_name("body")
         {
-            // It also runs if something before it stopped early.
+            // `finally` also runs on early exits.
             let (after, all) = (self.walk.flow, self.assigned.len());
             let own_jumps = self.jumps.len();
             self.join(flow, assignments);
@@ -1309,7 +1293,7 @@ impl<'a> Lowerer<'a> {
             goes_on &= self.block(body);
             let end = self.walk.flow;
             if own_jumps > jumps && self.assigned.len() > all {
-                // `break` leads here first.
+                // A `break` must pass through `finally` first.
                 self.join(flow, assignments);
                 for jump in &mut self.jumps[jumps..own_jumps] {
                     jump.flow = self.walk.flow;
@@ -1366,7 +1350,7 @@ impl<'a> Lowerer<'a> {
         let each = if is_of {
             self.add_expr(Expr::Iterated {
                 over,
-                // `for (await using x of y)` waits for something else.
+                // `for (await using x of y)` awaits disposal, not iteration.
                 is_async: node
                     .children()
                     .nth(1)
@@ -1399,7 +1383,7 @@ impl<'a> Lowerer<'a> {
         if let Some(body) = node.child_by_field_name("body") {
             self.block(body);
         }
-        // It can also end before the first element.
+        // The iterable may be empty.
         self.leave_loop(Some(start.0), start);
         self.walk.scope = scope;
     }
@@ -1414,7 +1398,7 @@ impl<'a> Lowerer<'a> {
         self.walk.scope = self.add_scope(ScopeKind::Block, NONE);
         let (flow, assignments) = (self.walk.flow, self.assigned.len());
         let jumps = self.jumps.len();
-        // The values that lead to a place: its own and those of cases that go on into it.
+        // Case values reaching the current statement, including fallthrough.
         let mut values = Vec::new();
         let mut all_values = Vec::new();
         for case in self.parts(body) {
@@ -1429,7 +1413,7 @@ impl<'a> Lowerer<'a> {
         let mut falls_through = false;
         let mut has_default = false;
         let mut is_complete = false;
-        // What the cases so far assign.
+        // Accumulate writes along fallthrough paths.
         let (mut names, mut read) = (0, assignments);
         for case in self.parts(body) {
             let is_default = self.k(case) == Kind::SwitchDefault;
@@ -1446,7 +1430,7 @@ impl<'a> Lowerer<'a> {
             }
             let is_other = is_default || has_default;
             if is_other && !values.is_empty() && !is_default {
-                // Behind `default`, any value can lead here.
+                // Fallthrough from `default` admits any value.
             } else if is_default {
                 if values.is_empty() && !all_values.is_empty() {
                     self.add_flow(case_of(subject, &all_values, false));
@@ -1473,7 +1457,7 @@ impl<'a> Lowerer<'a> {
             ways.push(self.walk.flow);
         }
         if !is_complete {
-            // None of the cases can have been meant.
+            // Without a matching case, execution can bypass the switch.
             self.walk.flow = flow;
             if !all_values.is_empty() {
                 self.add_flow(case_of(subject, &all_values, false));
@@ -1608,7 +1592,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Exports a declaration at the top of a module with its own name.
     fn export_local(&mut self, decl: u32) {
         let name = self.decl(decl).name;
         if self.walk.scope == 0
@@ -1735,14 +1718,14 @@ impl<'a> Lowerer<'a> {
             .push((name, Export::Value { unit, decl }));
     }
 
-    /// Others know something by a name that is not its own.
+    /// Record an export alias only when it differs from the original name.
     fn rename(&mut self, to: Name, own: Own) {
         if !matches!(&own, Own::Name(own) if Name::of(own) == to) {
             self.names().renamed.push((to, own));
         }
     }
 
-    /// Something with this name is all that the module exports, or what it exports by default.
+    /// Associate `export default` and `export =` values with the module name.
     fn export_default(&mut self, own: Own) {
         let path = self.path;
         let names = self.names();
@@ -1753,7 +1736,7 @@ impl<'a> Lowerer<'a> {
         self.rename(module, own);
     }
 
-    /// Something without a name is declared where a keyword is.
+    /// Anchor anonymous declarations at their keyword.
     fn place_at_token(&mut self, node: Node<'_>, token: &str, decl: u32) {
         let mut tokens = node.children();
         if let Some(token) = tokens.find(|child| !child.is_named() && child.kind() == token) {
@@ -1800,7 +1783,7 @@ impl<'a> Lowerer<'a> {
             self.mention(span_of(alias), mention);
         }
         self.declared.insert(to);
-        // In a namespace this is rare, and the name stays what it is there.
+        // Namespace exports are not top-level module exports.
         if self.walk.scope == 0 {
             self.names().exports.push((to, export));
         }
@@ -1808,7 +1791,6 @@ impl<'a> Lowerer<'a> {
 
     // Declarations.
 
-    /// Reads what belongs to a declaration.
     fn within<T>(&mut self, decl: u32, read: impl FnOnce(&mut Self) -> T) -> T {
         let walk = self.walk;
         self.walk.parent = decl;
@@ -1842,7 +1824,7 @@ impl<'a> Lowerer<'a> {
                             if let Some(body) = part.child_by_field_name("body") {
                                 self.nested_module(ModuleKind::Ambient, name, body);
                             } else {
-                                // `declare module "x";` has everything.
+                                // A shorthand `declare module "x";` permits any export.
                                 self.add_module(ModuleKind::Ambient, name);
                             }
                         }
@@ -1856,7 +1838,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn nested_module(&mut self, kind: ModuleKind, name: &'a str, body: Node<'_>) {
-        // They can only be at the top of a file.
+        // Only top-level ambient blocks become separate modules.
         if self.walk.scope != 0 || self.module != 0 {
             self.mentions
                 .pop_if(|mention| matches!(mention.what, Mention::Block(_)));
@@ -1998,7 +1980,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// A name that is used as a value, without a place in the text.
+    /// Synthesize a value reference without a source span.
     fn name(&mut self, name: &'a str) -> u32 {
         if self.is_hidden(name) {
             return self.add_expr(Expr::Lost);
@@ -2031,7 +2013,7 @@ impl<'a> Lowerer<'a> {
             return;
         };
         self.within(decl, |this| {
-            // Values can use the names of other members.
+            // Enum initializers can refer to other members by name.
             this.walk.scope = this.add_scope(ScopeKind::Namespace, decl);
             this.check_members(decl, body);
             let mut members = Vec::new();
@@ -2158,7 +2140,7 @@ impl<'a> Lowerer<'a> {
         self.is_in_decorator = was_inside;
     }
 
-    /// Texts with code that uses names of the class, such as the template of a component.
+    /// Track embedded references to class members, including component templates.
     fn template(&mut self, name: &str, value: Node<'_>) {
         let has_parts = match name {
             "template" => false,
@@ -2180,7 +2162,7 @@ impl<'a> Lowerer<'a> {
         };
         while let Some(node) = waiting.pop() {
             let mut span = span_of(node);
-            // A quote that is missing in broken code has no length.
+            // A malformed string may lack a closing quote.
             span.start = span.end.min(span.start + 1);
             match self.k(node) {
                 Kind::StringLiteral => self.mention(span, Mention::Template),
@@ -2265,8 +2247,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The name of a member. `#name` means the one of the nearest class around that has it, and
-    /// nothing that another class has.
+    /// Bind `#name` to the nearest enclosing class that declares it.
     fn member_name(&self, node: Node<'_>) -> Name {
         let name = Name::of(self.property_name(node).unwrap_or(""));
         match self.k(node) {
@@ -2275,7 +2256,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Gives other names to the private members of a class.
+    /// Assign class-specific identities to private names.
     fn private_names(&mut self, class: u32, body: Node<'_>) -> Vec<(Name, Option<Name>)> {
         let class = self.texts[class as usize];
         let depth = self.walk.scope;
@@ -2331,7 +2312,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// A member of a class, an interface or an object type.
     fn member(&mut self, node: Node<'_>, members: &mut Vec<u32>) {
         let kind = self.k(node);
         let mut flags = 0;
@@ -2507,7 +2487,7 @@ impl<'a> Lowerer<'a> {
         });
     }
 
-    /// What is known about the values that a function returns, if anything can say it.
+    /// Contextual type source for the function's return expressions.
     fn result_context(&mut self, function: u32) -> u32 {
         let decl = &self.unit.decls[function as usize];
         let object = &self.unit.decls[decl.parent as usize];
@@ -2536,7 +2516,6 @@ impl<'a> Lowerer<'a> {
         false
     }
 
-    /// Everything of a function behind its name.
     fn function(&mut self, decl: u32, node: Node<'_>, context: u32) {
         let walk = self.walk;
         let assignments = self.assigned.len();
@@ -2568,10 +2547,10 @@ impl<'a> Lowerer<'a> {
             self.k(node),
             Kind::FunctionDeclaration | Kind::GeneratorDeclaration
         ) {
-            // It can be called before the conditions around it are tested.
+            // Hoisted declarations can run before the enclosing conditions are tested.
             self.walk.flow = NONE;
         }
-        // What is known around stays true for names that never change.
+        // Captured names retain narrowing only if their values cannot change.
         self.add_flow(Fact::Function);
         let mut parameters = Vec::new();
         if let Some(parameter) = node.child_by_field_name("parameter") {
@@ -2620,7 +2599,7 @@ impl<'a> Lowerer<'a> {
         if self.runs_at_once(node) {
             self.forget_assigned(assignments);
         } else {
-            // Like the compiler, this assumes that what is known stays true if it runs later.
+            // Deferred function bodies do not invalidate the caller's current flow facts.
             self.assigned.truncate(assignments);
         }
     }
@@ -2693,7 +2672,7 @@ impl<'a> Lowerer<'a> {
 
     // Patterns.
 
-    /// Takes a value apart, and declares or sets the names in the pattern.
+    /// Lower destructuring for both declarations and assignments.
     fn pattern(&mut self, node: Node<'_>, source: u32, target: Target) {
         match self.k(node) {
             Kind::ObjectPattern => {
@@ -2764,7 +2743,7 @@ impl<'a> Lowerer<'a> {
                     self.pattern(inner, source, target);
                 }
             }
-            // An object or array that turns out to be a pattern later is written the same way.
+            // Assignment patterns can initially parse as object or array literals.
             Kind::Object | Kind::Array => {}
             _ => {
                 let place = self.expr(node, NONE);
@@ -2783,10 +2762,10 @@ impl<'a> Lowerer<'a> {
         (left, right)
     }
 
-    /// Whether there is a `?.` in what is before the arguments or the index of a node.
+    /// Check for `?.` before a call's arguments or an element's index.
     fn is_optional(&self, node: Node<'_>) -> bool {
         let mut at = node;
-        // A longer chain has one or not.
+        // Treat chains beyond the traversal limit as potentially optional.
         for _ in 0..200 {
             if self.has_chain(at) {
                 return true;
@@ -2867,7 +2846,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Kind::RestPattern => {
-                // Long lists would be copied for nothing.
+                // Bound the copied list of keys excluded from `...rest`.
                 taken.truncate(64);
                 let rest = self.add_expr(Expr::Rest {
                     source,
@@ -2881,7 +2860,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Notes that a name or property has another value from here on.
+    /// Record assignments that invalidate earlier narrowing.
     fn assigned(&mut self, target: u32, value: u32) {
         let names = match &self.unit.exprs[target as usize] {
             Expr::Name { binding, .. } => name_bit(binding.name),
@@ -2915,7 +2894,7 @@ impl<'a> Lowerer<'a> {
         self.add_flow(Fact::Assigned { target, value });
     }
 
-    /// Notes which names a constant says something about, as in `const isA = x.type === "a"`.
+    /// Track names narrowed through a constant such as `const isA = x.type === "a"`.
     fn constant(&mut self, number: u32) {
         let decl = &self.unit.decls[number as usize];
         let name = decl.name;
@@ -2927,7 +2906,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Notes a value that a variable without a type gets, or that is put into a list without one.
+    /// Record writes used to infer an untyped variable or initially empty array.
     fn gets_value(&mut self, local: u32, value: u32) {
         let is_list = self.is_empty_list(local);
         let is_same_function = is_list
@@ -2945,7 +2924,7 @@ impl<'a> Lowerer<'a> {
             let mut results = std::mem::take(&mut decl.results).into_vec();
             results.push(value);
             if results.len() > MAX_ASSIGNED {
-                // Nobody knows its type then.
+                // `[NONE]` disables further inference instead of retaining an incomplete list.
                 results = vec![NONE];
             }
             decl.results = results.into();
@@ -2958,7 +2937,7 @@ impl<'a> Lowerer<'a> {
         !decl.has(flags::LOCAL) && (decl.parent != NONE || self.names.contains_key(&(0, decl.name)))
     }
 
-    /// Whether something is declared as in `const list = []`, and nothing else can fill it.
+    /// An unannotated `const list = []` or `let list = []` with unit-local writes.
     fn is_empty_list(&self, local: u32) -> bool {
         let decl = &self.unit.decls[local as usize];
         let value = self.unit.exprs.get(decl.value as usize);
@@ -2968,7 +2947,7 @@ impl<'a> Lowerer<'a> {
             && matches!(value, Some(Expr::Array { elements, .. }) if elements.is_empty())
     }
 
-    /// The list without a type that an expression names.
+    /// Resolve an expression to a local array eligible for element inference.
     fn list_in(&self, expr: u32) -> Option<u32> {
         let Some(Expr::Name { binding, .. }) = self.unit.exprs.get(expr as usize) else {
             return None;
@@ -2977,7 +2956,6 @@ impl<'a> Lowerer<'a> {
         some(local).filter(|local| self.is_empty_list(*local))
     }
 
-    /// What a list has in it.
     fn elements_of(&mut self, list: u32) -> u32 {
         self.add_expr(Expr::Iterated {
             over: list,
@@ -2999,7 +2977,6 @@ impl<'a> Lowerer<'a> {
 
     // Types.
 
-    /// The type behind `:`.
     fn annotation(&mut self, node: Node<'_>) -> u32 {
         match self.k(node) {
             Kind::TypeAnnotation
@@ -3016,12 +2993,11 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// All types in a list.
     fn types(&mut self, node: Node<'_>) -> Box<[u32]> {
         self.parts(node).map(|part| self.ty(part)).collect()
     }
 
-    /// A name that can have dots.
+    /// Lower a possibly qualified name.
     fn entity(&mut self, node: Node<'_>, meaning: Meaning) -> u32 {
         match self.k(node) {
             Kind::NestedTypeIdentifier | Kind::NestedIdentifier | Kind::Member => {
@@ -3041,7 +3017,7 @@ impl<'a> Lowerer<'a> {
                 number
             }
             Kind::Call => {
-                // `import("x")`, which the grammar takes for a call.
+                // The grammar parses `import("x")` as a call even in a type.
                 let arguments = node.child_by_field_name("arguments");
                 let source = arguments.and_then(|arguments| self.parts(arguments).next());
                 match source.and_then(|source| self.module_specifier(source)) {
@@ -3053,7 +3029,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             _ => {
-                // The parser can get names with dots as one word.
+                // Split a single parser token containing a qualified name.
                 let start = node.start_byte();
                 let mut parts = self.text(node).split('.');
                 let first = parts.next().unwrap_or("");
@@ -3238,7 +3214,7 @@ impl<'a> Lowerer<'a> {
                     return NONE;
                 };
                 let bound = parts.next();
-                // Using a name twice declares it once.
+                // Repeated `infer X` binds one type parameter.
                 let (scope, parent) = self.walk.infers;
                 let known = self.names.get(&(scope, Name::of(self.text(name))));
                 if let Some(Slot { first, .. }) = known.copied() {
@@ -3246,7 +3222,7 @@ impl<'a> Lowerer<'a> {
                     return self.add_type(Type::Infer(first));
                 }
                 let decl = self.add_decl(DeclKind::TypeParameter, self.text(name), 0);
-                // Each one is around the next, so that what is inside of them finds them all.
+                // Nest `infer` declarations so the conditional branch can see all of them.
                 self.decl(decl).parent = self.inferred.last().copied().unwrap_or(parent);
                 self.place(name, decl);
                 if scope != 0 {
@@ -3576,7 +3552,7 @@ impl<'a> Lowerer<'a> {
                 let value = parts.next();
                 match parts.next() {
                     Some(ty) => {
-                        // The type is what the value should be, so it helps to read the value.
+                        // The asserted type supplies context for the expression.
                         let ty = self.ty(ty);
                         let context = self.typed_context(ty);
                         value.map(|value| self.expr(value, context));
@@ -3780,7 +3756,7 @@ impl<'a> Lowerer<'a> {
         self.part(node, Kind::OptionalChain).is_some() || has_token(node, "?.")
     }
 
-    /// Whether a member is only there if what is before some `?.` is.
+    /// Whether this member access continues an optional chain.
     fn is_chain(&self, node: Node<'_>, object: u32) -> bool {
         let inner = match self.unit.exprs[object as usize] {
             Expr::Call { callee, .. } => callee,
@@ -3896,7 +3872,7 @@ impl<'a> Lowerer<'a> {
         number
     }
 
-    /// `require("./a")`, and what test tools have for the same.
+    /// Recognize `require("./a")` and test-runner equivalents.
     fn is_loading(&self, function: Node<'_>, list: Node<'_>) -> bool {
         let name = match self.k(function) {
             Kind::Member => function.child_by_field_name("property"),
@@ -3919,7 +3895,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn binary(&mut self, node: Node<'_>, context: u32) -> u32 {
-        // `a + b + c` is nested to the left, and can be long.
+        // Traverse the left spine of `a + b + c` iteratively to bound stack use.
         let mut spine = Vec::new();
         let mut at = node;
         while self.k(at) == Kind::Binary {
@@ -4023,7 +3999,7 @@ impl<'a> Lowerer<'a> {
                     let name = part.child_by_field_name("name");
                     let first = self.mentions.len();
                     self.member(part, &mut members);
-                    // Its name is also one of the type that is expected here.
+                    // A method key can also refer to a member of the contextual type.
                     if let (Some(name), Some(member)) = (name, members.last())
                         && let Some(mention) = self.mentions[first..]
                             .iter_mut()
@@ -4071,7 +4047,7 @@ impl<'a> Lowerer<'a> {
         let member = self.add_decl(DeclKind::Property, text, flags);
         members.push(member);
         if !text.is_empty() {
-            // Attributes only use names of others.
+            // JSX attributes reference props rather than declaring new names.
             if !self.unit.decls[self.walk.parent as usize].has(flags::ATTRIBUTES) {
                 self.declared.insert(Name::of(text));
             }

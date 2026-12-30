@@ -1,4 +1,4 @@
-//! Stable, opaque identities used to address result rows across MCP calls.
+//! MCP targets bind result rows to a session or server and stable symbols to a snapshot.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ impl TargetRef {
         )
     }
 
-    /// The session, or the server without one, that a `ResultMatch` belongs to; `None` for snapshot-bound stable symbols.
+    /// Returns the result's session or server scope, or `None` for a snapshot-bound symbol.
     pub fn target_scope(&self) -> Option<&str> {
         match self {
             Self::ResultMatch { target_scope, .. } => Some(target_scope),
@@ -92,7 +92,7 @@ impl TargetRef {
         }
     }
 
-    /// Rejects empty identity fields; deserialization also enforces this fail-closed.
+    /// Rejects empty identity fields, including during deserialization.
     pub fn validate(&self) -> Result<(), &'static str> {
         let fields = match self {
             Self::ResultMatch {

@@ -1,5 +1,5 @@
-//! Goes through the code of a file from top to bottom, as Nim does, and finds out what is declared
-//! where. [`crate::expressions`] does the same for what the code calculates.
+//! Binds Nim declarations in source order and tracks statement scopes.
+//! [`crate::expressions`] handles expression types and references.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,11 +16,10 @@ use crate::types::{Basic, Decl, Id, Meaning, Nominal, ParameterDecl, Signature, 
 
 pub(crate) const UNKNOWN: &Ty = &Ty::Unknown;
 
-/// Numbers from here on are for a `when` inside of a routine.
+/// Reserve the high bit for routine-local `when` IDs.
 const INNER_WHENS: u32 = 1 << 31;
 
 impl<'a, 'p> Engine<'a, 'p> {
-    /// Goes through a whole file, of which `facts` says what it declares.
     pub(crate) fn read(&mut self, root: Node<'_>, facts: &'a Facts) {
         let Some(file) = self.file else {
             return;
@@ -43,7 +42,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.expr(root, UNKNOWN);
     }
 
-    /// The type of the code of one declaration, which is everything that the text has.
+    /// Infer a type from an isolated declaration rather than a complete file.
     pub(crate) fn type_in(
         &mut self,
         root: Node<'_>,
@@ -73,7 +72,7 @@ impl<'a, 'p> Engine<'a, 'p> {
     }
 
     fn bind_parameter(&mut self, parameter: &ParameterDecl, ty: Ty) {
-        // The code sees only one part of `varargs` at a time, but it can go through all of them.
+        // A `varargs` parameter exposes a sequence of elements inside the routine.
         let ty = match ty {
             Ty::Basic {
                 kind: Basic::Varargs,
@@ -102,7 +101,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }))
     }
 
-    /// Declares a name that only this file knows.
     pub(crate) fn declare_local(&mut self, node: Node<'_>, kind: SymbolKind, ty: Ty, is_var: bool) {
         let node = match node.k() {
             Kind::Exported => match node.parts().next() {
@@ -145,8 +143,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// The parameters of a template take the place of every name that is written like them, also
-    /// where something is declared.
+    /// Template substitution also applies to names in declaration position.
     pub(crate) fn placeholder(&mut self, node: Node<'_>) -> bool {
         if self.placeholders.is_empty() {
             return false;
@@ -169,7 +166,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         is_any
     }
 
-    /// The parameter of a template around that has a name.
     fn placeholder_id(&self, name: Name) -> Option<Id> {
         if !self.budget().spend(self.placeholders.len() / 8) {
             return None;
@@ -180,7 +176,7 @@ impl<'a, 'p> Engine<'a, 'p> {
 
     // ---- statements ----
 
-    /// Goes through statements, of which the last one can be a value.
+    /// Only the final statement can supply the block's value.
     pub(crate) fn statements(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let mut last = Ty::Void;
         let mut parts = node.parts().peekable();
@@ -191,7 +187,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         last
     }
 
-    /// Goes through everything inside of a node.
     pub(crate) fn inside(&mut self, node: Node<'_>) {
         for part in node.parts() {
             self.expr(part, UNKNOWN);
@@ -233,7 +228,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
         let ty = match written {
             Some(ty) if ty != Ty::Unknown => ty,
-            // A constant fits wherever the number itself does.
+            // Numeric constants retain literal overload matching.
             _ => match value {
                 Some(Ty::Number(number)) if section == Kind::Const => Ty::Number(number),
                 value => value.map_or(Ty::Unknown, |value| value.of_variable()),
@@ -252,7 +247,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 .iter()
                 .fold(ty.clone(), |ty, position| self.part(&ty, *position));
             if let Some((_, decl)) = self.item(name) {
-                // Nothing else is known if the code is too long for the facts.
+                // Long initializers are omitted from project facts.
                 if matches!(&decl.meaning, Meaning::Value { ty: known, .. } if known.is_unknown())
                     || matches!(ty, Ty::Tuple(_))
                 {
@@ -270,7 +265,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// What the module declares at this name.
     fn item(&self, name: Node<'_>) -> Option<(&'a Item, &'p Decl)> {
         let name = match name.k() {
             Kind::Exported => name.parts().next()?,
@@ -279,7 +273,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.items.get(&(name.name_range().start as u32)).copied()
     }
 
-    /// Reads a declaration that is not one of the module.
     fn local_items(&mut self, node: Node<'_>) -> Vec<Item> {
         let mut items = Vec::new();
         Lower::new(self.text, self.budget()).items(node, &mut items);
@@ -306,7 +299,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         DeclRef::Local(decl)
     }
 
-    /// The values of an enumeration that is not one of the module.
     fn local_values(&mut self, item: &Item, of: Id) {
         let What::Type(Body::Enum { values, is_pure }) = &item.what else {
             return;
@@ -325,7 +317,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// The names of types in a section can be used in all of it.
+    /// Type names are visible throughout their section, including forward references.
     pub(crate) fn type_section(&mut self, section: Node<'_>) {
         let nodes = section
             .parts()
@@ -403,7 +395,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// What is said about the parameters in `[T: int]`.
+    /// Resolve generic constraints such as `T: int`.
     fn generic_types(&mut self, list: Option<Node<'_>>) {
         for part in list.into_iter().flat_map(NodeExt::parts) {
             part.field("type")
@@ -474,7 +466,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 let ty = known.map_or(Ty::Unknown, |known| known.ty.with(&[], self.budget()));
                 self.value(value, &ty);
             }
-            // What comes later can use it: `T: typedesc` in types, and all of them in values.
+            // Later parameters can reference earlier values and use `typedesc` names as types.
             let count = part
                 .part(Kind::Symbols)
                 .map_or(0, |names| names.parts().count());
@@ -482,7 +474,6 @@ impl<'a, 'p> Engine<'a, 'p> {
                 let ty = match (&parameter.ty, kind) {
                     (Ty::Typedesc(_), _) => Ty::Typedesc(Ty::Unknown.into()),
                     (_, RoutineKind::Macro) => node_type.clone(),
-                    // Without its parameters the type is not known here.
                     (ty, _) => ty.with(&[], self.budget()),
                 };
                 let ty = match ty {
@@ -516,7 +507,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         (self.again, self.is_dirty) = was;
     }
 
-    /// Goes through the code of a routine.
     fn body(&mut self, body: Node<'_>, kind: RoutineKind, result: Ty) -> Ty {
         let has_result = !matches!(kind, RoutineKind::Template | RoutineKind::Iterator);
         if has_result && result != Ty::Void {
@@ -531,13 +521,13 @@ impl<'a, 'p> Engine<'a, 'p> {
         ty
     }
 
-    /// What the code of a routine gives back. The macro `async` puts it into a future.
+    /// Recover the body result type before `async` wraps it in a future.
     fn awaited(&self, node: Node<'_>, result: Ty) -> Ty {
         let lists = node.children().filter(|part| part.k() == Kind::Pragmas);
         let is_async = lists
             .clone()
             .any(|list| has_pragma(list, "async", self.text));
-        // With `async: (raw: true)` it does not.
+        // Raw async bodies return the future directly.
         let is_raw = is_async
             && lists
                 .clone()
@@ -555,7 +545,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.ty(&crate::facts::TypeCode::Name(name_of(name)))
     }
 
-    /// Goes through a routine without a name. `expected` can say which types its parameters have.
+    /// Infer untyped lambda parameters from the expected signature.
     pub(crate) fn lambda(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let signature = match self.expanded(expected.plain()) {
             Ty::Routine(signature) => Some(signature),
@@ -627,8 +617,7 @@ impl<'a, 'p> Engine<'a, 'p> {
 
     // ---- control flow ----
 
-    /// Goes through the alternatives of `if`, `case` or `try`. The first one that shows a type
-    /// says which type the value has.
+    /// Use the first known branch type for `if`, `case` and `try` expressions.
     pub(crate) fn choice(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let selector = node.field("value").filter(|_| node.k() == Kind::Case);
         let selector = selector.map_or(Ty::Unknown, |value| self.value(value, UNKNOWN));
@@ -638,7 +627,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 found = ty;
             }
         };
-        // The first alternative of `if` and the code of `try` are not in a branch.
+        // The grammar stores the initial `if` and `try` bodies directly on the parent.
         self.open_scope();
         for part in node.parts() {
             match (part.field_name(), part.k()) {
@@ -682,7 +671,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         found
     }
 
-    /// The types after `except`, one of which can have a name.
     fn exceptions(&mut self, node: Node<'_>) {
         for part in list(node) {
             let name = part.field("right").filter(|_| part.k() == Kind::Infix);
@@ -700,7 +688,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// The alternatives of a `when` do not have a scope of their own.
+    /// `when` branches share their enclosing scope.
     pub(crate) fn when(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let when = match self.frames.is_empty() {
             true => self.whens,
@@ -715,7 +703,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 match part.field_name() {
                     Some("condition") => _ = engine.value(part, UNKNOWN),
                     Some("consequence") => {
-                        // Every alternative repeats those around it.
+                        // Each alternative copies its enclosing branch path.
                         if !engine.budget().spend(around.len()) {
                             return;
                         }
@@ -742,7 +730,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 read(self, branch);
             }
         }
-        // Which one is compiled is not known.
+        // The active branch depends on compile-time conditions.
         match alternative {
             1 => found,
             _ => Ty::Unknown,
@@ -812,7 +800,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         ty
     }
 
-    /// Links the name in `break name`. Only this can use the name of a block.
+    /// Only `break name` can refer to a block label.
     pub(crate) fn end_of_block(&mut self, node: Node<'_>) {
         for name in node.parts().filter(|part| part.is_name()) {
             if self.placeholder(name) {
@@ -828,7 +816,6 @@ impl<'a, 'p> Engine<'a, 'p> {
 
     // ---- modules ----
 
-    /// The module at the end of a path in an `import`.
     fn module_name(&mut self, node: Node<'_>, path: &str) {
         let answer = self.ask(Question::Import {
             file: self.path,
@@ -867,7 +854,6 @@ impl<'a, 'p> Engine<'a, 'p> {
                 let sign = node.field("operator").map_or("/", |sign| sign.text(text));
                 if sign == "as" {
                     self.module_path(left, before);
-                    // The other name stands for the same module.
                     let mut paths = Vec::new();
                     let lower = Lower::new(text, self.budget());
                     lower.paths(left, before, &mut |path, _, _| paths.push(path.to_owned()));
@@ -906,7 +892,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// The names of directories mean nothing that code declares.
+    /// Directory components of import paths are not symbol references.
     fn directories(&mut self, node: Node<'_>) {
         for part in node
             .descendants()
@@ -971,7 +957,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Names after `bind`, `mixin` and the like, which stand for all that they can mean.
+    /// `bind` and `mixin` refer to entire overload sets.
     pub(crate) fn mentions_only(&mut self, node: Node<'_>) {
         for name in node.parts().flat_map(list).filter(|name| name.is_name()) {
             let found = self.candidates(self.name_in(name), false);
@@ -998,7 +984,6 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Links the name of a pragma, which gets so many arguments.
     fn pragma(&mut self, node: Node<'_>, count: usize) {
         let done = self.budget().deeper(|| self.read_pragma(node, count));
         self.is_cut |= done.is_none();
@@ -1012,7 +997,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 node.field("function")
                     .into_iter()
                     .for_each(|name| self.pragma(name, count));
-                // `push` and `experimental` have the names of other pragmas behind them.
+                // `push` and `experimental` take other pragmas as arguments.
                 let function = node.field("function").map(|name| name.text(self.text));
                 for part in arguments.into_iter().flat_map(NodeExt::parts) {
                     match function {
@@ -1037,7 +1022,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                     return self.mention(node, Mention::Outside);
                 }
                 if found.all.len() > 1 {
-                    // A macro also gets what the pragma belongs to.
+                    // Pragma macros also receive the annotated declaration.
                     found.all.retain(|(_, decl)| {
                         decl.routine()
                             .is_none_or(|routine| routine.parameters.len() == count + 1)
@@ -1051,7 +1036,6 @@ impl<'a, 'p> Engine<'a, 'p> {
     }
 }
 
-/// The kind of a routine that is a statement.
 pub(crate) fn as_routine(node: Node<'_>) -> Option<RoutineKind> {
     routine_kind(node.k()).filter(|_| node.field("name").is_some())
 }

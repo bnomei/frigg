@@ -1,11 +1,10 @@
-//! Types, as far as they are needed to find fields and to tell overloads apart.
+//! Goose types and implicit conversions for field lookup and overload resolution.
 
 use std::sync::Arc;
 
 use frigg_scip::{Key, Name, stored, written};
 
-/// A type with more parts is not known. Code can make types that grow with every line, and those of
-/// real projects have ten parts at most. It also ends every function here that calls itself.
+/// Bounds type growth and recursive traversal. Larger types collapse to `Unknown`.
 const MAX_PARTS: usize = 64;
 
 stored! {
@@ -34,22 +33,22 @@ written! {
     pub enum Type {
         Unknown,
         Scalar(Scalar),
-        /// A number, but it is not known which.
+        /// Numeric value of unknown width or representation.
         Number,
-        /// A constant that takes the type of what is around it, or else is an `i64`.
+        /// Contextual integer literal, defaulting to `i64`.
         Integer,
-        /// The same for `f64`.
+        /// Contextual floating-point literal, defaulting to `f64`.
         Float,
         Null,
         Function,
-        /// A type parameter of the declaration that contains the type.
+        /// Index into the enclosing declaration's type parameters.
         Parameter(u32),
         Named(Named),
         Variant(Variant),
         List(List),
         Reference(Arc<Type>),
         Optional(Arc<Type>),
-        /// What a list has in it, where only the call tells which list.
+        /// Element type deferred until the call binds the list type.
         Element(Arc<Type>),
     }
 
@@ -57,7 +56,7 @@ written! {
     #[derive(Debug, Clone, PartialEq)]
     pub struct Named {
         pub key: Key,
-        /// The one that declares it, or that of the empty name.
+        /// Declaring namespace, or the empty name for global declarations.
         pub namespace: Name,
         pub is_enum: bool,
         pub is_outside: bool,
@@ -80,18 +79,18 @@ written! {
     }
 }
 
-/// How well an argument fits a parameter. Lower ranks win.
+/// Overload match quality for one argument. Lower ranks win.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fit {
     pub best: u8,
-    /// `None` if it possibly does not fit at all.
+    /// `None` if the argument could fail to match.
     pub worst: Option<u8>,
 }
 
 pub const EXACT: u8 = 0;
 pub const GENERIC: u8 = 1;
 const CONVERTED: u8 = 2;
-/// An integer for a floating-point number, which is tried after everything else.
+/// Last-resort integer-to-float conversion.
 pub const TO_FLOAT: u8 = 3;
 
 impl Fit {
@@ -108,7 +107,7 @@ impl Fit {
         Self { best, worst: None }
     }
 
-    /// A call is as good as its worst argument.
+    /// An overload ranks by its worst argument.
     pub fn and(self, other: Self) -> Self {
         Self {
             best: self.best.max(other.best),
@@ -129,7 +128,7 @@ impl Scalar {
         matches!(self, Self::F32 | Self::F64)
     }
 
-    /// Bits of an integer, and whether it can be negative.
+    /// Integer width and signedness.
     fn integer(self) -> Option<(u8, bool)> {
         Some(match self {
             Self::I8 => (8, true),
@@ -144,7 +143,6 @@ impl Scalar {
         })
     }
 
-    /// Whether every value of this type is also one of the other, so that no cast is needed.
     fn widens_to(self, other: Self) -> bool {
         match (self.integer(), other.integer()) {
             (Some((bits, is_signed)), Some((other_bits, other_signed))) => {
@@ -202,7 +200,6 @@ impl Type {
         }
     }
 
-    /// Takes one for every part. False if there were not enough.
     fn takes(&self, left: &mut usize) -> bool {
         if *left == 0 {
             return false;
@@ -220,7 +217,7 @@ impl Type {
         }
     }
 
-    /// What is behind references, which code never has to write.
+    /// Strips implicit reference and optional wrappers for member lookup.
     pub fn target(&self) -> &Self {
         let mut at = self;
         while let Self::Reference(inner) | Self::Optional(inner) = at {
@@ -229,7 +226,7 @@ impl Type {
         at
     }
 
-    /// The struct or enum that the project declares, if this is a value of one.
+    /// Project declaration of the underlying struct, enum or variant.
     pub fn declared(&self) -> Option<Key> {
         match self.target() {
             Self::Named(named) => (!named.is_outside).then_some(named.key),
@@ -238,13 +235,12 @@ impl Type {
         }
     }
 
-    /// Slices are no arrays: functions of the project with the names of built-in ones come first
-    /// for them.
+    /// Slices allow project overloads to take precedence over array built-ins.
     pub fn is_array(&self) -> bool {
         matches!(self.target(), Self::List(list) if list.kind != ListKind::Slice)
     }
 
-    /// What indexes and loops get from a list.
+    /// Defers element lookup on a generic list until substitution.
     pub fn element(&self) -> Self {
         match self.target() {
             Self::List(list) => (*list.element).clone(),
@@ -255,7 +251,7 @@ impl Type {
         }
     }
 
-    /// The type of a variable that starts with a value of this type.
+    /// Defaults untyped literals when storing a value in a variable.
     pub fn stored(self) -> Self {
         match self {
             Self::Integer | Self::Scalar(Scalar::Varint) => Self::I64,
@@ -265,7 +261,7 @@ impl Type {
         }
     }
 
-    /// Puts types in the place of the type parameters.
+    /// Substitutes type arguments, treating missing bindings as unknown.
     pub fn with(&self, arguments: &[Self]) -> Self {
         let inner = |inner: &Arc<Self>| inner.with(arguments);
         let named = |named: &Named| Named {
@@ -294,7 +290,7 @@ impl Type {
         }
     }
 
-    /// Whether this and another type are certainly the same.
+    /// Unknown components cannot establish equality.
     pub fn is_same(&self, other: &Self) -> bool {
         self.equals(other).is_some_and(|fit| fit.worst.is_some())
     }
@@ -303,7 +299,7 @@ impl Type {
         self.has(&|part| matches!(part, Self::Parameter(number) if *number == parameter))
     }
 
-    /// Whether it is or contains a type that only the project knows.
+    /// Includes project types nested inside generic arguments or containers.
     pub fn is_of_project(&self) -> bool {
         self.has(&|part| match part {
             Self::Named(named) => !named.is_outside,
@@ -312,7 +308,6 @@ impl Type {
         })
     }
 
-    /// Whether this or a part of it is what the function looks for.
     fn has(&self, is_wanted: &impl Fn(&Self) -> bool) -> bool {
         let any = |arguments: &[Self]| arguments.iter().any(|part| part.has(is_wanted));
         is_wanted(self)
@@ -327,8 +322,7 @@ impl Type {
             }
     }
 
-    /// Finds out what the type parameters in this type of a parameter stand for. False if an
-    /// argument contradicts another one.
+    /// Infers type arguments in place. Returns false for conflicting bindings.
     pub fn bind(&self, argument: &Self, bound: &mut [Self]) -> bool {
         match (self, argument) {
             (Self::Parameter(number), _) => {
@@ -339,7 +333,7 @@ impl Type {
                     *bound = argument.clone().stored();
                     return true;
                 }
-                // Constants take the type that others give.
+                // Literals adapt to the existing binding.
                 matches!(argument, Self::Integer | Self::Float)
                     || bound.target().equals(argument.target()).is_some()
             }
@@ -368,7 +362,7 @@ impl Type {
         pairs.all(|(parameter, argument)| parameter.bind(argument, bound))
     }
 
-    /// Whether an argument has exactly the type of this parameter. `None` if it certainly does not.
+    /// Matches without conversion. `None` rules out an exact match.
     fn equals(&self, argument: &Self) -> Option<Fit> {
         let all = |parameters: &[Self], arguments: &[Self]| {
             if parameters.len() != arguments.len() {
@@ -406,7 +400,7 @@ impl Type {
             }
             (Self::List(one), Self::List(other)) if one.kind == other.kind => {
                 let fit = one.element.equals(&other.element)?;
-                // The sizes can differ.
+                // Fixed array lengths are not tracked.
                 Some(if one.kind == ListKind::Fixed {
                     fit.unsure()
                 } else {
@@ -419,8 +413,8 @@ impl Type {
         }
     }
 
-    /// How well an argument of a type fits a parameter with this one. `None` if it certainly does
-    /// not. References are left out where the compiler adds them.
+    /// Ranks an argument after implicit conversions and references. Only a definite mismatch
+    /// returns `None`.
     pub fn fits(&self, argument: &Self) -> Option<Fit> {
         let converted = |fit: Option<Fit>| fit.map(|fit| Fit::always(CONVERTED).and(fit));
         match (self, argument) {
@@ -431,7 +425,7 @@ impl Type {
                 _ => None,
             },
             (Self::Optional(one), Self::Optional(other)) => {
-                // What was checked before is a reference from then on.
+                // A checked optional may already act as a reference.
                 one.equals(other).map(|fit| Fit {
                     worst: fit.worst.map(|_| CONVERTED),
                     ..fit
@@ -456,7 +450,7 @@ impl Type {
                 (one.key == other.of.key).then_some(Fit::maybe(CONVERTED))
             }
             (Self::List(one), Self::List(other)) => {
-                // `[]` has no element, and a literal can have those that the parameter wants.
+                // List literals can adapt to the expected element type, including `[]`.
                 let fit = one.element.equals(&other.element)?;
                 match (one.kind, other.kind) {
                     (ListKind::Fixed, ListKind::Fixed) => Some(fit.unsure()),
@@ -469,7 +463,7 @@ impl Type {
         }
     }
 
-    /// The type of `a + b` and the like.
+    /// Result type of a binary expression such as `a + b`.
     pub fn computed_with(&self, other: &Self) -> Self {
         let (one, other) = (self.target(), other.target());
         match (one, other) {
@@ -501,7 +495,7 @@ impl Type {
         }
     }
 
-    /// The type of something that is either of this or of the other type, such as an `if`.
+    /// Common type of alternative branches, including enum variants.
     pub fn or(self, other: Self) -> Self {
         if self == other {
             return self;

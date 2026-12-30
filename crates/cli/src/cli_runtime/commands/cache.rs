@@ -1,9 +1,5 @@
-//! Portable cache creation, validation, relocation, and installation for release-seeded workspaces.
-//!
-//! The ZIP archive is an external-state trust boundary: every entry is allowlisted, size-bounded,
-//! and content-addressed before its staged SQLite database receives full storage validation. Load
-//! localizes the sole repository partition to the destination checkout, then installs database and
-//! SCIP state with online SQLite backup and coordinated error rollback.
+//! Portable SQLite and SCIP caches for a single checkout. Treat ZIP contents as untrusted:
+//! check allowed paths, sizes, and payload hashes before validating and relocating staged storage.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
@@ -626,10 +622,8 @@ fn rebase_repository_partition(
     Ok(())
 }
 
-/// Points the stored file lists at the files of the destination checkout.
-///
-/// A file with the recorded content takes the modification time that it has here, so it counts as
-/// unchanged. Any other file gets none, which no file on disk has, so the next index run reads it.
+/// Rebase stored paths and retain destination mtimes only for matching content hashes.
+/// A missing mtime forces the next index run to reread the file.
 fn rebase_file_manifests(
     transaction: &Transaction<'_>,
     source_root: &Path,
@@ -958,7 +952,7 @@ mod tests {
             root.canonicalize().expect("canonical checkout")
         };
         let database = |root: &Path| root.join(PROVENANCE_STORAGE_DIR).join(CACHE_DB_PATH);
-        // Nothing listens there, so a run that wants an embedding fails.
+        // An unreachable endpoint makes unexpected embedding requests fail.
         let semantic = SemanticRuntimeConfig {
             enabled: true,
             provider: Some(SemanticRuntimeProvider::OpenAiCompat),
@@ -1015,7 +1009,7 @@ mod tests {
                 &embeddings,
             )
             .expect("store embeddings");
-        // The clock of the other computer is ahead.
+        // Simulate a source checkout whose clock is ahead of the destination's.
         Connection::open(database(&source))
             .and_then(|index| {
                 index.execute(
@@ -1038,7 +1032,7 @@ mod tests {
             SemanticRefreshMode::ReuseExisting
         );
 
-        // An edit that keeps the size and the time of the archived file is still found.
+        // A same-size edit with the archived mtime must be detected on load.
         let other = checkout("other");
         fs::write(other.join("fixture.rs"), "pub struct Fixture;\n").expect("write fixture");
         fs::remove_file(other.join("src/removed.rs")).expect("remove file");
@@ -1053,7 +1047,7 @@ mod tests {
         };
         set_time_of("src/edited.rs", &source.join("src/edited.rs"));
         load_archive(&other, &archive, &scratch("load-other")).expect("load cache");
-        // So is one after loading.
+        // Repeat the same-size, same-mtime edit after installation.
         let same = base.join("copy of same.rs");
         fs::rename(other.join("src/same.rs"), &same).expect("move file");
         fs::write(other.join("src/same.rs"), "pub fn sane() {}\n").expect("write file");

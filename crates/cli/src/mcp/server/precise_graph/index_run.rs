@@ -1,11 +1,7 @@
-//! The SCIP work that belongs to an index run of the command line.
+//! Two-phase SCIP generation for `frigg index`, separate from the server's watcher.
 //!
-//! Most of it needs nothing from the database. So it begins as soon as the index knows the files of
-//! the repository, and goes on beside the other stages: Frigg's own indexes are written, and the
-//! external tools are looked up. Only the tools themselves run after the index, because the index
-//! reads the SCIP files that they write.
-//!
-//! A server does not come here. Its watcher starts Frigg's own generators after an edit.
+//! Built-in generators and tool discovery can overlap database indexing. External tools
+//! must wait until indexing finishes reading the SCIP files they replace.
 
 use std::thread::JoinHandle;
 
@@ -13,30 +9,26 @@ use super::*;
 use crate::indexer::IndexPlan;
 use crate::manifest_validation::{LiveFiles, with_file_checks_of_request, with_listed_files};
 
-/// The generators that an index run needs, with what they have begun.
+/// Selected generators and any work started during database indexing.
 pub struct PreciseGenerationRun {
-    /// Number of changed files.
     pub changed: usize,
-    /// Number of deleted files.
     pub deleted: usize,
     workspace: AttachedWorkspace,
     generators: Vec<(PreciseGeneratorSpec, Option<JoinHandle<BegunGeneration>>)>,
     threads: usize,
 }
 
-/// How far a generator came beside the index.
+/// Work that the second phase can reuse.
 pub(super) enum BegunGeneration {
-    /// Frigg made the index itself.
+    /// The built-in generator already ran.
     Finished(WorkspacePreciseGenerationSummary),
-    /// The external tool that has to run now, if there is one.
+    /// Only the external tool probe ran.
     LookedUp(PreciseToolLookup),
 }
 
 impl FriggMcpServer {
-    /// Decides which SCIP generators have work after these changes, and begins with it.
-    ///
-    /// With the plan of an index run nothing lists the files of the repository again. What was
-    /// edited since then has another size or date than in that list, so the next run notices it.
+    /// Start generation from the index plan's file snapshot when available. Later edits
+    /// must remain visible to the next run.
     #[doc(hidden)]
     pub fn begin_precise_generation(
         &self,
@@ -48,7 +40,7 @@ impl FriggMcpServer {
     ) -> Result<PreciseGenerationRun, String> {
         let workspace = self.workspace_for_precise_generation(repository_id)?;
         let listed = plan.and_then(|plan| LiveFiles::of_index(plan, &workspace.root));
-        // One after the other, because each of Frigg's own generators uses all threads.
+        // Serialize built-in generators because each uses the full thread budget.
         let turn = Arc::new(Mutex::new(()));
         let generators = with_listed_files(&workspace.root, listed, || {
             let files = RepositoryFiles::new(&workspace.root);
@@ -58,8 +50,8 @@ impl FriggMcpServer {
                 self.workspace_precise_generation_needed(&workspace, spec, changed, deleted, &files)
             };
             let mut specs = Self::precise_generator_specs();
-            // Whatever changed, an index of Frigg's own can be missing or outdated: the run that saw the
-            // last change may have stopped after the database, before it wrote this index.
+            // Check even with an empty delta: a previous run may have updated the database
+            // but stopped before writing the built-in index.
             let is_behind = |spec: &PreciseGeneratorSpec| {
                 let own = OwnIndex::of(&workspace.root, spec);
                 own.is_some_and(|own| match own.is_complete() {
@@ -85,7 +77,7 @@ impl FriggMcpServer {
                     summary.duration_ms = Some(started_at.elapsed().as_millis() as u64);
                     BegunGeneration::Finished(summary)
                 });
-                // One thread would only be shared.
+                // With one thread, defer all work until database indexing finishes.
                 let run = (threads > 1).then(|| std::thread::spawn(begun));
                 (spec, run)
             };
@@ -100,9 +92,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Runs the rest of the generators, and reports all of them.
-    ///
-    /// The graph is not loaded here, because a command ends right after this and would discard it.
+    /// Finish generation and refresh projections without loading a graph the CLI would discard.
     #[doc(hidden)]
     pub fn finish_precise_generation(
         &self,
@@ -117,7 +107,7 @@ impl FriggMcpServer {
         } = run;
         let mut generators = Vec::new();
         for (spec, begun) in begun {
-            // What panicked is done again, like what did not begin.
+            // Retry a panicked worker as if it never started.
             let begun = begun.and_then(|begun| begun.join().ok());
             let summary =
                 self.run_workspace_precise_generation(&workspace, &spec, threads, begun, None);
@@ -149,7 +139,7 @@ impl FriggMcpServer {
 }
 
 impl PreciseGenerationRun {
-    /// Which generators run.
+    /// Report the selected generators without waiting for workers.
     pub fn plan(&self) -> WorkspacePreciseGenerationPlanSummary {
         let generators = self.generators.iter();
         let generators = generators

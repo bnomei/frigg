@@ -1,9 +1,4 @@
-//! Async CLI dispatch: utility commands, startup gates, watch supervisor attach, and serve over
-//! stdio or HTTP runtime.
-//!
-//! Parses `Cli` arguments, runs storage, portable cache, and indexing utilities, attaches the watch
-//! supervisor when configured, and hands off long-lived MCP serve to the stdio or HTTP runtime
-//! entry points.
+//! Dispatch one-shot commands or start MCP over stdio or HTTP with optional workspace watching.
 
 use std::error::Error;
 use std::io;
@@ -83,8 +78,6 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
                     io::Error::other("adopt could not resolve the MCP HTTP endpoint")
                 })?;
                 let mcp_server_url = mcp_http_endpoint_url(adopt_mcp_http.bind_addr);
-                // `--client` is sugar over the two explicit lists, so expand it here and let the
-                // command see one already-merged set rather than two selection mechanisms.
                 let (target, skill_provider) =
                     expand_adopt_clients(&client, target, skill_provider);
                 run_adopt_command_with_output(

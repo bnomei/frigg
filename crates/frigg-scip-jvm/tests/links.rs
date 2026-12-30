@@ -1,8 +1,7 @@
-//! What names lead to in small projects.
+//! Name resolution in small Java and Kotlin projects.
 //!
-//! `§` and a word follow some names. All places with one word are about one thing, whose
-//! declaration is among them. `§?` follows names that are open, `§-` those that are from outside of
-//! the project, and `§_` those that nothing is said about.
+//! References marked `§word` must link to declarations with the same marker. `§?` expects
+//! an open name, `§-` an outside reference and `§_` no reference.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +11,7 @@ use frigg_scip_jvm::Jvm;
 
 const UNREADABLE: &str = "Nobody can read this.";
 
-/// The words in a text with the lines and columns in front of them, and the text without them.
+/// Strip markers and record their positions in the unmarked text.
 fn marks(text: &str) -> (String, Vec<(u32, u32, String)>) {
     let mut plain = String::new();
     let mut marks = Vec::new();
@@ -36,8 +35,7 @@ fn check(files: &[(&str, &str)]) {
     check_unfinished(files, 0);
 }
 
-/// `count` is how many of the files cannot be read or followed completely. Those with the text
-/// [`UNREADABLE`] are listed, but nobody gets their text.
+/// Expect `count` unfinished files. [`UNREADABLE`] files are listed but fail to load.
 #[track_caller]
 fn check_unfinished(files: &[(&str, &str)], count: usize) {
     let mut texts = Texts::new();
@@ -117,8 +115,8 @@ fn check_unfinished(files: &[(&str, &str)], count: usize) {
     }
 }
 
-/// Types the part between `«` and `»` letter by letter, with and without the rest of the file. Until
-/// it is finished, names have to lead to the same as afterwards, or be open.
+/// Partial edits of `«…»` must preserve links or leave them open. Omitting the suffix
+/// can also remove a declaration, allowing an absent or outside reference.
 #[track_caller]
 fn check_typing(files: &[(&str, &str)]) {
     let empty = run(&Jvm, &Texts::new(), None);
@@ -132,7 +130,6 @@ fn check_typing(files: &[(&str, &str)]) {
         texts.insert((*path).to_owned(), text.replace(['«', '»'], ""));
     }
     let (path, before, part, after) = typed.expect("a typed part");
-    // The names that refer to something by file, line and column, with what they lead to.
     let links = |texts: &Texts| {
         let run = run(&Jvm, texts, Some(&empty));
         let mut links = BTreeMap::<(String, u32, u32), BTreeSet<String>>::new();
@@ -152,7 +149,7 @@ fn check_typing(files: &[(&str, &str)]) {
     let finished = links(&texts);
     let first = before.matches('\n').count() as u32;
     let lines = part.matches('\n').count() as u32;
-    // Every letter takes long. `TYPING=1` looks at all of them.
+    // Set `TYPING` to check every character boundary instead of sampling.
     let step = if std::env::var("TYPING").is_ok() {
         1
     } else {
@@ -172,7 +169,6 @@ fn check_typing(files: &[(&str, &str)]) {
                     false => *line,
                 };
                 let found = now.get(&(file.clone(), line, *column));
-                // What comes later in the file is not declared without its rest.
                 let is_right = found.map_or(rest.is_empty(), |found| {
                     let is = |prefix| found.iter().any(|symbol| symbol.starts_with(prefix));
                     found == symbols || is("frigg open ") || rest.is_empty() && is("frigg outside ")
@@ -429,7 +425,7 @@ class Part extends lib.Base§base {
 }
 class Hidden§other {}
 class Other { void run(Part part) { part.part§all(1); lib.Base.tool§tools(1); part.near§far(1); } }";
-    // It is in the package again, but what it extends is not.
+    // Returning to `lib` through `app.Middle` does not restore package-private inheritance.
     let back = "package lib;
 class Back extends app.Middle { void run(Base base) { near§far(1); base.near§near(1); part§part(1); } }
 class Near extends Base { Near() { super(1); near§near(1); new Base§small(1); Hidden§hidden h; } }";
@@ -773,7 +769,7 @@ fn a_platform_does_not_get_what_another_one_has() {
 expect class File§file { fun read§read(): String; companion object { fun open§open(): File } }";
     let native = "package p
 actual class File { actual fun read() = \"\"; actual companion object { actual fun open() = File() } }";
-    // Somebody has yet to write the companion.
+    // The JVM `actual` lacks the companion present on the other platform.
     let jvm = "package p
 actual class File§file { actual fun read§read() = \"\" }";
     let test = "package p; class Test { void run(File§file file) { file.read§read(); File.Companion.open§open(); } }";
@@ -1542,7 +1538,7 @@ class C(val a: A) {
   fun two() { assertFalse(a !is B); a.go§b() }
   fun three() { assertTrue(a is B); a.go§b() }
 }";
-    // This one is written in Java, and promises nothing.
+    // JUnit's Java assertion has no Kotlin smart-cast contract.
     let other = "package q
 import org.junit.Assert.assertTrue
 import p.*
@@ -1638,7 +1634,7 @@ class Far { Near§near near; Known§known known; Lost§? lost; Data§? data; }";
             "a/src/main/java/p/Half.java",
             "package p; class Half { Known known; Lost lost; Data data; void f() {",
         ),
-        // Nothing is in the package of a template, and nothing sees the files that a test reads.
+        // Template and test resource declarations are invisible to ordinary sources.
         (
             "a/src/main/templates/Template.java",
             "package ${package}; class Other { Near near; Far far; void f() {",
@@ -1651,7 +1647,7 @@ class Far { Near§near near; Known§known known; Lost§? lost; Data§? data; }";
             "a/testData/Known.java",
             "package p; public class Known { public void run(int more) {} }",
         ),
-        // Without a package, others with one cannot use it.
+        // Named packages cannot import from the default package.
         (
             "a/testing/Plain.java",
             "class Other { Near near; void f() {",
@@ -2036,7 +2032,7 @@ expect interface Sink§sink { fun flush§flush(); fun close§close() }";
 expect interface Buffered§buffered : Sink§sink { override fun flush§flush() }";
     let native = "package p
 actual interface Buffered : Sink§sink { fun nothing() }";
-    // It is not certain that code for the JVM does not have this one.
+    // The incomplete JVM `Buffered` may override `Sink.close`.
     let others = "package p
 actual interface Sink { actual fun flush(); actual fun close() }";
     let jvm = "package p

@@ -1,4 +1,4 @@
-//! The [`Lexer`] that external scanners read characters from.
+//! Character lookahead and token boundaries for external scanners.
 
 use crate::Symbol;
 
@@ -10,10 +10,8 @@ const BYTE_ORDER_MARK: i32 = 0xfeff;
 /// A token has no end until a scanner marks one.
 const UNMARKED: usize = usize::MAX;
 
-/// A position in a source file and the token that starts or ends there (C's `TSLexer`).
-///
-/// The whole file is in memory, so the lexer reads it without callbacks. An external scanner calls
-/// the methods that have the names of C's callbacks. The runtime calls the others.
+/// In-memory counterpart to C's `TSLexer`. Scanners can advance beyond the token end
+/// recorded by [`Lexer::mark_end`] without extending the returned span.
 pub struct Lexer<'a> {
     source: &'a [u8],
     position: usize,
@@ -80,8 +78,7 @@ impl<'a> Lexer<'a> {
         self.load();
     }
 
-    /// Moves over the spaces and line feeds from the current character on, and returns them. Blank
-    /// space can be long, and this takes less time than a call of `advance` for each character.
+    /// Consumes and returns a run of spaces and line feeds. `skip` excludes it from the token.
     #[inline]
     pub fn advance_blanks(&mut self, skip: bool) -> &'a [u8] {
         if !matches!(self.lookahead, 0x20 | 0x0a) {
@@ -113,8 +110,8 @@ impl<'a> Lexer<'a> {
         self.load();
     }
 
-    /// Moves on to `position` without a look at the characters before it, which a scanner knows from
-    /// an earlier token. With `skip`, they are blank space before the token.
+    /// Advances to a previously scanned byte offset without charging for a second read.
+    /// `skip` moves the token start to that offset.
     pub fn pass_to(&mut self, position: usize, skip: bool) {
         self.unread += position - self.position;
         if skip {
@@ -172,7 +169,7 @@ impl<'a> Lexer<'a> {
         self.position
     }
 
-    /// Moves to `position`.
+    /// Repositions lookahead without changing the token boundaries.
     #[inline]
     pub fn reset(&mut self, position: usize) {
         if position != self.position {
@@ -193,7 +190,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// How many bytes a scanner read that began at `position`.
+    /// Bytes read since `position`, excluding spans bypassed by [`Lexer::pass_to`].
     #[inline]
     #[must_use]
     pub fn read_since(&self, position: usize) -> usize {

@@ -1,9 +1,8 @@
-//! Resolves the files that git knows in a repository: `links <root> [state] [links.tsv]`.
+//! Resolve Git-tracked sources with `links <root> [state] [links.tsv]`.
 //!
-//! Continues from the state file if there is one, and replaces it. Only files that were resolved
-//! now are in the output. Its lines are the path, the place, `D` for a definition or `R` for a
-//! reference, and the symbol. After those, `I` and `T` stand between a symbol of the file and one
-//! that it implements or whose type it has.
+//! Reuses and replaces the state file unless omitted or `-`. The TSV includes only files
+//! resolved this run. Occurrences give path, range, `D` (definition) or `R` (reference), and
+//! symbol. Relations give path, symbol, `I` (implements) or `T` (has type), and target symbol.
 
 use std::fmt::Write as _;
 use std::io::Write as _;

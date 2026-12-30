@@ -1,4 +1,4 @@
-//! Regression tests for Python hybrid ranking that keeps entrypoint witnesses above frontend and docs noise.
+//! Python entrypoints, manifests, and package-local tests compete with frontend and docs matches.
 
 use super::*;
 

@@ -1,4 +1,4 @@
-//! What every language has to keep to: edits, broken code, forged states and nesting.
+//! Resolver contract tests for edits, malformed code, untrusted state and deep nesting.
 
 use std::collections::BTreeSet;
 
@@ -125,7 +125,7 @@ fn project() -> Texts {
     ])
 }
 
-/// A file that one file can learn something from, in all ways that there are.
+/// Source and manifest variants for incremental dependency checks.
 const PARTS: &[(&str, &[&[&str]])] = &[
     (
         "tsconfig.json",
@@ -402,12 +402,11 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&TypeScript, &project(), 60);
 }
 
-/// `depth` times `open` and `close` around `inner`.
 fn nested(open: &str, inner: &str, close: &str, depth: usize) -> String {
     format!("{}{inner}{}", open.repeat(depth), close.repeat(depth))
 }
 
-/// Something that contains itself in every way, and names that would be the wrong ones.
+/// Recursive types with competing `next` declarations to catch incorrect fallback links.
 const NODE: &str = "\
 interface Node { next: Node; call(of: Node): Node; list: Node[]; same<T extends Node>(of: T): T }
 declare const node: Node;
@@ -417,8 +416,7 @@ interface Other { next: string }
 declare const next: Other;
 ";
 
-/// The same for declarations that need another name at every level. The last line says what
-/// something is at the end of them.
+/// Give each level a distinct declaration and check the reference on the final line.
 fn chain(name: &str, first: &str, next: &str, last: &str) {
     println!("{name}");
     for depth in [1, 3, 190, 380, 399, 400, 401, 1_000, 10_000] {
@@ -635,7 +633,7 @@ fn types_that_are_nested_too_deep_stay_open() {
     });
 }
 
-/// Every file passes on what the next one exports.
+/// Chain re-exports across files.
 #[test]
 fn long_ways_through_files_stay_open() {
     for depth in [1, 3, 190, 390, 400, 410, 1_500] {
@@ -670,12 +668,11 @@ fn long_ways_through_files_stay_open() {
     }
 }
 
-/// Every file and every setting can lack the rights to read it. Then it could say anything, so no
-/// link leads elsewhere, and none is gone without a word.
+/// A failed source or manifest read must not redirect or silently drop existing links.
 #[test]
 fn what_cannot_be_read_leaves_names_open() {
     let mut all = project();
-    // Nobody links the names in these.
+    // Consumer files report open names, not resolved links.
     all.retain(|path, _| TypeScript.role(path) != Some(Role::Consumer));
     let links = |unread: Option<&str>| {
         let files = all.iter().map(|(path, text)| File {
@@ -723,7 +720,7 @@ fn what_cannot_be_read_leaves_names_open() {
             open += usize::from(is_open);
             assert!(is_open || known.contains(&link), "without {path}: {link:?}");
         }
-        // It could add to `Window`, whichever file it is.
+        // Any unreadable source could augment `Window`.
         assert!(open > 0, "without {path}");
     }
 }

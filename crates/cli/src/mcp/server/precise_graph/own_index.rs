@@ -1,14 +1,10 @@
-//! Indexes that Frigg makes itself, for the languages in [`RESOLVERS`].
+//! Incremental SCIP storage, freshness checks, and rebuilds for built-in [`RESOLVERS`].
 //!
-//! A [`Resolver`] finds out what the names refer to. This module decides which files it reads,
-//! keeps the result as a SCIP file, tells whether that file still fits the sources, and starts to
-//! write it again when it does not.
+//! Each [`Resolver`] writes to its own directory under `.frigg`, outside `.frigg/scip`
+//! because artifacts there also influence ranking.
 //!
-//! Every language has a directory in `.frigg`. The indexes are not in `.frigg/scip`, because
-//! everything there also counts in ranking.
-//!
-//! A cloned repository can bring anything with it in these places. Nothing outside of it is written
-//! because of a link, and only regular files are read, because a device or a pipe may never end.
+//! Treat repository paths as untrusted. Writes must not follow links outside the repository,
+//! and reads require regular files because devices and pipes can block indefinitely.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -28,64 +24,55 @@ use crate::manifest_validation::{
 };
 use crate::settings::DEFAULT_MAX_FILE_BYTES;
 
-/// Shown instead of an external tool.
+/// Tool identifier for built-in generators.
 pub(super) const OWN_TOOL: &str = "frigg";
 const INDEX: &str = "index.scip";
-/// What the next run continues from.
+/// Resolver state for the next incremental run.
 const STATE: &str = "index.state";
-/// The sources that the index was made from, and the parts that it consists of.
+/// Source signature and ordered list of index parts.
 const SOURCES: &str = "index.sources";
-/// The sources with which the resolver panicked, and what it said.
+/// Resolver panic message keyed by program version and source signature.
 const PANIC: &str = "index.panic";
-/// Larger files are not read, like those that nobody may read. A resolver learns that they are there,
-/// because they could declare what it does not find. This is not the limit of the command line,
-/// because all processes have to agree on what the index is made from.
+/// All processes must use the same limit regardless of CLI settings. Resolvers still see
+/// oversized files as unreadable because they may contain missing declarations.
 const MAX_SOURCE_BYTES: u64 = DEFAULT_MAX_FILE_BYTES as u64;
-/// Frigg leaves a language out where a run would need more memory than this. The run shares it with
-/// all that a server keeps in memory, and people have other programs open.
+/// Per-resolver memory budget shared by generation and the previously loaded index.
 const MAX_MEMORY: u64 = 1536 * 1024 * 1024;
-/// Tests set lower limits for their repositories, because nobody wants to write so many files.
+/// Per-repository overrides for small memory-limit fixtures.
 #[cfg(test)]
 pub(in crate::mcp::server) static LOWER_LIMITS: Mutex<BTreeMap<PathBuf, u64>> =
     Mutex::new(BTreeMap::new());
-/// How long a run waits for the clock of the file system.
+/// Maximum wait for the filesystem clock to advance past the last source change.
 const LONGEST_STEP: Duration = Duration::from_millis(20);
 
-/// What requests found out about the indexes of a repository, by the name of the resolver.
+/// Per-repository checks keyed by resolver name.
 pub(in crate::mcp::server) type OwnIndexChecks = BTreeMap<&'static str, OwnIndexCheck>;
 
-/// What requests found out about an index, and from what.
-///
-/// The answers stay true until that changes. So a request without a change since the last one only
-/// looks at the dates of a few files, and not at the whole repository.
+/// Cache eligibility and freshness separately to avoid rescanning unchanged repositories.
 #[derive(Default)]
 pub(in crate::mcp::server) struct OwnIndexCheck {
-    /// Whether the index is not wanted, by the precise config and the SCIP files that there are.
+    /// The config disables this generator or an external index covers its language.
     is_unwanted: Answered<ScipFileSet>,
-    /// By the signature of the symbol corpus, the files of the index and the hidden ones that it is
-    /// made from, and what `is_unwanted` depends on.
+    /// Keyed by corpus signature, index and hidden manifest metadata, and eligibility inputs.
     state: Answered<(String, Vec<FileMetadataDigest>, ScipFileSet), IndexState>,
     is_being_written: bool,
-    /// Whether the last one who looked found that the repository is too large.
+    /// The last estimate exceeded the memory budget.
     is_left_out: bool,
-    /// The signature of the symbol corpus when a request last found the index outdated.
+    /// Last corpus signature for which a request detected a stale index.
     outdated_since: Option<String>,
-    /// Whether the watcher reported an edit since the last request. It also started the run for it.
+    /// The watcher already handled this edit, so a request must not retry a failed run.
     is_reported: bool,
 }
 
-/// How an index and the sources fit together.
 #[derive(Clone, Copy, PartialEq)]
 enum IndexState {
     Current,
     Outdated,
-    /// There are more sources than Frigg makes an index of.
     TooLarge,
 }
 
 type Answered<Q, A = bool> = Option<(Q, A)>;
 
-/// Returns the last answer if the question is the same, or finds out the new one.
 fn remembered<Q: PartialEq, A: Copy>(
     last: &mut Answered<Q, A>,
     question: Q,
@@ -101,8 +88,7 @@ fn remembered<Q: PartialEq, A: Copy>(
     }
 }
 
-/// All files of a repository, which are listed at most once for all languages, and only if somebody
-/// needs them.
+/// One lazy file listing shared by all resolvers.
 pub(in crate::mcp::server) struct RepositoryFiles<'a> {
     root: &'a Path,
     listed: OnceCell<Option<Arc<LiveFiles>>>,
@@ -118,20 +104,18 @@ impl<'a> RepositoryFiles<'a> {
         }
     }
 
-    /// Without a list, there is nothing to make an index of, and none is current.
     fn all(&self) -> impl Iterator<Item = &FileMetadataDigest> {
         let listed = self.listed.get_or_init(|| live_files(self.root).ok());
         let listed = listed
             .as_ref()
             .map_or(&[][..], |files| files.entries.as_slice());
-        // An ignore file can put them in the list too.
+        // Ignore rules can explicitly include hidden manifests in the regular listing.
         let settings = self.settings().iter();
         let settings = settings.filter(|file| listed.iter().all(|other| other.path != file.path));
         listed.iter().chain(settings)
     }
 
-    /// The hidden files at the top that a resolver reads, such as `.luarc.json`. The list has no
-    /// hidden files, because nothing else in Frigg looks at them.
+    /// Root-level resolver manifests such as `.luarc.json` are normally hidden from the listing.
     fn settings(&self) -> &[FileMetadataDigest] {
         self.settings.get_or_init(|| {
             let is_read = |path: &PathBuf| {
@@ -159,28 +143,23 @@ fn digest_of_regular_file(path: PathBuf) -> Option<FileMetadataDigest> {
     })
 }
 
-/// The files that an index covers, as they are now.
 struct Sources {
     files: Vec<frigg_scip::File>,
-    /// Of their paths, sizes and last changes.
+    /// Digest of paths, sizes, and change times in path order.
     signature: String,
     latest_change: Option<(i64, i64)>,
 }
 
-/// The index of a language in a repository.
+/// A repository's built-in index for one resolver.
 #[derive(Clone, Copy)]
 pub(super) struct OwnIndex<'a> {
     root: &'a Path,
     resolver: &'static dyn Resolver,
 }
 
-/// A piece of the index file: its start, or the document of a source file. An empty document says that
-/// the file is gone.
-///
-/// The index can be damaged on disk, and then it would send readers to the wrong place. So every
-/// piece is compared with its hash before anyone uses it.
+/// Hash-checked SCIP header or source document. A zero-length document records a deletion.
 struct Part {
-    /// Empty for the start of the file.
+    /// The empty path identifies the header.
     path: String,
     length: u64,
     hash: String,
@@ -205,13 +184,13 @@ impl Part {
         })
     }
 
-    /// The path is written with quotes, because it can contain line breaks.
+    /// JSON escaping keeps paths with newlines on one line.
     fn line(&self) -> String {
         let path = serde_json::Value::from(self.path.as_str());
         format!("{} {} {path}\n", self.length, self.hash)
     }
 
-    /// Reads the piece from where the file is now.
+    /// Verify the part at the reader's current offset before returning its bytes.
     fn read(&self, index: &mut impl Read) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         index.take(self.length).read_to_end(&mut bytes)?;
@@ -222,23 +201,19 @@ impl Part {
     }
 }
 
-/// An index on disk.
-///
-/// A run adds new documents to the end of the file and leaves the outdated ones where they are, until
-/// they take a third of it. So the size of an edit decides what it costs, and not that of the index.
+/// Append changed documents until obsolete bytes occupy a third of the index, then compact it.
 pub(super) struct OpenIndex {
     file: fs::File,
-    /// The lines of all pieces.
+    /// All part records, including superseded documents and deletions.
     list: String,
-    /// The pieces that count, with their offset, by path: the last document of each file, and the
-    /// start of the index.
+    /// Header and latest live document per path, with their physical offsets.
     parts: HashMap<String, (u64, Part)>,
-    /// Where the last piece ends. What comes after it is from a run that did not finish.
+    /// End of the last committed part. Any trailing bytes belong to an interrupted run.
     end: u64,
 }
 
 impl OpenIndex {
-    /// Reads the document of a file, or the start of the index.
+    /// An empty path reads the SCIP header.
     pub(super) fn document(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let found = self.parts.get(path);
         let (offset, part) = found.ok_or_else(|| io::Error::other("a document is missing"))?;
@@ -246,7 +221,6 @@ impl OpenIndex {
         part.read(&mut self.file)
     }
 
-    /// The hashes of all documents by path. The same hash means the same document.
     pub(super) fn hashes(&self) -> HashMap<String, String> {
         let parts = self.parts.iter();
         let hashes = parts.map(|(path, (_, part))| (path.clone(), part.hash.clone()));
@@ -268,7 +242,7 @@ impl OpenIndex {
         parts
     }
 
-    /// Whether all that counts is what was written.
+    /// Only live parts must pass hash verification.
     fn is_intact(&self) -> bool {
         self.in_order().into_iter().all(|(offset, part)| {
             let mut file = &self.file;
@@ -281,7 +255,7 @@ impl OpenIndex {
         self.end - current < current / 2
     }
 
-    /// All that counts, as if nothing else was in the file.
+    /// Expose only live parts as a contiguous SCIP payload without rewriting the file.
     pub(super) fn into_payload(self) -> FileParts {
         let mut ranges = Vec::<Range<u64>>::new();
         for (offset, part) in self.in_order() {
@@ -294,10 +268,10 @@ impl OpenIndex {
     }
 }
 
-/// Some ranges of a file, one after the other.
+/// Seekable view of concatenated file ranges.
 pub(super) struct FileParts {
     file: fs::File,
-    /// Where each range starts in the file, and where it ends here.
+    /// Physical start offset and cumulative end offset in the logical payload.
     ranges: Vec<(u64, u64)>,
     at: u64,
 }
@@ -362,7 +336,7 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
 }
 
 impl<'a> OwnIndex<'a> {
-    /// The index that stands in for a generator, if Frigg resolves its language itself.
+    /// Built-in fallback for a generator's language, if supported.
     pub(super) fn of(root: &'a Path, spec: &PreciseGeneratorSpec) -> Option<Self> {
         let resolver = resolver_for(spec.language)?;
         Some(Self { root, resolver })
@@ -376,7 +350,6 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// The index with this file.
     pub(super) fn at(root: &'a Path, path: &Path) -> Option<Self> {
         Self::all(root).find(|own| own.path() == path)
     }
@@ -385,12 +358,11 @@ impl<'a> OwnIndex<'a> {
         self.root.join(".frigg").join(self.resolver.name())
     }
 
-    /// The SCIP file.
     pub(super) fn path(&self) -> PathBuf {
         self.directory().join(INDEX)
     }
 
-    /// Remember only the name, until the last session lets go of the workspace.
+    /// Track resolver names for recovery until the last session releases the workspace.
     pub(super) fn set_active(&self, server: &FriggMcpServer, repository_id: &str, active: bool) {
         let mut registry = server
             .runtime_state
@@ -419,7 +391,6 @@ impl<'a> OwnIndex<'a> {
         !is_regular_file(&self.directory().join(SOURCES)) && self.was_active(server, repository_id)
     }
 
-    /// Where a file is until it is complete.
     fn unfinished(&self, name: &str) -> PathBuf {
         let name = format!("{}-{name}.unfinished", self.resolver.name());
         self.root.join(".frigg").join(name)
@@ -440,15 +411,14 @@ impl<'a> OwnIndex<'a> {
         Ok(())
     }
 
-    /// Makes a new file in the place of an unfinished one or of a link.
+    /// Replace leftover paths without following symlinks.
     fn create_unfinished(&self, name: &str) -> io::Result<fs::File> {
         let path = self.unfinished(name);
         let _ = fs::remove_file(&path);
         fs::File::create_new(path)
     }
 
-    /// Opens the file that a process locks while it writes the index. The lock ends with the
-    /// process. Some file systems have no locks.
+    /// Writers hold a process-scoped lock where the filesystem supports locking.
     fn open_lock(&self) -> io::Result<fs::File> {
         let path = self.unfinished("lock");
         if fs::symlink_metadata(&path).is_ok_and(|found| !found.is_file()) {
@@ -458,16 +428,14 @@ impl<'a> OwnIndex<'a> {
         options.write(true).create(true).truncate(false).open(path)
     }
 
-    /// The files of the index as they are now, the SCIP file first. Without one of them there is no
-    /// index.
+    /// Require all three files. Callers use the first digest as the SCIP artifact.
     fn digests(&self) -> Option<Vec<FileMetadataDigest>> {
         let names = [INDEX, STATE, SOURCES].into_iter();
         let paths = names.map(|name| self.directory().join(name));
         paths.map(digest_of_regular_file).collect()
     }
 
-    /// The text of [`SOURCES`] without its last line, which is the hash of the others. All that
-    /// reads the index starts here, and without all of its files there is none.
+    /// Require all index files and verify the trailing hash before returning the [`SOURCES`] body.
     fn read_sources(&self) -> Option<String> {
         let directory = self.directory();
         let mut files = [INDEX, STATE, SOURCES].into_iter();
@@ -482,7 +450,7 @@ impl<'a> OwnIndex<'a> {
         is_intact.then_some(text)
     }
 
-    /// Opens the index of any state of the sources.
+    /// Reconstruct live offsets without checking source freshness or reading document bytes.
     pub(super) fn open(&self) -> Option<OpenIndex> {
         let sources = self.read_sources()?;
         let (_, list) = sources.split_once('\n')?;
@@ -505,8 +473,7 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// Opens the index if it still says what was written. A damaged one counts as outdated from now
-    /// on, so that the next request writes it again.
+    /// Verify live parts and invalidate a damaged index so the next request can rebuild it.
     pub(super) fn open_intact(&self) -> io::Result<OpenIndex> {
         let open = || self.open().filter(OpenIndex::is_intact);
         if let Some(index) = open() {
@@ -514,7 +481,7 @@ impl<'a> OwnIndex<'a> {
         }
         let lock = self.open_lock()?;
         let _ = lock.lock();
-        // Another process can have written it again since.
+        // Recheck under the writer lock to avoid invalidating another process's replacement.
         if open().is_none() {
             fs::remove_file(self.directory().join(SOURCES))?;
         }
@@ -529,7 +496,7 @@ impl<'a> OwnIndex<'a> {
         )
     }
 
-    /// Tells with which program and from which sources the files of the index were made.
+    /// Bind the source signature to the program and resolver versions and both file sizes.
     fn stamp(&self, signature: &str) -> io::Result<String> {
         let directory = self.directory();
         let length = |name: &str| fs::metadata(directory.join(name)).map(|found| found.len());
@@ -541,8 +508,6 @@ impl<'a> OwnIndex<'a> {
         ))
     }
 
-    /// The signature of the sources of the index, if this version of Frigg wrote it and nothing is
-    /// missing.
     fn complete_signature(&self) -> Option<String> {
         let sources = self.read_sources()?;
         let written = sources.lines().next()?;
@@ -550,18 +515,17 @@ impl<'a> OwnIndex<'a> {
         (self.stamp(signature).ok()? == written).then(|| signature.to_owned())
     }
 
-    /// Whether there is an index with all its files, from any state of the sources.
+    /// A complete index can still be stale or contain damaged documents.
     pub(super) fn is_complete(&self) -> bool {
         self.complete_signature().is_some()
     }
 
-    /// Whether the index was made from the files as they are now.
     pub(super) fn is_current(&self, files: &RepositoryFiles<'_>) -> bool {
         self.complete_signature()
             .is_some_and(|written| self.sources(files).signature == written)
     }
 
-    /// Whether there is anything to make an index of.
+    /// Manifests and oversized files alone do not justify an index.
     pub(super) fn has_sources(&self, files: &RepositoryFiles<'_>) -> bool {
         let mut covered = self.covered(files);
         covered.any(|(path, file)| {
@@ -570,12 +534,11 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// Whether an index would take too much memory to make.
     pub(super) fn is_too_large(&self, files: &RepositoryFiles<'_>) -> bool {
         self.peak_memory(files) > self.max_memory()
     }
 
-    /// How much memory a run needs. Only the sizes in the list count, so that nothing is read.
+    /// Estimate peak memory from listed sizes without reading source contents.
     fn peak_memory(&self, files: &RepositoryFiles<'_>) -> u64 {
         let covered = std::iter::once_with(|| self.covered(files)).flatten();
         let mut sizes = covered.map(|(_, file)| match file.size_bytes {
@@ -593,7 +556,6 @@ impl<'a> OwnIndex<'a> {
         MAX_MEMORY
     }
 
-    /// Tells users about a language that is left out because of its size.
     pub(super) fn why_left_out(&self) -> String {
         let languages = match self.resolver.name() {
             "jvm" => "Java and Kotlin",
@@ -606,8 +568,7 @@ impl<'a> OwnIndex<'a> {
         )
     }
 
-    /// Whether the user switched the generator off, or there is another index of such files. One from
-    /// an external tool or from the user always wins.
+    /// Explicit exclusions and external SCIP coverage take precedence over built-in indexes.
     pub(super) fn is_unwanted(&self) -> bool {
         let config = FriggMcpServer::load_workspace_precise_config(self.root);
         let mut specs = FriggMcpServer::precise_generator_specs().into_iter();
@@ -647,12 +608,12 @@ impl<'a> OwnIndex<'a> {
             {
                 return false;
             }
-            // Only files that no generator of Frigg writes can be about anything.
+            // Known output names identify the generator. Inspect other artifacts for source paths.
             let name = path.file_name().unwrap_or_default();
             let mut generators = generators.iter();
             match generators.find(|generator| name == generator.output_artifact_name) {
                 Some(generator) => self.is_for(generator),
-                // One that cannot be read is no help, so it does not stand in the way.
+                // An unreadable custom artifact must not suppress the built-in fallback.
                 None => workspace_file::open(self.root, &path).is_ok_and(|payload| {
                     let is_meant = |path: &str| self.resolver.role_of(path) == Some(Role::Source);
                     scip_index_covers(format.encoding(), payload, is_meant).unwrap_or(false)
@@ -661,7 +622,7 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// The files that the index covers, with their paths in the repository.
+    /// Sources and manifests after generation exclusions, with repository-relative paths.
     fn covered<'f>(
         &self,
         files: &'f RepositoryFiles<'_>,
@@ -686,12 +647,12 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// An edit can keep the date of a file, and `chmod` always does. Both are a change.
+    /// Use change time to detect edits and permission changes that preserve modification time.
     fn sources(&self, files: &RepositoryFiles<'_>) -> Sources {
         let mut sources = Vec::new();
         let mut latest = None;
         for (path, file) in self.covered(files) {
-            // The list can be older than the last edit.
+            // A shared file listing may predate the latest edit.
             let found = file.path.metadata().ok();
             let bytes = found.as_ref().map_or(file.size_bytes, fs::Metadata::len);
             let changed = found.as_ref().and_then(change_time);
@@ -721,11 +682,8 @@ impl<'a> OwnIndex<'a> {
         }
     }
 
-    /// Waits until every further change of a source gets a later time than `latest_change`.
-    ///
-    /// File systems count time in steps, on Linux often of 4 ms. If a file was read and changed again
-    /// in the step of its last change, nobody could tell. Where the steps are longer than
-    /// [`LONGEST_STEP`], that stays so.
+    /// Wait for the filesystem clock to advance before reading sources. Same-size edits
+    /// within one tick can still go undetected if the tick exceeds [`LONGEST_STEP`].
     fn wait_for_later_times(
         &self,
         lock: &fs::File,
@@ -733,7 +691,7 @@ impl<'a> OwnIndex<'a> {
     ) -> io::Result<()> {
         let start = Instant::now();
         loop {
-            // Only the file system knows its own time.
+            // Sample the filesystem's timestamp resolution through the lock file.
             lock.set_modified(SystemTime::now())?;
             let now = last_change(&self.unfinished("lock"));
             if now > latest_change || start.elapsed() > LONGEST_STEP {
@@ -743,8 +701,7 @@ impl<'a> OwnIndex<'a> {
         }
     }
 
-    /// Removes what was written before the repository became too large. Otherwise every edit would
-    /// start a run that looks at all files, only to leave the index as it is.
+    /// Remove an over-budget index so edits do not trigger repeated full scans.
     pub(super) fn remove(&self) -> io::Result<()> {
         let directory = self.directory();
         let mut directories = [self.root.join(".frigg"), directory.clone()].into_iter();
@@ -760,7 +717,6 @@ impl<'a> OwnIndex<'a> {
         Ok(())
     }
 
-    /// Brings the index up to date.
     pub(super) fn run(
         &self,
         generated_at_ms: u64,
@@ -778,19 +734,17 @@ impl<'a> OwnIndex<'a> {
         }
     }
 
-    /// Brings the index up to date, and tells what that took.
-    ///
-    /// A defect in a resolver must not do more harm than a missing index, so a panic ends here. The
-    /// same sources would only repeat it, in every process that is asked about them.
+    /// Retry failed incremental updates from scratch. Record a full rebuild panic on disk
+    /// so other processes skip the same failing inputs until the program or sources change.
     fn write(&self, threads: usize) -> FriggResult<String> {
         self.make_directory()?;
         let lock = self.open_lock()?;
         if lock.try_lock().is_err() {
             let _ = lock.lock();
-            // Whoever had it can know about later edits than this run.
+            // The previous writer may have indexed edits newer than our file listing.
             forget_file_checks(self.root);
         }
-        // An edit during the run must not count as one that the run has seen, so nobody looks again.
+        // Stamp the pre-run snapshot so edits during generation remain detectable.
         let sources = self.sources(&RepositoryFiles::new(self.root));
         if self.complete_signature().as_ref() == Some(&sources.signature) {
             return Ok("already up to date".to_owned());
@@ -809,13 +763,12 @@ impl<'a> OwnIndex<'a> {
                 self.continue_from(threads, &sources, earlier)
             }))
         };
-        // What the last run left can be damaged.
         let earlier = self.is_complete().then(|| self.open()).flatten();
         let continued = earlier.map(|earlier| {
             let end = earlier.end;
             let continued = run(Some(earlier));
             if !matches!(continued, Ok(Ok(_))) {
-                // Without what this run added, the last index is as it was.
+                // Roll back partial appends to the last committed offset.
                 let index = fs::OpenOptions::new().write(true).open(self.path());
                 let _ = index.and_then(|index| index.set_len(end));
             }
@@ -902,7 +855,7 @@ impl<'a> OwnIndex<'a> {
                     (Some(document), earlier) => {
                         let part = Part::new(path, &document);
                         let last = earlier.as_ref().and_then(|earlier| earlier.parts.get(path));
-                        // It was resolved again because of another file, and is still the same.
+                        // A dependency edit can trigger resolution without changing this document.
                         if is_grown && last.is_some_and(|(_, last)| last.hash == part.hash) {
                             return Ok(());
                         }
@@ -920,7 +873,7 @@ impl<'a> OwnIndex<'a> {
             },
         )?;
         index.flush()?;
-        // Then nobody was asked about the documents, and what a server has loaded stays as it is.
+        // An unchanged run emits no documents. Preserve the list and the cached SCIP payload.
         if summary.is_unchanged {
             let earlier = earlier.ok_or_else(|| io::Error::other("there is no earlier index"))?;
             list = earlier.list;
@@ -928,14 +881,14 @@ impl<'a> OwnIndex<'a> {
             for path in gone {
                 list.push_str(&Part::new(&path, &[]).line());
             }
-            // Servers see by the size and the date of the index that it says something else.
+            // Deletions add no payload bytes, so bump mtime to invalidate cached graphs.
             index.get_ref().set_modified(SystemTime::now())?;
         }
         drop(index);
         self.create_unfinished(STATE)?.write_all(&state)?;
 
-        // Without its sources an index counts as outdated, so stopping in between is safe. To rename
-        // a file over another one takes longer, because ext4 then writes it to the disk at once.
+        // Remove SOURCES first and publish it last so readers reject interrupted updates.
+        // Removing the destinations also avoids ext4's flush on rename over an existing file.
         let replaced = match summary.is_unchanged || is_grown {
             true => &[STATE][..],
             false => &[STATE, INDEX],
@@ -968,8 +921,7 @@ impl<'a> OwnIndex<'a> {
     }
 }
 
-/// Reads a source file below `root`. A file that is not UTF-8 is read as Latin-1 where it has to be,
-/// because its other names are as good as those of any file.
+/// Read below `root`, preserving valid UTF-8 and decoding only invalid bytes as Latin-1.
 pub(in crate::mcp::server) fn read_text(root: &Path, path: &Path) -> Option<String> {
     let bytes = match String::from_utf8(workspace_file::read(root, path).ok()?) {
         Ok(text) => return Some(text),
@@ -984,12 +936,8 @@ pub(in crate::mcp::server) fn read_text(root: &Path, path: &Path) -> Option<Stri
 }
 
 impl FriggMcpServer {
-    /// The indexes that Frigg made itself and that a request can use now.
-    ///
-    /// Without one Frigg still finds its way in the code, so an outdated one with the wrong line
-    /// numbers would only do harm. `others` are the SCIP files that Frigg did not make itself. Also
-    /// returns the names of the resolvers whose index is missing now, but will be ready shortly, or
-    /// soon after the next question.
+    /// Return current built-in indexes and pending resolver names separately. Stale indexes
+    /// can point to the wrong lines, so requests use fallback navigation during rebuilds.
     pub(super) fn usable_own_indexes(
         &self,
         repository_id: &str,
@@ -1015,7 +963,7 @@ impl FriggMcpServer {
                 own.set_active(self, repository_id, false);
                 continue;
             }
-            // Only a run that was stopped, or damage, leaves some of the files.
+            // Missing companion files indicate an interrupted write or damaged index.
             let Some(mut digests) = own.digests() else {
                 last.is_left_out = own.is_too_large(&files);
                 if !last.is_left_out {
@@ -1071,7 +1019,7 @@ impl FriggMcpServer {
         }
         drop(checks);
         if is_edited {
-            // Without a watcher only requests notice an edit. What failed can succeed now.
+            // An edit missed by the watcher makes a previously failed generation eligible again.
             self.scip_invalidate_repository_precise_generation_cache(repository_id);
         }
         if is_question {
@@ -1082,7 +1030,6 @@ impl FriggMcpServer {
         (usable, being_written)
     }
 
-    /// Notes whether a run left a language out, for [`Self::why_languages_are_left_out`].
     pub(super) fn note_whether_left_out(
         &self,
         repository_id: &str,
@@ -1097,8 +1044,7 @@ impl FriggMcpServer {
         checks.entry(own.resolver.name()).or_default().is_left_out = is_left_out;
     }
 
-    /// Tells about the languages that are too large for an index of Frigg's own, and that no other
-    /// index covers.
+    /// Report over-budget languages only if enabled and not covered by external artifacts.
     pub(in crate::mcp::server) fn why_languages_are_left_out(
         &self,
         workspace: &AttachedWorkspace,
@@ -1114,7 +1060,7 @@ impl FriggMcpServer {
         (!reasons.is_empty()).then(|| reasons.join(" "))
     }
 
-    /// Writes an index. As long as there is none, requests learn that it is coming.
+    /// Mark generation as pending even before the first index exists on disk.
     pub(super) fn run_own_index(
         &self,
         repository_id: &str,
@@ -1131,8 +1077,7 @@ impl FriggMcpServer {
                 .is_being_written = is_being_written;
         };
         set_being_written(true);
-        // The loaded version makes it faster to load the next one, but in a large repository it takes
-        // about as much memory as the run.
+        // Keep the previous graph for incremental loading only if it fits alongside generation.
         let peak = own.peak_memory(&RepositoryFiles::new(own.root));
         let room = own.max_memory().saturating_sub(peak);
         self.unload_own_index_above(repository_id, own.resolver.name(), room);
@@ -1143,8 +1088,7 @@ impl FriggMcpServer {
         summary
     }
 
-    /// Lets the next request look at the sources again. Their sizes and dates do not always tell that
-    /// one changed, or that a run found an index up to date.
+    /// Force a freshness check even if generation left artifact sizes and timestamps unchanged.
     pub(in crate::mcp::server) fn forget_whether_own_indexes_are_current(
         &self,
         repository_id: &str,
@@ -1155,10 +1099,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Starts to write indexes again as soon as their sources change. If `.frigg` disappeared,
-    /// restore only the indexes that this server knew to work, even for the other languages.
-    ///
-    /// The watcher calls this for every change, so it only looks at the files that changed.
+    /// Check only watcher-reported paths. If `.frigg` disappeared, a source edit can restore
+    /// previously active indexes even for other languages.
     pub(in crate::mcp::server) fn refresh_own_indexes_after_edit(
         &self,
         repository_id: &str,
@@ -1176,7 +1118,7 @@ impl FriggMcpServer {
             let path = path.replace('\\', "/");
             own.resolver.role_of(&path).is_some()
         };
-        // A directory, a README or an index refresh alone should not start any missing builder.
+        // Directory and metadata events alone must not trigger recovery.
         let source_changed = std::cell::LazyCell::new(|| {
             changed_paths.iter().any(|path| {
                 let path = path.replace('\\', "/");
@@ -1206,7 +1148,7 @@ impl FriggMcpServer {
         let mut checks = lock(&builds.own_indexes);
         outdated.retain(|own| {
             let last = checks.entry(own.resolver.name()).or_default();
-            // The symbol corpus can have the same signature as before the edit.
+            // An edit can preserve the corpus signature.
             last.state = None;
             last.is_reported = true;
             let unwanted = remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted());
@@ -1216,16 +1158,14 @@ impl FriggMcpServer {
             !unwanted
         });
         drop(checks);
-        // Only a change to the sources of an outdated index warrants retrying a failed run.
+        // Only relevant edits justify retrying a failed run.
         let mut paths = changed_paths.to_vec();
         paths.retain(|path| outdated.iter().any(|own| concerns(own, path)));
         self.refresh_own_indexes(&workspace.repository_id, &outdated, &paths);
     }
 
-    /// Writes indexes again. Returns the names of the resolvers whose index will be ready shortly.
-    ///
-    /// Requests go on without them meanwhile. A run that failed is not repeated before the next
-    /// edit, and one that is still going looks at the sources again when it ends.
+    /// Schedule rebuilds without blocking requests and return pending resolver names.
+    /// Active runs recheck queued changes on completion. Failures wait for another edit.
     fn refresh_own_indexes(
         &self,
         repository_id: &str,
@@ -1267,7 +1207,6 @@ mod tests {
     use super::*;
     use crate::manifest_validation::with_listed_files;
 
-    /// A small repository that is removed at the end.
     struct Repository(PathBuf);
 
     impl Repository {
@@ -1311,7 +1250,6 @@ mod tests {
             fs::read(self.own().path()).expect("there should be an index")
         }
 
-        /// What a server would load: all documents by path, and the start of the index.
         fn documents(&self) -> io::Result<BTreeMap<String, Vec<u8>>> {
             let mut index = self.own().open_intact()?;
             let paths = index.parts.keys().cloned().collect::<Vec<_>>();
@@ -1335,7 +1273,7 @@ mod tests {
                 let documents = repository.documents();
                 documents.expect("the index should be intact")
             });
-            // It has the path of the repository.
+            // The SCIP header embeds the repository path, which differs in the copy.
             assert!(own.remove("").is_some() && new.remove("").is_some());
             own == new
         }
@@ -1347,7 +1285,7 @@ mod tests {
         }
     }
 
-    /// Otherwise it compares answers of such an index with answers of the same index.
+    /// Leaving a generator enabled would compare its results against themselves.
     #[test]
     fn the_proving_ground_can_switch_every_own_index_off() {
         let script = include_str!("../../../../../../scripts/proving_ground/stress.py");
@@ -1375,13 +1313,13 @@ mod tests {
         assert!(repository.is_current());
         assert_eq!(repository.run(), "already up to date");
 
-        // More code in one file, which no other file can notice.
+        // A local edit should not invalidate dependents.
         repository.write("one.toy", "type One\n  two : One\n  do missing\n");
         assert!(!repository.is_current());
         assert_eq!(repository.run(), format!("files={files} read=1 resolved=1"));
         assert!(repository.has_same_documents_as_a_new_index());
 
-        // The same text with a new date leaves the index in place, so nobody has to load it again.
+        // Timestamp-only edits update resolver state without invalidating the cached graph.
         let written = |name| {
             let metadata = fs::metadata(repository.file(name)).expect("the file exists");
             metadata.modified().expect("it has a date")
@@ -1399,13 +1337,12 @@ mod tests {
         assert_eq!(repository.run(), format!("files={files} read=1 resolved=1"));
         assert!(repository.has_same_documents_as_a_new_index());
 
-        // An index without its other files is not used.
         fs::remove_file(repository.file(STATE)).expect("the state exists");
         assert!(!repository.own().is_complete());
         assert_eq!(repository.run(), all);
 
-        // A file that is too large is not read, but it is there. Of two files with the same name the
-        // last one counts, so nobody knows what is in the module.
+        // The last file with this name shadows the first even when too large to read.
+        // Its module's declarations must remain unresolved.
         let has_open_name = || {
             let documents = repository.documents().expect("the index is intact");
             let open = repository.own().resolver.open_symbol("One");
@@ -1425,7 +1362,7 @@ mod tests {
         assert!(!has_open_name());
     }
 
-    /// Several of these edits happen in the same step of the clock that dates files.
+    /// Same-size edits can share a filesystem timestamp.
     #[test]
     fn quick_edits_that_keep_the_size_are_all_seen() {
         let repository = Repository::new("quick");
@@ -1440,7 +1377,7 @@ mod tests {
         assert!(repository.has_same_documents_as_a_new_index());
     }
 
-    /// A run for several languages lists the files once, and the last one can begin much later.
+    /// Later resolvers may start well after the shared file listing was captured.
     #[test]
     fn an_edit_after_the_files_were_listed_is_seen() {
         let repository = Repository::new("listed");
@@ -1465,7 +1402,7 @@ mod tests {
         }
         repository.run();
 
-        // `app.toy` uses what changes here, so it is resolved again. It still says the same.
+        // Resolving the dependent `app.toy` again must not append an identical document.
         let before = repository.index().len();
         repository.write("one.toy", "type One\n  two : Text\n");
         assert_eq!(repository.run(), "files=22 read=1 resolved=2");
@@ -1503,8 +1440,7 @@ mod tests {
         assert!((1..5).contains(&shrunk), "{sizes:?}");
     }
 
-    /// After a power cut, a file can be shorter than it was written, or have the right length and
-    /// nothing but zeros in a part of it.
+    /// Interrupted writes can leave truncated files or zero-filled ranges at the expected size.
     #[test]
     fn a_damaged_index_is_never_loaded_and_written_again() {
         let repository = Repository::new("damaged");
@@ -1548,11 +1484,11 @@ mod tests {
                     }
                     fs::write(repository.file(name), &damaged).expect("the file is writable");
                     if let Ok(documents) = repository.documents() {
-                        // The state is only for the next run. Everything else has to be right.
+                        // Only resolver state is unused when reading live documents.
                         assert!(*name == STATE && documents == right, "{case}");
                     }
 
-                    // The next run after somebody tried to load it, or two runs, make it right.
+                    // A failed load invalidates the index for the next rebuild.
                     if with_an_edit {
                         repository.write("app.toy", "use one\nstart() : One\n");
                     }
@@ -1596,7 +1532,7 @@ mod tests {
             names.sort();
             assert_eq!(names, ["toy", "toy-lock.unfinished"]);
 
-            // Nobody would find this if it panicked again.
+            // Mark the stored failure to distinguish reuse from another panic.
             let note = repository.file(PANIC);
             let mut text = fs::read_to_string(&note).expect("there should be a note");
             text.push_str(" (from the note)");
@@ -1681,7 +1617,7 @@ mod tests {
                 None => fs::remove_file(repository.0.join(path)).expect("the file exists"),
             }
             repository.run();
-            // By this a server knows that there is something to load.
+            // Even a deletion must change the server's cache key.
             assert!(files() != loaded.files, "{path}");
             let last = Arc::new(loaded);
             let own = repository.own();
@@ -1690,7 +1626,7 @@ mod tests {
             assert_eq!(answers(&loaded), answers(&load()), "{path}");
         }
 
-        // Names that nothing uses any more take memory only until the index is written anew.
+        // Compaction bounds the memory retained by obsolete names.
         let mut loads = 0;
         for edit in 0..400 {
             let text = format!("type Renamed{edit}\n  member{edit} : Renamed{edit}\n");
@@ -1706,7 +1642,7 @@ mod tests {
         assert!(bytes[0] < bytes[1] * 2, "{bytes:?} after {loads} loads");
         assert!((1..100).contains(&loads), "{loads} of 400");
 
-        // A large part of the index is loaded with the rest.
+        // Large edits require a full reload.
         for number in 0..20 {
             repository.write(&format!("shapes/t{number}.toy"), "type Other\n");
         }
@@ -1726,10 +1662,10 @@ mod tests {
         assert!(!repository.own().is_unwanted());
         repository.write(".frigg/scip/other.json", &index_of("src/lib.rs"));
         assert!(!repository.own().is_unwanted());
-        // What a generator of Frigg writes is about its language, whatever it says.
+        // A known generator filename identifies the language without inspecting the payload.
         repository.write(".frigg/scip/rust.scip", "");
         assert!(!repository.own().is_unwanted());
-        // It has no document for a manifest.
+        // A manifest alone does not establish source coverage.
         repository.write(".frigg/scip/other.json", &index_of("shop.project"));
         assert!(!repository.own().is_unwanted());
         repository.write(".frigg/scip/other.json", &index_of("app.toy"));
@@ -1749,7 +1685,7 @@ mod tests {
         };
         allow(0);
         if fs::read(&path).is_ok() {
-            // Nothing is unreadable for root.
+            // Privileged users may bypass permission checks.
             return;
         }
         assert_eq!(repository.run(), "files=2 read=2 resolved=2 unfinished=1");
@@ -1813,7 +1749,7 @@ mod tests {
         let all = repository.run();
         let index = repository.index();
         for name in [INDEX, STATE, SOURCES] {
-            // What the link leads to is right, so only the link itself can be the reason.
+            // A valid target isolates the symlink rejection.
             let (path, copy) = (repository.file(name), repository.file("copy"));
             fs::rename(&path, &copy).expect("the file exists");
             symlink(&copy, &path).expect("a link");

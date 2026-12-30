@@ -1,4 +1,4 @@
-//! Writes what names lead to, where the file has them.
+//! Emit SCIP occurrences in source coordinates, excluding synthetic Blade wrapper code.
 
 use std::ops::Range;
 
@@ -8,8 +8,6 @@ use crate::Php;
 use crate::blade::Map;
 use crate::syntax::Span;
 
-/// Takes places in PHP code. If that is the PHP text of a template, they are somewhere else in the
-/// file, and what the template does not have itself is left out.
 pub(crate) struct Out<'a, 'o> {
     pub writer: &'a mut Writer<'o, Php>,
     pub map: Option<&'a Map>,

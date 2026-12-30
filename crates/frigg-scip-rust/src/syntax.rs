@@ -1,7 +1,5 @@
-//! Parse trees of the Rust grammar, with node kinds and fields as numbers.
-//!
-//! The grammar names its nodes with strings. Looking a string up for every node is slow, so the
-//! kinds that matter here get an enum value once.
+//! Rust grammar access and depth-limited parsing. Cache the mapping from grammar
+//! kind IDs to resolver enums rather than comparing strings per node.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -179,7 +177,7 @@ node_kinds! {
 
 macro_rules! fields {
     ($($field:ident = $name:literal,)+) => {
-        // The grammar has a field with the name `field`.
+        // `field` is a literal grammar field name.
         #[allow(clippy::enum_variant_names)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub(crate) enum Field { $($field,)+ }
@@ -218,7 +216,6 @@ fields! {
     Value = "value",
 }
 
-/// The kinds by the number that a node has for its kind.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -236,17 +233,15 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Sized {
     fn k(self) -> Kind;
     fn field(self, field: Field) -> Option<Node<'t>>;
     fn text(self, source: &str) -> &str;
     fn place(self) -> Span;
-    /// Named children without comments.
+    /// Named children excluding grammar extras such as comments.
     fn parts(self) -> Vec<Node<'t>>;
-    /// The first child of this kind.
     fn part(self, kind: Kind) -> Option<Node<'t>>;
-    /// Whether a keyword or punctuation is a direct child.
+    /// Tests only anonymous tokens among direct children.
     fn has_token(self, token: &str) -> bool;
 }
 
@@ -290,16 +285,16 @@ impl<'t> NodeExt<'t> for Node<'t> {
     }
 }
 
-/// How deep a tree can be. Everything here walks trees with recursion, and the code decides how
-/// deep they are.
+/// Bound recursion in downstream syntax walkers.
 pub(crate) const MAX_DEPTH: usize = 400;
 
-/// Parses text that a macro produced. What is nested too deeply is left out.
+/// Parse expansion text without retaining identifiers from skipped subtrees.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
     parse_file(text).map(|(tree, _)| tree)
 }
 
-/// Parses a file. What is nested too deeply is left out of the tree, and its names come with it.
+/// Return skipped identifier spans alongside the bounded tree. Reject the file
+/// if one replacement pass still leaves excessively deep subtrees.
 pub(crate) fn parse_file(text: &str) -> Option<(Tree, Vec<Span>)> {
     let tree = parse_all(text)?;
     let deep = find_deep(&tree);
@@ -309,8 +304,8 @@ pub(crate) fn parse_file(text: &str) -> Option<(Tree, Vec<Span>)> {
     let mut left = text.as_bytes().to_vec();
     let mut names = Vec::new();
     for node in deep {
-        // `()` is an expression, a type and a pattern, and `{}` a block and the body of an item. They
-        // keep the places of everything else.
+        // `{}` fits block and item bodies; `()` fits expressions, types and patterns.
+        // Space padding preserves byte offsets outside the replacement.
         let place = node.byte_range();
         let nothing = if left[place.start] == b'{' {
             b"{}"
@@ -338,7 +333,7 @@ impl Kind {
     }
 }
 
-/// Finds the nodes at the greatest depth that is allowed and that have parts of their own.
+/// Find replaceable subtrees at the cutoff without recursing into unbounded input.
 fn find_deep(tree: &Tree) -> Vec<Node<'_>> {
     let mut deep = Vec::new();
     let mut around = vec![tree.root_node().children()];
@@ -348,7 +343,7 @@ fn find_deep(tree: &Tree) -> Vec<Node<'_>> {
                 around.pop();
             }
             Some(node) if around.len() < MAX_DEPTH => around.push(node.children()),
-            // `()` and `{}` have parts, but nothing is inside of them.
+            // Exclude the two-byte placeholders even though they have children.
             Some(node) if node.children().next().is_some() && node.byte_range().len() > 2 => {
                 deep.push(node);
             }

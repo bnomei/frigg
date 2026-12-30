@@ -1,11 +1,11 @@
-//! Deep-search playbook and trace-artifact contracts used by advanced trace-oriented MCP tools.
+//! Deep-search playbooks, replayable tool traces, and claim-to-source citations.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::mcp::server::FriggMcpServer;
 
-/// Allowed tool names that may appear as steps inside deep-search / playbook traces.
+/// Core tools the playbook harness can dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeepSearchStepTool {
     Workspace,
@@ -35,7 +35,6 @@ impl DeepSearchStepTool {
         }
     }
 
-    /// Public MCP tool name this playbook step is allowed to invoke.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Workspace => "workspace",
@@ -47,7 +46,6 @@ impl DeepSearchStepTool {
     }
 }
 
-/// Whitelisted tool names that may appear as deep-search / playbook steps (core subset).
 pub(crate) fn allowed_step_tools() -> &'static [&'static str] {
     const ALLOWED_STEP_TOOLS: [&str; 5] = [
         DeepSearchStepTool::ALL[0].as_str(),
@@ -59,14 +57,14 @@ pub(crate) fn allowed_step_tools() -> &'static [&'static str] {
     &ALLOWED_STEP_TOOLS
 }
 
-/// Ordered sequence of MCP tool calls agents can run and replay as a trace workflow.
+/// Ordered MCP calls to execute or replay against a trace.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeepSearchPlaybook {
     pub playbook_id: String,
     pub steps: Vec<DeepSearchPlaybookStep>,
 }
 
-/// One playbook step referencing a whitelisted MCP tool name and JSON params.
+/// Tool name and JSON arguments identified by `step_id` in traces and citations.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeepSearchPlaybookStep {
     pub step_id: String,

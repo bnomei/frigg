@@ -1,8 +1,5 @@
-//! Language adapter facade: tree-sitter symbol extraction, graph evidence, and capability routing.
-//!
-//! Each language module owns AST-shaped facts (Rust impls, PHP targets, Blade/Flux relations).
-//! Callers should enter through `registry` path/capability helpers rather than importing parser
-//! internals, so unsupported extensions stay a typed capability miss instead of ad-hoc parsing.
+//! Language adapters for symbol extraction, navigation and graph evidence.
+//! Use [`supported_language_for_path`] to check a tool's capability before selecting a parser.
 
 mod blade;
 pub(crate) mod blade_query;

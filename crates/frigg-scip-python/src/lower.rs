@@ -1,7 +1,5 @@
-//! Writes the programs of a file from its syntax tree.
-//!
-//! Python decides which scope a name belongs to by looking at the whole scope, so names are looked
-//! up at the end, when it is known what every scope binds.
+//! Lower Python syntax into scope programs. Resolve references only after collecting
+//! all bindings, since assignments affect name lookup throughout their scope.
 
 use frigg_scip::Budget;
 use frigg_syntax::{Node, Tree};
@@ -18,22 +16,20 @@ use crate::code::{
 use crate::names::normalized;
 use crate::syntax::{Kind, NodeExt, parse};
 
-/// How many attributes of one name can be followed, and how many attributes in a row. Of others that
-/// code assigns to, nothing is known after that.
+/// Bound tracked attribute paths per root and by depth. Writes beyond either
+/// limit share an unknown slot.
 const MAX_CHAINS: usize = 100;
 const MAX_CHAIN: usize = 3;
 
-/// How many facts one condition can add, and how much a file can add to its own text: steps that say
-/// that something is not known any more, and entries of [`Scope::early`]. Nothing is known about a
-/// file with more.
+/// Limits on narrowing facts per condition and synthetic work per file.
+/// Truncation at either limit marks the entire file incomplete.
 const MAX_FACTS: usize = 64;
 const MAX_ADDED: usize = 4_000_000;
 
-/// How many names there can be in the classes that a condition compares with. One with more says
-/// nothing.
+/// Skip narrowing for larger class-test expressions.
 const MAX_TESTED: usize = 200;
 
-/// The methods that put something into a list, set or dictionary.
+/// Collection methods that can introduce new element types.
 const ADDING: &[&str] = &[
     "add",
     "append",
@@ -45,7 +41,7 @@ const ADDING: &[&str] = &[
     "update",
 ];
 
-/// The decorators that turn a method into an attribute.
+/// Syntactic property decorators, including framework-specific variants.
 const PROPERTIES: &[&str] = &[
     "abstractproperty",
     "cached_property",
@@ -59,7 +55,7 @@ const PROPERTIES: &[&str] = &[
     "threaded_cached_property",
 ];
 
-/// The markers whose arguments only pytest reads.
+/// Marker arguments consumed by pytest rather than project code.
 const MARKERS_OF_PYTEST: &[&str] = &[
     "filterwarnings",
     "parametrize",
@@ -69,142 +65,136 @@ const MARKERS_OF_PYTEST: &[&str] = &[
     "xfail",
 ];
 
-/// How long the name of a class can be that becomes a part of the private names in it.
+/// Byte limit for the class prefix used in private-name mangling.
 const MAX_CLASS_NAME: usize = 200;
 
-/// A comprehension does not see the class around it. Only its first loop does.
+/// Only the first iterable of a comprehension sees the enclosing class namespace.
 const NOT_IN_CLASS: u32 = NONE - 1;
-/// A header needs the name before the class around it has bound it, if it ever does.
+/// Header reference before the enclosing class binds the name.
 const NOT_YET_IN_CLASS: u32 = NONE - 2;
 
-/// The code of a file, and what [`crate::slice`] needs to know about it.
+/// Scope programs and statement boundaries for [`crate::slice`].
 pub(crate) struct Lowered {
     pub code: FileCode,
-    /// The steps of every statement in the body of every scope. All others only steer.
+    /// Statement instruction ranges by scope, excluding control-flow scaffolding.
     pub statements: Vec<Vec<(u32, u32)>>,
-    /// Some code is nested too deep to look at, so there can be more than this.
+    /// Lowering exceeded a depth or expansion limit.
     pub is_cut: bool,
 }
 
-/// How the bindings of a variable look so far.
 #[derive(Debug, Clone, Copy, Default)]
 struct Bindings {
     is_defined: bool,
     is_imported: bool,
-    /// Something else is assigned to it than what decorates it, as in `f = decorated(f)`.
+    /// Rebound by more than decoration of the original definition.
     is_replaced: bool,
-    /// All assignments are `= None`.
     is_only_none: bool,
-    /// Smaller is better, for the choice of the place that defines an attribute.
+    /// Lower ranks take precedence as attribute definition sites.
     rank: u8,
-    /// How many there are. The value of a parameter counts as well.
+    /// Explicit binding count; parameter initialization is counted separately.
     count: u32,
 }
 
-/// A part of a definition.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
-    /// The decorators and default values of a function. They see nothing of it.
+    /// Decorators and defaults run in the enclosing context.
     Early,
-    /// Its annotations, and the bases of a class. They see its type parameters.
+    /// Annotations and class bases can see the definition's type parameters.
     Types,
     Body,
 }
 
-/// A name means this variable, whatever else has that name.
+/// Binding override for a name whose lexical context would otherwise be lost.
 struct Hint {
-    /// The scope and the number of the variable.
+    /// Scope and variable indices.
     owner: (u32, u32),
-    /// How often it was bound before.
+    /// Binding count at the reference, used to detect later rebinding.
     count: u32,
 }
 
 struct Building {
     scope: Scope,
-    /// Where it is in the scope around it.
+    /// Position of this definition within its parent.
     part: Part,
-    /// How many steps of the header are in [`Part::Early`].
+    /// Prefix of the header evaluated before type parameters enter scope.
     early_steps: u32,
     bindings: Vec<Bindings>,
     named: FxHashMap<u32, u32>,
     type_parameters: FxHashMap<u32, u32>,
-    /// All attributes of a class, also those that only methods bind.
+    /// Includes attributes bound only by methods.
     members: FxHashMap<u32, u32>,
-    /// Names after `global` (true) and `nonlocal`.
+    /// `true` for `global`, `false` for `nonlocal`.
     redirected: FxHashMap<u32, bool>,
     chains: FxHashMap<(Place, u32), u32>,
-    /// The chains that start with a place.
+    /// Tracked descendants invalidated by writes to each root.
     below: FxHashMap<Place, Vec<u32>>,
-    /// The variable for all attributes that are not followed. Its value is never known.
+    /// Shared unknown slot for untracked attributes.
     rest: Option<u32>,
     statements: Vec<(u32, u32)>,
     loops: u32,
     early: BTreeSet<(u32, u32)>,
     writes: BTreeSet<u32>,
     calls: BTreeSet<u32>,
-    /// The last class or function with a name.
+    /// Last definition by name and class/function kind.
     definitions: FxHashMap<(u32, bool), u32>,
 }
 
 struct Lower<'t, 'b> {
     text: &'t str,
     budget: &'b Budget,
-    /// Where the text of the current tree starts in the file.
+    /// Byte offset of the current tree within the file.
     base: usize,
     names: FxHashMap<Cow<'t, str>, u32>,
-    /// The class around the current place, without the `_` at its start.
+    /// Enclosing class name stripped of leading underscores for private-name mangling.
     class: &'t str,
     out: FileCode,
     scopes: Vec<Building>,
     current: u32,
     ops: Vec<Op>,
     part: Part,
-    /// This is a part of a comprehension that does not see the names of the class around it.
+    /// Comprehension body outside the enclosing class namespace.
     is_comprehended: bool,
-    /// The names in annotations can be written as strings.
+    /// Parse string literals as forward references.
     is_annotation: bool,
-    /// Code that is only there to know a type once more leaves no links.
+    /// Suppress duplicate links when replaying expressions for type information.
     is_quiet: bool,
     is_cut: bool,
     added: usize,
-    /// How often `__all__` is in the code, and how often it is known what that does.
+    /// Total and statically resolved `__all__` mentions.
     mentions: (u32, u32),
-    /// Reads what `__all__` lists, for the end of the module.
+    /// Deferred reads of `__all__` entries at module exit.
     listed: Vec<Op>,
-    /// How many blocks are around the current place.
     blocks: u32,
-    /// The names that comprehensions around the current place bind.
+    /// Nested comprehension bindings by name.
     hidden: FxHashMap<u32, Vec<(u32, u32)>>,
     hints: Vec<Hint>,
-    /// The names that `except ... as` binds around the current place.
+    /// Active exception aliases by name.
     caught: FxHashMap<u32, Vec<(u32, u32)>>,
-    /// The last names of the lists and dictionaries that code puts something into.
+    /// Terminal names of potentially mutated containers.
     growing: FxHashSet<&'t str>,
-    /// The imports behind names, with the name that `from` takes from the module.
+    /// Import origins, including the selected member for `from` imports.
     imported: FxHashMap<u32, Vec<(u32, Option<u32>, bool)>>,
     set_names: BTreeSet<u32>,
-    /// The paths behind [`Place::Path`].
     paths: Vec<(Place, Vec<u32>)>,
 }
 
-/// Something that a condition says.
+/// Branch-local type narrowing constraint.
 struct Fact<'n> {
     subject: Node<'n>,
     class: Node<'n>,
     test: Test,
 }
 
-/// A parameter with the code of its type and its default.
+/// Parameter index, annotation and default expression.
 type Typed<'n> = (u32, Option<Node<'n>>, Option<Node<'n>>);
 
-/// How a name gets its value.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How {
     Assigned,
     AssignedNone,
-    /// By a call that gets the old value, as in `f = decorated(f)`.
+    /// Rebinding through a call that receives the previous value.
     Decorated,
-    /// From the old value, as with `+=`. This does not define an attribute.
+    /// Read-modify-write operations do not define attributes.
     Updated,
     Imported,
     Defined,
@@ -247,7 +237,6 @@ pub(crate) fn lower(text: &str, tree: &Tree, budget: &Budget) -> Lowered {
     lower.finish()
 }
 
-/// Whether a string has nothing but a name in it.
 fn is_name(text: &str) -> bool {
     let mut bytes = text.bytes();
     !text.starts_with(|first: char| first.is_ascii_digit())
@@ -256,7 +245,6 @@ fn is_name(text: &str) -> bool {
 }
 
 impl<'t> Lower<'t, '_> {
-    /// Goes one level deeper into the code, or does something else where that is too deep.
     fn deeper(&mut self, inner: impl FnOnce(&mut Self), otherwise: impl FnOnce(&mut Self)) {
         let budget = self.budget;
         if budget.deeper(|| inner(&mut *self)).is_none() {
@@ -265,7 +253,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Collects what grows after it was made, as with `names.append(name)` and `names[key] = name`.
+    /// Identify containers whose contents can change after initialization.
     fn find_growing(&mut self, root: Node<'_>) {
         for node in root.descendants() {
             let grown = match node.k() {
@@ -318,7 +306,7 @@ impl<'t> Lower<'t, '_> {
             })
     }
 
-    /// Inside a class `A` Python reads `__name` as `_A__name`, so no other class means the same.
+    /// Mangle class-private names starting with `__` unless they also end with `__`.
     fn name_of(&mut self, node: Node<'_>) -> u32 {
         let text = self.text_of(node);
         self.mentions.0 += u32::from(text == "__all__" && !self.is_quiet);
@@ -395,12 +383,10 @@ impl<'t> Lower<'t, '_> {
         building.scope.variables.len() as u32 - 1
     }
 
-    /// A variable without a name in the current scope.
     fn add_hidden(&mut self) -> u32 {
         self.add_variable(self.current, NONE, VariableKind::Hidden, At::NONE)
     }
 
-    /// The variable for a name that a scope binds itself.
     fn named_variable(&mut self, scope: u32, name: u32) -> u32 {
         let building = &self.scopes[scope as usize];
         if let Some(variable) = building.named.get(&name) {
@@ -410,7 +396,7 @@ impl<'t> Lower<'t, '_> {
             ScopeKind::Module | ScopeKind::Class => VariableKind::Plain,
             ScopeKind::Function | ScopeKind::Lambda => VariableKind::Private,
         };
-        // A method before this place can have bound the attribute.
+        // A preceding method may already have registered the instance attribute.
         let member = building.members.get(&name).copied();
         let variable = member.unwrap_or_else(|| self.add_variable(scope, name, kind, At::NONE));
         let building = &mut self.scopes[scope as usize];
@@ -434,7 +420,6 @@ impl<'t> Lower<'t, '_> {
                 bindings.is_replaced |= how != How::Decorated;
                 bindings.is_only_none &= how == How::AssignedNone;
                 let variable = &mut building.scope.variables[variable as usize];
-                // `count += 1` alone defines nothing.
                 variable.is_assigned |= !at.is_none();
                 if !at.is_none() && rank < bindings.rank {
                     bindings.rank = rank;
@@ -444,7 +429,6 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Binds a name to the value on the stack.
     fn store(&mut self, node: Node<'_>, how: How) {
         let name = self.name_of(node);
         let at = self.at(node);
@@ -458,7 +442,6 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Store { variable, at });
     }
 
-    /// The step for a name after `global` or `nonlocal`.
     fn redirected(&mut self, name: u32, at: At, how: How) -> Option<Op> {
         let is_global = *self.here().redirected.get(&name)?;
         let mut scope = 0;
@@ -490,14 +473,14 @@ impl<'t> Lower<'t, '_> {
         })
     }
 
-    /// Counts what the text itself does not have. Returns false if that is too much.
+    /// Charge generated operations and capture metadata against the per-file limit.
     fn add(&mut self, count: usize) -> bool {
         self.added += count;
         self.is_cut |= self.added > MAX_ADDED;
         !self.is_cut
     }
 
-    /// Nothing is known any more about the attributes of a place.
+    /// Invalidate tracked descendants after rebinding their root.
     fn forget(&mut self, place: Place) {
         let below = &self.scopes[self.current as usize].below;
         let count = below.get(&place).map_or(0, Vec::len);
@@ -515,7 +498,7 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Const(Const::Unknown));
     }
 
-    /// Runs `write` as one statement that leaves nothing on the stack.
+    /// Record a statement range with no net stack effect.
     fn statement(&mut self, write: impl FnOnce(&mut Self)) {
         let start = self.ops.len() as u32;
         write(self);
@@ -529,8 +512,6 @@ impl<'t> Lower<'t, '_> {
         self.expression(node);
         self.ops.push(Op::Pop);
     }
-
-    // Statements.
 
     fn block(&mut self, node: Node<'_>) {
         self.blocks += 1;
@@ -652,7 +633,7 @@ impl<'t> Lower<'t, '_> {
         } else if let Some(name) = node.field("attribute")
             && let Some(place) = self.make_place(node)
         {
-            // The class can still have the attribute.
+            // Deleting an instance attribute can reveal a class binding.
             let name = self.name_of(name);
             self.here().writes.insert(name);
             self.forget(place);
@@ -665,7 +646,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Takes away what a name is bound to. This alone makes it a name of the scope.
+    /// `del` alone makes a name local unless redirected by `global` or `nonlocal`.
     fn unbind(&mut self, node: Node<'_>) {
         let name = self.name_of(node);
         if self.here().redirected.contains_key(&name) {
@@ -677,7 +658,7 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Forget { variable });
     }
 
-    /// Whether a part of an `ERROR` node is a statement.
+    /// Recover statements nested in parser error nodes.
     fn is_statement(&self, node: Node<'_>) -> bool {
         let kind = node.kind();
         kind.ends_with("_statement")
@@ -708,7 +689,6 @@ impl<'t> Lower<'t, '_> {
             }),
             _ => self.statement(|this| {
                 this.evaluate(node);
-                // `__all__.extend([...])`
                 if let (0, Some(function)) = (this.current, node.field("function"))
                     && function.k() == Kind::Attribute
                     && let (Some(object), Some(arguments)) =
@@ -721,7 +701,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Adds to the names in `__all__`. They stay unknown if anything but strings is among them.
+    /// Nonliteral additions invalidate the static `__all__` list.
     fn extend_exports(&mut self, target: Node<'_>, value: Node<'_>) {
         if self.current != 0 || target.k() != Kind::Identifier || self.text_of(target) != "__all__"
         {
@@ -763,7 +743,7 @@ impl<'t> Lower<'t, '_> {
         let mut targets = Vec::new();
         let mut annotation = None;
         let mut value = Some(node);
-        // `a = b = c` is an assignment of an assignment.
+        // The parser nests chained assignments on the right.
         while let Some(node) = value.filter(|node| node.k() == Kind::Assignment) {
             targets.extend(node.field("left"));
             annotation = annotation.or(node.field("type"));
@@ -808,7 +788,6 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Whether this is `name = call(name)`.
     fn is_decorated(&mut self, call: Node<'_>, targets: &[Node<'_>]) -> bool {
         let ([target], Some(list)) = (targets, call.field("arguments")) else {
             return false;
@@ -819,7 +798,7 @@ impl<'t> Lower<'t, '_> {
         is_name(*target) && arguments.any(|argument| self.budget.spend(1) && is_name(argument))
     }
 
-    /// Whether this is `self.name = self.name + more`, which needs an attribute from elsewhere.
+    /// A read-modify-write requires an existing attribute, not a new definition.
     fn is_updated(&self, value: Node<'_>, targets: &[Node<'_>]) -> bool {
         let [target] = targets else {
             return false;
@@ -837,7 +816,7 @@ impl<'t> Lower<'t, '_> {
     ) {
         let last = self.text_of(annotation);
         let last = last.rsplit_once('.').map_or(last, |(_, last)| last);
-        // `Final` alone leaves it to the value.
+        // Bare `Final` infers the type from the initializer.
         if let ("TypeAlias" | "Final" | "ClassVar", Some(value)) = (last, value) {
             self.annotation(annotation);
             self.ops.push(Op::Pop);
@@ -914,7 +893,6 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Binds a target to the value on the stack.
     fn assign(&mut self, target: Node<'_>, how: How) {
         self.deeper(
             |this| this.assign_inside(target, how),
@@ -991,7 +969,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Notes `module.name = value` if an import binds the first name.
+    /// Track cross-module attribute writes rooted at imported names.
     fn patch(&mut self, target: Node<'_>, name: u32) {
         let mut path = Vec::new();
         let mut first = target.field("object");
@@ -1003,7 +981,7 @@ impl<'t> Lower<'t, '_> {
             return;
         };
         let first = self.name_of(first);
-        // The name can also be a variable of the function around this.
+        // A local binding in an enclosing function can shadow the import.
         let mut scope = self.current;
         while let Some(building) = self
             .scopes
@@ -1034,7 +1012,6 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// The class whose attributes `self.name` binds here.
     fn class_of_receiver(&mut self, attribute: Node<'_>) -> Option<u32> {
         let object = attribute.field("object")?;
         if object.k() != Kind::Identifier {
@@ -1064,7 +1041,6 @@ impl<'t> Lower<'t, '_> {
         None
     }
 
-    /// The variable of the class for an attribute of `self` that is bound here.
     fn own_attribute(&mut self, attribute: Node<'_>, how: How) -> Option<(u32, At)> {
         let class = self.class_of_receiver(attribute)?;
         let node = attribute.field("attribute")?;
@@ -1129,7 +1105,6 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
-    /// Ends the scope of the names of a comprehension.
     fn reveal(&mut self, names: &[u32]) {
         for name in names {
             if let Some(entries) = self.hidden.get_mut(name) {
@@ -1174,14 +1149,12 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
-    /// The block of `else` or `finally`.
     fn clause(&mut self, clause: Node<'_>) {
         if let Some(block) = clause.part(Kind::Block) {
             self.block(block);
         }
     }
 
-    /// Only `break` ends an endless loop.
     fn start_loop(&mut self, is_endless: bool) {
         let here = self.here();
         let number = here.loops;
@@ -1189,7 +1162,7 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Loop { number, is_endless });
     }
 
-    /// `break` skips the `else` of a loop.
+    /// `break` bypasses the loop's `else` block.
     fn end_loop(&mut self, node: Node<'_>) {
         self.ops.push(Op::EndLoop);
         if let Some(alternative) = node.field("alternative") {
@@ -1283,7 +1256,7 @@ impl<'t> Lower<'t, '_> {
         let mut parts = parts.collect::<Vec<_>>().into_iter();
         let mut alias = None;
         if let Some(mut value) = parts.next() {
-            // `except Error as error`, and `except Error, error` in old code.
+            // Accept `as` and the Python 2 comma syntax.
             let mut target = parts.next();
             if value.k() == Kind::AsPattern {
                 let mut inner = value.parts();
@@ -1311,7 +1284,7 @@ impl<'t> Lower<'t, '_> {
             if let Some(entries) = self.caught.get_mut(&name) {
                 entries.pop();
             }
-            // Functions see another value that the name gets here after them.
+            // Rebinding the exception alias invalidates earlier closure hints.
             let count = self.here().bindings[variable as usize].count;
             _ = self.budget.spend(self.hints.len() - first);
             self.hints[first..]
@@ -1321,7 +1294,7 @@ impl<'t> Lower<'t, '_> {
         } else {
             self.clause(node);
         }
-        // `del` runs at its end.
+        // Python deletes the exception alias at the end of the handler.
         if let Some(alias) = alias {
             self.statement(|this| this.unbind(alias));
         }
@@ -1332,7 +1305,6 @@ impl<'t> Lower<'t, '_> {
         let clause = node.part(Kind::WithClause);
         let items = clause.into_iter().flat_map(|clause| clause.parts());
         let items = items.filter_map(|item| item.field("value"));
-        // `with (a as b, c as d):`
         let values = items.flat_map(|value| {
             let is_list = matches!(value.k(), Kind::Tuple | Kind::Parenthesized)
                 && value.part(Kind::AsPattern).is_some();
@@ -1359,7 +1331,7 @@ impl<'t> Lower<'t, '_> {
                 }
             });
         }
-        // The object can keep an exception to itself.
+        // `__exit__` can suppress an exception.
         self.ops.push(Op::Try);
         if let Some(body) = node.field("body") {
             self.block(body);
@@ -1367,7 +1339,7 @@ impl<'t> Lower<'t, '_> {
         self.end_try();
     }
 
-    /// Goes on after everything since `Try` and after an exception anywhere in it.
+    /// Merge normal completion with exceptions from any point in the `try` block.
     fn end_try(&mut self) {
         self.ops.extend([
             Op::Except,
@@ -1395,7 +1367,6 @@ impl<'t> Lower<'t, '_> {
         self.cases(node, hidden, Some(subject));
     }
 
-    /// `match a, b:`
     fn match_many(&mut self, node: Node<'_>) {
         let hidden = self.add_hidden();
         self.statement(|this| {
@@ -1452,7 +1423,6 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Merge { falls_through });
     }
 
-    /// Matches the parts of a sequence on the stack.
     fn patterns(&mut self, patterns: &[Node<'_>]) {
         let is_star = |node: &Node<'_>| {
             node.k() == Kind::SplatPattern
@@ -1471,7 +1441,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Matches the value on the stack. `subject` is the code that it comes from.
+    /// Match the stack value while retaining the subject expression for narrowing.
     fn pattern(&mut self, node: Node<'_>, subject: Option<Node<'_>>) {
         self.deeper(
             |this| this.pattern_inside(node, subject),
@@ -1499,7 +1469,6 @@ impl<'t> Lower<'t, '_> {
                 let parts = node.parts().collect::<Vec<_>>();
                 if let [inner, name] = parts[..] {
                     self.ops.push(Op::Dup);
-                    // The name gets the type that the pattern asks for.
                     let class = innermost_class(inner);
                     if let Some(class) = class {
                         self.ops.push(Op::Pop);
@@ -1556,7 +1525,7 @@ impl<'t> Lower<'t, '_> {
             let names = class.parts().collect::<Vec<_>>();
             self.dotted(&names);
             self.ops.push(Op::Instantiate);
-            // The subject has this class in the block.
+            // Narrow the subject inside a matching class pattern.
             if let Some(subject) = subject.filter(|node| node.k() == Kind::Identifier) {
                 let is_quiet = std::mem::replace(&mut self.is_quiet, true);
                 self.expression(subject);
@@ -1592,7 +1561,7 @@ impl<'t> Lower<'t, '_> {
                     self.ops.push(Op::Pop);
                 }
             } else {
-                // Which attribute this is depends on `__match_args__`.
+                // `__match_args__` maps positional patterns to attributes.
                 self.ops.push(Op::Pop);
                 self.unknown();
                 self.pattern(inner, None);
@@ -1601,7 +1570,6 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Pop);
     }
 
-    /// `a.b.c` in a pattern.
     fn dotted(&mut self, parts: &[Node<'_>]) {
         let Some((first, rest)) = parts.split_first() else {
             return self.unknown();
@@ -1618,8 +1586,6 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    // Imports.
-
     fn import_path(&mut self, level: u32, node: Option<Node<'_>>) -> u32 {
         let mut parts = Vec::new();
         for part in node.into_iter().flat_map(|node| node.parts()) {
@@ -1632,11 +1598,10 @@ impl<'t> Lower<'t, '_> {
         self.out.imports.len() as u32 - 1
     }
 
-    /// The variable that an import binds.
     fn import_as(&mut self, name: u32, at: At) -> u32 {
         let is_global = self.here().redirected.get(&name) == Some(&true);
         if is_global {
-            // The variable of the module gets no value, but it exists.
+            // Register the module binding even though the import runs in this scope.
             let variable = self.named_variable(0, name);
             self.note_binding(0, variable, at, How::Imported, 1);
         }
@@ -1694,7 +1659,7 @@ impl<'t> Lower<'t, '_> {
         self.statement(|this| this.ops.push(Op::ImportPath { import }));
         if node.part(Kind::WildcardImport).is_some() {
             self.out.stars.push((import, self.blocks == 1));
-            // It can replace everything that the module has so far.
+            // A star import may shadow any existing module binding.
             if self.budget.spend(self.scopes[0].bindings.len()) {
                 let bindings = self.scopes[0].bindings.iter_mut();
                 bindings.for_each(|bindings| bindings.count += 1);
@@ -1729,9 +1694,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    // Definitions.
-
-    /// Runs `write` with an empty program in another scope, and returns what it wrote.
+    /// Isolate a nested program from the enclosing scope and annotation context.
     fn within(&mut self, scope: u32, part: Part, write: impl FnOnce(&mut Self)) -> Vec<Op> {
         let current = std::mem::replace(&mut self.current, scope);
         let ops = std::mem::take(&mut self.ops);
@@ -1744,7 +1707,7 @@ impl<'t> Lower<'t, '_> {
         std::mem::replace(&mut self.ops, ops)
     }
 
-    /// What decorators say by their names alone.
+    /// Recognize decorator roles syntactically, before import resolution.
     fn decorator_flags(&self, decorators: &[Node<'_>], own: &str) -> Flags {
         let mut flags = Flags::default();
         for decorator in decorators {
@@ -1768,7 +1731,7 @@ impl<'t> Lower<'t, '_> {
         flags
     }
 
-    /// Finds the definition before a new one that belongs to the same thing.
+    /// Overloads and property accessors share a definition head.
     fn join_definition(&mut self, scope: u32) -> Option<u32> {
         let own = &self.scopes[scope as usize].scope;
         let (name, flags) = (own.name, own.flags);
@@ -1822,7 +1785,7 @@ impl<'t> Lower<'t, '_> {
     }
 
     fn decorators(&mut self, decorators: &[Node<'_>], own: &str, previous: Option<u32>) {
-        // The one next to the definition is called first.
+        // Apply decorators from innermost to outermost.
         for decorator in decorators.iter().rev() {
             let accessor = decorator.field("object").filter(|object| {
                 decorator.k() == Kind::Attribute
@@ -1840,7 +1803,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Binds a class with its decorators, or a function, whose decorators are in its header.
+    /// Apply class decorators here; function decorators run in the header program.
     fn define(&mut self, scope: u32, name: u32, at: At, decorators: &[Node<'_>]) {
         self.statement(|this| {
             for decorator in decorators {
@@ -1919,7 +1882,7 @@ impl<'t> Lower<'t, '_> {
         self.statement(|this| this.header_walruses(&[node.field("superclasses")]));
     }
 
-    /// `name := value` in a header binds a name where the definition is.
+    /// Header assignment expressions bind in the enclosing scope.
     fn header_walruses(&mut self, parts: &[Option<Node<'_>>]) {
         for part in parts.iter().flatten() {
             let text = self.text_of(*part);
@@ -1929,11 +1892,11 @@ impl<'t> Lower<'t, '_> {
             let mut waiting = vec![*part];
             while let Some(node) = waiting.pop().filter(|_| self.budget.spend(1)) {
                 match node.k() {
-                    // Only the header of an inner function runs here, and that is a part of it.
+                    // Lambda defaults run now; the body runs on invocation.
                     Kind::Lambda => waiting.extend(node.field("parameters")),
                     Kind::NamedExpression => {
                         if self.part != Part::Body {
-                            // The code around this one finds it as well.
+                            // The enclosing header traversal handles nested assignments.
                             continue;
                         }
                         let (Some(name), Some(value)) = (node.field("name"), node.field("value"))
@@ -1952,7 +1915,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// A base can have types in brackets, which can be written as strings.
+    /// Generic bases can contain string forward references.
     fn base(&mut self, node: Node<'_>) {
         match node.k() {
             Kind::Subscript => self.annotation(node),
@@ -2017,7 +1980,7 @@ impl<'t> Lower<'t, '_> {
         self.statement(|this| this.header_walruses(&[node.field("parameters")]));
     }
 
-    /// Whether a body is only `...`, perhaps after a text.
+    /// Recognize a stub body with an optional docstring.
     fn is_stub(&self, body: Node<'_>) -> bool {
         let mut has_ellipsis = false;
         body.parts().all(|statement| {
@@ -2029,7 +1992,7 @@ impl<'t> Lower<'t, '_> {
         }) && has_ellipsis
     }
 
-    /// Python 2 has patterns as parameters.
+    /// Python 2 permits tuple-unpacking parameters.
     fn old_patterns(&mut self, patterns: &[Node<'_>]) {
         for pattern in patterns {
             self.statement(|this| {
@@ -2039,7 +2002,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Adds the parameters of a function, and returns those with something to evaluate.
+    /// Register all parameters, retaining annotations and defaults for header evaluation.
     fn parameters<'n>(
         &mut self,
         scope: u32,
@@ -2108,7 +2071,7 @@ impl<'t> Lower<'t, '_> {
             let number = self.add_variable(scope, text, VariableKind::Parameter, at);
             let building = &mut self.scopes[scope as usize];
             building.scope.variables[number as usize].is_assigned = true;
-            // The argument stays something of its own if a `def` or an import takes the name.
+            // A later definition or import must not erase the parameter symbol.
             building.bindings[number as usize] = Bindings {
                 is_replaced: true,
                 ..Bindings::default()
@@ -2164,9 +2127,7 @@ impl<'t> Lower<'t, '_> {
         self.header_walruses(&[node.field("parameters")]);
     }
 
-    // Expressions.
-
-    /// An expression whose strings are code.
+    /// Treat strings as forward references in annotation context.
     fn annotation(&mut self, node: Node<'_>) {
         let was = std::mem::replace(&mut self.is_annotation, true);
         self.expression(node);
@@ -2179,13 +2140,13 @@ impl<'t> Lower<'t, '_> {
         self.is_annotation = was;
     }
 
-    /// Writes the steps that put the value of an expression on the stack.
+    /// Leave one expression result on the stack.
     fn expression(&mut self, node: Node<'_>) {
         self.deeper(|this| this.expression_inside(node), Self::unknown);
     }
 
     fn expression_inside(&mut self, node: Node<'_>) {
-        // The left side of these can be nested without a limit, as in `a.b().c().d()`.
+        // Traverse unbounded chains of calls and attributes iteratively.
         let mut around = Vec::new();
         let mut first = node;
         loop {
@@ -2224,7 +2185,6 @@ impl<'t> Lower<'t, '_> {
                 .is_some_and(|arguments| arguments.parts().next().is_none())
     }
 
-    /// Continues with what is on the stack.
     fn step(&mut self, node: Node<'_>, place: Option<Place>) -> Option<Place> {
         match node.k() {
             Kind::Attribute => {
@@ -2258,7 +2218,6 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
-    /// The name in `name` and `a.b.name`.
     fn last_name(&self, node: Node<'_>) -> &'t str {
         let name = match node.k() {
             Kind::Identifier => Some(node),
@@ -2268,13 +2227,12 @@ impl<'t> Lower<'t, '_> {
         name.map_or("", |name| self.text_of(name))
     }
 
-    /// The last name of a function that is called.
     fn callee(&self, call: Node<'_>) -> &'t str {
         let function = call.field("function");
         function.map_or("", |function| self.last_name(function))
     }
 
-    /// Whether a call is `super().name(**others)` in a method with this name and these others.
+    /// Detect same-method `super()` forwarding of the variadic keyword parameter.
     fn is_forwarding(&mut self, call: Node<'_>) -> bool {
         let Some(function) = call
             .field("function")
@@ -2295,7 +2253,6 @@ impl<'t> Lower<'t, '_> {
         let name = self.last_name(function);
         let scope = &self.scopes[self.current as usize].scope;
         let text = |name: u32| self.out.names.get(name as usize).map(|name| &**name);
-        // `**others` is always the last parameter.
         let last = scope.parameters.len().checked_sub(1);
         text(scope.name) == Some(name)
             && last.is_some_and(|last| {
@@ -2304,7 +2261,6 @@ impl<'t> Lower<'t, '_> {
             })
     }
 
-    /// Notes the name of what the current scope calls.
     fn note_call(&mut self, callee: Option<Node<'_>>) {
         let name = callee.and_then(|callee| match callee.k() {
             Kind::Identifier => Some(callee),
@@ -2319,7 +2275,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Where a value is from, if it is a name or an attribute that is only reached by names.
+    /// Recover the root and attribute path of a simple receiver.
     fn path(&mut self, node: Option<Node<'_>>) -> Option<Place> {
         let mut first = node.filter(|_| self.part == Part::Body)?;
         let mut path = Vec::new();
@@ -2337,7 +2293,6 @@ impl<'t> Lower<'t, '_> {
         Some(Place::Path(self.paths.len() as u32 - 1))
     }
 
-    /// The place of a name.
     fn place_of(&mut self, node: Node<'_>) -> Place {
         let name = self.name_of(node);
         match self.hidden.get(&name).and_then(|all| all.last()).copied() {
@@ -2346,7 +2301,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Looks up a [`Place::Path`]. Returns nothing if nothing below it is followed.
+    /// Resolve a deferred path only if tracked attributes depend on it.
     fn followed(&self, scope: u32, place: Option<Place>) -> Option<Place> {
         let building = &self.scopes[scope as usize];
         let Some(Place::Path(number)) = place.filter(|_| !building.chains.is_empty()) else {
@@ -2378,7 +2333,7 @@ impl<'t> Lower<'t, '_> {
         {
             self.ops.push(Op::Marker);
         }
-        // The numbers of the arguments that are types.
+        // Only selected argument positions accept string annotations.
         let types = match callee {
             "cast" => 0..1,
             "NewType" => 1..2,
@@ -2414,7 +2369,7 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
-    /// The function in `staticmethod(name)` gets no object.
+    /// `staticmethod` suppresses receiver binding.
     fn loosen(&mut self, call: Node<'_>) {
         let first = call.field("arguments").and_then(|list| list.parts().next());
         let Some(first) = first.filter(|first| first.k() == Kind::Identifier) else {
@@ -2468,10 +2423,9 @@ impl<'t> Lower<'t, '_> {
         self.index(base, parts.collect());
     }
 
-    /// The parts in brackets after `base`.
     fn index(&mut self, base: &str, mut parts: Vec<Node<'_>>) {
         let was_annotation = self.is_annotation;
-        // `Callable[[A, B], C]` counts as `Callable[A, B, C]`.
+        // Flatten the parameter list in `Callable[[A, B], C]`.
         if let ("Callable", [first, _]) = (base, &parts[..]) {
             let first = match first.k() {
                 Kind::Type => first.parts().next().unwrap_or(*first),
@@ -2514,7 +2468,7 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
-    /// Tells [`Self::look_up`] which variable a name means.
+    /// Attach a binding hint for deferred [`Self::look_up`].
     fn hint(&mut self, owner: (u32, u32)) -> u32 {
         let (scope, variable) = owner;
         let count = self.scopes[scope as usize].bindings[variable as usize].count;
@@ -2560,7 +2514,6 @@ impl<'t> Lower<'t, '_> {
         Some(Place::Name(name))
     }
 
-    /// An expression that does not start with another one.
     fn innermost(&mut self, node: Node<'_>) -> Option<Place> {
         match node.k() {
             Kind::Identifier => return self.name(node),
@@ -2589,7 +2542,6 @@ impl<'t> Lower<'t, '_> {
             Kind::None => self.ops.push(Op::Const(Const::None)),
             Kind::Ellipsis => self.ops.push(Op::Const(Const::Ellipsis)),
             Kind::Call => {
-                // Only `super()` gets here.
                 let at = node.field("function").map(|function| self.at(function));
                 self.ops.push(Op::Super {
                     at: at.unwrap_or(At::NONE),
@@ -2622,7 +2574,7 @@ impl<'t> Lower<'t, '_> {
                 self.ops.push(Op::Unary);
             }
             Kind::ComparisonOperator => {
-                // In `a < b < c` nobody looks at `c` if `a < b` is false.
+                // Chained comparisons short-circuit on the first false result.
                 let has_walrus = self.has_walrus(node);
                 let mut count = 0;
                 for part in node.parts() {
@@ -2714,7 +2666,6 @@ impl<'t> Lower<'t, '_> {
         None
     }
 
-    /// Whether there can be `name := value` in some code.
     fn has_walrus(&self, node: Node<'_>) -> bool {
         let text = self.text_of(node);
         self.budget.spend(text.len() / 64) && text.contains(":=")
@@ -2760,7 +2711,7 @@ impl<'t> Lower<'t, '_> {
                             }
                         }
                     }
-                    // A specifier can have expressions of its own.
+                    // Format specifiers may contain nested expressions.
                     Kind::Other if part.kind() == "format_expression" => {
                         if let Some(inner) = part.field("expression") {
                             self.plain(inner);
@@ -2777,7 +2728,7 @@ impl<'t> Lower<'t, '_> {
         }));
     }
 
-    /// Reads a string as code, as annotations do.
+    /// Parse a string annotation as an expression with file-relative offsets.
     fn forward_reference(&mut self, node: Node<'_>) -> bool {
         let mut parts = node.parts();
         let (Some(start), Some(content), Some(_), None) =
@@ -2795,7 +2746,6 @@ impl<'t> Lower<'t, '_> {
         }
         let text = whole.trim_start();
         let start = self.base + content.start_byte() + (whole.len() - text.len());
-        // Most of them are a name.
         if text.split('.').all(is_name) {
             if text == "None" {
                 self.ops.push(Op::Const(Const::None));
@@ -2843,8 +2793,8 @@ impl<'t> Lower<'t, '_> {
         true
     }
 
-    /// Lists of data often have thousands of elements with the same type. One of them is enough,
-    /// unless there are names in it.
+    /// Collapse adjacent identical element programs. Source positions distinguish
+    /// name occurrences that need separate links.
     fn element(&mut self, last: &mut Vec<Op>, write: impl FnOnce(&mut Self)) -> bool {
         let start = self.ops.len();
         write(self);
@@ -2870,7 +2820,7 @@ impl<'t> Lower<'t, '_> {
                 ) {
                     kind = DisplayKind::LongTuple;
                 }
-                // The positions matter, but not in tuples that nobody takes apart by hand.
+                // Preserve positional types only for short tuples.
                 if count < 16 {
                     self.expression(part);
                     count += 1;
@@ -2891,7 +2841,7 @@ impl<'t> Lower<'t, '_> {
                 if part.k() == Kind::Pair {
                     this.pair(part);
                 } else {
-                    // `**other` has its own keys, and any of its values.
+                    // Mapping unpacking contributes both keys and values.
                     this.unknown();
                     match part.parts().next() {
                         Some(other) => this.expression(other),
@@ -2962,7 +2912,7 @@ impl<'t> Lower<'t, '_> {
         self.ops.push(Op::Display { kind, count: 1 });
     }
 
-    /// Binds the targets of a comprehension, which only it can see.
+    /// Comprehension targets shadow outer bindings without leaking into the parent.
     fn assign_hidden(&mut self, target: Node<'_>, names: &mut Vec<u32>) {
         self.deeper(
             |this| this.assign_hidden_inside(target, names),
@@ -3045,7 +2995,7 @@ impl<'t> Lower<'t, '_> {
             first = left;
         }
         self.expression(first);
-        // Each of the others can be the last one that runs.
+        // Short-circuiting can stop after any operand, including a named assignment.
         let has_walrus = self.has_walrus(node);
         match has_walrus {
             true => self.ops.push(Op::Try),
@@ -3073,9 +3023,7 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
-    // What conditions say.
-
-    /// Follows from a condition that holds or does not, for the statements after this place.
+    /// Emit narrowing facts for the branch where the condition has the given truth value.
     fn facts(&mut self, condition: Node<'_>, holds: bool) {
         let mut facts = Vec::new();
         self.collect_facts(condition, holds, &mut facts);
@@ -3180,7 +3128,7 @@ impl<'t> Lower<'t, '_> {
                     if !tokens.iter().any(|token| condition.has_token(token)) {
                         return;
                     }
-                    // `type(value) is Class`, and the same for `type(value) is type(other)`.
+                    // Class identity tests can compare two `type` results.
                     for (one, other) in [(*left, *right), (*right, *left)] {
                         if let Some(subject) = self.with_class(one)
                             && self.is_class_list(other)
@@ -3199,7 +3147,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// The value whose class `type(value)` or `value.__class__` is.
+    /// Extract the subject of `type(value)` or `value.__class__`.
     fn with_class<'n>(&self, node: Node<'n>) -> Option<Node<'n>> {
         match node.k() {
             Kind::Call if self.callee(node) == "type" => {
@@ -3215,8 +3163,8 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// Whether the classes in a condition are only names. The code for them is written again for
-    /// every place where the condition says something, and names have no conditions in them.
+    /// Restrict repeated class-test evaluation to bounded expressions that cannot
+    /// recursively introduce more conditions.
     fn is_class_list(&self, node: Node<'_>) -> bool {
         let mut waiting = vec![node];
         let mut count = 0;
@@ -3244,7 +3192,6 @@ impl<'t> Lower<'t, '_> {
         rest.is_some() && rest == place
     }
 
-    /// Notes that something happened to attributes that are not followed, if this is their place.
     fn set_rest(&mut self, place: Place) {
         if let Place::Variable(variable) = place
             && self.is_rest(Some(place))
@@ -3255,7 +3202,7 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
-    /// The place of a name or of an attribute that is only reached by names.
+    /// Track only body expressions rooted at a name and reached by attribute access.
     fn make_place(&mut self, node: Node<'_>) -> Option<Place> {
         if self.part != Part::Body {
             return None;
@@ -3316,8 +3263,6 @@ impl<'t> Lower<'t, '_> {
         Some(place)
     }
 
-    // Names.
-
     fn finish(mut self) -> Lowered {
         for number in 0..self.scopes.len() {
             for is_header in [true, false] {
@@ -3376,8 +3321,7 @@ impl<'t> Lower<'t, '_> {
             scope.writes = building.writes.into_iter().collect();
             scope.calls = building.calls.into_iter().collect();
             for (variable, bindings) in scope.variables.iter_mut().zip(&building.bindings) {
-                // A definition says more than its decorators, and `None` in the place of a missing
-                // import says nothing.
+                // Decoration preserves the definition; a `None` import fallback adds no symbol.
                 if bindings.is_defined && !bindings.is_replaced
                     || bindings.is_imported && bindings.is_only_none
                 {
@@ -3399,19 +3343,17 @@ impl<'t> Lower<'t, '_> {
         scope.variables[variable as usize].is_shared = true;
     }
 
-    /// Notes that a scope needs the value that a variable has where the scope is defined. Returns
-    /// false if any value will do or if the scope sees a later one. That is so in functions, unless
-    /// the variable is a caught exception.
+    /// Capture the definition-time value through intervening eager scopes.
+    /// Except for caught exceptions, deferred functions read later bindings.
     fn note_early(&mut self, start: u32, owner: u32, variable: u32, is_caught: bool) -> bool {
         let building = &self.scopes[owner as usize];
         let is_parameter = (variable as usize) < building.scope.parameters.len();
         let count = building.bindings[variable as usize].count + u32::from(is_parameter);
-        // In a class, the only value of a name can be missing. Then the module has another one.
+        // Even a single class binding can be absent, exposing a module binding.
         if count < 2 && building.scope.kind != ScopeKind::Class {
             return false;
         }
-        // All classes and headers on the way there run at the same time. A body of a function runs
-        // later.
+        // Headers and class bodies execute immediately; function bodies are deferred.
         let mut inner = vec![start];
         let Building { part, scope, .. } = &self.scopes[start as usize];
         let (mut part, mut parent) = (*part, scope.parent);
@@ -3429,7 +3371,7 @@ impl<'t> Lower<'t, '_> {
             inner.push(parent);
             (part, parent) = (around.part, around.scope.parent);
         }
-        // An entry takes as much as a few steps.
+        // Charge capture metadata against the generated instruction budget.
         if !self.add(4 * inner.len()) {
             return false;
         }
@@ -3439,7 +3381,6 @@ impl<'t> Lower<'t, '_> {
         true
     }
 
-    /// Finds the variable that a name means in a part of a scope.
     fn look_up(&mut self, start: u32, part: Part, name: u32, at: At, hint: u32) -> Op {
         let found = |scope: u32, variable: u32| Op::Outer {
             scope,
@@ -3453,7 +3394,7 @@ impl<'t> Lower<'t, '_> {
             Part::Early => false,
             Part::Types => true,
             Part::Body if is_hidden => true,
-            // Everything that the body binds hides them.
+            // Body bindings shadow type parameters.
             Part::Body => !(own.named.contains_key(&name) || own.redirected.contains_key(&name)),
         };
         if let Some(variable) = own.type_parameters.get(&name).filter(|_| sees_types) {
@@ -3467,7 +3408,7 @@ impl<'t> Lower<'t, '_> {
                 Some(false) => {}
                 None => {
                     if let Some(variable) = own.named.get(&name).copied() {
-                        // Before a class binds a name, it is the one of the module.
+                        // Before the class binds a name, the module binding is visible.
                         let module = self.scopes[0].named.get(&name).copied();
                         if let Some(outer) = module.filter(|_| start != 0)
                             && self.scopes[start as usize].scope.kind == ScopeKind::Class
@@ -3487,7 +3428,7 @@ impl<'t> Lower<'t, '_> {
             hint => self.hints.get(hint as usize).map(|hint| hint.owner),
         };
         let mut is_first = is_header;
-        // The part of the next scope that everything so far is in.
+        // Visibility depends on which part of the parent contains this scope.
         let mut part = self.scopes[start as usize].part;
         while let Some(building) = self.scopes.get(scope as usize)
             && self.budget.spend(1)
@@ -3506,10 +3447,10 @@ impl<'t> Lower<'t, '_> {
             }
             let variable = named.filter(|_| is_visible);
             let is_later = variable.is_some() && hint == NOT_YET_IN_CLASS && is_first;
-            // `global` counts for the functions inside as well.
+            // A `global` declaration redirects nested lookups too.
             let is_global = is_visible && building.redirected.get(&name) == Some(&true);
             if scope != 0 && (is_later || is_global) {
-                // A class has the one of the module until it binds its own.
+                // Class lookups before a local binding fall back to the module.
                 (part, scope, is_first) = (Part::Body, 0, false);
                 continue;
             }
@@ -3538,7 +3479,7 @@ impl<'t> Lower<'t, '_> {
     }
 }
 
-/// The name in `T`, `T: bound` and `*Ts`.
+/// Type parameter name independent of bounds and variadic markers.
 fn innermost_type(mut node: Node<'_>) -> Node<'_> {
     for _ in 0..8 {
         let is_around = matches!(
@@ -3553,7 +3494,6 @@ fn innermost_type(mut node: Node<'_>) -> Node<'_> {
     node
 }
 
-/// The class pattern that a pattern consists of.
 fn innermost_class(mut node: Node<'_>) -> Option<Node<'_>> {
     while node.k() == Kind::CasePattern {
         node = node.parts().next()?;

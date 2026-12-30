@@ -1,5 +1,5 @@
-//! Debounced watch scheduler that coalesces filesystem events into manifest-fast and
-//! semantic-followup index work without letting concurrent refresh classes collide.
+//! Coalesces edits per repository and prioritizes manifest refreshes over semantic follow-ups.
+//! Each class has its own concurrency limit and retry backoff.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -33,28 +33,20 @@ pub(super) struct ScheduledRefresh {
     pub class: WatchRefreshClass,
 }
 
-/// Agent/operator-facing dual-class queue snapshot for one repository (EXP-hotpath-queue D).
-///
-/// Depth counts pending + in-flight units across the two refresh classes only — there is no
-/// third `agent_hot` class (EXP-hotpath-queue A).
+/// Watch status for one repository. New edits can queue work while a refresh is in flight.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WatchRepositoryQueueSnapshot {
-    /// Manifest-fast refresh is debounced/queued but not yet running.
     pub manifest_fast_pending: bool,
-    /// Semantic-followup refresh is queued after a successful manifest-fast pass.
     pub semantic_followup_pending: bool,
-    /// Manifest-fast worker currently holds this repository.
     pub manifest_fast_in_flight: bool,
-    /// Semantic-followup worker currently holds this repository.
     pub semantic_followup_in_flight: bool,
-    /// Sampled dirty path count retained for status hints (not a full change set).
+    /// Distinct path hints across both classes, including work in flight.
     pub dirty_path_hint_count: usize,
-    /// Oldest `first_pending_at` across pending classes (tokio Instant).
     pub(crate) oldest_first_pending_at: Option<Instant>,
 }
 
 impl WatchRepositoryQueueSnapshot {
-    /// Pending + in-flight units for dual-class watch (0..=4).
+    /// Counts pending and active refreshes separately, not individual paths.
     pub fn refresh_queue_depth(&self) -> usize {
         usize::from(self.manifest_fast_pending)
             + usize::from(self.semantic_followup_pending)
@@ -62,13 +54,12 @@ impl WatchRepositoryQueueSnapshot {
             + usize::from(self.semantic_followup_in_flight)
     }
 
-    /// Best-effort age of oldest pending debounce/retry signal (not a hard ETA).
+    /// Time since the oldest pending signal, excluding active work.
     pub fn oldest_pending_age_ms(&self, now: Instant) -> Option<u64> {
         self.oldest_first_pending_at
             .map(|at| now.saturating_duration_since(at).as_millis() as u64)
     }
 
-    /// Whether any dual-class unit is queued or actively refreshing this repository.
     pub fn has_pending_or_in_flight(&self) -> bool {
         self.refresh_queue_depth() > 0
     }
@@ -163,8 +154,7 @@ impl RefreshQueueState {
         retry_delay
     }
 
-    /// Waits for a task of another owner, which is no failure and so does not lengthen the delay.
-    /// Returns whether it did not wait before.
+    /// Contention defers a refresh without increasing the failure backoff.
     fn defer(&mut self, now: Instant, delay: Duration) -> bool {
         self.debounce_deadline = None;
         self.retry_deadline.replace(now + delay).is_none()
@@ -259,7 +249,7 @@ impl RepositoryWatchState {
 
     fn enqueue_semantic_followup(&mut self, now: Instant) {
         if self.semantic_followup.active {
-            // It works on an older snapshot, so the new one needs another run after it.
+            // The active worker is embedding an older snapshot.
             self.semantic_followup.rerun_requested = true;
         } else if !self.semantic_followup.pending {
             self.semantic_followup.enqueue(now);
@@ -301,7 +291,7 @@ impl RepositoryWatchState {
             WatchRefreshClass::SemanticFollowup => {
                 self.semantic_followup_inflight_paths.clear();
                 self.semantic_followup.mark_succeeded(now);
-                // An index run beside it can still ask for a follow-up of its own paths.
+                // A concurrent manifest refresh may still need these paths for its follow-up.
                 if !self.semantic_followup.pending && !self.manifest_fast.active {
                     self.semantic_followup_paths.clear();
                 }
@@ -346,7 +336,7 @@ impl RepositoryWatchState {
         }
     }
 
-    /// Embeddings can take minutes, so an edit is indexed beside them. They wait for the index.
+    /// Manifest work can start during embedding, but embedding waits for an active manifest run.
     fn ready_at(&self, class: WatchRefreshClass) -> Option<Instant> {
         if self.manifest_fast.active {
             return None;
@@ -423,8 +413,7 @@ impl WatchSchedulerState {
             });
     }
 
-    /// Remembers whether the database of a repository exists. Returns whether it has been deleted
-    /// since the last look.
+    /// Reports only the transition from an existing database to a missing one.
     pub(super) fn notice_database(&mut self, repository_id: &str, exists: bool) -> bool {
         let Some(state) = self.repositories.get_mut(repository_id) else {
             return false;
@@ -567,8 +556,7 @@ impl WatchSchedulerState {
             .map(|state| state.mark_failed(class, now, retry))
     }
 
-    /// Tries a ready refresh again after `delay`, because another task holds its repository.
-    /// Returns whether it did not wait before.
+    /// Reschedules a busy repository. Returns `true` only when no retry was already scheduled.
     pub(super) fn defer(
         &mut self,
         repository_id: &str,
@@ -612,7 +600,6 @@ impl WatchSchedulerState {
             .unwrap_or(false)
     }
 
-    /// Dual-class queue snapshot for MCP/agent observability (no third hot-path class).
     pub(super) fn repository_queue_snapshot(
         &self,
         repository_id: &str,
@@ -648,7 +635,6 @@ impl WatchSchedulerState {
         })
     }
 
-    /// Publish dual-class queue snapshots for all known repositories (EXP-hotpath-queue D).
     pub(super) fn publish_queue_snapshots(
         &self,
         out: &mut BTreeMap<String, WatchRepositoryQueueSnapshot>,
@@ -661,7 +647,6 @@ impl WatchSchedulerState {
         }
     }
 
-    /// Age in ms of the oldest pending signal for a class, if pending (hotpath measure A).
     pub(super) fn pending_age_ms(
         &self,
         repository_id: &str,

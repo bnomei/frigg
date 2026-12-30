@@ -1,8 +1,5 @@
-//! Keeps of the code of a file what other files can notice.
-//!
-//! The result says what every module, class and function hands out: its variables, attributes and
-//! results, and the statements that decide about them. A changed line that has no part in this
-//! leaves the result as it is, and so do comments and moved code.
+//! Slices Python scope programs to the statements that affect visible bindings and results.
+//! Omitting positions and unrelated operations keeps moves and local edits out of stored facts.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -12,12 +9,12 @@ use crate::code::{
 };
 use crate::lower::Lowered;
 
-/// Gives names and arguments new numbers in the order of their use.
+/// Assign compact name and argument indices in order of first use.
 #[derive(Default)]
 struct Renumber<'a> {
     from: Option<&'a FileCode>,
     names: FxHashMap<u32, u32>,
-    /// The objects in the current scope with attributes that are followed.
+    /// Receivers of tracked attributes in this scope.
     places: FxHashSet<Place>,
     out: FileCode,
 }
@@ -42,7 +39,7 @@ impl Renumber<'_> {
         })
     }
 
-    /// The same step without places in the text.
+    /// Remaps indices and strips source positions.
     fn op(&mut self, op: Op) -> Op {
         let at = At::NONE;
         match op {
@@ -177,7 +174,6 @@ impl Renumber<'_> {
     }
 }
 
-/// The variable that a step reads.
 fn read_variable(op: Op) -> Option<u32> {
     match op {
         Op::Local { variable, .. } | Op::Narrow { variable, .. } => Some(variable),
@@ -186,7 +182,6 @@ fn read_variable(op: Op) -> Option<u32> {
     }
 }
 
-/// The variables of its own scope that a step binds.
 fn bound_variable(op: Op) -> Option<u32> {
     match op {
         Op::Store { variable, .. }
@@ -201,12 +196,12 @@ fn bound_variable(op: Op) -> Option<u32> {
     }
 }
 
-/// Finds the statements that decide about something that others can see.
+/// Trace local dependencies backward from statements with cross-file effects.
 fn kept_statements(code: &FileCode, scope: &Scope, statements: &[(u32, u32)]) -> Vec<bool> {
     let is_function = matches!(scope.kind, ScopeKind::Function | ScopeKind::Lambda);
     let is_typed = scope.flags.has(Flags::TYPED_RESULT);
     let class = {
-        // The class whose attributes `self` has here.
+        // Resolve `self` writes against the enclosing class, including nested functions.
         let mut around = scope;
         while matches!(around.kind, ScopeKind::Function | ScopeKind::Lambda)
             && let Some(next) = code.scopes.get(around.parent as usize)
@@ -256,7 +251,7 @@ fn kept_statements(code: &FileCode, scope: &Scope, statements: &[(u32, u32)]) ->
             let Some(variable) = read_variable(*op) else {
                 continue;
             };
-            // All that bind it are looked at once.
+            // Visit all writes to a variable once, regardless of the number of reads.
             for number in binding.remove(&variable).unwrap_or_default() {
                 if !std::mem::replace(&mut kept[number as usize], true) {
                     waiting.push(number as usize);
@@ -267,13 +262,12 @@ fn kept_statements(code: &FileCode, scope: &Scope, statements: &[(u32, u32)]) ->
     kept
 }
 
-/// A branch or loop around a place.
+/// Enclosing branch or loop pending retention.
 struct Around {
-    /// Where it starts in the result.
+    /// Start offset in the output program.
     start: usize,
-    /// The number of a loop.
     number: Option<u32>,
-    /// Something is in it.
+    /// Contains at least one retained operation.
     is_useful: bool,
 }
 
@@ -288,8 +282,7 @@ fn body(code: &FileCode, scope: &Scope, statements: &[(u32, u32)]) -> Vec<Op> {
     }
 }
 
-/// The kept statements with the branches and loops around them, and the steps that leave one of
-/// these loops. Adds the loops that are left.
+/// Retains enclosing control flow. A second pass restores jumps targeting retained loops.
 fn steps(
     scope: &Scope,
     statements: &[(u32, u32)],
@@ -359,7 +352,6 @@ fn steps(
     out
 }
 
-/// What others can notice of the code of a file.
 pub(crate) fn outline(lowered: &Lowered) -> FileCode {
     let code = &lowered.code;
     let mut to = Renumber {

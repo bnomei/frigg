@@ -1,14 +1,13 @@
-//! Expected links next to the code.
+//! Inline reference expectations for PHP and Blade fixtures.
 
 use std::collections::BTreeMap;
 
 use frigg_scip::check::{self, Texts};
 use frigg_scip_php::Php;
 
-/// Resolves a project and compares every line that ends with `//=` with what is behind that: the
-/// symbols of all names on the line, but not those of variables and of what the line declares.
-/// `name?` is an open name, and `|` stands between several symbols of one name. Lines of templates end
-/// with `{{--= ... --}}`.
+/// Checks nonlocal references after `//=` or inside Blade `{{--= ... --}}` markers.
+/// `name?` denotes an open name and `|` separates targets at the same location.
+/// Definitions, local variables and external symbols are excluded.
 #[track_caller]
 pub fn expect(files: &[(&str, &str)]) {
     let texts = files.iter().map(|(path, text)| {

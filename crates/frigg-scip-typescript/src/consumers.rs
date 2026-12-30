@@ -1,10 +1,8 @@
-//! Files in other languages that can use what TypeScript declares: JavaScript, components of Vue,
-//! Svelte and Astro, and templates of Angular.
+//! Scans JavaScript, Vue, Svelte, Astro and Angular templates for possible TypeScript uses.
 //!
-//! Nobody resolves the names in them. But without them a list of all uses would look complete, so
-//! every name that the project declares is left open at its first place in such a file. That also
-//! counts for comments, texts and generated code: what is left out there could be a use.
-//! The start of the crate says which uses are not found.
+//! Each matching project name stays open at its first occurrence, even in comments, strings
+//! or generated code. This flags incomplete references without claiming a resolved target.
+//! See the crate documentation for missed cases.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -22,10 +20,9 @@ const ENDINGS: [&str; 9] = [
 ];
 const TEMPLATE: &str = ".html";
 
-/// Symbols cut names that are longer.
+/// Match the symbol writer's name length limit.
 const MAX_NAME: usize = 200;
-/// How many steps it takes to leave another name for the same thing open. A few letters can stand
-/// for any number of them.
+/// Charge each expansion separately because one export alias can represent many names.
 const COST_OF_NAME: usize = 100;
 
 pub(crate) fn is_consumer(path: &str) -> bool {
@@ -39,7 +36,7 @@ pub(crate) fn resolve(
     out: &mut Writer<'_, TypeScript>,
 ) {
     if path.ends_with(TEMPLATE) {
-        // Most of these have nothing to do with the project.
+        // Scan HTML only when a `templateUrl` matches its path or basename.
         let name = path.rsplit('/').next().unwrap_or(path);
         let mut names = [Name::of(&format!("/{path}")), Name::of(name)].into_iter();
         if !names.any(|name| view.ask(Question::Template(name)).is_some()) {
@@ -51,8 +48,7 @@ pub(crate) fn resolve(
     open_names(path, text, 0..text.len(), is_vue, &mut known, view, out);
 }
 
-/// Leaves everything open in a part of a file that could be a name of the project and is not known
-/// yet.
+/// Mark the first occurrence of each possible project name open, including export aliases.
 pub(crate) fn open_names(
     path: &str,
     text: &str,
@@ -80,7 +76,7 @@ pub(crate) fn open_names(
                     }
                     is_declared
                 }
-                // When nobody answers any more, it could be.
+                // Budget exhaustion cannot rule out a project declaration.
                 _ => view.budget().is_spent(),
             };
             if is_declared {
@@ -90,8 +86,8 @@ pub(crate) fn open_names(
     });
 }
 
-/// Everything in a part of a file that could be a name of TypeScript, some of it more than once:
-/// words, words with a `-` between them, texts in quotes, and modules that these lead to.
+/// Enumerate words, hyphenated names, quoted text and possible module keys. Duplicates
+/// are removed by the caller.
 fn each_name<'t>(
     path: &str,
     text: &'t str,
@@ -101,7 +97,7 @@ fn each_name<'t>(
 ) {
     let bytes = &text.as_bytes()[..part.end];
     let mut at = part.start;
-    // The words before this place that belong together.
+    // Accumulate hyphen-separated words as one candidate.
     let mut parts = Vec::<Range<usize>>::new();
     while at < bytes.len() {
         let start = at;
@@ -134,7 +130,7 @@ fn each_name<'t>(
         let word = &text[start..at];
         each(start..at, word.into());
         if !word.is_ascii() {
-            // These can also be signs, as in `“name”`.
+            // Unicode punctuation can also delimit words, as in `“name”`.
             let is_sign = |sign: char| !sign.is_ascii() && !sign.is_alphanumeric();
             for part in word.split(is_sign).filter(|part| !part.is_empty()) {
                 let first = part.as_ptr() as usize - text.as_ptr() as usize;
@@ -164,7 +160,7 @@ fn each_name<'t>(
     }
 }
 
-/// What a name in a template of Vue can also mean, by its words and the text before it.
+/// Expand Vue tags, event handlers and directives to candidate TypeScript spellings.
 fn names_in_vue(words: &[&str], before: &str) -> Vec<String> {
     let capitals = |words: &[&str]| words.iter().map(|word| capital(word)).collect::<String>();
     let mut names = Vec::new();

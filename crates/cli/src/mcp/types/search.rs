@@ -1,4 +1,4 @@
-//! Search and exploration MCP wire types: text, hybrid, symbol, structural, and `explore` contracts.
+//! MCP requests, result rows, and diagnostics for text, hybrid, symbol, batch, and `explore` queries.
 
 use std::collections::BTreeMap;
 
@@ -908,7 +908,7 @@ pub struct SearchBatchProbeSummary {
 }
 
 impl SearchBatchProbeSummary {
-    /// Build a child summary with compatibility rows owned exclusively by canonical actions.
+    /// Derives trust from the probe kind. Use [`Self::set_next_actions`] to attach recovery.
     pub fn canonical(
         id: String,
         kind: SearchBatchProbeKind,

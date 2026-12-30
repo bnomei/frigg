@@ -1,7 +1,7 @@
-//! A small language that uses all of the crate, as an example and to test it.
+//! Toy resolver for cross-file lookup, consumer pages and injected budget costs.
 //!
-//! Every file is a module. A line declares something, an indented line belongs to what is above it,
-//! and everything after `=` or `do` is code:
+//! Each source file is a module. Indentation groups members under declarations;
+//! `do` introduces expressions.
 //!
 //! ```text
 //! use shapes
@@ -13,7 +13,7 @@
 //!   do make(:make)
 //! ```
 //!
-//! A `.page` is a text in another language that can use these names, and break them with a `-`.
+//! Consumer `.page` files may insert hyphens into project names.
 
 use std::ops::Range;
 
@@ -26,13 +26,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) struct Toy;
 
 stored! {
-    /// What a file says.
     pub(crate) struct Facts {
-        /// The name in a manifest.
         package: Option<Box<str>>,
         uses: Vec<Box<str>>,
         items: Vec<Item>,
-        /// Steps that putting the project together takes, and those of every question about the file.
+        /// Synthetic costs for project construction and module queries.
         waste: u32,
         answer_waste: u32,
     }
@@ -43,22 +41,19 @@ stored! {
     struct Item {
         name: Box<str>,
         kind: Kind,
-        /// The base of a type, or the type of anything else.
+        /// Base type for types, declared type otherwise.
         ty: Option<Box<str>>,
         members: Vec<Item>,
     }
 
     #[derive(Clone, PartialEq, Eq, Hash)]
     pub(crate) enum Question {
-        /// The module that a path stands for.
+        /// Lookup by module name, not full path.
         Module(Name),
-        /// What a name means in a module.
         Scope { module: Key, name: Name },
-        /// What a name means behind something of this type.
         Member { of: Key, name: Name },
-        /// What a declaration says about itself.
         Declared(Key),
-        /// Whether anything in the project can have a name.
+        /// Possible project use in a consumer page.
         Exists(Name),
     }
 }
@@ -66,17 +61,16 @@ stored! {
 written! {
     #[derive(Clone)]
     pub(crate) enum Answer<'p> {
-        /// The module and everything that it declares, in the order of the text.
+        /// Declaration keys in source order for pairing with definition spans.
         Module(&'p (Key, Vec<Key>)),
         Key(Key),
-        /// Several things have the name.
+        /// Ambiguous or dependent on an unknown scope.
         Unclear,
         Declared(&'p Declared),
         Yes,
     }
 
     pub(crate) struct Declared {
-        /// The type of a value, or the base of a type.
         ty: Option<Key>,
         is_outside: bool,
     }
@@ -90,11 +84,10 @@ pub(crate) struct Project {
     members: FxHashMap<(Key, Name), Vec<Key>>,
     declared: FxHashMap<Key, Declared>,
     names: FxHashSet<Name>,
-    /// There can be more names than these.
+    /// When incomplete, `Exists` cannot rule out any name.
     is_incomplete: bool,
 }
 
-/// A part of a line: a name or a sign.
 fn tokens(line: &str, start: usize) -> impl Iterator<Item = Range<usize>> {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
     let bytes = line.as_bytes();
@@ -112,7 +105,6 @@ fn tokens(line: &str, start: usize) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// A line that declares something.
 struct Line {
     is_inside: bool,
     is_function: bool,
@@ -123,10 +115,9 @@ struct Line {
 enum Statement {
     Declares(Line),
     Uses(Range<usize>),
-    /// What comes after `do`.
     Code(Vec<Range<usize>>),
     Wastes(&'static str, u32),
-    /// Stands for a defect of a resolver.
+    /// Simulates a resolver failure.
     Panics,
     Package(Range<usize>),
 }
@@ -174,8 +165,7 @@ fn module_name(path: &str) -> Name {
     Name::of(name.strip_suffix(".toy").unwrap_or(name))
 }
 
-/// The modules in which a file looks for a name, one after the other: its own, those that it uses,
-/// and the library. `None` stands for a module of which nothing is known.
+/// Lookup order: current module, imports, library. `None` preserves an unknown scope.
 fn visible<'t>(
     path: &str,
     uses: impl Iterator<Item = &'t str>,
@@ -185,8 +175,7 @@ fn visible<'t>(
     names.chain([Name::of("std")]).map(module).collect()
 }
 
-/// Looks for a name. When it is not in the modules before one that is not known, it could be
-/// something of that module, and also when several things have the name.
+/// An unknown module can shadow all later matches.
 fn look_up<'p>(
     modules: &[Option<Key>],
     find: impl Fn(Key) -> Option<Answer<'p>>,
@@ -286,8 +275,7 @@ impl Language for Toy {
         let package = symbols.package(package.unwrap_or_default());
         let mut waiting = Vec::new();
         for (number, source) in sources.iter().enumerate() {
-            // Of several files with the same name the last one counts. No file finds a module that is
-            // not known, so names from it stay open.
+            // Last module wins, even if unreadable: never fall back to a shadowed module.
             let Some(facts) = &source.facts else {
                 project.modules.remove(&module_name(&source.path));
                 project.is_incomplete = true;
@@ -334,7 +322,7 @@ impl Language for Toy {
             project.waste.insert(name, facts.answer_waste);
         }
         project.is_incomplete |= budget.is_spent();
-        // All names are known now, so types can refer to later files.
+        // Defer type resolution to allow forward references across files.
         let modules = sources.iter().map(|source| {
             let facts = source.facts.iter();
             let uses = facts.flat_map(|facts| facts.uses.iter().map(|name| &**name));
@@ -382,7 +370,7 @@ impl Language for Toy {
             }
             Question::Member { of, name } => {
                 let mut at = of;
-                // Types can have each other as base.
+                // Inheritance cycles terminate at the budget limit.
                 while budget.spend(1) {
                     if let Some(found) = project.members.get(&(at, name)) {
                         return Some(one(found));
@@ -468,14 +456,14 @@ impl Language for Toy {
     }
 }
 
-/// Every name in a page could be one of the project, and nothing says which.
+/// Pages expose possible project uses but cannot disambiguate targets.
 fn resolve_page(text: &str, view: &View<'_, Toy>, out: &mut Writer<'_, Toy>) {
     let mut start = 0;
     for word in text.split_inclusive(char::is_whitespace) {
         let at = start..start + word.trim_end().len();
         start += word.len();
         let name = word.trim_end().replace('-', "");
-        // Nobody answers any more when the budget is spent.
+        // Exhaustion is not evidence that a word is absent.
         let exists = view.ask(Question::Exists(Name::of(&name))).is_some();
         if name.is_empty() || !exists && !view.budget().is_spent() {
             continue;
@@ -487,13 +475,11 @@ fn resolve_page(text: &str, view: &View<'_, Toy>, out: &mut Writer<'_, Toy>) {
     }
 }
 
-/// Goes through code and says what its names refer to.
 struct Code<'a, 'v, 'w> {
     text: &'a str,
     view: &'a View<'v, Toy>,
     out: &'a mut Writer<'w, Toy>,
     modules: Vec<Option<Key>>,
-    /// What comes next.
     tokens: std::slice::Iter<'a, Range<usize>>,
 }
 
@@ -504,13 +490,13 @@ fn is_name(word: &str) -> bool {
 impl<'a, 'v> Code<'a, 'v, '_> {
     fn read(&mut self, tokens: &'a [Range<usize>]) {
         self.tokens = tokens.iter();
-        // There can be more `)` than `(`.
+        // Resume after unmatched closing parentheses.
         while !self.tokens.as_slice().is_empty() {
             self.chain();
         }
     }
 
-    /// Names behind each other, up to the end or a `)`. Returns the type of the last one.
+    /// Resolve a chain through the next `)` and return its final type.
     fn chain(&mut self) -> Option<Key> {
         let (text, view) = (self.text, self.view);
         let mut before = None;
@@ -522,14 +508,13 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     if inner.is_none() {
                         self.open_part();
                     }
-                    // `f(x)` is about `f`, and `(x)` is about `x`.
+                    // Grouping propagates the inner type; a call keeps the callee's result.
                     if is_first {
                         (before, is_first) = (inner.flatten(), false);
                     }
                 }
                 ")" => break,
-                // `:size` stands for `size: size`. Nothing declares the first one, a parameter. If
-                // it has a capital letter, the package `kit` declares it.
+                // `:size` expands to `size: size`. Capitalized parameter labels belong to `kit`.
                 ":" => {
                     let next = self.tokens.as_slice().first();
                     if let Some(at) = next.filter(|at| is_name(&text[(*at).clone()])) {
@@ -545,7 +530,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     let found = match before {
                         _ if is_first => self.scope(name),
                         Some(of) => view.ask(Question::Member { of, name }),
-                        // Whatever is before the name is not known.
+                        // An unknown receiver cannot rule out a project member.
                         None => Some(Answer::Unclear),
                     };
                     (before, is_first) = (self.link(at, found), false);
@@ -556,8 +541,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         before
     }
 
-    /// Goes to the `)` that belongs to the last `(` when the code between them is too deep. This
-    /// does not call itself, and nothing is known about the names.
+    /// Scan to the matching `)` without recursion after a depth or budget cutoff.
     fn open_part(&mut self) {
         let mut depth = 1;
         while depth > 0
@@ -578,7 +562,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         })
     }
 
-    /// Says what a name refers to, and returns the type of that.
+    /// Returns the receiver type for the next member lookup.
     fn link(&mut self, at: &Range<usize>, found: Option<Answer<'v>>) -> Option<Key> {
         let key = match found {
             Some(Answer::Key(key)) => key,

@@ -1,4 +1,4 @@
-//! Criterion benchmarks for full-repository manifest walks and digest computation.
+//! Full-workspace manifest walk and file hashing on a shared fixture.
 
 #[path = "common/mod.rs"]
 mod support;

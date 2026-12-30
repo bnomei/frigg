@@ -1,7 +1,4 @@
-//! STALE_HANDLE / MIXED_HANDLE integration coverage for `read_match`.
-//!
-//! Drives real `FriggMcpServer` handlers: obtain handles via `search_text`, then
-//! assert structured recovery when handles are missing or cross-paired.
+//! `read_match` recovery for stale handles and match IDs paired with the wrong search.
 
 use super::*;
 use frigg::mcp::types::{
@@ -88,7 +85,6 @@ async fn read_match_wrong_or_missing_handle_returns_stale_handle() {
         .clone()
         .expect("search should expose result_handle");
 
-    // Completely missing handle.
     let missing = server
         .read_match(Parameters(ReadMatchParams {
             result_handle: "result-does-not-exist".to_owned(),
@@ -114,7 +110,6 @@ async fn read_match_wrong_or_missing_handle_returns_stale_handle() {
         "origin retry should mint a fresh proof-read pair: {retried:?}"
     );
 
-    // Wrong/garbage handle string with a real-looking match_id.
     let wrong = server
         .read_match(Parameters(ReadMatchParams {
             result_handle: "result-000000-stale".to_owned(),
@@ -150,7 +145,7 @@ async fn read_match_cross_search_handle_and_match_id_returns_mixed_handle() {
         ..Default::default()
     };
 
-    // Search A: text (match_ids scoped as search:mN).
+    // Text and symbol IDs have distinct prefixes, so the first match in each cannot collide.
     let search_a = server
         .search_text(Parameters(origin_params.clone()))
         .await
@@ -170,7 +165,6 @@ async fn read_match_cross_search_handle_and_match_id_returns_mixed_handle() {
         "text search match_id should be search-scoped: {match_a}"
     );
 
-    // Search B: symbol (match_ids scoped as symbols:mN) so ids cannot collide with A.
     let search_b = server
         .search_symbol(Parameters(SearchSymbolParams {
             query: "greeting".to_owned(),
@@ -207,7 +201,6 @@ async fn read_match_cross_search_handle_and_match_id_returns_mixed_handle() {
         "cross-tool match_ids must differ so MIXED_HANDLE is observable"
     );
 
-    // Same-handle pairing still works (sanity).
     let ok: ReadMatchResponse = structured_tool_result(
         server
             .read_match(Parameters(ReadMatchParams {
@@ -224,7 +217,6 @@ async fn read_match_cross_search_handle_and_match_id_returns_mixed_handle() {
     );
     assert_eq!(ok.path, "src/lib.rs");
 
-    // match_id from A with handle from B → MIXED_HANDLE.
     let mixed = server
         .read_match(Parameters(ReadMatchParams {
             result_handle: handle_b.clone(),
@@ -284,7 +276,6 @@ async fn read_match_cross_search_handle_and_match_id_returns_mixed_handle() {
         );
     }
 
-    // Inverse: symbols match_id with text handle.
     let mixed_inverse = server
         .read_match(Parameters(ReadMatchParams {
             result_handle: handle_a,

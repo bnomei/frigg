@@ -1,4 +1,4 @@
-//! Criterion benchmarks for incremental and full repository index throughput.
+//! Full indexing versus a changed-only refresh of a small dirty set.
 
 #[path = "common/mod.rs"]
 mod support;
@@ -54,7 +54,7 @@ fn bench_index(c: &mut Criterion) {
     let revision = Cell::new(0usize);
 
     group.bench_function(BenchmarkId::from_parameter("changed_only_small_dirty_set"), |b| {
-        // The rewrite sleeps until the file time moves, so it belongs in the untimed setup.
+        // Keep the wait for a new mtime outside the timed refresh.
         b.iter_batched(
             || {
                 let next_revision = revision.get().saturating_add(1);

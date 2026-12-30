@@ -1,7 +1,4 @@
-//! `find_references` combining precise-graph and heuristic source evidence under resource budgets.
-//!
-//! `find_references` merges precise-graph hits with heuristic source scans under bounded IO and
-//! cache reuse.
+//! `find_references` combines SCIP occurrences with cached, budgeted source scans.
 
 use super::*;
 use crate::languages::GooseReferences;
@@ -193,7 +190,7 @@ impl FriggMcpServer {
             .heuristic_reference_cache_epoch
             .load(Ordering::Relaxed);
 
-        // Reads the files of all functions with the name.
+        // Goose resolution reads every file defining a function with this name.
         if target_symbol.language == SymbolLanguage::Goose
             && let Some(target) = target_corpus.symbol_index(target_symbol.stable_id)
         {
@@ -214,7 +211,7 @@ impl FriggMcpServer {
         let mut source_bytes_loaded = 0u64;
         let source_started_at = Instant::now();
         let source_max_elapsed = Duration::from_millis(resource_budgets.source_max_elapsed_ms);
-        // Each mention in Blood asks for the type of the value before it, so one file can take long.
+        // Blood resolves a receiver type per mention, so enforce the deadline within files.
         let stops_in_files = target_symbol.language == SymbolLanguage::Blood;
         if stops_in_files {
             resolver = resolver.stop_at(source_started_at + source_max_elapsed);
@@ -364,7 +361,7 @@ impl FriggMcpServer {
         }
 
         let references = resolver.finish();
-        // The key does not tell an incomplete corpus from the complete one that follows it.
+        // Incomplete and complete corpora can share a cache key.
         if !target_corpus.is_incomplete {
             self.cache_heuristic_references_observing_epoch(
                 heuristic_cache_key,
@@ -406,8 +403,7 @@ impl FriggMcpServer {
             .await
     }
 
-    /// Run references with an already-selected target.  Composite tools use this to keep one
-    /// target decision through their child computations instead of re-resolving a public input.
+    /// Reuse the impact bundle's selected target when supplied.
     pub(in crate::mcp::server) async fn find_references_for_resolved_target_impl(
         &self,
         params: FindReferencesParams,
@@ -502,8 +498,7 @@ impl FriggMcpServer {
                     unit: ResultUnit::Reference,
                     next_position: 0,
                 });
-                // Pagination must count the active mode before applying a page bound. IO remains
-                // governed by the navigation resource budgets; this only removes the response cap.
+                // Count all matches in the selected mode before paging. I/O budgets still apply.
                 let limit = usize::MAX;
                 effective_limit = Some(page_limit);
                 manifest_walk_diagnostics_count = corpora
@@ -532,8 +527,7 @@ impl FriggMcpServer {
                     ),
                     params_for_blocking.repository_id.as_deref(),
                 );
-                // If the name is not in the line, the line counts. The answer is about another symbol
-                // than the one that was asked for then.
+                // A conflicting line takes precedence over the name but limits precision.
                 let place = params_for_blocking.path.as_deref().zip(line);
                 let symbol = symbol.filter(|name| {
                     let repository_id = params_for_blocking.repository_id.as_deref();
@@ -560,7 +554,7 @@ impl FriggMcpServer {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                // A target without a symbol in the corpus is answered from the precise index alone.
+                // Targets absent from the corpus rely on SCIP alone.
                 let mut resolved_target = if let Some(resolved_target) = resolved_target_for_blocking.clone() {
                     Ok(resolved_target)
                 } else if resolve_by_location {
@@ -683,7 +677,7 @@ impl FriggMcpServer {
                     source_files_discovered =
                         direct_precise_target.source_files_discovered;
 
-                    // A place means one variable, but a name can mean the variables of many files.
+                    // A cursor selects one local variable. A name can match locals in several files.
                     let symbols = if resolve_by_location {
                         vec![direct_precise_target.precise_target.clone()]
                     } else {
@@ -719,7 +713,7 @@ impl FriggMcpServer {
                         .display_name
                         .is_empty()
                     {
-                        // scip-go and scip-python leave names out.
+                        // scip-go and scip-python can omit display names.
                         match symbol_query.is_empty() {
                             true => Self::precise_symbol_label(&direct_precise_target.precise_target),
                             false => symbol_query.clone(),
@@ -981,8 +975,8 @@ impl FriggMcpServer {
                     .unwrap_or_default();
                 precise_reference_count = precise_references.len();
 
-                // Frigg's own index marks the places that it leaves open. Its answer is complete
-                // everywhere else, also when there are no references.
+                // Built-in indexes track unresolved occurrences explicitly. With none left,
+                // even an empty reference list is conclusive.
                 let open_places = precise_target.as_ref().and_then(|target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, target)
                 });
@@ -1028,7 +1022,7 @@ impl FriggMcpServer {
                             )
                         })
                         .collect::<Vec<_>>();
-                    // Frigg's own index knows which names mean something else.
+                    // A broad PHP scan would reintroduce names resolved to other symbols.
                     let should_supplement_php_method_references = open_places.is_none()
                         && target.symbol.language == SymbolLanguage::Php
                         && target.symbol.kind.as_str() == "method";

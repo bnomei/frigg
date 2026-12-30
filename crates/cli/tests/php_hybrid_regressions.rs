@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Hybrid retrieval regression suite for PHP repositories and Laravel path-witness behavior.
+//! Hybrid retrieval and path witnesses in PHP repositories and Laravel applications.
 
 use std::fs;
 use std::path::{Path, PathBuf};

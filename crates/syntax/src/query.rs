@@ -1,7 +1,5 @@
-//! Queries: patterns that find nodes in a tree.
-//!
-//! The language and the messages are those of Tree-sitter 0.26.13 (`query.c` and its Rust binding),
-//! and so are the matches and their order. A query runs over a whole tree.
+//! Whole-tree queries following Tree-sitter 0.26.13 (`query.c` and its Rust binding)
+//! for syntax, diagnostics and match order.
 
 mod analysis;
 mod pattern;
@@ -72,13 +70,11 @@ enum Condition {
 }
 
 impl Query {
-    /// Compiles a query.
-    ///
-    /// Some queries take minutes to compile or to run, as in C. Once `stop` is true, both end soon.
-    /// The query and what it finds are then not complete.
+    /// Compiles a query for `language`. Setting `stop` interrupts pattern analysis and
+    /// search, so the analysis and any results may be incomplete.
     ///
     /// # Errors
-    /// The syntax is wrong, the grammar does not have a name, or no tree can match a pattern.
+    /// Invalid syntax or predicates, unknown grammar names, or structurally impossible patterns.
     pub fn new(
         language: Language,
         source: &str,
@@ -128,9 +124,8 @@ impl Query {
         &self.patterns.captures.0
     }
 
-    /// Whether a source can have a match. If not, then you need not parse it.
-    ///
-    /// The answer comes from the texts that the predicates ask for, and says yes too often.
+    /// Checks required predicate text before parsing. `false` rules out a match;
+    /// `true` still requires a tree search.
     #[must_use]
     pub fn can_match(&self, source: &[u8]) -> bool {
         self.needed_texts.are_in(source)
@@ -151,8 +146,8 @@ impl Query {
 
     /// The captures of all matches, in the order of the file.
     ///
-    /// The order is that of C, which returns a capture as soon as its match is certain. So a pattern
-    /// with a repetition can return a node more than once.
+    /// Like C, this yields captures as soon as a match is certain. Repeated patterns can
+    /// therefore yield the same node more than once.
     #[must_use]
     pub fn captures<'a, 'tree>(
         &'a self,
@@ -217,7 +212,7 @@ impl Predicate {
     }
 }
 
-/// See [`Query::matches`].
+/// Matches in completion order, grouped by [`Matches::next_match`].
 pub struct Matches<'a, 'tree> {
     query: &'a Query,
     source: &'a [u8],
@@ -227,8 +222,7 @@ pub struct Matches<'a, 'tree> {
 }
 
 impl<'tree> Matches<'_, 'tree> {
-    /// The captures of the next match. They belong to the search, which uses their memory again for
-    /// a later match.
+    /// Borrows the next match's captures until the search reuses their storage.
     pub fn next_match(&mut self) -> Option<impl ExactSizeIterator<Item = Capture<'tree>> + '_> {
         let state = loop {
             let Some(state) = self.found.get(self.next) else {
@@ -249,7 +243,7 @@ impl<'tree> Matches<'_, 'tree> {
     }
 }
 
-/// See [`Query::captures`].
+/// Captures in source order across matches, as returned by [`Query::captures`].
 pub struct Captures<'a, 'tree> {
     query: &'a Query,
     source: &'a [u8],

@@ -1,4 +1,4 @@
-//! The declarations of all files together, and what a file can ask about them.
+//! Project-wide declaration index, source-set visibility and incremental queries.
 
 use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
@@ -15,52 +15,49 @@ use crate::builder::DECLARATION;
 use crate::types::{Args, Likely, Null, Path, PathId, Ty};
 
 stored! {
-    /// What a file can want to know. A name of a file is its path.
+    /// Incremental lookup dependency. File names identify paths.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// The declarations of the file itself, with everything about its members.
+        /// File-local declaration keys and member metadata.
         File(Name),
-        /// The classes that belong to the languages.
+        /// Built-in JVM classes.
         Known,
-        /// Whether there is a package.
         Package(PathId),
-        /// The class or alias at the top of a package that code in a source set means. `is_in_gap`
-        /// says that a file could have it that cannot be read and does not say its package.
+        /// Source-set lookup for a top-level class or alias. `is_in_gap` indicates a possible
+        /// declaration in an unparseable file with an unknown package.
         Class { from: Name, at: PathId, is_in_gap: bool },
         /// Functions, properties and aliases at the top of Kotlin files, for a source set.
         Functions { from: Name, at: PathId },
-        /// The class directly in another one.
+        /// Directly nested class.
         Nested { class: Key, name: Name },
-        /// What a class says about itself, without the types.
+        /// Class metadata before type resolution.
         Info(Key),
-        /// The same with the types.
+        /// Class metadata with resolved header types.
         Header(Key),
-        /// Everything that a class is.
+        /// Transitive class hierarchy.
         Above(Key),
         /// The members that a class itself declares.
         Own { class: Key, name: Name },
-        /// The members of a class and of everything above it, by the name in a language.
+        /// Declared and inherited members under a language-specific name.
         Find { class: Key, name: Name, language: Language },
         Member(Key),
-        /// The type of a member, which its code can decide.
+        /// Declared or inferred member type.
         Type(Key),
         /// What a type parameter extends.
         Bound(Key),
-        /// The only method of an interface that somebody has to implement.
+        /// Single abstract method of a functional interface.
         Function(Key),
         /// Whether anything in the project has this name, or could have it.
         Declared(Name),
-        /// Where something at the top of a package, or a class inside of another one, has this
-        /// name. Most names in code have no such thing, and then nobody has to look for it in
-        /// every package and class.
+        /// Narrow top-level and nested lookup to the packages and classes containing this name.
         Places(Name),
         /// The member of a class with this name, if there is only one in the project.
         OnlyMember(Name),
-        /// The members of classes with this name that extend something.
+        /// Member extensions with this name.
         Extensions(Name),
         /// Whether a file that cannot be read mentions this name, or could.
         Gap(Name),
-        /// The packages that could have more than is known, because of files that nobody can read.
+        /// Possible packages of files with no readable text.
         Blanks,
         /// The `actual` declarations that a source set has for an `expect` one.
         Actuals { from: Name, key: Key },
@@ -73,16 +70,16 @@ written! {
     #[derive(Debug, Clone)]
     pub enum Answer<'p> {
         Yes,
-        /// Several things have the name, or something that is not known can have it.
+        /// Ambiguous or incomplete candidate set.
         Open,
-        /// The same, because there is more than is looked at.
+        /// Lookup exceeded a candidate limit.
         Cut,
         Key(Key),
         Alias(Key),
-        /// The same for something that the code may not be able to use. See [`SourceSet::sees`].
+        /// Declaration with uncertain source-set visibility. See [`SourceSet::sees`].
         Far(Key),
         Keys(Arc<[Key]>),
-        /// Those that code can use come first, then those that it may not be able to use.
+        /// Group top-level declarations by certain and uncertain visibility.
         Tops { near: Arc<[Key]>, far: Arc<[Key]> },
         /// Whether files of the project are directly in the package.
         Package { is_own: bool },
@@ -98,7 +95,7 @@ written! {
         Blanks(&'p [Blank]),
     }
 
-    /// A package that a file can be in about which nothing is known at all.
+    /// Possible package for a file with no readable contents.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct Blank {
         pub package: PathId,
@@ -106,25 +103,24 @@ written! {
         pub is_kotlin: bool,
     }
 
-    /// Where a name is that something at the top of a package, or a class inside of another one, has.
+    /// Possible locations of a top-level or nested declaration by name.
     #[derive(Debug, Clone, Default)]
     pub struct Places {
-        /// The packages, or `None` if they are many.
+        /// Declaring packages, or `None` above the location limit.
         pub packages: Option<Arc<[PathId]>>,
-        /// The same for classes that something is directly in.
+        /// Directly enclosing classes, or `None` above the location limit.
         pub classes: Option<Arc<[Key]>>,
-        /// Whether a file that cannot be read mentions it.
+        /// An unparseable file mentions the name.
         pub is_in_gap: bool,
-        /// Whether one of those does not say its package.
+        /// A file mentioning the name has no known package.
         pub is_anywhere: bool,
     }
 
-    /// What the declarations of a file are called, in the order of its lists.
+    /// Declaration keys in the same order as the file's fact tables.
     #[derive(Debug)]
     pub struct FileKeys {
         pub classes: Vec<Key>,
-        /// What the names of the classes mean. For an `actual` class that is the `expect` one, so
-        /// that both have the same type.
+        /// `actual` classes use the corresponding `expect` key for type identity.
         pub types: Vec<Key>,
         pub members: Vec<Key>,
         pub package: Path,
@@ -136,7 +132,6 @@ written! {
     pub struct Named {
         pub name: Name,
         pub key: Key,
-        /// Whether it has to extend something.
         pub is_bounded: bool,
         pub is_out: bool,
         pub is_in: bool,
@@ -154,7 +149,7 @@ written! {
         pub owner: Option<Key>,
         pub parameters: Box<[Named]>,
         pub companion: Option<Key>,
-        /// Whether it comes with this crate, and is not a part of the project.
+        /// Bundled library declaration, not a project class.
         pub is_std: bool,
         /// Whether an `actual typealias` stands for it on a platform.
         pub has_alias: bool,
@@ -169,7 +164,7 @@ written! {
         pub bounds: Box<[Ty]>,
     }
 
-    /// A class with everything above it.
+    /// Class hierarchy with substituted type arguments.
     #[derive(Debug, Clone, Default)]
     pub struct Above {
         pub parameters: Box<[Named]>,
@@ -177,24 +172,22 @@ written! {
         pub classes: Vec<(Key, Args)>,
         /// Supertypes that are not in the project.
         pub outside: Vec<Path>,
-        /// Those of the classes that `actual typealias` makes another one on some platform, and
-        /// that one. Code for other platforms does not know it.
+        /// `expect` classes paired with platform-specific `actual typealias` targets.
         pub aliased: Vec<(Key, Ty)>,
         /// Whether one of the classes is an `expect` one, which platforms can add to.
         pub is_expected: bool,
-        /// Whether more can be above it than is listed here.
+        /// The supertype list may be incomplete.
         pub is_open: bool,
-        /// Whether that can be classes of the project. Those of libraries do not extend them.
+        /// Missing supertypes may include project classes, not just library classes.
         pub is_unknown: bool,
-        /// How many of the classes come before the first supertype that is not known.
+        /// Length of the prefix before the first unknown supertype.
         pub certain: Option<u32>,
-        /// How many of them come before the first one in another package. Those after it do not hand
-        /// on what is only for their package.
+        /// Prefix before the first superclass in another package. Package-private members
+        /// cannot be inherited across that boundary.
         pub near: u32,
-        /// Whether one of these classes could not be read completely, or a limit was reached. Then
-        /// nothing is known about what it has.
+        /// A parse failure or traversal limit invalidated the hierarchy.
         pub is_cut: bool,
-        /// Whether one of these classes has members that the text does not show.
+        /// At least one class may have generated members.
         pub has_more: bool,
     }
 
@@ -205,9 +198,9 @@ written! {
         pub class: Key,
         /// Its type arguments in terms of the parameters of the class that was asked about.
         pub args: Args,
-        /// Whether a supertype that is not known comes before the class, and could have it too.
+        /// An unknown nearer supertype may shadow this member.
         pub is_doubtful: bool,
-        /// Whether it is only for a package, and got lost in a class of another one.
+        /// Package-private inheritance interrupted by a class in another package.
         pub is_far: bool,
     }
 
@@ -231,7 +224,7 @@ written! {
         pub language: Language,
         pub file: Name,
         pub package: Path,
-        /// The class that it is in, if it is not a function inside of code.
+        /// Declaring class, absent for local functions.
         pub owner: Option<Key>,
         pub parameters: Box<[Named]>,
         pub values: Box<[ValueInfo]>,
@@ -247,23 +240,23 @@ written! {
     pub struct Signature {
         pub values: Box<[Ty]>,
         pub values_null: Box<[Null]>,
-        /// The type of the value or result, or what an alias stands for. Without one, the code
+        /// Declared value, return or alias type. Absent types may require inference.
         /// decides.
         pub ty: Option<Ty>,
         pub null: Null,
         pub receiver: Option<Box<Ty>>,
-        /// Whether it extends values that can be `null` too.
+        /// Extension receiver nullability.
         pub receiver_null: Null,
         pub bounds: Box<[Ty]>,
     }
 
-    /// Classes that literals and operators have.
+    /// Built-in classes used to type literals and operators.
     #[derive(Debug, Clone, Copy)]
     pub struct Known {
         pub object: Key,
         /// `?` and `*` in types.
         pub some: Key,
-        /// What every function of Kotlin is.
+        /// Common supertype of Kotlin functions.
         pub function: Key,
         pub text: Key,
         pub class: Key,
@@ -281,7 +274,7 @@ written! {
         pub char_range: Key,
         /// The classes of Java that hold primitive values.
         pub boxes: Boxes,
-        /// What Kotlin says about the primitive types.
+        /// Kotlin counterparts of primitive types.
         pub numbers: Boxes,
         pub array: Key,
     }
@@ -317,26 +310,23 @@ impl Boxes {
 /// The directory that the packages of a file start in, such as `core/src/main/java`.
 #[derive(Debug)]
 struct SourceSet {
-    /// The parts of the path to the module.
     module: Vec<Box<str>>,
     /// `main`, `test`, `commonMain`, or the name of the directory.
     name: Box<str>,
     purpose: Purpose,
     platforms: Platforms,
-    /// Whether the directories have the names of the packages, or one with a known name was found.
+    /// The directory structure matches the package or a recognized source layout.
     is_certain: bool,
-    /// Whether these are the descriptions that come with this crate.
+    /// Bundled library source set.
     is_std: bool,
-    /// Everything as one text, for symbols.
+    /// Full source root used in symbols.
     root: Box<str>,
-    /// The path to the module.
     place: Name,
-    /// The directory with files that no build compiles, if it is in one.
+    /// Isolated data directory, if any.
     data: Option<Name>,
 }
 
-/// The part of a directory whose files are data, as in `src/test/resources` or `testData`. What
-/// they declare does not exist for other code.
+/// Isolate declarations in data directories such as `src/test/resources` and `testData`.
 fn data_in(directory: &str) -> Option<Name> {
     let mut before = ["", ""];
     let mut end = 0;
@@ -352,12 +342,11 @@ fn data_in(directory: &str) -> Option<Name> {
     })
 }
 
-/// The same for a file.
 fn data_around(path: &str) -> Option<Name> {
     data_in(path.rsplit_once('/')?.0)
 }
 
-/// What the code of a source set is for, as far as that is certain.
+/// Source-set role inferred from its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Main,
@@ -370,9 +359,9 @@ enum Purpose {
 enum Platforms {
     /// `main`, `test` and others that are not from a multiplatform project.
     Plain,
-    /// The name does not tell.
+    /// Platform cannot be inferred from the source-set name.
     Unknown,
-    /// One bit for each.
+    /// One bit per platform.
     Some(u8),
 }
 
@@ -428,7 +417,7 @@ impl Platforms {
             (0, 0) if words.first().is_some_and(|word| word == "common") => Self::COMMON,
             (0, 0) => Self::Unknown,
             (0, others) => Self::Some(!others),
-            // `appleNonMacos` is still something of Apple.
+            // Preserve the Apple family in `appleNonMacos`.
             (some, others) if some & !others == 0 => Self::Some(some),
             (some, others) => Self::Some(some & !others),
         }
@@ -438,7 +427,7 @@ impl Platforms {
         matches!(self, Self::Some(_))
     }
 
-    /// How few platforms there are, so that code for one comes before code for many.
+    /// Prefer platform-specific code over shared code.
     fn narrowness(self) -> usize {
         match self {
             Self::Plain | Self::Unknown => 0,
@@ -446,7 +435,6 @@ impl Platforms {
         }
     }
 
-    /// Whether code for these can use code for others.
     fn see(self, others: Self) -> Likely {
         match (self, others) {
             (_, Self::Plain | Self::COMMON) => Likely::Yes,
@@ -464,7 +452,7 @@ impl Platforms {
 struct ShortModules<'s> {
     /// Whether it has common code, and code for some platforms.
     found: FxHashMap<&'s str, (bool, bool)>,
-    /// Whether one has both. Then others that have only common code are the same kind of module.
+    /// A mixed module establishes the layout for common-only modules too.
     is_used: bool,
     /// The directories with a `build.gradle.kts`.
     builds: FxHashSet<&'s str>,
@@ -518,7 +506,6 @@ impl<'s> ShortModules<'s> {
     }
 }
 
-/// Whether a directory below a source set has the name of a language.
 fn is_language(name: &str) -> bool {
     matches!(name, "java" | "kotlin" | "groovy" | "scala")
 }
@@ -536,7 +523,7 @@ impl SourceSet {
         })
     }
 
-    /// Finds out where the packages start. `package` are the names in the declaration.
+    /// Infer the source root from the file path and declared package.
     fn new(path: &str, package: &[&str], modules: &ShortModules<'_>) -> Self {
         let mut parts = path.split('/').collect::<Vec<_>>();
         parts.pop();
@@ -604,7 +591,7 @@ impl SourceSet {
                 Purpose::Test
             }
             "main" if is_named => Purpose::Main,
-            // Such as projects that a test reads.
+            // Projects used as test input.
             _ if marked.is_none() && parts[..module].iter().any(is_for_tests) => Purpose::Test,
             _ if is_platform => Purpose::Main,
             _ => Purpose::Unknown,
@@ -623,8 +610,8 @@ impl SourceSet {
         }
     }
 
-    /// Whether code can use what another set declares. Only the files for a build tool say which
-    /// modules one uses, and nobody reads those here.
+    /// Approximate visibility from paths. Cross-module dependencies need build metadata
+    /// and therefore remain uncertain.
     fn sees(&self, other: &Self) -> Likely {
         if self.root == other.root || other.is_std {
             return Likely::Yes;
@@ -653,14 +640,14 @@ impl SourceSet {
             let platform = platform.or(set.name.strip_suffix("Test"));
             platform.unwrap_or_default().to_owned()
         };
-        // `concurrentTest` and `concurrentMain` are for the same ones, whatever those are.
+        // Matching prefixes such as `concurrentTest` and `concurrentMain` imply a shared platform.
         match self.module == other.module && platform(self) == platform(other) {
             true => Likely::Yes,
             false => self.platforms.see(other.platforms),
         }
     }
 
-    /// Whether something in another set is certainly not meant because of one that is closer.
+    /// Can a nearer source set rule out this alternative?
     fn is_settled(&self, best: &Self, other: &Self) -> bool {
         let is_own = |set: &Self| set.module == self.module;
         if best.root == self.root || other.is_std || best.is_std {
@@ -684,7 +671,7 @@ impl SourceSet {
         }
     }
 
-    /// `guava-tests` belongs to `guava`.
+    /// Match a test module to its target, as in `guava-tests` and `guava`.
     fn is_for(&self, other: &Self) -> bool {
         let pairs = self.module.iter().zip(&other.module);
         let shared = pairs.take_while(|(one, other)| one == other).count();
@@ -696,7 +683,7 @@ impl SourceSet {
                 .is_some_and(|rest| rest.starts_with(['-', '_', '.']))
     }
 
-    /// How well another set fits as the place that this one means. More is better.
+    /// Lexicographic candidate rank, highest first.
     fn closeness(&self, other: &Self, is_expected: bool) -> [usize; 10] {
         if self.root == other.root {
             return [usize::MAX; 10];
@@ -710,8 +697,8 @@ impl SourceSet {
         };
         [
             usize::from(is_same),
-            // The library of coroutines describes itself better than this crate does. But what a
-            // project declares in the packages of Java stands for them only where it is.
+            // Prefer bundled Java declarations outside the defining module, but let project
+            // sources override optional library descriptions such as coroutines.
             match other.is_std {
                 true if &*other.root == LIBRARY => 2,
                 true => 0,
@@ -720,7 +707,7 @@ impl SourceSet {
             usize::from(self.see_platforms(other) == Likely::Yes),
             shared + usize::from(is_same),
             usize::from(self.is_for(other)),
-            // One next to it rather than a copy for something else further down.
+            // Prefer a nearby sibling over a more deeply nested copy.
             usize::MAX - other.module.len(),
             if is_same {
                 same_start(&self.name, &other.name)
@@ -734,19 +721,18 @@ impl SourceSet {
     }
 }
 
-/// Something at the top of a package.
+/// Top-level package declaration.
 #[derive(Debug, Clone, Copy)]
 struct Spot {
     key: Key,
     set: u32,
     is_alias: bool,
     is_expected: bool,
-    /// Stands for the types of a function as they are written.
+    /// Fingerprint of written types, before resolution.
     shape: u64,
 }
 
-/// What a file declares. It needs to know everything about its own members, so they are a part of
-/// this instead of many questions that nobody else asks.
+/// Batch a file's own member metadata into one incremental dependency.
 #[derive(Debug, Clone, Copy)]
 pub struct Own<'p> {
     pub keys: &'p FileKeys,
@@ -754,7 +740,6 @@ pub struct Own<'p> {
 }
 
 impl<'p> Own<'p> {
-    /// Finds a member of the file. This does not work for others.
     pub(crate) fn member(&self, key: Key, file: Name) -> Option<AboutMember<'p>> {
         let entry = self.all.get(&key)?;
         (entry.info.file == file).then(|| (&entry.info, entry.types.get()))
@@ -779,7 +764,6 @@ pub(crate) type AboutMember<'p> = (&'p MemberInfo, Option<&'p Signature>);
 #[derive(Debug)]
 pub struct ClassEntry {
     pub info: ClassInfo,
-    /// Where it is in the lists of the files.
     pub file: u32,
     pub index: ClassIndex,
     pub types: OnceLock<ClassTypes>,
@@ -793,11 +777,11 @@ pub struct MemberEntry {
     pub file: u32,
     pub index: MemberIndex,
     pub types: OnceLock<Signature>,
-    /// The type if the code decides it.
+    /// Type inferred from the member body.
     pub inferred: OnceLock<Box<Ty>>,
 }
 
-/// Declarations by their keys. A map with everything in it would have room for twice as many.
+/// Dense declaration storage with a key-to-index map to avoid spare slots for large entries.
 #[derive(Debug)]
 pub struct Table<T> {
     numbers: FxHashMap<Key, u32>,
@@ -839,10 +823,10 @@ impl<T> Table<T> {
     }
 }
 
-/// What there is for each key, in the order in which it was added.
+/// Per-key lists preserving insertion order.
 #[derive(Debug)]
 pub struct Lists<K, V> {
-    /// The first one, and how many there are.
+    /// Start offset and length for each key.
     places: FxHashMap<K, (u32, u32)>,
     values: Box<[V]>,
 }
@@ -877,7 +861,7 @@ impl<K: Copy + Ord + Hash, V> Lists<K, V> {
     }
 }
 
-/// A name of a member, and who uses it.
+/// Member key and language visibility of this spelling.
 type MemberName = (Key, Use);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -885,7 +869,7 @@ enum Use {
     Both,
     /// Only the language that declares it, because `@JvmName` gives it another name for Java.
     Own,
-    /// Only the other one.
+    /// Only the other JVM language.
     Other,
 }
 
@@ -908,13 +892,13 @@ pub struct Project {
     /// `None` if several have the name.
     nested: FxHashMap<(Key, Name), Option<Key>>,
     declared: FxHashSet<Name>,
-    /// The packages in whose tables a name is.
+    /// Packages indexed by top-level name.
     placed: Lists<Name, PathId>,
-    /// The classes in which a class with this name is.
+    /// Enclosing classes indexed by nested class name.
     nested_in: Lists<Name, Key>,
     /// Members of classes that others can use, by name.
     members_named: Lists<Name, Key>,
-    /// Those of them that extend something.
+    /// Member extensions indexed by name.
     extensions_named: Lists<Name, Key>,
     gaps: Gaps,
     /// The `expect` declaration for each `actual` one, and the other way around.
@@ -923,7 +907,7 @@ pub struct Project {
     pub known: Option<Known>,
 }
 
-/// What becomes the lists of the project when all files were added.
+/// Pending index entries grouped after all files have been added.
 #[derive(Debug, Default)]
 struct Pairs {
     classes_at: Vec<(PathId, Spot)>,
@@ -934,20 +918,19 @@ struct Pairs {
     nested_in: Vec<(Name, Key)>,
     members_named: Vec<(Name, Key)>,
     extensions_named: Vec<(Name, Key)>,
-    /// Classes that Java sees for Kotlin files, by package, name and module. Several files can add
-    /// to one.
+    /// Multiple Kotlin files may contribute to one Java facade class.
     file_classes: FxHashMap<(PathId, Name), Key>,
 }
 
-/// The files that cannot be read. They can declare anything with the names that are in them.
+/// Possible declarations from incomplete or unreadable files.
 #[derive(Debug, Default)]
 struct Gaps {
     names: FxHashSet<Name>,
-    /// The same by package, and by the directory of [`data_in`].
+    /// Possible declarations by package and isolated data directory.
     in_packages: FxHashSet<(PathId, Option<Name>)>,
-    /// The names of files that do not say their package.
+    /// Candidate names from files without a known package.
     anywhere: FxHashSet<Name>,
-    /// For files about which nothing is known at all. Sorted.
+    /// Sorted package candidates for files with no readable text.
     blanks: Vec<Blank>,
 }
 
@@ -971,14 +954,12 @@ impl Gaps {
         self.names.contains(&name)
     }
 
-    /// Whether one of them that says its package could declare this at the top of it, for code in
-    /// a directory of [`data_in`].
+    /// Can an unreadable file declare this top-level name in the same data directory?
     fn can_declare(&self, at: PathId, data: Option<Name>) -> bool {
         self.in_packages.contains(&(at, None))
             || data.is_some() && self.in_packages.contains(&(at, data))
     }
 
-    /// Whether one of them that does not say its package mentions a name.
     fn has_anywhere(&self, name: Name) -> bool {
         self.anywhere.contains(&name)
     }
@@ -1014,7 +995,7 @@ impl MemberInfo {
     }
 }
 
-/// Where the descriptions of the languages are, and those of other libraries.
+/// Synthetic root for bundled language declarations.
 const LIBRARY: &str = "library";
 
 fn library_of(path: &str) -> &'static str {
@@ -1027,31 +1008,28 @@ fn library_of(path: &str) -> &'static str {
 /// The name that constructors are found by. It cannot be written in a program.
 pub(crate) const CONSTRUCTOR: &str = "<init>";
 
-/// More functions with one name than this are not told apart. The class with the most in real code
-/// has a hundred.
+/// Bound same-name candidates within one class or package.
 const MAX_SAME: usize = 400;
 
-/// The same for a package in all modules, before those are left out that a file does not see.
+/// Package candidates across all modules before visibility filtering.
 const MAX_SPOTS: usize = 2_000;
 
-/// Names in more packages or classes than this are looked for in all that matter to a file.
+/// Above this limit, search visible scopes directly instead of listing every location.
 const MAX_PLACES: usize = 8;
 
-/// Reports how much work something is, and returns whether to go on.
 #[must_use]
 pub(crate) fn has_time(budget: &Budget, steps: usize) -> bool {
     budget.spend(steps + 1)
 }
 
-/// Goes one level deeper. What is too deep counts too, because in facts that somebody forged, many
-/// things can have the same part.
+/// Charge even failed descents: untrusted facts can reference the same deep subtree repeatedly.
 pub(crate) fn deeper<T>(budget: &Budget, inner: impl FnOnce() -> T) -> Option<T> {
     let _ = budget.spend(8);
     budget.deeper(inner)
 }
 
 impl Project {
-    /// Names the declarations. No type is resolved yet.
+    /// Assign declaration keys before resolving types.
     pub(crate) fn new(
         sources: &[Source<Facts>],
         library: usize,
@@ -1172,8 +1150,8 @@ impl Project {
         project
     }
 
-    /// Finds out in which packages files can be that nobody can read. Both languages expect them in
-    /// directories with the name of their package, and Kotlin can leave out what all have in common.
+    /// Infer possible packages for unreadable files from directories. Kotlin layouts can
+    /// omit the package prefix shared by all files in a source set.
     fn add_blanks(&mut self, blanks: &[&str], sources: &[Source<Facts>], budget: &Budget) {
         if blanks.is_empty() {
             return;
@@ -1181,7 +1159,7 @@ impl Project {
         fn directory(path: &str) -> &str {
             path.rsplit_once('/').map_or("", |(directory, _)| directory)
         }
-        // What other files say about their packages, by the last name in it, and by directory.
+        // Index known packages by final component and directory.
         let mut packages = FxHashMap::<Name, FxHashSet<&Path>>::default();
         let mut neighbors = FxHashMap::<&str, FxHashSet<&Path>>::default();
         for source in sources {
@@ -1197,7 +1175,7 @@ impl Project {
         let mut found = FxHashSet::default();
         let mut done = FxHashSet::default();
         for path in blanks {
-            // Nobody else sees what a script declares.
+            // Script declarations and test data are not visible to ordinary sources.
             if path.ends_with(".kts") || data_around(path).is_some() {
                 continue;
             }
@@ -1211,7 +1189,7 @@ impl Project {
             let parts = texts.into_iter().map(Name::of).collect::<Vec<_>>();
             let starts = match marked {
                 Some(at) => at + 3..at + 4,
-                // Any part of it can be the first of the package.
+                // Without a source root, any directory suffix could be the package.
                 None => parts.len().saturating_sub(MAX_PATH)..parts.len() + 1,
             };
             let mut add = |package: &[Name]| {
@@ -1247,7 +1225,7 @@ impl Project {
         self.gaps.blanks.sort_unstable();
     }
 
-    /// Finds out which declarations of a multiplatform project are one thing.
+    /// Pair `expect` declarations with their platform implementations.
     fn pair(&mut self, sources: &[Source<Facts>], budget: &Budget) {
         for source in sources {
             let Some(facts) = &source.facts else {
@@ -1317,7 +1295,7 @@ impl Project {
         }
     }
 
-    /// Lets a class of a platform lead to what common code knows of the classes around it.
+    /// Associate nested platform declarations with their common enclosing classes.
     fn pair_parts(&mut self, class: Key) {
         let Some(info) = self.classes.get(&class).map(|class| &class.info) else {
             return;
@@ -1333,7 +1311,7 @@ impl Project {
         }
     }
 
-    /// The things that are declared with `expect` in the module of a file.
+    /// Module-local `expect` declarations.
     fn expected_at<'s>(
         &'s self,
         keys: &FileKeys,
@@ -1482,8 +1460,7 @@ impl Project {
         self.sets[*self.set_numbers.get(&from)? as usize].data
     }
 
-    /// Those of several things that code in a source set can mean, and whether each of them could
-    /// be out of its sight.
+    /// Rank source-set candidates and flag uncertain visibility.
     fn closest(&self, from: Name, spots: &[Spot], budget: &Budget) -> Vec<(Spot, bool)> {
         let Some(own) = self.set_numbers.get(&from) else {
             return Vec::new();
@@ -1511,7 +1488,7 @@ impl Project {
             let (best, best_rank) = best[&(spot.shape, spot.is_alias)];
             best_rank == *rank || !own.is_settled(set_of(best), set_of(spot))
         });
-        // Everybody means the `expect` declaration.
+        // Canonicalize platform declarations to their shared `expect` key.
         let mut known = FxHashMap::<Key, usize>::default();
         let mut found = Vec::<(Spot, bool)>::new();
         let spots = spots.map(|(spot, _, is_far)| {
@@ -1537,8 +1514,7 @@ impl Project {
         found
     }
 
-    /// What there is to know without looking at code. Answers that take types return nothing until
-    /// somebody has resolved those.
+    /// Type-dependent queries return no answer until the corresponding types are resolved.
     pub(crate) fn answer<'p>(&'p self, question: &Question, budget: &Budget) -> Option<Answer<'p>> {
         Some(match question {
             Question::File(path) => Answer::File(Own {
@@ -1686,8 +1662,7 @@ impl Project {
                     Answer::Keys(closest) if around != *key => closest,
                     answer => return Some(answer),
                 };
-                // The class around it decides. A class that lacks this, as somebody is still
-                // writing it, does not get it from other platforms.
+                // Do not fill a missing member of an incomplete `actual` class from another platform.
                 let files = closest.iter().filter_map(|key| self.file_of(*key));
                 let files = files.collect::<Vec<_>>();
                 let actuals = self.actuals.get(key)?;
@@ -1732,7 +1707,7 @@ impl Project {
         })
     }
 
-    /// The class at the top of a file that something is in, or the thing itself at the top.
+    /// Outermost class or top-level declaration containing this key.
     fn outermost(&self, key: Key, budget: &Budget) -> Option<Key> {
         let mut last = key;
         let mut owner = match self.members.get(&key) {
@@ -1758,17 +1733,14 @@ impl Project {
         class.or(self.members.get(&key).map(|member| member.info.file))
     }
 
-    /// The source set that something is declared in.
     fn set_of(&self, key: Key) -> Option<&SourceSet> {
         let set = &self.files.get(&self.file_of(key)?)?.set;
         Some(&self.sets[*self.set_numbers.get(set)? as usize])
     }
 
-    /// The `actual` declarations for an `expect` one that suit the platforms of a set best. It is
-    /// [`Answer::Open`] if the name of the set does not tell its platforms, and [`Answer::Yes`] if a
-    /// file that cannot be read could have others.
+    /// Select `actual` declarations by platform. [`Answer::Open`] indicates uncertain
+    /// visibility; [`Answer::Yes`] allows for additional declarations in unreadable files.
     fn closest_actuals(&self, from: Name, key: Key, budget: &Budget) -> Option<Answer<'static>> {
-        // Without any, one can be in a file that cannot be read.
         let actuals = self.actuals.get(&key).map_or(&[][..], Vec::as_slice);
         if !has_time(budget, actuals.len() * 4) {
             return Some(Answer::Open);
@@ -1784,8 +1756,7 @@ impl Project {
             is_seen.then(|| (own.closeness(set, false), key))
         });
         let ranks = ranks.collect::<Vec<_>>();
-        // A file that cannot be read could have one that is just for these platforms. Common code
-        // does not see any.
+        // Unreadable files may hide a more specific `actual`. Common code sees none.
         let info = |key: &Key| match self.members.get(key) {
             Some(member) => Some((&member.info.package, member.info.name)),
             None => self
@@ -1877,7 +1848,6 @@ impl Project {
     }
 }
 
-/// Adds the declarations of one file.
 struct Adder<'a> {
     project: &'a mut Project,
     pairs: &'a mut Pairs,
@@ -1902,7 +1872,7 @@ impl Adder<'_> {
         for index in 0..self.facts.members.len() {
             self.member(MemberIndex(index as u32));
         }
-        // The class itself stands for members of it that nobody wrote.
+        // Generated members use their declaring class as a placeholder key.
         for made in &self.facts.made {
             self.project.declared.insert(made.name);
             if let Some(class) = made.class.and_then(|class| self.classes[class.at()]) {
@@ -1950,7 +1920,7 @@ impl Adder<'_> {
             MemberKind::Field | MemberKind::Property | MemberKind::EnumConstant => {
                 self.symbols.add(owner, Suffix::Term, name)
             }
-            // Nothing refers to it, but local classes can be in it.
+            // Initializers need an owner symbol for their local classes.
             MemberKind::Initializer => self.symbols.share(owner, Suffix::Meta, "init"),
         };
         self.members[index.at()] = Some(key);
@@ -2081,13 +2051,12 @@ impl Adder<'_> {
         }
     }
 
-    /// Notes that something at the top of the package has a name, and returns where it is.
     fn place_name(&mut self, name: Name) -> PathId {
         self.pairs.placed.push((name, PathId::of(&self.package)));
         PathId::at(&self.package, name)
     }
 
-    /// The class in which others find the members of a file.
+    /// Java facade for top-level Kotlin members.
     fn file_class(&self, class: &Class) -> Option<Key> {
         let module = self.project.sets[self.set as usize].place;
         let at = (PathId::at(&self.package, class.name.name), module);
@@ -2202,7 +2171,7 @@ impl Adder<'_> {
     }
 }
 
-/// The names of the types of a function as they are written.
+/// Fingerprint the written parameter types before type resolution.
 fn shape(facts: &Facts, member: &Member) -> u64 {
     fn add(code: &Code, ty: Option<TypeId>, hasher: &mut FxHasher) {
         match ty.and_then(|ty| code.types.get(ty.at())) {

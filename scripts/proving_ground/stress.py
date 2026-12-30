@@ -1,7 +1,7 @@
-"""Ask one `frigg serve` many questions at once while files change that no index run has seen.
+"""Stress concurrent HTTP sessions on one `frigg serve` after unindexed file changes.
 
-Questions share what the server reads from changed files, so one may wait for another. That can go
-wrong in two ways: an answer never comes, or it depends on who else asks.
+While files are stable, compare responses with single-session results for
+each precise index state. During writes, check responsiveness only.
 """
 
 import collections
@@ -18,15 +18,15 @@ import plan
 
 SESSIONS = 8
 QUESTIONS_PER_SESSION = 4
-# Files edited, files added and files deleted. The last one is like a branch switch.
+# Counts of edits, additions and deletions, up to a simulated branch switch.
 CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
-# Generator ids accepted by .frigg/precise.json, checked against the server's registry.
+# Generator IDs in .frigg/precise.json. The Rust registry test reads this list directly.
 OWN_GENERATORS = ["rust", "go", "typescript", "kotlin", "lua", "goose", "roc", "nim", "php", "python", "blood"]
 # Java and Kotlin share a generator, as do Blade and PHP.
 SHARED_GENERATORS = {"java": "kotlin", "blade": "php"}
-# An answer says this until Frigg has written its own index again, in fields that differ then. It also
-# has no token for a next page, because the precise answer has other rows.
+# During a precise rebuild the server can report temporary status fields and
+# withhold continuation tokens because the final result set may change.
 BEING_WRITTEN = "Frigg is still writing the precise navigation data"
 NOTICE = (
     ".completeness.continuation",
@@ -42,11 +42,11 @@ NOTICE = (
 
 
 def change_files(root: pathlib.Path, sources: dict[str, str], number: int) -> dict:
-    """Change the pinned commit, each round in other files. Return the content of the edited ones."""
+    """Reset the clone, apply additions and deletions, and return pending edits for this round."""
     golden.restore(root)
     edit, add, delete = CHANGES[number % len(CHANGES)]
     order = sorted(sources, key=lambda path: plan._order(f"{number}/{path}"))
-    # A small repository keeps at least half of its files as they are.
+    # Leave at least half of the original source files untouched in small corpora.
     share = min(1.0, len(order) / 2 / (edit + delete))
     edited = order[: int(edit * share)]
     for path in order[len(edited) :][: int(delete * share)]:
@@ -59,10 +59,10 @@ def change_files(root: pathlib.Path, sources: dict[str, str], number: int) -> di
 
 
 def write(edited: dict, count: int) -> None:
-    """Give the edited files content that is new to the server and changes no answer.
+    """Vary file bytes between repetitions without changing the expected answers.
 
-    They end with a line of 16 blanks, and the count decides which of them are tabs. Nim has no tabs
-    and would lose the last symbol, so it gets carriage returns.
+    Encode the counter in trailing whitespace. Use carriage returns instead
+    of tabs for Nim so the parser retains the last symbol.
     """
     for file, content in edited.items():
         other = "\r" if file.suffix in (".nim", ".nims") else "\t"
@@ -71,7 +71,7 @@ def write(edited: dict, count: int) -> None:
 
 
 def questions(queries: list[dict], number: int) -> list[list[dict]]:
-    """Return one list per session. Half of the sessions ask search_hybrid while the others do not."""
+    """Stagger hybrid and other tool calls across sessions and probe the new symbol."""
     by_tool = collections.defaultdict(list)
     for query in sorted(queries, key=lambda q: plan._order(f"{number}/{q['id']}")):
         by_tool[query["tool"]].append(query)
@@ -90,7 +90,7 @@ def questions(queries: list[dict], number: int) -> list[list[dict]]:
 
 
 def ask_together(sessions, lists, replacements, limit: float, meanwhile=None) -> list[tuple]:
-    """Let all sessions start at the same moment and return (query, pages, seconds) of each answer."""
+    """Start sessions at a barrier and return (query, pages, seconds) for each response."""
     begin = threading.Barrier(len(sessions))
 
     def work(session, asked: list[dict]) -> list[tuple]:
@@ -116,7 +116,7 @@ def ask_together(sessions, lists, replacements, limit: float, meanwhile=None) ->
 
 
 def finish_generators(session) -> None:
-    """Wait until Frigg has written its own precise index."""
+    """Wait for the workspace's precise indexing hint to clear."""
     while session.call("workspace", {})[0].get("precise_hint"):
         time.sleep(0.05)
 
@@ -124,11 +124,11 @@ def finish_generators(session) -> None:
 def ask_alone(
     binary, root, env, asked: list[dict], limit: float, edited: dict
 ) -> tuple[list, list[dict]]:
-    """Return what to call the repository, and the answers that a single session can get.
+    """Return repository substitutions and single-session baselines for each generator state.
 
-    Each edited language finishes its index independently. A namesake in a language still being
-    indexed can make an otherwise precise reference partial. Record whole answers for each state
-    of the edited generators, keeping the other languages available throughout.
+    Edited languages finish rebuilding independently. A same-named symbol in a
+    pending language can make another language's references partial, so compare
+    whole answers for each combination and leave unaffected generators enabled.
     """
     config = root / ".frigg" / "precise.json"
     languages = {plan.language_of(path.name) for path in edited}
@@ -155,7 +155,7 @@ def ask_alone(
 
 
 def differences(expected: list, pages: list) -> list[dict]:
-    """Return what differs from an answer to a single session, except what may differ."""
+    """Ignore diagnostic drift and, only during a precise rebuild, the notice fields."""
     allowed = NOTICE if BEING_WRITTEN in json.dumps(pages) else ()
     return [
         d
@@ -165,7 +165,7 @@ def differences(expected: list, pages: list) -> list[dict]:
 
 
 def one_round(number, repeats, binary, root, env, sources, queries, sessions, limit, found) -> None:
-    """Change files, ask one session of a new server, then ask all sessions the same."""
+    """Compare each concurrent answer with its closest single-session baseline after an edit."""
     finish_generators(sessions[0])
     edited = change_files(root, sources, number)
     lists = questions(queries, number)
@@ -184,14 +184,13 @@ def one_round(number, repeats, binary, root, env, sources, queries, sessions, li
             if rows and query["id"] not in different:
                 different.add(query["id"])
                 found["problems"].append((number, query["id"], rows))
-    # Files may change while Frigg reads them, so these answers are only counted. The next round
-    # shows whether the server kept anything of them.
+    # No single file snapshot defines the expected answer during concurrent writes.
     moving = ask_together(sessions, lists, names, limit, lambda: write(edited, next(count)))
     found["seconds"] += [seconds for _, _, seconds in moving]
 
 
 def run(binary, root, queries, home, artifacts, rounds, repeats, limit) -> dict:
-    """Return the problems of one repository, and the seconds that each answer took."""
+    """Collect failures and latencies across rounds on one server, then restore the clone."""
     env = client.sealed_environment(home)
     found = {"problems": [], "seconds": []}
     with golden.corpus_lock(root):
@@ -208,7 +207,7 @@ def run(binary, root, queries, home, artifacts, rounds, repeats, limit) -> dict:
                                   limit, found)
                 except (RuntimeError, OSError) as error:
                     found["problems"].append((number, str(error), []))
-                    # A server that hangs ignores SIGTERM.
+                    # A stalled server may not handle SIGTERM or session cleanup.
                     server.process.kill()
                 finally:
                     for session in sessions:

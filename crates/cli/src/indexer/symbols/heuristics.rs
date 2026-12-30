@@ -1,7 +1,4 @@
-//! Lexical token and graph-relation heuristic references that extend precise symbol graphs.
-//!
-//! Resolves relation hints and token overlap into ranked heuristic references when SCIP coverage
-//! is sparse but tree-sitter symbols and graph edges are already available.
+//! Ranks possible references from identifier tokens and graph relations without requiring SCIP.
 
 use std::time::Instant;
 
@@ -19,7 +16,7 @@ pub struct HeuristicReferenceResolver<'a> {
     deadline: Option<Instant>,
 }
 
-/// What decides whether a mention in Blood source can mean the target.
+/// Blood namespace and alias constraints for resolving a written name.
 struct BloodReferenceTarget<'a> {
     full_name: String,
     namespaces: HashSet<&'a str>,
@@ -29,8 +26,7 @@ struct BloodReferenceTarget<'a> {
 }
 
 impl<'a> HeuristicReferenceResolver<'a> {
-    /// Builds a resolver seeded with graph relation hints for the symbol. `symbols` can lack it, as
-    /// they lack fields and variables.
+    /// The target need not be in `symbols`, which may omit fields and variables.
     pub fn new(
         repository_id: &'a str,
         target_symbol: &'a SymbolDefinition,
@@ -96,7 +92,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
         }
     }
 
-    /// Lets [`Self::ingest_source`] stop at this time, also in the middle of a file.
+    /// A deadline can leave a partially scanned file without reporting an error.
     pub(crate) fn stop_at(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
         self
@@ -128,13 +124,12 @@ impl<'a> HeuristicReferenceResolver<'a> {
         self
     }
 
-    /// Keeps only mentions that the rules of Goose allow to refer to the target.
     pub(crate) fn for_goose_references(mut self, references: GooseReferences<'a>) -> Self {
         self.goose_references = Some(references);
         self
     }
 
-    /// Scans one source file for lexical mentions of the target symbol name.
+    /// Excludes the target's declaration line from lexical matches.
     pub fn ingest_source(&mut self, path: &Path, source: &str) {
         if !is_identifier_token(&self.target_symbol.name)
             || (self.blood_target.is_some() && !is_blood_path(path))
@@ -242,7 +237,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
         }
     }
 
-    /// Returns deduplicated heuristic references sorted for stable reporting.
+    /// Returns one reference per location, highest confidence first.
     pub fn finish(self) -> Vec<HeuristicReference> {
         let mut references = self.by_location.into_values().collect::<Vec<_>>();
         references.sort_by(heuristic_reference_order);
@@ -250,7 +245,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
     }
 }
 
-/// Resolves heuristic references to a target symbol across the indexed symbol corpus.
+/// Returns no references when `symbol_id` is absent from the supplied corpus.
 pub fn resolve_heuristic_references(
     repository_id: &str,
     symbol_id: StableSymbolId,

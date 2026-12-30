@@ -1,9 +1,6 @@
-#![allow(dead_code)] // T004 wires these finalizers into every response and structured-error path.
+#![allow(dead_code)]
 
-//! Active-surface validation for canonical next actions.
-//!
-//! This module only validates advisory follow-ups before they leave the server. It deliberately
-//! does not dispatch tools, replay origins, or mutate the registered router.
+//! Validates suggested follow-ups against the active MCP router without executing them.
 
 use std::collections::HashSet;
 
@@ -16,8 +13,7 @@ use crate::mcp::types::{
 };
 
 impl FriggMcpServer {
-    /// Without a session, names the repository of this call in `action`. The next call has no
-    /// default repository.
+    /// Pins a sessionless follow-up to the sole repository used by this call.
     pub(super) fn name_used_repository(&self, action: NextAction) -> NextAction {
         let call = self.session_state.call.as_ref();
         match call.and_then(|call| call.only_used_repository_id()) {
@@ -26,11 +22,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Filter canonical actions against this server's live, profile-filtered router.
-    ///
-    /// Invalid advisory rows are suppressed rather than turning an otherwise useful primary
-    /// response into an error. This is intentionally separate from action production so every
-    /// response and structured-error producer can use the same final gate.
+    /// Suppresses invalid or unavailable suggestions without failing the primary response.
     pub(super) fn validate_next_actions(
         &self,
         actions: impl IntoIterator<Item = NextAction>,
@@ -41,18 +33,14 @@ impl FriggMcpServer {
         validate_next_actions_for_router(self.tool_router(), actions)
     }
 
-    /// Finalize a recovery payload after its producer has assembled canonical actions.
-    ///
-    /// `set_next_actions` regenerates the deprecated projection from the retained canonical rows,
-    /// preventing server emission from ever exposing disagreeing canonical and legacy lists.
+    /// Rebuilds legacy suggestions from the retained canonical actions so both lists agree.
     pub(super) fn validate_recovery_actions(&self, recovery: &mut RecoveryFields) {
         let actions = std::mem::take(&mut recovery.next_actions);
         recovery.set_next_actions(self.validate_next_actions(actions));
     }
 }
 
-/// Filter canonical actions against a specific live router. Kept narrow for server response and
-/// structured-error producers, and testable with a filtered router without constructing a server.
+/// Checks tool availability and arguments before normalizing action dependencies.
 pub(super) fn validate_next_actions_for_router(
     router: &ToolRouter<FriggMcpServer>,
     actions: impl IntoIterator<Item = NextAction>,
@@ -70,8 +58,7 @@ pub(super) fn validate_next_actions_for_router(
     let normalized = normalize_next_actions(retained);
     let suppressed = input_count.saturating_sub(normalized.len());
     if suppressed != 0 {
-        // Do not include action reason/arguments here: they can contain user queries or source
-        // snippets. The count is bounded to avoid unbounded diagnostic cardinality.
+        // Log only a capped count: arguments and reasons may contain queries or source text.
         warn!(
             suppressed_actions = suppressed.min(8),
             "suppressed invalid or unavailable canonical next actions"
@@ -80,8 +67,7 @@ pub(super) fn validate_next_actions_for_router(
     normalized
 }
 
-/// Checks the rules of the tool input schemas that a typed target can still break. The types
-/// guarantee every other rule.
+/// Checks identity and argument combinations not enforced by the target's Rust type.
 fn target_satisfies_schema(target: &NextActionTarget) -> bool {
     let identity = match target {
         NextActionTarget::ReadMatch(params) => {

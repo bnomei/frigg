@@ -1,4 +1,4 @@
-//! search_text / hybrid polish integration tests.
+//! Exact text counts, paging, and hybrid follow-up actions across response modes.
 
 use super::*;
 use frigg::mcp::types::{ExploreResponse, ResultUnit};

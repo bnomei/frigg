@@ -1,4 +1,4 @@
-//! Says where the names in a file lead, and what the file defines.
+//! Emits Python definitions, base relationships and references from full scope programs.
 
 use std::ops::Range;
 
@@ -33,18 +33,18 @@ pub(crate) fn resolve(
     }) = Ask::ask(view, Question::File(Name::of(path)))
     {
         if let Some(key) = project.key(Target::Module(module)) {
-            // A package has the name of its directory.
+            // Package symbols use the directory name instead of `__init__`.
             let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
             let name = stem.rsplit('/').next().unwrap_or(stem);
             out.define(0..0, key, Definition::new(name, SymbolKind::Module));
         }
         if project.values.cut.contains(&module) {
-            // The summary counts files without a budget as unfinished, and all their names are open.
+            // Exhaustion marks the file unfinished and leaves all its names open.
             _ = view.budget().spend(usize::MAX);
         }
         let lowered = lower(text, &tree, view.budget());
-        // The project knows the file by its facts, which can come from the state of another run.
+        // Stored project facts must match the current outline before reusing scope indices.
         if !lowered.is_cut && outline(&lowered) == project.files[module.0 as usize].code {
             let mut resolver = Resolver {
                 text,
@@ -66,7 +66,7 @@ pub(crate) fn resolve(
             mentioned = resolver.mentioned;
         }
     }
-    // Broken code and code that is too deep has names that nobody looked at.
+    // Emit open occurrences for identifiers skipped during parsing or lowering.
     for node in tree.root_node().descendants() {
         if node.k() == Kind::Identifier && !mentioned.contains_key(&(node.start_byte() as u32)) {
             out.open(node.byte_range());
@@ -81,14 +81,14 @@ struct Resolver<'a, 'p, 'w> {
     view: View<'p>,
     code: &'a FileCode,
     names: Vec<Name>,
-    /// Numbers for what only this file knows.
+    /// Document-local symbol numbers.
     locals: FxHashMap<VariableId, u32>,
-    /// Where something was said about a name, and whether that was a definition.
+    /// Byte offsets already emitted, with a flag for definitions.
     mentioned: FxHashMap<u32, bool>,
     out: &'a mut Writer<'w, Python>,
 }
 
-/// The end of a name in the text. Only names have letters that are not ASCII.
+/// Recover the original byte range before identifier normalization changes the spelling.
 fn range_of(text: &str, at: At) -> Range<usize> {
     let start = at.0 as usize;
     let rest = text.as_bytes().get(start..).unwrap_or(&[]);
@@ -114,7 +114,7 @@ impl Resolver<'_, '_, '_> {
                 }
             }
         }
-        // What a variable holds after the assignment that defines it.
+        // Use the value immediately after the defining assignment.
         let held = links.iter().map(|link| (link.at, link.ty));
         let held = held.collect::<FxHashMap<_, _>>();
         for ((scope, number), bases) in self.code.scopes.iter().zip(0..).zip(&bases) {
@@ -137,7 +137,7 @@ impl Resolver<'_, '_, '_> {
         name.map_or("", |name| name)
     }
 
-    /// The class of the project that a value has.
+    /// Unique project class after excluding `None` from the inferred type.
     fn class_of(&self, ty: Ty) -> Option<frigg_scip::Key> {
         let atoms = self.project.types.atoms(ty).iter();
         let mut atoms = atoms.filter(|atom| **atom != Atom::None);
@@ -161,7 +161,7 @@ impl Resolver<'_, '_, '_> {
             return;
         }
         if head != id {
-            // Overloads and the parts of a property are one thing.
+            // Overloads and property accessors share the first definition's symbol.
             return self.out.refer(range, key);
         }
         let parent = &self.code.scopes[scope.parent as usize];
@@ -293,7 +293,7 @@ impl Resolver<'_, '_, '_> {
             return;
         }
         let text = &self.text[range.clone()];
-        // A class gives such a name a longer one.
+        // Private names may be indexed under their class-mangled spelling.
         let is_private = text.starts_with("__") && !text.ends_with("__");
         let is_declared = || is_private || self.view.declares(Name::of(text), link.is_keyword);
         match (link.is_open || is_ours) && is_declared() {

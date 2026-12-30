@@ -1,7 +1,6 @@
 //! The external scanner of the Blood grammar, translated from the `scanner.c` named in `UPSTREAM`.
 //!
-//! It decides what a context-free grammar cannot: whether a `[`, `(`, `{` or `.` still belongs to the
-//! expression before it, where a string fragment ends, and which newlines separate type arguments.
+//! Resolves expression continuations, string boundaries and newline-separated type arguments.
 //! The rules follow `compiler/syntax/parse/` in the Blood compiler, and the paths below are in there.
 //!
 //! `update.sh` does not regenerate this file. When the C scanner changes, carry the change over here.
@@ -26,9 +25,9 @@ const NO_NL_CLOSURE_LBRACE: u16 = 4;
 /// `.` that continues an expression (`expr_dot_literal_ahead` in `expr.blood`). After a line break
 /// `.Some` and `.{` start a new one. `..`, `..=` and `...` are never split.
 const MEMBER_DOT: u16 = 5;
-/// The same between the names of a `path`.
+/// `.` between path components.
 const PATH_DOT: u16 = 6;
-/// The same where the scanner cannot tell which of the two it is.
+/// `.` ambiguous between member access and a path.
 const OPEN_DOT: u16 = 7;
 /// `{` before the fields of a `construct_expr`, on the line of what they belong to.
 const RECORD_LBRACE: u16 = 8;
@@ -51,7 +50,7 @@ const LINE_MINUS: u16 = 14;
 const ASSERT_NAME: u16 = 15;
 /// `return` at the end of a line, where it has no value (`control_value` in `control.blood`).
 const RETURN_EOL: u16 = 16;
-/// The same for `break`.
+/// `break` without a value at the end of a line.
 const BREAK_EOL: u16 = 17;
 
 // These are never emitted. The grammar allows them where the scanner has to hold a token back.
@@ -68,17 +67,15 @@ const NO_MEMBER_DOT: u16 = 21;
 const ERROR_SENTINEL: u16 = 22;
 
 const MAX_NEST_DEPTH: usize = 64;
-/// How far a closure header or type argument is read ahead, so that unclosed input stays cheap.
+/// Bound lookahead for unterminated closure headers and type arguments.
 const MAX_LOOKAHEAD: usize = 4096;
 
-/// How far the names of a path are read ahead. Each dot does it again, so a path of a megabyte must not
-/// read all of its rest each time.
+/// Limit the suffix scanned at each dot to avoid quadratic work on long paths.
 const MAX_NAMES_AHEAD: usize = 256;
 
 /// Words that can be alone in a block and are no fields.
 const NOT_FIELDS: [&str; 6] = ["return", "break", "continue", "true", "false", "self"];
 
-/// The scanner has no state.
 struct Scanner;
 
 pub(crate) fn create() -> Box<dyn ExternalScanner> {
@@ -315,8 +312,8 @@ fn dot_after_applied(lexer: &mut Lexer<'_>, can_continue: bool) -> Option<u16> {
     Some(MEMBER_DOT)
 }
 
-/// Whether the names after a dot are the rest of a `path`, which the first token behind them tells.
-/// `None` where both readings occur, as before a `<` or a string.
+/// Classify a dotted name by its following token. `None` leaves ambiguous cases such as
+/// a following `<` or string to the grammar.
 fn names_a_path(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
     loop {
         if ascii(ahead.next_token().0).is_ascii_digit() {
@@ -472,8 +469,7 @@ fn at_line_end(lexer: &mut Lexer<'_>, text: &str) -> bool {
     at_line_end
 }
 
-/// Reads past the end of the token for a limited number of characters. `None` stands for input that
-/// ends or does not fit, and for a limit that is used up.
+/// Bounded lookahead. `None` indicates a mismatch, end of input or exhausted budget.
 struct Ahead<'l, 's> {
     lexer: &'l mut Lexer<'s>,
     budget: usize,
@@ -763,7 +759,7 @@ impl<'l, 's> Ahead<'l, 's> {
     }
 }
 
-/// The start of a name. Every word it is compared with is shorter than its text.
+/// Keep only the prefix needed for keyword comparisons, but count the entire identifier.
 #[derive(Default)]
 struct Ident {
     raw: bool,
@@ -829,9 +825,8 @@ enum Previous {
     PipeOpenOnLine,
 }
 
-/// Succeeds when the text after a `{` looks like a closure header: `=>`, `params =>` or
-/// `(params) -> R =>`. The grammar checks the header exactly, so this only has to stop early on
-/// everything else.
+/// Recognize candidate closure headers (`=>`, `params =>`, `(params) -> R =>`).
+/// The grammar validates the full header.
 fn closure_header(ahead: &mut Ahead<'_, '_>) -> Option<()> {
     ahead.trivia()?;
     let mut previous = Previous::Other;

@@ -1,9 +1,5 @@
-//! Finds out the types of a file while its code is read.
-//!
-//! An expression whose type nobody knows yet has an open one, and [`Reader::unify`] says that two
-//! types are the same. What the code does with a value of an open type waits until the type is
-//! known: `value.name()` then asks what `name` is for that type, and the same goes for fields and
-//! for tags, whose names can belong to more than one type.
+//! File-local type inference for Roc. Method, field and tag lookups wait on open
+//! types until [`Reader::unify`] supplies enough information to resolve them.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -18,54 +14,47 @@ use crate::types::{Change, Definition, Field, Id, PART, Required, Scheme, Tag, T
 
 use frigg_scip::{Budget, Key, Name};
 
-/// How many methods can follow from each other. A method can use one of the same name again and again
-/// with ever larger types.
+/// Bounds recursive method requirements even when each step grows the type.
 const MAX_CHAIN: u32 = 64;
 
-/// The level of a name that means something of its own for each use of its function.
+/// Sites at this level are instantiated separately for each use of a function.
 const GENERAL: u32 = u32::MAX;
 
-/// An open type.
 #[derive(Debug)]
 struct Open {
-    /// How many functions without an annotation are around the place where it began. Such a
-    /// function can be used with another type each time, unless the type comes from outside of it.
+    /// Inference depth. A function cannot generalize variables from an outer scope.
     level: u32,
     ty: Option<Ty>,
-    /// What waits for the type.
+    /// Pending constraints indexed in the file's wait list.
     waits: Vec<u32>,
 }
 
-/// A name whose meaning depends on a type: a method, a field or a tag.
-///
-/// In a function without an annotation it can depend on what the function is used with. So the type
-/// of the function contains the number of the name, and every use of the function has a site of its
-/// own for it. The name is known if all uses say the same.
+/// A type-dependent method, field or tag reference. Each instantiation of a generic
+/// function gets a separate site; the original reference resolves only if all agree.
 #[derive(Debug)]
 pub(crate) struct Site {
     pub at: At,
     found: Option<Mention>,
-    /// Whether other files can use the function with other types.
+    /// External callers may supply additional type instantiations.
     is_shared: bool,
-    /// As for an open type.
     level: u32,
-    /// Another one that means the same.
+    /// Parent in the set of equivalent sites.
     same: Option<u32>,
-    /// The name in the function, if this is one for a use of it.
+    /// Original site in the function body for this instantiation.
     of: Option<u32>,
 }
 
-/// What [`Reader::start`] found.
+/// Inference table boundaries saved by [`Reader::start`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mark {
     waits: usize,
     values: usize,
 }
 
-/// What the code does with a value, or how it makes one.
+/// Type constraint from a value's construction or use.
 #[derive(Debug, Clone)]
 pub(crate) enum Use {
-    /// `value.name()`, with the type that the function has here.
+    /// `value.name()` with the signature inferred at the call site.
     Method {
         name: Name,
         ty: Ty,
@@ -87,17 +76,17 @@ pub(crate) enum Use {
         values: Vec<Ty>,
         site: u32,
     },
-    /// `{ a: 1, b: 2 }`. It is not whole if it changes another record.
+    /// Record updates are partial; literals specify the entire field set.
     Record {
         fields: Vec<(Name, Ty, u32)>,
         is_whole: bool,
     },
-    /// A literal, which has the type with this name unless another one is expected.
+    /// Default literal type when unconstrained.
     Literal(&'static str),
 }
 
 impl Use {
-    /// The types that are known better once it is clear what is used.
+    /// Types that depend on resolving this constraint.
     fn types(&self) -> Vec<Ty> {
         match self {
             Self::Method { ty, .. } | Self::Field { ty, .. } | Self::Part { ty, .. } => {
@@ -110,7 +99,7 @@ impl Use {
     }
 }
 
-/// A method whose type asks for other methods, and the one that led to it.
+/// Method dependency chain for detecting recursive requirements.
 #[derive(Debug)]
 struct Chain {
     before: Option<Rc<Chain>>,
@@ -119,7 +108,7 @@ struct Chain {
     signature: Ty,
 }
 
-/// Something that waits until a type is known.
+/// Deferred constraint with its method dependency chain.
 #[derive(Debug)]
 struct Wait {
     ty: Ty,
@@ -127,20 +116,18 @@ struct Wait {
     chain: Option<Rc<Chain>>,
 }
 
-/// All open types of a file, and what waits for them.
+/// Inference variables, deferred constraints and reference sites for one file.
 #[derive(Debug, Default)]
 pub(crate) struct Table {
     open: Vec<Open>,
     pub level: u32,
     waits: Vec<Option<Wait>>,
     ready: VecDeque<u32>,
-    /// What led to the use that is looked at.
     chain: Option<Rc<Chain>>,
-    /// Whether an open type belongs further outside than before.
+    /// An inference variable moved to an outer scope.
     is_lowered: bool,
     sites: Vec<Site>,
-    /// Values of the file whose types have something open that belongs to a value around them,
-    /// because the values use each other.
+    /// Mutually recursive values awaiting generalization in an enclosing scope.
     pub values: Vec<(Key, bool)>,
 }
 
@@ -154,7 +141,7 @@ impl Table {
         Ty::Open(self.open.len() as u32 - 1)
     }
 
-    /// An open type that belongs to the whole file.
+    /// File-scoped inference variable, independent of current nesting.
     pub(crate) fn fresh_outside(&mut self) -> Ty {
         let level = std::mem::replace(&mut self.level, 0);
         let ty = self.fresh();
@@ -162,7 +149,6 @@ impl Table {
         ty
     }
 
-    /// What is there. What is added later has a higher number.
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             waits: self.waits.len(),
@@ -182,13 +168,13 @@ impl Table {
         self.sites.len() as u32 - 1
     }
 
-    /// The first of all names that mean the same.
+    /// Representative of a set of equivalent sites.
     fn first_site(&mut self, mut site: u32, budget: &Budget) -> u32 {
         while let Some(same) = self.sites[site as usize].same {
             if !budget.spend(1) {
                 break;
             }
-            // Later steps are shorter.
+            // Compress the path for subsequent lookups.
             let next = self.sites[same as usize].same;
             if next.is_some() {
                 self.sites[site as usize].same = next;
@@ -199,7 +185,7 @@ impl Table {
     }
 }
 
-/// Makes the type of a value for one use of it.
+/// Substitutions shared by all constraints of a single instantiation.
 struct Instance<'a> {
     budget: &'a Budget,
     table: &'a mut Table,
@@ -241,9 +227,8 @@ impl Reader<'_, '_, '_> {
         self.table.fresh()
     }
 
-    /// What is known about a type, at its outside.
+    /// Follow bindings only at the root; nested types may still be open.
     pub(crate) fn known(&self, ty: &Ty) -> Ty {
-        // Everything that goes through the parts of a type does this for each.
         let _ = self.budget.spend(4);
         let mut ty = ty;
         while let Ty::Open(number) = ty {
@@ -255,7 +240,6 @@ impl Reader<'_, '_, '_> {
         ty.clone()
     }
 
-    /// Says that two types are the same.
     pub(crate) fn unify(&mut self, one: &Ty, other: &Ty) {
         self.join(one, other);
         self.run();
@@ -346,7 +330,7 @@ impl Reader<'_, '_, '_> {
         let mut waits = std::mem::take(&mut open.waits);
         if let Ty::Open(other) = ty {
             let others = &mut self.table.open[other as usize].waits;
-            // The smaller list moves, so that a wait does not move often.
+            // Merge smaller wait lists into larger ones to limit repeated moves.
             if others.len() < waits.len() {
                 std::mem::swap(others, &mut waits);
             }
@@ -358,8 +342,7 @@ impl Reader<'_, '_, '_> {
         self.table.open[number as usize].ty = Some(ty);
     }
 
-    /// Whether an open type can stand for this one, which must not contain it. What is open in the
-    /// other type belongs from now on to the place where the first one began.
+    /// Reject recursive bindings and lower nested inference variables to the binding's level.
     fn fits(&mut self, number: u32, level: u32, ty: &Ty) -> bool {
         let budget = self.budget;
         let fits = budget.deeper(|| match self.known(ty) {
@@ -408,7 +391,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Notes what a name means. It is open if it means different things.
+    /// Conflicting targets leave the reference open.
     fn mean(&mut self, site: u32, mention: Mention) {
         let site = self.first_site(site);
         let found = &mut self.table.sites[site as usize].found;
@@ -418,7 +401,6 @@ impl Reader<'_, '_, '_> {
         };
     }
 
-    /// The type says what the name means.
     fn mean_id(&mut self, site: u32, id: Option<Id>) {
         match id {
             Some(Id::Site(other)) => {
@@ -442,7 +424,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Two types are the same, so their fields and tags are too.
+    /// Unifying types also unifies their corresponding field and tag sites.
     fn compare(&mut self, one: Option<Id>, other: Option<Id>) {
         match (one, other) {
             (Some(Id::Site(site)), id) | (id, Some(Id::Site(site))) => self.mean_id(site, id),
@@ -450,8 +432,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Says what all these names mean. `only` finds the one method that a name can mean if nothing is
-    /// known about the type.
+    /// For unresolved receivers, `only` checks whether a unique method exists.
     pub(crate) fn say_sites(&mut self, only: impl Fn(At) -> Option<Mention>) {
         for site in std::mem::take(&mut self.unclear) {
             let first = self.first_site(site);
@@ -477,8 +458,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Hands what a name means for the uses of a function on to the name in the function. A use that
-    /// says nothing is like one that nobody knows.
+    /// Propagate targets from call sites to function bodies. Unresolved uses prevent a link.
     fn say_uses(&mut self) {
         let mut uses = Vec::new();
         for site in 0..self.table.sites.len() as u32 {
@@ -521,9 +501,8 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    // ---- what code does with values ----
+    // ---- constraints ----
 
-    /// Notes what the code does with a value of this type, and what follows from that.
     pub(crate) fn apply(&mut self, ty: &Ty, what: Use) {
         self.settle(ty, what);
         self.run();
@@ -592,7 +571,6 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// The type of a field, which gets its link.
     fn field(&mut self, ty: &Ty, name: Name, site: u32) -> Option<Ty> {
         match self.inside(ty)? {
             Ty::Outside => self.mean(site, Mention::Outside),
@@ -624,7 +602,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// What is in a type, if this file can see that.
+    /// Expose a type's representation only where its opacity permits.
     pub(crate) fn inside(&self, ty: &Ty) -> Option<Ty> {
         let Ty::Named { id, arguments } = ty else {
             return Some(ty.clone());
@@ -645,7 +623,6 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Finds the method with this name, and compares its type with how it is used.
     fn method(&mut self, receiver: &Ty, name: Name, used: &Ty, site: Option<u32>) {
         match receiver {
             Ty::Outside => {
@@ -699,8 +676,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Notes that a method leads to those that its type asks for. False says that there is nothing
-    /// new to find out: it led to itself with the same types, or did so too often.
+    /// Stop at a repeated method signature or the dependency chain limit.
     fn follow(&mut self, method: (Id, Name), used: &Ty, scheme: &Scheme) -> bool {
         let signature = self.closed(used, &Ty::Open);
         let mut before = self.table.chain.clone();
@@ -709,7 +685,7 @@ impl Reader<'_, '_, '_> {
             if !self.budget.spend(1) {
                 return false;
             }
-            // What was open then can be known or another one by now.
+            // Earlier signature variables may have acquired bindings since the last visit.
             if chain.method == method
                 && let Ty::Function(one) = self.closed(&chain.signature, &Ty::Open)
                 && let Ty::Function(other) = &signature
@@ -733,9 +709,9 @@ impl Reader<'_, '_, '_> {
         true
     }
 
-    // ---- functions that can be used with several types ----
+    // ---- polymorphism ----
 
-    /// The type of a value for one use of it.
+    /// Instantiate a scheme with fresh variables and reference sites.
     pub(crate) fn instance(&mut self, scheme: &Scheme) -> Ty {
         let budget = self.budget;
         let mut instance = Instance {
@@ -769,8 +745,7 @@ impl Reader<'_, '_, '_> {
         ty
     }
 
-    /// The type with everything that is known now in the place of open types. `leaf` says what an
-    /// open type becomes.
+    /// Apply known bindings and map remaining open types through `leaf`.
     fn closed(&self, ty: &Ty, leaf: &dyn Fn(u32) -> Ty) -> Ty {
         ty.map(self.budget, &mut |ty| match self.known(ty) {
             Ty::Open(number) => Some(leaf(number)),
@@ -779,7 +754,6 @@ impl Reader<'_, '_, '_> {
         })
     }
 
-    /// Whether a type has a function in it.
     fn has_function(&self, ty: &Ty) -> bool {
         let budget = self.budget;
         let found = budget.deeper(|| match self.known(ty) {
@@ -800,9 +774,8 @@ impl Reader<'_, '_, '_> {
         found.unwrap_or(false)
     }
 
-    /// Ends what [`Self::start`] began, and returns the type of the value for others. If it
-    /// `is_general`, every use of it can have another type. Also returns whether it has something
-    /// open that belongs to a value around it.
+    /// Close the inference level opened by [`Self::start`]. Return the value's scheme
+    /// and whether generalization still depends on an outer inference variable.
     pub(crate) fn finish(&mut self, ty: &Ty, mark: Mark, is_general: bool) -> (Scheme, bool) {
         let is_function = is_general && self.has_function(ty);
         self.set_defaults(mark.waits, false, is_function);
@@ -812,7 +785,7 @@ impl Reader<'_, '_, '_> {
         self.table.level -= 1;
         let level = self.table.level;
         if !is_general {
-            // What is open in it can still be found out by those that use it.
+            // Later uses can still constrain monomorphic values.
             self.fits(u32::MAX, level, ty);
         }
         self.lower_waits(mark.waits, level);
@@ -827,7 +800,7 @@ impl Reader<'_, '_, '_> {
             if !self.budget.spend(1) || self.table.open[open as usize].level <= level {
                 continue;
             }
-            // Nothing that comes later can say more, except for what the function is used with.
+            // Only instantiations of this function can further constrain these methods.
             let wait = self.table.waits[number].take();
             let Some(Wait {
                 what: Use::Method { name, ty, site },
@@ -851,7 +824,7 @@ impl Reader<'_, '_, '_> {
         }
         let mut is_used = vec![false; required.len()];
         let found = self.general(&Scheme::of(ty.clone()), &required, &mut is_used);
-        // Now this is also known for the values that use this one and are used by it.
+        // Generalize mutually recursive values together.
         for (key, is_shared) in self.table.values.split_off(mark.values) {
             let Some(before) = self.read_scheme(key) else {
                 continue;
@@ -865,7 +838,7 @@ impl Reader<'_, '_, '_> {
                 self.table.values.push((key, is_shared));
             }
         }
-        // No use of a function says more about what is only inside of it.
+        // Callers cannot constrain methods absent from the signature.
         let unused = required.into_iter().zip(is_used);
         for (required, _) in unused.filter(|(_, is_used)| !is_used) {
             if let Some(Id::Site(site)) = required.id {
@@ -875,8 +848,7 @@ impl Reader<'_, '_, '_> {
         found
     }
 
-    /// The type of a value for others. What began in it becomes a variable. Of the methods it has
-    /// those that say something about these. Also returns whether something is still open.
+    /// Generalize locally introduced variables and retain their method requirements.
     fn general(
         &mut self,
         scheme: &Scheme,
@@ -906,7 +878,7 @@ impl Reader<'_, '_, '_> {
             if let Some(number) = number.checked_sub(scheme.required.len()) {
                 is_used[number] = true;
             }
-            // What a method returns can have methods too.
+            // Method results can introduce further method requirements.
             let ty = self.closed(&required.ty, &leaf);
             self.note_variables(&ty, &mut known);
             all.push(Required { ty, ..*required });
@@ -930,8 +902,7 @@ impl Reader<'_, '_, '_> {
         });
     }
 
-    /// [`Self::finish`] for something that can have an annotation. Then its uses say nothing about
-    /// what is still open in it.
+    /// An explicit annotation prevents callers from constraining the body further.
     pub(crate) fn finish_value(
         &mut self,
         ty: &Ty,
@@ -947,8 +918,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// What is done with a type from further outside can be known later, and then so are the types
-    /// that depend on it. So they do not belong to the function that ends here either.
+    /// Constraints on outer variables also keep their dependent types in the outer scope.
     fn lower_waits(&mut self, mark: usize, level: u32) {
         loop {
             self.table.is_lowered = false;
@@ -975,7 +945,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Other files can use the function with this type, and nobody knows how.
+    /// External callers may supply types unseen in this file.
     pub(crate) fn share(&mut self, scheme: &Scheme) {
         self.each_site(scheme, &|site| site.is_shared = true);
     }
@@ -1021,9 +991,8 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// Gives literals the types that they have if nothing else is expected. Numbers come last,
-    /// because the others can lead to more about them. In a function they can have any type that a
-    /// use of the function expects, and so can a value of which only some fields are used.
+    /// Default numbers last because other literals can constrain them. In generic
+    /// functions, callers can still constrain numbers and partially known records.
     fn set_defaults(&mut self, mark: usize, are_numbers: bool, is_function: bool) {
         let mut number = mark;
         while number < self.table.waits.len() {
@@ -1046,7 +1015,6 @@ impl Reader<'_, '_, '_> {
                     let name = *name;
                     self.builtin(name, Vec::new())
                 }
-                // A record that is made has no more fields than these.
                 Use::Record { is_whole: true, .. } if !are_numbers => self.fields(open),
                 Use::Record { .. } | Use::Field { .. } if !are_numbers && is_function => {
                     self.fields(open)
@@ -1061,7 +1029,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// All fields of an open type that the code uses. There are more, unless it makes the record.
+    /// Field access alone permits extra fields; a complete literal closes the record.
     fn fields(&self, open: u32) -> Ty {
         let mut found: FxHashMap<Name, Field> = FxHashMap::default();
         let mut is_made = false;
@@ -1104,7 +1072,7 @@ impl Reader<'_, '_, '_> {
         Ty::record(found.into_values().collect(), rest)
     }
 
-    /// All tags that a value of an open type is compared with or made from.
+    /// Collect tag constraints from both constructors and patterns.
     fn union(&self, open: u32) -> Ty {
         let mut tags: FxHashMap<Name, Tag> = FxHashMap::default();
         for number in &self.table.open[open as usize].waits {
@@ -1124,12 +1092,12 @@ impl Reader<'_, '_, '_> {
     }
 }
 
-/// What an open type of a function is called in its type for others.
+/// Stable variable name for a generalized inference variable.
 fn variable_of(open: u32) -> Name {
     Name::of(&format!("#{open}"))
 }
 
-/// Finds the only thing with a name in a list that is sorted by name.
+/// Requires sorted input and rejects duplicate names.
 fn find<T>(all: &[T], name: Name, name_of: impl Fn(&T) -> Name) -> Option<&T> {
     let at = all.partition_point(|one| name_of(one) < name);
     let mut found = all.get(at..)?.iter().take_while(|one| name_of(one) == name);

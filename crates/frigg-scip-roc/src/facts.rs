@@ -1,9 +1,9 @@
-//! What a file declares, as it is written.
+//! Roc declarations before import and type resolution.
 
 use frigg_scip::{In, Key, Name, Out, Stored, Suffix, Written, stored};
 
-/// Where a name is, and what it declares. This is known only for a while: facts are the same
-/// wherever things are, so it is neither stored nor compared.
+/// Transient source span and symbol key. Neither affects stored facts or equality,
+/// so moving a declaration alone does not invalidate dependent files.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Mark {
     pub start: u32,
@@ -29,19 +29,18 @@ impl Stored for Mark {
 }
 
 stored! {
-    /// A name where it is declared.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Ident {
         pub text: Box<str>,
         pub mark: Mark,
     }
 
-    /// A type as the code writes it.
+    /// Unresolved type syntax.
     #[derive(Debug, Clone, PartialEq)]
     pub enum TypeCode {
-        /// Something that cannot be read, or `_` alone.
+        /// Unreadable syntax or a standalone `_`.
         Any,
-        /// `_` and `_name` are something else each time, and have numbers as names.
+        /// Each wildcard occurrence gets a distinct numeric name.
         Variable(Name),
         /// `Url.ParseErr(a)`
         Named { path: Vec<Name>, arguments: Vec<TypeCode> },
@@ -51,7 +50,7 @@ stored! {
         Function { parameters: Vec<TypeCode>, result: Box<TypeCode> },
     }
 
-    /// What `..` at the end of a type says.
+    /// Row extension at the end of a record or tag union.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub enum Rest { Nothing, Anything, Variable(Name) }
 
@@ -69,7 +68,7 @@ stored! {
         pub values: Vec<TypeCode>,
     }
 
-    /// What a type variable has to have.
+    /// Method requirement or named `where` constraint on a type variable.
     #[derive(Debug, Clone, PartialEq)]
     pub enum WhereCode {
         /// `a.to_str : a -> Str`
@@ -127,11 +126,11 @@ stored! {
         pub path: Box<str>,
     }
 
-    /// A value that a platform needs from its app.
+    /// App value required by the platform.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Requirement {
         pub name: Name,
-        /// The variables and names of types that only the app knows: `[Model : model] for`
+        /// App-defined type names and variables from `[Model : model] for`.
         pub types: Vec<(Name, Name)>,
     }
 
@@ -139,15 +138,14 @@ stored! {
     pub struct Header {
         pub kind: HeaderKind,
         pub packages: Vec<Package>,
-        /// The modules that others can import.
         pub exposes: Vec<Box<str>>,
         pub requires: Vec<Requirement>,
     }
 
-    /// Where the path of an import begins.
+    /// Base directory or package for an import.
     #[derive(Debug, Clone, PartialEq)]
     pub enum Root {
-        /// In the directory of the file, or this many directories further up.
+        /// Parent-directory count relative to the importing file's directory.
         Up(u32),
         /// `/Public/Api`
         Package,
@@ -164,7 +162,7 @@ stored! {
         pub module: Box<str>,
         /// `ParseErr` of `import Url.ParseErr`.
         pub nested: Vec<Name>,
-        /// What the type is called in this file.
+        /// Local name after aliasing.
         pub name: Name,
         pub exposing: Vec<Name>,
     }
@@ -174,11 +172,11 @@ stored! {
         pub header: Option<Header>,
         pub imports: Vec<Import>,
         pub items: Vec<Item>,
-        /// Words in code that the parser could not read. The file could declare them.
+        /// Potential declarations in unparsed source.
         pub broken: Vec<Name>,
-        /// The names of the values in types that functions declare.
+        /// Member names of function-local types.
         pub inner: Vec<Name>,
-        /// Whether something is nested too deep, so that not everything is known.
+        /// The nesting limit prevented complete declaration extraction.
         pub is_cut: bool,
     }
 }
@@ -199,8 +197,7 @@ impl Item {
     }
 }
 
-/// Goes through every name that gets a symbol, always in the same order, and gives it one. `make`
-/// gets the symbol around it.
+/// Assigns symbols in deterministic order, passing the enclosing symbol to `make`.
 pub(crate) fn name_all(
     facts: &mut Facts,
     module: Key,

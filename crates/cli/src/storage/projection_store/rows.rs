@@ -1,4 +1,4 @@
-//! Rows of one projection family in memory.
+//! In-memory projection blocks with indexed and sequential path lookup.
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -7,30 +7,25 @@ use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-/// Rows of one family of a snapshot, in the order they were stored.
-///
-/// They stay in the blocks that they were stored in, so the rows of the next snapshot can take over
-/// every block that did not change, with all that was worked out about its rows since.
+/// Preserves storage order and block boundaries so snapshots can share decoded rows.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectionRows<T> {
     blocks: Vec<Arc<RowBlock<T>>>,
     /// Position of the first row of each block.
     starts: Vec<usize>,
-    /// Block and place of the row of each file, by the hash of its path. A question looks up thousands
-    /// of files in no order, and a search among the paths reads a dozen of them for each.
+    /// Lazy path-hash index for random lookups. A hash match still requires a path check.
     places: OnceLock<FxHashMap<u64, (u32, u32)>>,
 }
 
 #[derive(Debug)]
 pub(super) struct RowBlock<T> {
-    /// Name of the stored block. Rows that were not stored have a name that no stored block has.
+    /// Content hash, or all zeros for rows built in memory.
     pub(super) hash: [u8; 32],
-    /// How many stored rows `rows` was made from.
+    /// Count before decoding or filtering, used to verify the family head.
     pub(super) stored_rows: usize,
     pub(super) rows: Vec<T>,
 }
 
-/// A row that describes one file.
 pub(crate) trait FileRow {
     fn path(&self) -> &str;
 }
@@ -67,7 +62,7 @@ impl<T> ProjectionRows<T> {
         self.blocks.iter().flat_map(|block| &block.rows)
     }
 
-    /// Finds the first row that is not `before` something. All rows that are must come first.
+    /// `before` must hold for a prefix of the rows, including across block boundaries.
     pub(crate) fn first_not(&self, before: impl Fn(&T) -> bool) -> Option<&T> {
         let block = self
             .blocks
@@ -89,7 +84,6 @@ impl<T: FileRow> ProjectionRows<T> {
         Some(&self.blocks[block].rows[row])
     }
 
-    /// The block with the row of a file, and the place of the row in it.
     fn place_of_file(&self, path: &str) -> Option<(usize, usize)> {
         let places = self.places.get_or_init(|| {
             let blocks = self.blocks.iter().zip(0..);
@@ -104,7 +98,7 @@ impl<T: FileRow> ProjectionRows<T> {
         if self.blocks[block].rows[row].path() == path {
             return Some((block, row));
         }
-        // Another path has the same hash.
+        // Resolve hash collisions by searching the sorted paths.
         let block = self
             .blocks
             .partition_point(|block| block.rows.last().is_some_and(|row| row.path() < path));
@@ -114,8 +108,7 @@ impl<T: FileRow> ProjectionRows<T> {
     }
 }
 
-/// Looks up the rows of files that mostly come in the same order as the rows. The next row is then
-/// nearly always the right one, and no path has to be searched.
+/// Sequential lookups skip the hash index. Out-of-order requests reposition the cursor.
 pub(crate) struct RowsInOrder<'a, T> {
     rows: &'a ProjectionRows<T>,
     block: usize,
@@ -148,7 +141,6 @@ impl<'a, T: FileRow> RowsInOrder<'a, T> {
     }
 }
 
-/// Rows that were not stored, as a single block.
 impl<T> From<Vec<T>> for ProjectionRows<T> {
     fn from(rows: Vec<T>) -> Self {
         Self::from_blocks(vec![Arc::new(RowBlock {

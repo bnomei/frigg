@@ -1,7 +1,5 @@
-//! Python language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! Python outlines include module and class declarations but exclude everything inside
+//! functions, including members of local classes.
 
 use std::path::Path;
 
@@ -24,7 +22,6 @@ pub(crate) fn is_python_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "class_definition" => |source, node| {
@@ -46,7 +43,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         }
         "type_alias_statement" => |source, node| match enclosing_python_scope(node) {
             PythonScope::Function => None,
-            // The name comes first, in front of any type parameters.
+            // The alias identifier precedes any type parameters.
             PythonScope::Module | PythonScope::Class => node
                 .child_by_field_name("left")?
                 .descendants()

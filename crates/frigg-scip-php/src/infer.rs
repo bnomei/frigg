@@ -1,4 +1,4 @@
-//! Types of members and results: what a signature means for one object and one call.
+//! Infer member and call types from receiver bindings, declarations and argument types.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -11,13 +11,12 @@ use crate::project::Origin;
 use crate::types::{Conditional, Scope, Subject, Ty, class_name};
 use crate::view::{Choice, Lookup, ProjectView};
 
-/// More members than this for one name say nothing.
+/// Abandon precise lookup when a single name exceeds this target count.
 const MAX_TARGETS: usize = 8;
 
-/// How deep the comparison of two types goes.
 const MAX_DEPTH: usize = 6;
 
-/// What the type parameters of a call stand for.
+/// Generic bindings inferred for one call, keyed by scope and parameter name.
 pub(crate) type Solution = Vec<((Scope, Name), Ty)>;
 
 /// A name behind `->` or `::`.
@@ -26,7 +25,7 @@ pub(crate) struct Wanted<'n> {
     pub space: Space,
     pub name: Name,
     pub text: &'n str,
-    /// The class of the code around.
+    /// Lexical class for visibility checks.
     pub from: Option<Name>,
 }
 
@@ -41,35 +40,31 @@ impl<'n> Wanted<'n> {
     }
 }
 
-/// What a name can lead to beside the members that were found.
+/// Unresolved alternatives, ordered by increasing uncertainty for merging with `max`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Others {
     #[default]
     None,
-    /// Members of a class of Laravel that is only written down in part. If the name leads to
-    /// something else as well, it hardly means one of these.
+    /// Member missing from the partial Laravel stubs.
     Laravel,
-    /// Properties of a model of which only Laravel's own class is known. The real class is one of
-    /// the project, unless the name leads to something else as well.
+    /// Property on an Eloquent model whose concrete project class is unknown.
     Model,
-    /// Members of classes that the project does not have.
     Outside,
-    /// Members of a class of which some parents are not known, or that makes up its members itself.
+    /// Missing ancestry or dynamic member lookup.
     Partly,
     Unknown,
 }
 
-/// The members that a name can lead to.
 #[derive(Debug, Default)]
 pub(crate) struct Targets<'v> {
-    /// Each with the type of the object that it was found through.
+    /// Declarations paired with the receiver types used to reach them.
     pub found: Vec<(Found<'v>, Ty)>,
-    /// Types of values that nothing in the code declares.
+    /// Inferred values without a declaration site.
     pub known: Vec<Ty>,
     pub others: Others,
-    /// Whether the code names the class, so that it cannot be one below it.
+    /// A fixed class name excludes subclass dispatch.
     pub is_exact: bool,
-    /// Whether the search ended early, so that nothing is certain.
+    /// Search limits prevented a complete answer.
     is_cut: bool,
 }
 
@@ -81,12 +76,11 @@ impl Targets<'_> {
         }
     }
 
-    /// Whether the name leads to nothing that is known.
     pub(crate) fn is_empty(&self) -> bool {
         self.found.is_empty() && self.known.is_empty()
     }
 
-    /// Whether these are all that the name can lead to.
+    /// A concrete match rules out the partial Laravel stub and generic model fallbacks.
     pub(crate) fn is_complete(&self) -> bool {
         match self.others {
             Others::None => true,
@@ -100,29 +94,25 @@ impl Targets<'_> {
     }
 }
 
-/// What a call gives to a parameter.
 pub(crate) enum Passed {
     Value(Ty),
-    /// The call leaves it out, and it is `null` then.
+    /// Omitted argument with a `null` default.
     Null,
-    /// The call leaves it out, and it is something else then.
+    /// Omitted argument with a non-null default.
     Default(Ty),
     Unknown,
 }
 
-/// Bounds of the type parameters around some code.
 pub(crate) type Bounds = Vec<((Scope, Name), Option<Ty>)>;
 
-/// Answers questions about types for the code of one file.
 pub(crate) struct Infer<'v, 'c> {
     pub view: ProjectView<'v, 'c>,
     parents: RefCell<FxHashMap<(Name, Name), Option<bool>>>,
     pub has_laravel: OnceCell<bool>,
-    /// How many methods are being asked for what the code of others returns.
+    /// Active return-chain inference depth across method bodies.
     pub chained: Cell<usize>,
 }
 
-/// Whether a type has an alternative with members.
 pub(crate) fn has_object(ty: &Ty) -> bool {
     ty.alternatives()
         .iter()
@@ -151,7 +141,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         answer
     }
 
-    /// Finds what `->name` or `::name` means for a value of a type.
     pub(crate) fn members(&self, ty: &Ty, wanted: Wanted<'_>, bounds: &Bounds) -> Targets<'v> {
         let mut targets = Targets::default();
         self.add_members(ty, wanted, bounds, &mut targets, 0);
@@ -171,7 +160,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         targets: &mut Targets<'v>,
         depth: usize,
     ) {
-        // Type parameters can stand for each other, and there are more ways the deeper it goes.
+        // Nested type parameters can refer to each other and multiply the search space.
         if depth > MAX_DEPTH || !self.view.budget.spend(1) {
             targets.is_cut = true;
             return;
@@ -189,7 +178,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 let Wanted {
                     space, name, from, ..
                 } = wanted;
-                // What is in such an object comes from the outside, for example a row of a table.
+                // Dynamic fields can come from external data such as a database row.
                 if space == Space::Property && *class == class_name("stdClass") {
                     return targets.add(Others::Outside);
                 }
@@ -227,7 +216,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                     let others = std::mem::replace(&mut targets.others, others);
                     own.push((start..targets.found.len(), others));
                 }
-                // `$value instanceof Child` says nothing any more where the check is over.
+                // A wider union arm subsumes a temporary `instanceof` refinement after a join.
                 for (at, (members, others)) in own.iter().enumerate().rev() {
                     let is_covered = |other: usize| {
                         let (part, other_part) = (&parts[at], &parts[other]);
@@ -244,7 +233,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 self.keep(&mut targets.found, |one, other| self.is_a(one, other));
             }
             Ty::Intersection(parts) => {
-                // One part is enough to have the member.
+                // Any intersection constituent can supply the member.
                 let mut own = Targets::default();
                 parts.iter().for_each(|part| inner(part, &mut own));
                 self.keep(&mut own.found, |one, other| self.is_a(other, one));
@@ -278,7 +267,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// Whether every object of another type has this type too.
     fn has_all_of(&self, ty: &Ty, other: &Ty) -> bool {
         self.view.budget.spend(1)
             && match (ty, other) {
@@ -293,7 +281,6 @@ impl<'v, 'c> Infer<'v, 'c> {
             }
     }
 
-    /// Removes members of a class if those of another class say the same about the object.
     fn keep(
         &self,
         found: &mut Vec<(Found<'v>, Ty)>,
@@ -317,7 +304,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         });
     }
 
-    /// The classes of a comment that `native` allows for certain, unless that is none of them.
+    /// Filter uncertain PHPDoc union classes only when at least one class is provably compatible.
     fn certain(&self, doc: &Ty, native: &Ty) -> Ty {
         let is_certain = |ty: &Ty| {
             match ty {
@@ -335,10 +322,9 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// Whether a comment can be right about something that the code declares as `native`.
     fn fits(&self, doc: &Ty, native: &Ty) -> bool {
         let fits_class = |name: Name, native: Name| {
-            // A comment with a parent of the class says less than the code.
+            // A documented parent cannot refine a native subclass.
             let is_less = || name != native && self.is_a(native, name) == Some(true);
             self.is_a(name, native) == Some(true) || self.is_a(name, native).is_none() && !is_less()
         };
@@ -363,7 +349,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         })
     }
 
-    /// Chooses between what the code and the comment declare.
+    /// Prefer a compatible PHPDoc refinement over the native declaration.
     pub(crate) fn declared(&self, native: Option<&Ty>, doc: Option<&Ty>) -> Option<Ty> {
         match (native, doc) {
             (native, None) => native.cloned(),
@@ -374,19 +360,17 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// Whether what a property is declared as says more than the value that it gets.
     pub(crate) fn says_more(&self, declared: &Ty, value: &Ty) -> bool {
         match (declared, value) {
             (Ty::Unknown, _) => false,
             (Ty::Class((declared, _)), Ty::Class((value, _))) => {
                 declared != value && self.is_a(*declared, *value) == Some(true)
             }
-            // An array without parts, for example.
             _ => !has_object(value),
         }
     }
 
-    /// Searches the comments of parents for a member that has none.
+    /// Inherit missing member annotations from parent classes or interfaces.
     fn inherited<T: PartialEq>(
         &self,
         found: &Found<'v>,
@@ -399,14 +383,14 @@ impl<'v, 'c> Infer<'v, 'c> {
         if found.member.name == class_name("__construct") || member.is_private() {
             return None;
         }
-        // Parents come before interfaces, and none of several interfaces comes first.
+        // Parent classes take priority; unrelated interfaces have equal precedence.
         let mut inherited = None::<(T, Name)>;
         let mut is_unclear = false;
         for other in self.view.replaced(found) {
             if let Some(new) = of(&other.member.facts, &other.of) {
                 match &inherited {
                     Some((known, _)) if *known == new => {}
-                    // An interface that extends another one is more exact.
+                    // A derived interface refines the inherited signature.
                     Some((_, from)) if self.is_a(*from, other.class_name) == Some(true) => {}
                     Some((_, from)) if self.is_a(other.class_name, *from) != Some(true) => {
                         is_unclear = true;
@@ -421,8 +405,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         inherited.map(|(known, _)| known).filter(|_| !is_unclear)
     }
 
-    /// The type of a property or constant, or what a method returns. Type parameters of the
-    /// method stay as they are, and so does `static`.
+    /// Resolve the member signature without substituting method templates or late-bound `static`.
     pub(crate) fn member_type(&self, found: &Found<'v>) -> Option<Ty> {
         self.declared_type(found).or_else(|| {
             let inferred = found.member.facts.signature.inferred.as_ref();
@@ -431,15 +414,13 @@ impl<'v, 'c> Infer<'v, 'c> {
         })
     }
 
-    /// The type of a member of an object. If nothing declares it, its value tells, but an object
-    /// of a class below can have another value.
+    /// Use value-based inference only when a subclass cannot replace the member's value.
     pub(crate) fn type_through(
         &self,
         found: &Found<'v>,
         object: &Ty,
         is_exact: bool,
     ) -> Option<Ty> {
-        // The call or the property gives the object itself.
         if matches!(found.way, Way::Scope | Way::Passed) {
             return Some(Ty::Static(Vec::new()));
         }
@@ -486,7 +467,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         self.declared(native.as_ref(), doc.as_ref())
     }
 
-    /// The types of the parameters of a method, seen from the class that it was found through.
+    /// Instantiate parameter types in the receiver's class context.
     pub(crate) fn method_parameters(&self, found: &Found<'v>) -> Vec<Ty> {
         let parameters = &found.member.facts.signature.parameters;
         let work = parameters.iter().map(Parameter::work).sum();
@@ -497,7 +478,6 @@ impl<'v, 'c> Infer<'v, 'c> {
             let native = parameter.native.as_ref();
             let doc = match (&parameter.doc, native) {
                 (Some(doc), _) => Some(self.view.fill(doc, &found.of)),
-                // Only some types gain from what a comment further up says.
                 (None, Some(native)) if native.is_plain() => None,
                 (None, _) => self.inherited(found, |member, of| {
                     let parameter = member.signature.parameters.get(number)?;
@@ -523,7 +503,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         types.collect()
     }
 
-    /// Learns from an argument what the type parameters in the type of a parameter stand for.
+    /// Infer generic bindings by matching a parameter type against an argument.
     pub(crate) fn solve(
         &self,
         parameter: &Ty,
@@ -546,7 +526,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 }
             }
             (Ty::Union(parts), argument) => {
-                // What is written out takes its part of the argument first.
+                // Match concrete union arms before binding a free type parameter to the remainder.
                 let is_open = |part: &&Ty| matches!(part, Ty::Parameter(..));
                 let mut left = Vec::new();
                 for argument in argument.alternatives() {
@@ -619,9 +599,8 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// The argument says something about the type parameters in `parameter`, but not what.
+    /// An ambiguous argument invalidates prior solutions for every affected type parameter.
     fn give_up(parameter: &Ty, solution: &mut Solution) {
-        // The result is thrown away.
         let _ = parameter.map(&mut |part| {
             if let Ty::Parameter(key) = part {
                 match solution.iter_mut().find(|(known, _)| known == key) {
@@ -633,7 +612,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         });
     }
 
-    /// The type parameters of `parent` in a value of a type.
     pub(crate) fn bindings_as(&self, ty: &Ty, parent: Name) -> Option<Bindings> {
         let Ty::Class((name, arguments)) = ty else {
             return None;
@@ -644,7 +622,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         self.view.as_parent(&instance, parent)
     }
 
-    /// Whether an argument can be meant for this alternative of a parameter.
     fn has_same_shape(&self, parameter: &Ty, argument: &Ty) -> bool {
         match (parameter, argument) {
             (Ty::ClassName(_), Ty::ClassName(_)) => true,
@@ -659,7 +636,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// Fills in what a call settles. What stays open is unknown.
+    /// Substitute call-site bindings and widen unresolved parameters to unknown.
     pub(crate) fn settle(
         &self,
         ty: &Ty,
@@ -735,13 +712,13 @@ impl<'v, 'c> Infer<'v, 'c> {
         settled.limited()
     }
 
-    /// What `static` means for an object, where `parts` are for its type parameters.
+    /// Resolve late-bound `static` against the receiver's class and type arguments.
     pub(crate) fn as_static(&self, object: &Ty, parts: Vec<Ty>) -> Ty {
         if parts.is_empty() {
             return object.clone();
         }
         match object {
-            // A class that extends the one with the type parameters can have others.
+            // A subclass can declare different type parameters from its parent.
             Ty::Class((name, _)) => match self.view.class(*name) {
                 Choice::One(class) if class.header.templates.len() == parts.len() => {
                     Ty::Class((*name, parts))
@@ -752,7 +729,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// Whether a type passes the test of a condition, if that is certain.
     fn holds(&self, ty: &Ty, test: &Ty, solution: &mut Solution) -> Option<bool> {
         match (ty, test) {
             (Ty::Scalar | Ty::AnyText | Ty::Text(_), Ty::Related(_)) => Some(true),
@@ -804,7 +780,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// The keys and values that `foreach` gets from a value.
     pub(crate) fn iterated(&self, ty: &Ty) -> (Ty, Ty) {
         let unknown = (Ty::Unknown, Ty::Unknown);
         match ty {
@@ -822,7 +797,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                         continue;
                     }
                     let (key, value) = self.iterated(part);
-                    // `Collection|Item[]` is an old way to say what a collection has.
+                    // Legacy PHPDoc uses `Collection|Item[]` to specify the element type.
                     if value.is_unknown() && has_array && matches!(part, Ty::Class(..)) {
                         continue;
                     }
@@ -846,7 +821,7 @@ impl<'v, 'c> Infer<'v, 'c> {
 
     fn iterated_class(&self, name: Name, arguments: &[Ty]) -> Option<(Ty, Ty)> {
         let Choice::One(instance) = self.view.instance(name, arguments) else {
-            // `Collection<int, Item>` of another package has the values last.
+            // Assume external collections put the value type last, as in `Collection<int, Item>`.
             let value = arguments.last().cloned()?;
             let key = arguments.first().filter(|_| arguments.len() > 1);
             return Some((key.cloned().unwrap_or(Ty::Unknown), value));
@@ -859,12 +834,12 @@ impl<'v, 'c> Infer<'v, 'c> {
                 return Some((key.clone(), value.clone()));
             }
         }
-        // Without type parameters, the methods tell.
+        // Fall back to iterator method signatures when generic bindings are missing.
         for (method, interface) in [
             ("getiterator", "iteratoraggregate"),
             ("current", "iterator"),
         ] {
-            // Without the interface, `foreach` goes through the properties.
+            // Without the interface, `foreach` iterates properties instead.
             if self.is_a(name, class_name(interface)) != Some(true) {
                 continue;
             }
@@ -891,7 +866,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         None
     }
 
-    /// The value behind `$value[$key]`.
     pub(crate) fn element(&self, ty: &Ty, key: Option<Name>) -> Ty {
         match ty {
             Ty::Array(parts) => parts.1.clone(),
@@ -939,7 +913,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// What a value of a type is after `instanceof` said yes.
     pub(crate) fn narrowed(&self, ty: &Ty, class: &Ty) -> Ty {
         let Ty::Class((target, _)) = class else {
             return match class {
@@ -979,7 +952,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         }
     }
 
-    /// Whether an object can have both classes although none is a parent of the other.
+    /// Check whether unrelated types can overlap, as with interfaces.
     fn can_be_both(&self, one: Name, other: Name) -> bool {
         let is_real = |name| match self.view.class(name) {
             Choice::One(class) => {
@@ -990,7 +963,6 @@ impl<'v, 'c> Infer<'v, 'c> {
         !(is_real(one) && is_real(other))
     }
 
-    /// What a value of a type is after `instanceof` said no.
     pub(crate) fn without(&self, ty: &Ty, class: &Ty) -> Ty {
         let Ty::Class((target, _)) = class else {
             return ty.clone();

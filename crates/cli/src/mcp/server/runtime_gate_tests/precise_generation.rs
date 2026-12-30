@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for precise-graph generation tasks, timeouts, and cache reuse after index.
+//! Regression tests for SCIP generation, timeouts, cache invalidation, and navigation coverage.
 
 use super::*;
 use crate::mcp::server::precise_graph::LOWER_LIMITS;
@@ -1913,7 +1913,7 @@ fn java_without_kotlin_uses_frigg_even_with_scip_java_installed() {
     };
     assert_eq!(definition(), 4);
 
-    // A manual index for Java wins over the shared JVM index. Give it a different answer.
+    // A different definition line distinguishes the manual Java index from the shared JVM index.
     let symbol = "other java demo . Other#work().";
     let manual = json!({"documents": [{
         "relative_path": "App.java",
@@ -1938,7 +1938,7 @@ fn java_without_kotlin_uses_frigg_even_with_scip_java_installed() {
 fn workspace_index_health_omits_kotlin_generator_without_gradle_source_pairing() {
     let workspace_root = temp_workspace_root("kotlin-precise-generator-not-applicable");
     fs::create_dir_all(&workspace_root).expect("failed to create kotlin workspace root");
-    // Groovy. A script in Kotlin would be a source file.
+    // Use Groovy to keep the fixture free of Kotlin sources.
     fs::write(
         workspace_root.join("build.gradle"),
         "plugins { id \"org.jetbrains.kotlin.jvm\" version \"2.2.20\" }\n",
@@ -2344,7 +2344,7 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
         )
         .expect("workspace should index")
         .snapshot_id;
-        // What a query of the running server uses, through its shared projection cache.
+        // Read through the running server's shared projection cache.
         let scip_relations = || {
             let (config, repository_ids) =
                 server.scoped_search_config(std::slice::from_ref(&workspace));
@@ -2397,7 +2397,7 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
             );
         }
 
-        // Another process rebuilds the rows of the same snapshot, which this server is not told.
+        // Simulate an external rebuild with the same snapshot ID and no cache notification.
         fs::remove_file(workspace.root.join(".frigg/scip/rust.scip"))
             .expect("generated artifact should be removable");
         let rebuilt = crate::indexer::index_repository(
@@ -2453,7 +2453,6 @@ fn precise_config_is_read_only_from_a_regular_file_of_limited_size() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
-/// Runs the generators like `frigg index` after these changes.
 fn generate_for_command_line(
     server: &FriggMcpServer,
     repository_id: &str,
@@ -2503,13 +2502,13 @@ fn a_rust_index_that_began_early_is_reported_once() {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(sources.exists(), "nobody has to wait for it to be written");
-        // A second run would only find the index up to date. The manifest is read too.
+        // The original run reads the source and manifest. A second run would report no work.
         let detail = Some("files=1 read=2 resolved=1".to_owned());
         let status = crate::mcp::types::WorkspacePreciseGenerationStatus::Succeeded;
         assert_eq!(finish(begun), [(status, detail)]);
         assert!(finish(begin()).is_empty());
 
-        // A tool only runs at the end, because the index reads what it writes.
+        // External tools must wait until indexing finishes reading their output files.
         fs::remove_dir_all(workspace_root.join(".frigg")).expect("failed to remove the index");
         write_fake_precise_generator_script(&bin_dir, "rust-analyzer", "rust-analyzer 1", "scip");
         let begun = begin();
@@ -2524,8 +2523,7 @@ fn a_rust_index_that_began_early_is_reported_once() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
-/// The generators get the files as the index found them, so the next run has to notice what happens
-/// after that.
+/// Generation shares the index plan's snapshot, not a fresh file listing.
 #[test]
 fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
     let workspace_root = temp_workspace_root("edits-during-index")
@@ -2594,7 +2592,7 @@ fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
             write("src/added.rs", "pub fn more() {}\n");
             fs::remove_file(workspace_root.join("src/gone.rs")).expect("the file exists");
         });
-        // It knows `gone.rs`, which it cannot read any more, and not `added.rs`.
+        // The snapshot still lists the deleted `gone.rs` and omits the new `added.rs`.
         assert_eq!(details, ["files=2 read=2 resolved=2 unfinished=1"]);
 
         let (changed, deleted, details) = index(IndexMode::ChangedOnly, &|| ());
@@ -2609,7 +2607,7 @@ fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
         let nothing = (Vec::new(), Vec::new(), Vec::new());
         assert_eq!(index(IndexMode::ChangedOnly, &|| ()), nothing);
 
-        // As if a run had stopped after the database, and before the index of Rust code.
+        // Simulate interruption between the database update and the Rust index write.
         let names = ["index.scip", "index.state", "index.sources"];
         let own = names.map(|name| workspace_root.join(".frigg/rust").join(name));
         let outdated = own
@@ -2709,12 +2707,12 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
         assert_eq!(cached_bytes, first.graph.estimated_heap_bytes());
         assert!(cached_bytes > app.graph.estimated_heap_bytes());
 
-        // Other files do not make the index outdated.
+        // A TypeScript edit leaves the built-in Rust index current.
         write("app.ts", "\nexport function app() {}\n");
         let last_corpus = corpus();
         assert!(is_same(&load(&last_corpus)));
 
-        // The files are looked at when the symbol corpus changed, and only then.
+        // The old corpus signature reuses the previous freshness check.
         let before = made_from();
         write("src/lib.rs", "\npub fn run() {}\n");
         assert!(is_same(&load(&last_corpus)));
@@ -2727,7 +2725,7 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
         assert!(Arc::ptr_eq(&renewed.parts[0], app));
         assert!(!Arc::ptr_eq(&renewed.parts[1], rust));
 
-        // A file that cannot be read gets another try after an edit, and only that file.
+        // Retry only the failed file set after an edit.
         let rust = &renewed.parts[1];
         write(".frigg/scip/app.json", "broken");
         let broken = load(&corpus());
@@ -2740,7 +2738,7 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
             assert!(Arc::ptr_eq(&later.parts[1], rust));
         }
 
-        // Another index of Rust code wins at once.
+        // External Rust coverage immediately supersedes the built-in index.
         write(".frigg/scip/app.json", &scip_file("src/lib.rs", 1));
         let other = load(&corpus());
         assert_eq!(other.parts.len(), 1);
@@ -2751,7 +2749,7 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
-/// Without a watcher, only a question tells that something changed, but not what.
+/// Without a watcher, a request can trigger a refresh without naming the added file.
 #[test]
 fn a_file_that_is_added_during_a_run_is_in_the_next_one() {
     let workspace_root = temp_workspace_root("added-during-a-run");
@@ -2788,7 +2786,7 @@ fn a_file_that_is_added_during_a_run_is_in_the_next_one() {
         let first = sources();
         assert!(first.contains("one.toy"), "{first}");
 
-        // The run waits for this lock before it looks at the files, and for the other one at its end.
+        // The writer lock gates the source scan. The pending-path lock gates task completion.
         let lock = fs::File::options()
             .write(true)
             .open(workspace_root.join(".frigg/toy-lock.unfinished"))
@@ -2826,7 +2824,7 @@ fn a_file_that_is_added_during_a_run_is_in_the_next_one() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
-/// With a file that keeps changing, one run would follow the other although nobody asks.
+/// Prewarming must not start a rebuild loop when sources keep changing.
 #[test]
 fn what_a_run_wrote_is_loaded_without_starting_another_run() {
     let workspace_root = temp_workspace_root("load-after-a-run");
@@ -2881,8 +2879,7 @@ fn what_a_run_wrote_is_loaded_without_starting_another_run() {
         assert_eq!(first.parts.len(), 3);
         let before = rust_sources();
 
-        // While the run for one language waits for this lock, a file of the other one changes. There is
-        // no watcher that reports it.
+        // Hold the toy writer while Rust changes without a watcher notification.
         let lock = fs::File::options()
             .write(true)
             .open(workspace_root.join(".frigg/toy-lock.unfinished"))
@@ -2904,10 +2901,10 @@ fn what_a_run_wrote_is_loaded_without_starting_another_run() {
         assert_eq!(rust_sources(), before);
         let loaded = loaded().expect("nothing should have changed");
         assert_eq!(loaded.parts.len(), 2);
-        // The next version of the other index takes over most of the last one.
+        // Retain the stale Rust graph for incremental loading, not for queries.
         assert!(Arc::ptr_eq(&loaded.outdated[0], &first.parts[1]));
 
-        // The next question starts the run.
+        // Only a foreground request should trigger the Rust rebuild.
         wait_until(&|| ask().parts.len() == 3);
         assert_ne!(rust_sources(), before);
     });
@@ -2916,11 +2913,10 @@ fn what_a_run_wrote_is_loaded_without_starting_another_run() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
-/// One of the languages has no external tool, no manifest at the root, and no symbols that the rest
-/// of Frigg knows.
+/// The toy language has no external tool, root manifest, or corpus symbols.
 #[test]
 fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
-    // On macOS the temporary directory is behind a symlink, and the plan shows where that leads.
+    // Match the plan's canonical path even when the macOS temp directory is a symlink.
     let workspace_root = temp_workspace_root("own-indexes")
         .canonicalize()
         .expect("workspace root should canonicalize");
@@ -3004,16 +3000,15 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             let open = graph.open_places_with_name_of(repository_id, &target);
             (places.collect::<Vec<_>>(), open)
         };
-        // What `missing` means is not known, so it could have the same member.
+        // The unknown receiver in `missing.two` leaves one possible use unresolved.
         let answer = (vec!["toys/one.toy".to_owned()], Some(1));
         assert_eq!(two(&first.graph, 3), answer);
 
-        // The watcher reports an edit, and nobody has to ask for the index first. The other one
-        // stays as it is.
+        // The watcher should rebuild only the edited language without waiting for a request.
         let before = states();
         let report = server.repository_cache_invalidation_callback();
         write("toys/app.toy", &format!("\n{app}"));
-        // A watcher often reports the same edit again while the run goes on.
+        // Duplicate notifications can arrive mid-run.
         for paths in [["src/lib.rs"], ["toys/app.toy"], ["toys/app.toy"]] {
             let paths = paths.map(str::to_owned);
             report(
@@ -3029,7 +3024,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert_eq!(states()[0], before[0]);
-        // It is loaded too, so that the next request finds it ready.
+        // A cached repository should prewarm the replacement graph.
         let is_loaded = || {
             let loaded = server.cached_precise_graph(repository_id, &workspace_root);
             loaded.is_some()
@@ -3063,7 +3058,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             panic!("the run should have ended");
         };
 
-        // A repository that gave its caches back does not fill them again after an edit.
+        // A watcher edit must not repopulate a released cache.
         server.take_cached_precise_graph(repository_id);
         let before = states();
         write("toys/app.toy", &format!("\n\n{app}"));
@@ -3082,7 +3077,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         std::thread::sleep(Duration::from_millis(200));
         assert!(!is_loaded());
 
-        // An index from the user wins, also where there is no tool that could have made it.
+        // User-provided SCIP takes precedence even without a configured external generator.
         let place = serde_json::json!({"symbol": "other . . . app/", "range": [0, 0, 3]});
         let document = serde_json::json!({"relative_path": "toys/app.toy", "occurrences": [place]});
         let other = serde_json::json!({ "documents": [document] }).to_string();
@@ -3096,23 +3091,23 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        // One that still goes on looks at all sources again when it ends.
+        // Wait for any queued recheck before testing CLI generation.
         runs();
         assert!(generate(&[]).is_empty());
         fs::remove_file(workspace_root.join(".frigg/scip/other.json"))
             .expect("failed to remove an index");
-        // It is outdated, whatever changed last.
+        // Removing the external artifact exposes the stale toy index even on a Rust-only delta.
         let renewed = ["toy files=2 read=1 resolved=1"];
         assert_eq!(generate(&["src/lib.rs"]), renewed);
         assert!(generate(&["toys/app.toy"]).is_empty());
         assert_eq!(load().parts.len(), 3);
 
-        // A damaged index is not read, and a later request has it written again.
+        // A failed integrity check should trigger a rebuild on the next request.
         let mut damaged = fs::read(&toy_index).expect("there should be an index");
         let end = damaged.len();
         damaged[end - 20] ^= 1;
         fs::write(&toy_index, damaged).expect("failed to damage the index");
-        // What is loaded already is still true.
+        // Disk corruption does not affect documents already loaded into memory.
         assert_eq!(load().ingest_stats.artifacts_failed, 0);
         server.take_cached_precise_graph(repository_id);
         assert_eq!(load().ingest_stats.artifacts_failed, 1);
@@ -3125,7 +3120,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         assert_eq!(load().ingest_stats.artifacts_ingested, 2);
         assert_eq!(two(&load().graph, 3), answer);
 
-        // A run that failed is repeated after the next edit, and not for every request.
+        // Retry a failed write after an edit, not on every request.
         let in_the_way = workspace_root.join(".frigg/toy-index.state.unfinished");
         let report_edit = || {
             let paths = ["toys/app.toy".to_owned()];
@@ -3134,7 +3129,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
                 RepositoryCacheInvalidation::FilesChanged(&paths),
             );
         };
-        // The server remembers only its last tasks, so an old run can be missing at any time.
+        // Bounded task history can evict earlier runs.
         let last_run = || runs().into_iter().next();
         let mut failures = BTreeSet::new();
         let mut expect_one_failure = || {
@@ -3167,14 +3162,13 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         fs::remove_dir(&in_the_way).expect("failed to remove a directory");
         expect_success();
 
-        // A resolver that panics does no more harm, whoever starts it: a request, the watcher or the
-        // command line.
+        // Isolate resolver panics for request, watcher, and CLI generation paths.
         let broken = |line: &str| write("toys/app.toy", &format!("{app}{line}\npanic\n"));
         broken("");
         expect_one_failure();
         write("toys/app.toy", &format!("{app}more()\n"));
         expect_success_without_a_watcher();
-        // The first request can come during the run that the watcher started, or after it.
+        // A request can race with the watcher or arrive after the failure.
         for (line, is_over) in [("more()", false), ("again()", true)] {
             broken(line);
             report_edit();
@@ -3199,7 +3193,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         write("toys/app.toy", app);
         expect_success();
 
-        // An index that is there does not count when its generator is switched off.
+        // Disabling a generator also hides its existing index.
         write(
             ".frigg/precise.json",
             r#"{"precise": {"disabled_generators": ["toy"]}}"#,
@@ -3211,8 +3205,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
-/// Such an edit leaves the list of files as it was. The watcher names the file, or says that anything
-/// may have changed. Without one, the file does not match the stored index any more.
+/// The listing stays unchanged with a targeted watcher report, a full report, or no report.
 #[test]
 fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
     let workspace_root = temp_workspace_root("own-index-same-date");
@@ -3240,7 +3233,7 @@ fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
             config.watch.mode = WatchMode::On;
             let server = FriggMcpServer::new(config.clone());
             if change.is_some() {
-                // It tells the server nothing, so that the test decides what the server learns.
+                // Suppress automatic notifications so only the simulated report reaches the server.
                 let watcher = maybe_start_watch_runtime(
                     &config,
                     RuntimeTransportKind::Stdio,
@@ -3273,7 +3266,6 @@ fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
                 .expect("index should succeed");
             }
             generate_for_command_line(&server, repository_id, &[]);
-            // The lines on which the index knows what the name means.
             let known = || {
                 let corpora = server.collect_repository_symbol_corpora(Some(repository_id));
                 let corpus = corpora.expect("symbol corpus should build").remove(0);
@@ -3387,7 +3379,7 @@ fn navigation_is_precise_without_a_tool() {
     ] {
         fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
     }
-    // One byte for the `é`, as in Latin-1.
+    // A Latin-1 `é` exercises invalid UTF-8 before a call on the same line.
     let old = b"-- caf\xe9\nlocal M = {}\nfunction M.play() end\n\
                 local s = \"\xe9\" require(\"util\").load \"a\"\nreturn M\n";
     fs::write(workspace_root.join("old.lua"), old).expect("failed to write fixture");
@@ -3401,7 +3393,7 @@ fn navigation_is_precise_without_a_tool() {
     server
         .adopt_workspace(&workspace, true)
         .expect("server should adopt known workspace");
-    // Nothing is installed there, so installed tools stay out of it.
+    // Isolate built-in resolution from locally installed generators.
     let run = with_fake_precise_generator_path(&workspace_root, || {
         generate_for_command_line(&server, &workspace.repository_id, &[])
     });
@@ -3441,7 +3433,7 @@ fn navigation_is_precise_without_a_tool() {
         let places = precise.map(|found| format!("{}:{}", found.path, found.line));
         places.collect::<Vec<_>>()
     };
-    // Two functions of the same name each.
+    // Lua and Goose each define two functions with the same name.
     assert_eq!(definition("app.lua", 5, 7), ["util.lua:2"]);
     assert_eq!(definition("app.lua", 7, 8), ["app.lua:3"]);
     assert_eq!(definition("main.goose", 7, 2), ["main.goose:4"]);
@@ -3455,7 +3447,7 @@ fn navigation_is_precise_without_a_tool() {
     assert_eq!(definition("Main.java", 5, 52), ["Square.kt:7"]);
     assert_eq!(definition("Square.kt", 7, 34), ["Shape.java:4"]);
 
-    // Lua calls functions without parentheses too. The text in `require "util"` is no call.
+    // Lua allows calls without parentheses, but `"util"` in `require "util"` is an argument.
     let calls = ask!(outgoing_calls, OutgoingCallsParams, "app.lua", 4, 17).matches;
     let calls = calls.into_iter().map(|call| (call.path, call.call_line));
     assert_eq!(
@@ -3472,7 +3464,7 @@ fn navigation_is_precise_without_a_tool() {
             ("run", 5, "calls"),
             ("run", 6, "calls"),
             ("run", 9, "refers_to"),
-            // No function contains these calls.
+            // Top-level calls belong to the file.
             ("old.lua", 4, "calls"),
             ("play.lua", 2, "calls")
         ]
@@ -3485,9 +3477,8 @@ fn navigation_is_precise_without_a_tool() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
-/// Nobody knows of which type the value of `missing` is. Nobody calls `unused` either, so the
-/// compiler of Goose would not notice that `Pixel` lacks its namespace. No component is called
-/// `price.missing`, and `price()` has nothing to do with it.
+/// Unresolved names with plausible false matches: an unknown Rust receiver, an unqualified
+/// Goose type in an unused generic function, and a missing Blade component unrelated to `price()`.
 const FILES_WITH_OPEN_NAMES: [(&str, &str); 6] = [
     ("Cargo.toml", "[package]\nname = \"demo\"\n"),
     (
@@ -3516,7 +3507,6 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 6] = [
 
 type QuestionBesideOpenNames = (&'static str, usize, Option<&'static str>);
 
-/// Asks at a line of one of [`FILES_WITH_OPEN_NAMES`], or at a text in it.
 fn ask_beside_open_names(
     questions: &[QuestionBesideOpenNames],
     mut check: impl FnMut(QuestionBesideOpenNames, &'static str, Value),
@@ -3535,10 +3525,8 @@ fn ask_beside_open_names(
     });
 }
 
-/// Runs a test with a server for a repository that has these files, an index and the precise data of
-/// Frigg.
+/// Index the fixtures with built-in resolvers only, regardless of installed tools.
 fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)) {
-    // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let workspace_root = temp_workspace_root("navigation-indexed-files");
@@ -3607,8 +3595,8 @@ fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index
                 );
             }
         }
-        // The annotation of the second overload shares a line with the first name. A parameter
-        // or a local function can also have the name of its function. Keep both places selectable.
+        // The second annotation shares the first overload's line. Same-named parameters
+        // and local functions must remain independently selectable.
         for (path, name, places) in [
             ("A.java", "save", [(6, 6), (7, 6)]),
             ("K.kt", "echo", [(5, 5), (5, 10)]),
@@ -3663,7 +3651,7 @@ fn an_edit_restores_only_previously_active_indexes_after_losing_frigg() {
         ("app.lua", "return 1\n"),
     ];
     with_indexed_files(&files, |original| {
-        // Open the existing indexes in a fresh process without asking a navigation question.
+        // A fresh server must adopt existing indexes before its first navigation request.
         let root = original.known_workspaces().remove(0).root;
         let config = FriggConfig::from_workspace_roots(vec![root]).expect("workspace config");
         let server = FriggMcpServer::new(config);
@@ -3810,7 +3798,7 @@ fn only_a_line_with_several_names_is_ambiguous() {
     });
 }
 
-/// A field is in no outline. A type can be in one and still not fit, so that Frigg does not guess it.
+/// An unresolved field or type must not select the enclosing function.
 #[test]
 fn an_open_name_is_not_answered_with_the_function_around_it() {
     let questions = [
@@ -3919,7 +3907,7 @@ fn self_in_a_macro_needs_the_same_type_in_the_expanded_impl() {
 fn self_can_stand_for_a_type_without_a_declaration() {
     let long = format!("({})", vec!["u8"; 5_000].join(", "));
     let types = [
-        // What the message calls it, and a type in it that the repository declares.
+        // Source spelling, normalized display text, and optional linkable type.
         ("&'a Reel", "&'a Reel", Some("Reel")),
         (
             "(String,\n    shapes::Case<T>)",
@@ -3964,7 +3952,7 @@ fn self_can_stand_for_a_type_without_a_declaration() {
     });
 }
 
-/// What all navigation tools answer to one question, as JSON.
+/// Tests select full responses by position, so tool order matters.
 fn navigation_answers(server: &FriggMcpServer, question: &Value) -> Vec<(&'static str, Value)> {
     let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
     let mut question = question.clone();
@@ -3990,13 +3978,11 @@ fn navigation_answers(server: &FriggMcpServer, question: &Value) -> Vec<(&'stati
     ]
 }
 
-/// For tests that need a language without precise data.
 const WITHOUT_TYPESCRIPT: &str = r#"{"precise": {"disabled_generators": ["typescript"]}}"#;
 
-/// Rust, Go and Ruby have precise data here, but TypeScript has not, because it is switched off.
+/// Rust, Go, and Ruby have SCIP coverage. TypeScript has only source outlines.
 #[test]
 fn a_place_is_not_answered_precisely_from_another_language() {
-    // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let workspace_root = temp_workspace_root("navigation-languages");
@@ -4051,7 +4037,6 @@ fn a_place_is_not_answered_precisely_from_another_language() {
             .expect("server should adopt known workspace");
         generate_for_command_line(&server, &workspace.repository_id, &[]);
 
-        // The file of the symbol that an answer is about, unless it is a list of calls.
         let defined_in = |tool: &str, answer: &Value| {
             let rows = answer["matches"].as_array().cloned().unwrap_or_default();
             let is_definition =
@@ -4062,14 +4047,14 @@ fn a_place_is_not_answered_precisely_from_another_language() {
         };
         let place = |path: &str, line: usize, column: usize| json!({"path": path, "line": line, "column": column});
         for (question, file) in [
-            // TypeScript has this method itself.
+            // Prefer a TypeScript declaration over indexed namesakes.
             (place("web/host.ts", 3, 8), "web/wire.ts"),
             (place("web/host.ts", 4, 8), "web/wire.ts"),
             (
                 json!({"symbol": "word", "path": "web/host.ts"}),
                 "web/wire.ts",
             ),
-            // Only Rust has a method with this name, which can only be a guess.
+            // A Rust match for a TypeScript use is only a guess.
             (place("web/host.ts", 5, 8), "src/lib.rs"),
             (
                 json!({"symbol": "send", "path": "web/host.ts"}),
@@ -4092,7 +4077,6 @@ fn a_place_is_not_answered_precisely_from_another_language() {
                 }
             }
         }
-        // The same names where there is precise data.
         for (question, file) in [
             (place("src/lib.rs", 4, 28), "src/lib.rs"),
             (
@@ -4111,13 +4095,13 @@ fn a_place_is_not_answered_precisely_from_another_language() {
             );
         }
 
-        // Frigg does not know this language, but the index has the file.
+        // External SCIP can cover Ruby without a built-in resolver.
         let (tool, answer) = navigation_answers(&server, &place("tool.rb", 3, 1)).remove(0);
         assert_eq!(answer["mode"], "precise");
         assert_eq!(defined_in(tool, &answer), Some(json!("tool.rb")));
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
-        // A result stands for the symbol in its row.
+        // The result handle must retain the TypeScript target despite the indexed Go namesake.
         let found = SearchSymbolParams {
             query: "read".to_owned(),
             path_regex: Some("[.]ts$".to_owned()),
@@ -4132,7 +4116,7 @@ fn a_place_is_not_answered_precisely_from_another_language() {
         for (tool, answer) in navigation_answers(&server, &json!({"target": found.target_ref})) {
             assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} of a result");
         }
-        // The variables of a file, but not those of another language.
+        // Without a file hint, a local name can match both languages.
         for (question, files) in [
             (
                 json!({"symbol": "tally", "path": "src/lib.rs"}),
@@ -4148,7 +4132,7 @@ fn a_place_is_not_answered_precisely_from_another_language() {
             let found = found.collect::<std::collections::BTreeSet<_>>();
             assert!(found.into_iter().eq(files.iter().copied()), "{question}");
         }
-        // Impact asks for runtime code only, but the test has a function with this name too.
+        // The unindexed test namesake limits `flush` coverage even with runtime-only selection.
         for (symbol, mode) in [
             ("flush", NavigationMode::PrecisePartial),
             ("send", NavigationMode::Precise),
@@ -4166,8 +4150,7 @@ fn a_place_is_not_answered_precisely_from_another_language() {
     });
 }
 
-/// The memory that a run needs is only estimated, so this repository has a limit that its first files
-/// just reach.
+/// Set the budget to the JVM resolver's exact estimate for the initial fixture.
 #[test]
 fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
     let workspace_root = temp_workspace_root("too-large")
@@ -4204,7 +4187,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
             .adopt_workspace(&workspace, true)
             .expect("server should adopt known workspace");
         let repository_id = &workspace.repository_id;
-        // Waits for the end of the last run. The server can have forgotten it.
+        // The registry can evict a completed task before the test reads its ID.
         let last_run = || {
             for _ in 0..400 {
                 let registry = server.runtime_state.runtime_task_registry.read();
@@ -4249,7 +4232,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
             answer.expect("there should be a status").0.precise_left_out
         };
         let index = workspace_root.join(".frigg/jvm/index.scip");
-        // `area` has a use, and `edges` has none, which only an index can know.
+        // Check both a known use of `area` and a conclusive absence of uses for `edges`.
         let use_of_area = column_of(circle, 4, "area");
         let questions = [("Circle.java", 4, use_of_area), ("Shape.java", 3, 9)];
         let questions = questions
@@ -4296,8 +4279,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         open();
         expect_precise();
 
-        // There is no memory for the loaded index beside a run. So it is dropped, and loaded again
-        // after the run, before somebody asks. The other languages stay loaded.
+        // At the limit, generation must evict and prewarm only the JVM graph.
         let loaded = || server.cached_precise_graph(repository_id, &workspace_root);
         let before = loaded().expect("the questions loaded it");
         edit("Circle.java", Some(&circle.replace('3', "4")));
@@ -4314,7 +4296,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         drop((before, after));
         expect_precise();
 
-        // One byte too much. The run for this edit removes the index, and no request starts another.
+        // One extra byte triggers index removal without repeated rebuilds.
         edit("Circle.java", Some(&format!("{circle}\n")));
         expect_heuristic();
         let run = last_run();
@@ -4324,7 +4306,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
             expect_left_out();
         }
         assert!([None, run].contains(&last_run()));
-        // Neither does the command line write one, nor a server that opens the repository.
+        // CLI generation and workspace adoption enforce the same limit.
         let changed = ["Circle.java".to_owned()];
         let mut generated = generate_for_command_line(&server, repository_id, &changed).generators;
         let kotlin = generated.remove(0);
@@ -4334,7 +4316,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         assert!(open().precise_left_out.is_some());
         expect_left_out();
 
-        // An index of another tool counts.
+        // The generation budget does not prohibit external coverage.
         let area = |line: usize, column: usize, roles: usize| json!({"symbol": "java area().", "range": [line, column, column + 4], "symbol_roles": roles});
         let other = json!({"documents": [
             {"relative_path": "Shape.java", "occurrences": [area(1, 8, 1)],
@@ -4350,7 +4332,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
             .expect("failed to remove an index");
         expect_left_out();
 
-        // Only the files that an index would cover count. A run notices that, whatever the last one said.
+        // Recompute the estimate after applying generation exclusions.
         let generate = || {
             server.maybe_spawn_workspace_precise_generation(&workspace, &[], &[]);
             last_run();
@@ -4365,8 +4347,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         fs::remove_file(workspace_root.join(".frigg/precise.json"))
             .expect("failed to remove the config");
 
-        // Small enough again without a watcher, and then too large because of a new file. An index that
-        // was not removed does not count either.
+        // Without watcher events, recheck the budget even if the old index remains on disk.
         write("Circle.java", circle);
         assert_eq!(open().precise_left_out, None);
         expect_precise();
@@ -4381,7 +4362,7 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         last_run();
         expect_precise();
 
-        // A lost index gets the same memory check as an ordinary update.
+        // Recovery must also respect the memory budget.
         fs::remove_dir_all(workspace_root.join(".frigg/jvm")).expect("remove the index");
         edit("Circle.java", Some(&format!("{circle}\n")));
         last_run();
@@ -4403,17 +4384,16 @@ const GO_OF_PLACES: &str = "package wire\ntype Wire struct { size int }\n\
     func (w *Wire) fill() { drain(w); print(\"size\"); Println(nil) }\n\
     func Idle() {\n\n}\nfunc size() { w := 1 }\nfunc init() {}\nfunc init() {}\n";
 
-/// A file that the index of the other tool lacks.
 const GO_OUTSIDE_INDEX: &str =
     "package wire\n\nfunc drain(w *Wire) {}\nfunc Println() {}\nfunc Idle() { fill() }\n";
 
-/// The column at which a line has a text.
+/// One-based byte column of the first match.
 fn column_of(source: &str, line: usize, text: &str) -> usize {
     let line = source.lines().nth(line - 1).expect("the line exists");
     line.find(text).expect("the line has this text") + 1
 }
 
-/// Rust has Frigg's own index here, and Go one of another tool.
+/// Mixed coverage: built-in Rust, partial external Go, and unindexed TypeScript.
 fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer) {
     let workspace_root = temp_workspace_root(label);
     let occurrence = |line: usize, text: &str, length: usize, symbol: &str, roles: u32| {
@@ -4460,7 +4440,7 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
             symbol("go init().", "init", "function"),
         ],
     }, one_function("one/open.go", "go one/open()."),
-        // One symbol, in a file for each system.
+        // Both platform-specific definitions share one SCIP identity.
         one_function("two/open_unix.go", "go two/open()."),
         one_function("two/open_windows.go", "go two/open()."),
     ]});
@@ -4476,7 +4456,6 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
         ("one/open.go", "package one\nfunc open() {}\n"),
         ("two/open_unix.go", "package two\nfunc open() {}\n"),
         ("two/open_windows.go", "package two\nfunc open() {}\n"),
-        // No index has this language, because it is switched off.
         (".frigg/precise.json", WITHOUT_TYPESCRIPT),
         (
             "web/app.ts",
@@ -4503,26 +4482,24 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
 
 #[test]
 fn a_place_that_no_index_covers_is_answered_from_the_sources() {
-    // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let (workspace_root, server) = server_with_an_index_of_another_tool("navigation-uncovered");
         let mut questions = Vec::new();
         for (line, text) in [
-            // Keywords, a text, and names that the index does not know or that come from outside.
+            // Keywords, a string literal, and names without an indexed local definition.
             (2, "struct"),
             (3, "func"),
             (4, "drain"),
             (4, "size"),
             (4, "Println"),
             (4, "nil"),
-            // Nothing at all.
             (6, ""),
         ] {
             let column = column_of(GO_OF_PLACES, line, text);
             questions.push(json!({"path": "wire.go", "line": line, "column": column}));
         }
-        // The index has symbols with these names only in the other file.
+        // The external index contains these names in `wire.go` but omits `drain.go`.
         for (line, text) in [(3, "Wire"), (5, "Idle"), (5, "fill")] {
             let column = column_of(GO_OUTSIDE_INDEX, line, text);
             questions.push(json!({"path": "drain.go", "line": line, "column": column}));
@@ -4548,11 +4525,10 @@ fn a_place_that_no_index_covers_is_answered_from_the_sources() {
 
 #[test]
 fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
-    // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let (workspace_root, server) = server_with_an_index_of_another_tool("navigation-places");
-        // The file and line of the symbol that an answer is about.
+        // Tools without definition rows expose the target location in selection metadata.
         let about = |tool: &str, answer: &Value| {
             let rows = answer["matches"].as_array().cloned().unwrap_or_default();
             let has_definitions = !tool.ends_with("calls") && tool != "find_implementations";
@@ -4568,7 +4544,7 @@ fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
             )
         };
         for (path, source, line, text, defined_at) in [
-            // The function with the same name is not meant.
+            // `size` is a field here, not the same-named function.
             ("wire.go", GO_OF_PLACES, 3, "size", 2),
             ("wire.go", GO_OF_PLACES, 2, "size", 2),
             ("wire.go", GO_OF_PLACES, 3, "w.size", 3),
@@ -4600,10 +4576,10 @@ fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
         let (_, outgoing) = answers.pop().expect("there are six answers");
         let (_, incoming) = answers.pop().expect("there are six answers");
         assert_eq!(incoming["matches"][0]["source_symbol"], "Send");
-        // An index does not tell where the value of a field or a variable makes calls.
+        // A field or variable has no indexed body for outgoing call analysis.
         assert_eq!(outgoing["completeness"]["complete"], false);
 
-        // The index has `Send` where `size` is after an edit.
+        // The edit moves `size` to the stale index position of `Send`.
         let edited = format!("\n{GO_OF_PLACES}");
         fs::write(workspace_root.join("wire.go"), &edited).expect("failed to edit fixture");
         let place = json!({"path": "wire.go", "line": 3, "column": column_of(&edited, 3, "size")});
@@ -4617,7 +4593,6 @@ fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
 
 #[test]
 fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
-    // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let (workspace_root, server) = server_with_an_index_of_another_tool("navigation-names");
@@ -4626,15 +4601,15 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
             json!([selection["selected_path"], selection["selected_line"]])
         };
         for (name, path, defined_in, line, uses) in [
-            // Not the structs `Wire` and `Part`, nor the function `drain` in Go.
+            // Prefer exact Rust names over `Wire`, `Part`, or Go's `drain`.
             ("wire", "src/lib.rs", "src/lib.rs", 5, 2),
             ("drain", "src/lib.rs", "src/lib.rs", 5, 2),
             ("part", "src/extra.rs", "src/lib.rs", 1, 1),
-            // A variable of another file has exactly this name, but `Wire` has not.
+            // Exact spelling in another file outranks a case-only match.
             ("wire", "src/extra.rs", "src/lib.rs", 5, 2),
-            // The index has the same symbol for both functions.
+            // Both `init` functions share a SCIP identity.
             ("init", "wire.go", "wire.go", 9, 2),
-            // Not the function in `one`.
+            // The file hint selects package `two`, not `one`.
             ("open", "two/open_windows.go", "two/open_windows.go", 2, 2),
         ] {
             let question = json!({"symbol": name, "path": path});
@@ -4686,7 +4661,7 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                     places.iter().map(|it| json!(it)).collect::<Vec<_>>()
                 );
             }
-            // The place of a candidate settles it, also together with the name.
+            // Retrying a candidate location must work with or without the name.
             for (line, column) in places {
                 let question = json!({"path": path, "line": line, "column": column});
                 let mut with_name = question.clone();
@@ -4707,7 +4682,7 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
             }
         }
 
-        // In these lines the name means one symbol. That is not the one around the line.
+        // A line hint disambiguates the name without selecting the enclosing declaration.
         for (name, path, line, mode) in [
             ("size", "src/lib.rs", 1, "precise"),
             ("size", "src/lib.rs", 5, "precise"),
@@ -4729,12 +4704,12 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                 }
             }
         }
-        // The file is the module, and its first line does not have the name.
+        // The module starts at line 1 even though its name appears only in the path.
         let question = json!({"symbol": "extra", "path": "src/extra.rs", "line": 1});
         for (tool, answer) in navigation_answers(&server, &question) {
             assert_eq!(about(&answer), json!(["src/extra.rs", 1]), "{tool}");
         }
-        // Without a file, the field with exactly this name is meant, and not the struct `Part`.
+        // The exact field name `part` outranks the struct `Part` even without a file hint.
         let question = json!({"symbol": "part"});
         for (tool, answer) in navigation_answers(&server, &question) {
             assert_eq!(about(&answer), json!(["src/lib.rs", 1]), "{tool}");
@@ -4742,7 +4717,7 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                 assert_eq!(answer["mode"], "precise", "{tool}");
             }
         }
-        // In another case, a name is a guess, and the answer has the real one.
+        // Case-only matches are heuristic and retain the declaration's spelling.
         for (question, real, line) in [
             (json!({"symbol": "PART", "path": "src/lib.rs"}), "part", 1),
             (json!({"symbol": "DRAIN", "path": "src/lib.rs"}), "drain", 5),
@@ -4765,7 +4740,7 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                 json!([["size", 1], ["size", 3], ["size", 5]]),
             ),
             (json!({"symbol": "PART"}), json!([["Part", 1], ["part", 1]])),
-            // Two structs have this field.
+            // Distinct structs declare `wide`.
             (json!({"symbol": "wide"}), json!([["wide", 1], ["wide", 2]])),
         ] {
             for (tool, answer) in navigation_answers(&server, &question) {
@@ -4780,7 +4755,7 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
             }
         }
 
-        // The line has another symbol, which is what this tool answers about. It says so.
+        // The line overrides a conflicting name, which must be reported to the caller.
         let question = json!({"symbol": "drain", "path": "src/lib.rs", "line": 3});
         let (_, answer) = navigation_answers(&server, &question).remove(2);
         assert_eq!(about(&answer), json!(["src/lib.rs", 3]));
@@ -4789,8 +4764,8 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
         assert_eq!(answer["metadata"]["symbol_not_in_line"], "drain");
         let hint = answer["correction_hint"].as_str().unwrap_or_default();
         assert!(hint.contains("`drain` is not in this line"), "{answer}");
-        // Without an index, the name of a method means this method, and a use the first one. The place
-        // says that also together with the name.
+        // Without SCIP, declaration cursors select their own method, while an ambiguous use
+        // falls back to the first match. Supplying the name must not change either result.
         for (line, column, defined_in) in [(1, 13, 1), (2, 13, 2), (2, 17, 2), (3, 5, 1)] {
             let place = json!({"path": "web/app.ts", "line": line, "column": column});
             let mut with_name = place.clone();
@@ -4814,14 +4789,12 @@ const GO_WITH_NAMES_FROM_OUTSIDE: &str = "package wire\ntype Wire struct { Conn 
     func (w *Wire) Send() { w.Write(1); Printf(2); lost(); Println(3) }\nfunc Printf() {}\n";
 const BLADE_WITH_NAMES_FROM_OUTSIDE: &str = "{{ route('cart') }}\n{{ $price }}\n";
 
-/// Each of these names also belongs to something in the repository, which is not meant.
 #[test]
 fn a_name_from_outside_is_not_answered_with_a_namesake() {
-    // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let workspace_root = temp_workspace_root("navigation-outside");
-        // Two spaces are one in the name of a package.
+        // SCIP escapes a space in a package name by doubling it.
         let at = |line: usize, text: &str, length: usize, symbol: &str, roles: u32| {
             let start = column_of(GO_WITH_NAMES_FROM_OUTSIDE, line, text) - 1;
             let symbol = format!("scip-go gomod my  {symbol}");
@@ -4841,9 +4814,9 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             at(3, "Send", 4, "demo v1 Wire#Send().", 1),
             at(3, "Write", 5, "net v1 Conn#Write().", 0),
             at(3, "Printf", 6, "fmt v1 Printf().", 0),
-            // The index lacks the definition of this one, but not all of its package.
+            // A missing definition in a partially indexed package need not be external.
             at(3, "lost", 4, "demo v2 lost().", 0),
-            // A file that is not in the index declares this name.
+            // An unindexed file declares `Println` locally.
             at(3, "Println", 7, "more v1 Println().", 0),
             at(4, "Printf", 6, "demo v1 Printf().", 1),
         ]}]});
@@ -4897,7 +4870,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             let path = "resources/views/cart.blade.php";
             place(path, BLADE_WITH_NAMES_FROM_OUTSIDE, line, text)
         };
-        // The lines of all uses, and how many of them are calls. Without a package they are not known.
+        // Expected use lines and call count require an identifiable external symbol.
         let inserts = Some((vec![5, 7, 7, 8], 4));
         for (question, name, is_sure, uses) in [
             (rust(1, "HashMap"), "HashMap", true, Some((vec![1, 4], 0))),
@@ -4918,7 +4891,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             (go(3, "Write"), "Write", true, Some((vec![3], 1))),
             (go(3, "Printf"), "Printf", true, Some((vec![3], 1))),
             (blade(1, "route"), "route", true, None),
-            // A view component can give its property to the template.
+            // A view component may supply this property to the template.
             (blade(2, "$price"), "$price", false, None),
             (
                 json!({"path": "stack.blood", "line": 2, "column": 37}),
@@ -4932,7 +4905,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                 true,
                 None,
             ),
-            // Frigg does not yet trust itself in this language.
+            // The Lua resolver cannot confirm that this name is external.
             (
                 json!({"path": "app.lua", "line": 3, "column": 8}),
                 "format",
@@ -4971,7 +4944,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                 );
                 let is_complete = match tool {
                     "go_to_definition" | "find_declarations" => is_sure,
-                    // The last `insert` can be any of them, because nobody knows the value.
+                    // The final `insert` has an unknown receiver, so coverage remains partial.
                     "find_references" | "incoming_calls" => uses.is_some() && name != "insert",
                     _ => false,
                 };
@@ -4985,7 +4958,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                     answer["completeness"]["complete"], is_complete,
                     "{tool} {question}"
                 );
-                // The other answers first say that this repository was not indexed.
+                // Incomplete answers can report missing index coverage instead.
                 if is_complete && matches.is_empty() {
                     assert_eq!(
                         answer["error_code"], "OUTSIDE_REPOSITORY",
@@ -5014,7 +4987,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             assert_eq!(definition["mode"], mode, "{question}");
         }
 
-        // The names are not symbols of the repository.
+        // External references must not appear as local symbol search results.
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
         let found = SearchSymbolParams {
             query: "HashMap".to_owned(),
@@ -5029,7 +5002,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                 .is_empty()
         );
 
-        // The index has `Write` where `Printf` is after an edit.
+        // The edit moves `Printf` to the stale index position of `Write`.
         let edited = GO_WITH_NAMES_FROM_OUTSIDE.replace("w.Write(1); ", "");
         fs::write(workspace_root.join("wire.go"), &edited).expect("failed to edit fixture");
         for (tool, answer) in navigation_answers(&server, &go(3, "Write")) {
@@ -5040,7 +5013,6 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
     });
 }
 
-/// Functions that do not say what their parameters are.
 #[test]
 fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_name() {
     let workspace_root = temp_workspace_root("own-python-index");
@@ -5061,7 +5033,7 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
              second.close()\n    second.split()\n    first.show(fetch_mask=1)\n\n\
              def typed(cache: Cache):\n    cache.fetch_mask()\n",
         ),
-        // Has to do with `cache.py` only because it uses `app.py`.
+        // `tool.py` depends on `cache.py` only through `app.py`.
         (
             "tool.py",
             "from app import run\n\ndef check(value):\n    run(value, value)\n    \
@@ -5115,7 +5087,7 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
                 "tool.py:5 heuristic"
             ]
         );
-        // `second.close()` could mean either, and `second.split()` also the method of a text.
+        // Two classes define `close`, and `split` could also be `str.split`.
         assert_eq!(references(6, 9), ["cache.py:6 precise"]);
         assert_eq!(references(12, 9), ["cache.py:12 precise"]);
 
@@ -5133,12 +5105,12 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
             .map(|(name, precision)| (name.to_owned(), precision.to_owned()))
         );
 
-        // The name of the parameter is part of the name that is called.
+        // The parameter `e` also occurs inside the callee name `refresh`.
         let calls = ask!(outgoing_calls, OutgoingCallsParams, 18, 5).matches;
         let names = calls.into_iter().map(|call| call.target_symbol);
         assert_eq!(names.collect::<Vec<_>>(), ["refresh"]);
 
-        // A parameter with this type does not implement it.
+        // A parameter annotation is not an implementation.
         let implementations = ask!(find_implementations, FindImplementationsParams, 1, 7).matches;
         let names = implementations.into_iter().map(|found| found.symbol);
         assert_eq!(names.collect::<Vec<_>>(), ["Fast"]);
@@ -5202,9 +5174,9 @@ fn php_uses_without_a_type_count_as_guesses_if_they_are_written_like_the_symbol(
                 "run.php:4:15 heuristic"
             ]
         );
-        // The property and the method have the same name, so neither is the only one with it.
+        // `total` is ambiguous between a property and a method.
         assert_eq!(references(5, 14), ["Order.php:5:14 precise"]);
-        // Dates have this method too.
+        // `format` could also be a date method.
         assert_eq!(references(6, 14), ["Order.php:6:14 precise"]);
     });
     let _ = fs::remove_dir_all(workspace_root);
@@ -5217,7 +5189,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
     let bin_dir = temp_workspace_root("own-rust-index-bin");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
     fs::create_dir_all(&bin_dir).expect("failed to create fake bin dir");
-    // What rustup puts there as long as the component is not installed.
+    // Simulate the rustup shim when the rust-analyzer component is missing.
     write_fake_precise_generator_script_with_body(
         &bin_dir,
         "rust-analyzer",
@@ -5303,7 +5275,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             panic!("the index should have been written");
         };
 
-        // Which navigation tools say that the same call finds more when the index is ready.
+        // Compare retry hints across navigation tools while generation is pending.
         let announcing = |path: &str, line: usize, column: usize| {
             macro_rules! ask {
                 ($($tool:ident($params:ident)),*) => {
@@ -5326,7 +5298,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
                         assert_eq!(response.recovery.announces_precise_data(), is_awaited);
                         let hint = answer["correction_hint"].as_str().unwrap_or_default();
                         assert_eq!(hint.contains("Repeat the same call"), is_awaited);
-                        // The precise answer has other rows, so no page can follow a heuristic one.
+                        // A continuation cannot span heuristic and precise result sets.
                         let completeness = response.completeness;
                         let can_continue = completeness.continuation.is_some();
                         assert_eq!(can_continue, completeness.truncated && !is_awaited);
@@ -5353,7 +5325,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             "incoming_calls",
             "outgoing_calls",
         ];
-        // As long as this is locked, no index can be written.
+        // Hold the writer lock to make the pending state observable.
         let hold_index = || {
             let _ = fs::create_dir(workspace_root.join(".frigg"));
             let path = workspace_root.join(".frigg/rust-lock.unfinished");
@@ -5362,7 +5334,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             file
         };
 
-        // Without a run, nothing is on its way.
+        // A missing index alone does not justify a retry hint.
         assert!(announcing("src/two.rs", 2, 19).is_empty());
         let held = hold_index();
         server.maybe_spawn_workspace_precise_generation_for_paths(
@@ -5370,7 +5342,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             &["Cargo.toml".to_owned()],
             &[],
         );
-        // The run first has to find out that rust-analyzer is not there.
+        // Wait for tool lookup to select the built-in resolver.
         for _ in 0..400 {
             if !announcing("src/two.rs", 2, 19).is_empty() {
                 break;
@@ -5391,25 +5363,23 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             definition(6, 6),
             [("src/two.rs".to_owned(), 2, precise.clone())]
         );
-        // Methods with this name exist, but which one the thing from outside has is not known.
+        // The external receiver cannot identify either local `apply` method.
         let guess = definition(7, 8);
         assert!(guess.iter().all(|(.., precision)| *precision != precise));
         let variable = [("src/lib.rs".to_owned(), 4, precise.clone())];
         assert_eq!(definition(7, 2), variable);
-        // Names from outside of the repository, and an operator. The function around them does not
-        // define them.
+        // The enclosing function does not define external names or operators.
         for (line, column) in [(13, 20), (14, 2), (14, 14), (15, 2), (15, 13)] {
             let guess = definition(line, column);
             assert!(guess.iter().all(|(.., precision)| *precision != precise));
         }
-        // The shorthand is the field and the variable, and declares the variable in a pattern.
+        // Struct shorthand refers to both field and variable. A pattern binds the variable.
         let both = [9, 17].map(|line| ("src/lib.rs".to_owned(), line, precise.clone()));
         assert_eq!(definition(17, 43), both);
         assert_eq!(definition(18, 48), both[..1]);
-        // Fields and variables are not in the corpus, where only other things can have these names.
         assert_eq!(declaration(17, 43), both);
         assert_eq!(declaration(11, 31), both[..1]);
-        // The name beside the place does not take one of the two away.
+        // Adding the name must preserve both cursor matches.
         let named = json!({"symbol": "size", "path": "src/lib.rs", "line": 17, "column": 43});
         for (tool, answer) in navigation_answers(&server, &named).into_iter().take(2) {
             let rows = answer["matches"].as_array().expect("there are rows").iter();
@@ -5417,7 +5387,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             assert_eq!(lines, [Some(9), Some(17)], "{tool}");
         }
         assert_eq!(declaration(7, 2), variable);
-        // The keywords before a name stand for what it declares.
+        // A cursor on a declaration keyword selects the declared symbol.
         let around = [("src/lib.rs".to_owned(), 13, precise.clone())];
         assert_eq!(definition(13, 6), around);
         assert!(
@@ -5444,14 +5414,14 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             let places = places.map(|found| (found.path, found.line, found.column));
             (response.mode, places.collect::<Vec<_>>())
         };
-        // References of one method do not contain those of the other. What the thing from outside
-        // means is not known, so the answer is partial, but does not list that place.
+        // Keep each method's references separate. The unresolved external call limits
+        // coverage but belongs to neither result set.
         let partial = NavigationMode::PrecisePartial;
         let one = (partial, vec![("src/lib.rs".to_owned(), 5, 5)]);
         let two = (partial, vec![("src/lib.rs".to_owned(), 6, 5)]);
         assert_eq!(references("src/two.rs", 2, 19), two);
         assert_eq!(references("src/lib.rs", 5, 6), one);
-        // Only the index knows fields and variables. They are not mistaken for what is around them.
+        // SCIP-only fields and variables must not resolve to enclosing symbols.
         let field = [(11, 31), (11, 43), (17, 43), (18, 48)]
             .map(|(line, column)| ("src/lib.rs".to_owned(), line, column));
         let field = (NavigationMode::Precise, field.to_vec());
@@ -5473,14 +5443,14 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             let callers = callers.map(|call| call.source_symbol).collect::<Vec<_>>();
             (response.mode, response.completeness.complete, callers)
         };
-        // The thing from outside could have the same method, so this may not be all.
+        // The unresolved receiver also limits incoming call coverage.
         let run = vec!["run".to_owned()];
         assert_eq!(incoming("src/two.rs", 2, 19), (partial, false, run));
         assert_eq!(
             incoming("src/lib.rs", 13, 8),
             (NavigationMode::Precise, true, Vec::new())
         );
-        // The index knows nothing about other languages, also not that nothing calls this.
+        // A Rust index cannot establish that a Python function has no callers.
         assert_eq!(
             incoming("tool.py", 1, 5),
             (NavigationMode::HeuristicNoPrecise, false, Vec::new())
@@ -5513,8 +5483,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         let both = ["src/one.rs", "src/two.rs"].map(|path| (path.to_owned(), 2));
         assert_eq!(outgoing(4, 8), (partial, both.to_vec()));
 
-        // An edit makes the index outdated. The next request starts another run, does not wait for
-        // it, and says so.
+        // The first request after an edit should trigger a rebuild and return a retry hint.
         let held = hold_index();
         fs::write(
             workspace_root.join("src/two.rs"),
@@ -5534,7 +5503,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             impact.recovery.announces_precise_data()
         };
         assert!(is_awaited());
-        // Only the index knows fields.
+        // Field lookup is retryable because the corpus omits fields.
         let field = || {
             let params = GoToDefinitionParams {
                 symbol: Some("size".to_owned()),
@@ -5555,7 +5524,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         assert!(!is_awaited());
         assert!(field().is_ok_and(|found| found > 0));
 
-        // Another index wins if it is about Rust code. This one disagrees, to tell them apart.
+        // Use conflicting definitions to test precedence only when external SCIP covers Rust.
         let place_index = |name: &str, extension: &str| {
             let directory = workspace_root.join(".frigg/scip");
             fs::create_dir_all(&directory).expect("failed to create the directory for indexes");
@@ -5578,7 +5547,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         fs::remove_file(workspace_root.join(".frigg/scip/second.json"))
             .expect("failed to remove an index");
         assert_eq!(definition(6, 6), own_answer);
-        // The same as protobuf, where the Rust code comes after another language.
+        // Protobuf coverage must include Rust even when another language appears first.
         let third = fs::File::create(workspace_root.join(".frigg/scip/third.scip"))
             .expect("failed to create an index");
         let metadata = ScipMetadata {

@@ -1,4 +1,4 @@
-//! Everything that the files of a repository declare, and the answers about it.
+//! Index PHP declarations for project queries, including Composer and framework data.
 
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -18,46 +18,37 @@ use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupKind, Templates, USERS, is
 use crate::types::{Scope, Ty, class_name};
 
 stored! {
-    /// What a file can want to know about the project.
+    /// Project queries tracked as dependencies of a file's index.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// The keys of what the file at a path declares.
         File(Name),
-        /// What several names together mean in the whole project.
+        /// File-independent candidates before Composer disambiguation.
         Global((Global, Name)),
-        /// Which of several declarations the code of the file at a path gets.
+        /// Resolve competing declarations in the context of `from`.
         Choice { of: Global, name: Name, from: Name },
-        /// What the class with a key says about itself.
         Class(Key),
-        /// What the class with a key itself says about one of its members, in its code.
+        /// Direct declaration only, without inheritance or PHPDoc fallbacks.
         Member { of: Key, space: Space, name: Name },
-        /// What it has for a name, with everything that it is made from.
+        /// Include traits, parent classes and interfaces.
         Inherited { of: Key, space: Space, name: Name },
-        /// The same member of the classes that it is made from.
+        /// Ancestor declarations overridden by a member.
         Replaced { of: Key, space: Space, name: Name },
-        /// The classes and interfaces of the project that it is made from.
         Implements(Key),
-        /// What its comments and theirs name with `@mixin`.
         Mixins(Key),
-        /// Whether it is another class or has it as a parent.
         IsA { of: Key, class: Name },
-        /// What the type parameters of a parent stand for in it.
+        /// Parent type parameters expressed in the subclass's context.
         Parent { of: Key, class: Name },
-        /// Whether a class that is made from it has a member of its own with this name.
+        /// Possible override in a descendant or one of its traits.
         ReplacedBelow { of: Key, space: Space, name: Name },
-        /// Whether any class has a member with this name, or one that Laravel gives this name to.
+        /// Includes names exposed by Laravel conventions as well as explicit declarations.
         Declared((Space, Name)),
-        /// Whether any code gives a class a method with this name while it runs.
         Macro(Name),
-        /// The classes that use the trait with a key. Traits are among them if they use it
-        /// themselves.
+        /// Direct consumers include other traits, not just classes.
         Users(Key),
-        /// The factory that a model has by its name, or the model of a factory.
+        /// Model or factory paired by naming convention.
         Counterpart(Key),
-        /// The template that a name means in the file at a path.
         Template { name: Name, from: Name },
-        /// What code says about a name for components, for the file at a path. Asked for the classes
-        /// behind an empty prefix, it is the namespace of the application.
+        /// Registration visible from `from`. An empty class prefix requests the app namespace.
         Setup { kind: SetupKind, name: Name, from: Name },
     }
 
@@ -76,34 +67,31 @@ written! {
         Inherited(Rc<Inherited<'p>>),
         Replaced(Rc<Vec<Found<'p>>>),
         Classes(Rc<Vec<Key>>),
-        /// Each with the name of the class that has the comment. Those further down come first.
+        /// Declaring class and mixin type, most derived first.
         Mixins(Rc<Vec<(Name, Ty)>>),
         Bindings(Rc<Bindings>),
-        /// The class is another name for this one.
         Alias(Name),
         Template(Key),
         Text(&'p str),
-        /// Several files declare it.
+        /// Multiple files declare the name; selection needs the requesting file.
         Several,
-        /// Nothing says what is meant.
+        /// Incomplete or conflicting evidence prevents a definitive answer.
         Unclear,
         Yes,
         No,
     }
 
-    /// Who declares something.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Origin {
         Project,
         Php,
-        /// It is written in `std/laravel.php`, where only a part of it is.
+        /// Partial framework declarations from `std/laravel.php`.
         Laravel,
     }
 
-    /// The keys of what a file declares, in the order of the text.
+    /// Per-file symbol keys parallel the lowered declaration lists.
     #[derive(Debug, Default)]
     pub struct Keys {
-        /// Classes with their members.
         pub classes: Vec<(Key, Vec<Key>)>,
         pub functions: Vec<Key>,
         pub constants: Vec<Key>,
@@ -122,7 +110,6 @@ written! {
     pub struct MemberEntry {
         pub key: Key,
         pub name: Name,
-        /// Whether the class declares it several times.
         pub is_repeated: bool,
         pub facts: Member,
     }
@@ -131,7 +118,7 @@ written! {
     pub struct FunctionEntry {
         pub key: Key,
         pub origin: Origin,
-        /// Whether the file declares it several times, under different conditions.
+        /// Includes alternative declarations under different conditions in the same file.
         pub is_repeated: bool,
         pub facts: Function,
     }
@@ -140,27 +127,23 @@ written! {
     pub struct ConstantEntry {
         pub key: Key,
         pub origin: Origin,
-        /// Whether the file declares it several times.
         pub is_repeated: bool,
         pub facts: Constant,
     }
 }
 
-/// A class of a file.
 pub(crate) struct Declared {
     pub entry: ClassEntry,
     pub file: u32,
-    /// The full name.
     text: Box<str>,
-    /// Sorted by what a question about them says.
+    /// Sorted by member space, normalized name and docblock status for binary search.
     pub(crate) members: Vec<MemberEntry>,
-    /// Whether it answers to every method, and to every property.
+    /// Magic dispatch availability for methods and properties, respectively.
     magic: [bool; 2],
     pub made_from: OnceLock<MadeFrom>,
 }
 
 impl Declared {
-    /// Whether it has a method that PHP calls for a name that nothing declares.
     pub(crate) fn answers_to(&self, space: Space) -> bool {
         match space {
             Space::Method => self.magic[0],
@@ -170,7 +153,6 @@ impl Declared {
     }
 }
 
-/// The place of a declaration in the lists of the project.
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     file: u32,
@@ -178,52 +160,45 @@ struct Candidate {
     is_conditional: bool,
 }
 
-/// The declarations with a name, one for each file.
+/// One candidate per declaring file, even with repeated conditional declarations.
 type Candidates = SmallVec<[Candidate; 1]>;
 
-/// The files put together.
+/// Shared declaration and lookup tables, including Composer and framework registrations.
 #[derive(Default)]
 pub struct Project {
-    /// What PHP itself declares is in the first file.
     paths: Vec<Box<str>>,
     files: FxHashMap<Name, (u32, Keys)>,
     classes: Vec<Declared>,
     functions: Vec<FunctionEntry>,
     constants: Vec<ConstantEntry>,
     globals: FxHashMap<(Global, Name), Candidates>,
-    /// What nobody knows if no other code declares it. Either the code that does never runs, and is
-    /// there for tools that do not find the real one, or it is a `class_alias` that may not run.
+    /// Tool-only declarations and conditional aliases prevent a definitive negative lookup.
     uncertain: FxHashSet<(Global, Name)>,
-    /// What a file declares that nobody can read completely.
+    /// Partial declarations recovered from syntax errors.
     broken: FxHashSet<(Global, Name)>,
     by_key: FxHashMap<Key, u32>,
-    /// Second names of classes.
     aliases: FxHashMap<Name, SmallVec<[Name; 1]>>,
-    /// The members that classes of the project have.
     declared: FxHashSet<(Space, Name)>,
-    /// The methods that code gives to classes while it runs.
+    /// Method names registered dynamically via `macro`.
     macros: FxHashSet<Name>,
-    /// The numbers of the classes that name a class as their parent, interface or trait.
+    /// Reverse edges for parent, interface and trait names.
     below: FxHashMap<Name, Vec<u32>>,
     autoload: Autoload,
     templates: Templates,
-    /// The names of the files of which nobody knows what they declare, without the ending. A class
-    /// often has the name of its file.
+    /// Basenames of unreadable files are potential class names under PSR autoloading.
     unknown: FxHashSet<Name>,
-    /// Whether one of these files is a service provider, which can give any name to a component.
+    /// An unreadable provider could register arbitrary component names.
     has_unknown_provider: bool,
 }
 
-/// The numbers of the files with what PHP itself and what Laravel declares. Those of the project
-/// come after them.
+/// Reserve the first two file indices for library declarations before project sources.
 const PHP: u32 = 0;
 const LARAVEL: u32 = 1;
 
-/// The class of Laravel that all models extend.
 pub(crate) const MODEL: &str = "Illuminate\\Database\\Eloquent\\Model";
 
-/// Whether the project uses Laravel without containing it. Nobody else has names like those of
-/// Laravel, so a manifest that cannot be read counts as one that asks for it.
+/// Enable Laravel stubs on manifest evidence or an unreadable manifest, unless the project
+/// already supplies Eloquent's base model.
 fn uses_laravel(sources: &[Source<Facts>]) -> bool {
     let model = class_name(MODEL);
     let mut has_laravel = false;
@@ -246,10 +221,9 @@ fn member_order(member: &MemberEntry) -> (Space, Name, bool) {
     (member.facts.space, member.name, member.facts.is_doc)
 }
 
-/// An alias of an alias is rare, and they can go round in circles.
+/// Bound alias traversal even when `class_alias` forms a cycle.
 pub(crate) const MAX_ALIASES: usize = 4;
 
-/// The last part of a full name.
 fn short(name: &str) -> &str {
     name.rsplit('\\').next().unwrap_or(name)
 }
@@ -259,7 +233,7 @@ impl Project {
         let mut project = Self::default();
         let mut manifests = Vec::new();
         let mut setups = Vec::new();
-        // PHP does not take names away from the classes of the project that stand in for its own.
+        // Keep built-ins and project polyfills in distinct SCIP packages.
         let packages = [symbols.package("php"), symbols.package("")];
         let mut namespaces = FxHashMap::default();
         let uses_laravel = uses_laravel(&sources);
@@ -327,7 +301,7 @@ impl Project {
         if uses_laravel {
             project.name_type_parameters(budget);
         }
-        // A project can give these names to other classes. Laravel itself declares what they mean.
+        // Project aliases and class declarations override framework defaults.
         for (alias, class) in names_of_laravel {
             let is_class = |name| project.globals.contains_key(&(Global::Class, name));
             let is_taken = is_class(alias) || project.uncertain.contains(&(Global::Class, alias));
@@ -347,8 +321,7 @@ impl Project {
         project
     }
 
-    /// Adds a declaration that others can find by its name. Returns the number of an earlier one
-    /// with the same name in the same file.
+    /// Return the prior index on a same-file redeclaration so it can be flagged as repeated.
     fn add_global(
         &mut self,
         of: Global,
@@ -400,7 +373,6 @@ impl Project {
         };
         let mut keys = Keys::default();
         for class in code.classes {
-            // Every symbol has its name, and a namespace has parts.
             let count = class.members.len() * 2 + class.header.traits.len();
             let count = count + class.header.rules.len();
             if !budget.spend(4 + class.text.len() / 4 + count) {
@@ -551,8 +523,7 @@ impl Project {
         keys
     }
 
-    /// A class that extends a collection, a builder or a factory of Laravel without saying for which
-    /// model can be for any. It gets the type parameters of its parent, so that a type can say it.
+    /// Inherit missing type parameters from Laravel collection, builder and factory classes.
     fn name_type_parameters(&mut self, budget: &Budget) {
         let named = [
             "Database\\Eloquent\\Builder",
@@ -587,13 +558,12 @@ impl Project {
         }
     }
 
-    /// Whether only the project declares a class with this name.
     pub(crate) fn is_of_project(&self, class: Name) -> bool {
         let declared = self.globals.get(&(Global::Class, class));
         declared.is_some_and(|declared| declared.iter().all(|one| one.file > LARAVEL))
     }
 
-    /// The factory that Laravel looks for if a model names none, or the model of such a factory.
+    /// Match models and factories by Laravel convention when no override is available.
     fn counterpart(&self, class: Key, budget: &Budget) -> Option<Answer<'_>> {
         const FACTORIES: &str = "database\\factories\\";
         let class = self.class(self.number(class)?);
@@ -636,10 +606,10 @@ impl Project {
             return Some(Answer::Unclear);
         }
         match *candidates {
-            // What PHP has is there before any `class_alias`.
+            // Built-in classes exist before runtime aliases are registered.
             [first, ..] if aliases.is_some() && first.file != PHP => Some(Answer::Unclear),
             [only] => {
-                // A file that nobody could read can declare the class as well.
+                // An unreadable file with a matching basename may declare a competing class.
                 let could_be_unknown = !self.unknown.is_empty() && of == Global::Class && {
                     let text = self
                         .classes
@@ -662,7 +632,7 @@ impl Project {
         }
     }
 
-    /// Chooses the declaration that the code of a file gets.
+    /// Disambiguate a global name using the calling file and Composer autoload rules.
     fn choose(
         &self,
         of: Global,
@@ -678,11 +648,10 @@ impl Project {
         if let Some(own) = own.filter(|own| !own.is_conditional) {
             return self.entry(of, *own);
         }
-        // What a project declares itself is there in place of what a package has.
+        // Project declarations take precedence over bundled Laravel stubs.
         let others = candidates.iter().filter(|other| other.file > LARAVEL);
         if let Some(of_php) = candidates.iter().find(|candidate| candidate.file == PHP) {
-            // What PHP has is there first. A class of a file is loaded only if it is missing, and
-            // functions check for it, unless they come from a time before PHP had them.
+            // Built-ins precede autoloaded classes and conditional polyfills.
             let is_first = of == Global::Class || others.clone().all(|other| other.is_conditional);
             if is_first {
                 return self.entry(of, *of_php);
@@ -712,12 +681,10 @@ impl Project {
         &self.classes[number as usize]
     }
 
-    /// The number of the class with a key.
     pub(crate) fn number(&self, class: Key) -> Option<u32> {
         self.by_key.get(&class).copied()
     }
 
-    /// Finds the class that a name means in a file.
     pub(crate) fn find_class(
         &self,
         name: Name,
@@ -739,13 +706,12 @@ impl Project {
         None
     }
 
-    /// The classes that name one like a class as their parent, interface or trait.
+    /// Reverse name matches are candidates; aliases and duplicate declarations can affect identity.
     pub(crate) fn below(&self, class: u32) -> &[u32] {
         let name = self.class(class).entry.header.name;
         self.below.get(&name).map_or(&[], Vec::as_slice)
     }
 
-    /// What the class with a number itself says about a member.
     pub(crate) fn member(
         &self,
         class: u32,

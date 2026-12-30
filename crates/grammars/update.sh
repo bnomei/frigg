@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
-# Regenerates grammar crates from the C parsers that their UPSTREAM files name.
+# Regenerate Rust grammar crates from the Tree-sitter C parsers named in UPSTREAM.
 #
 #   crates/grammars/update.sh                       every grammar, at its pinned commit
 #   crates/grammars/update.sh <language>            one grammar, at its pinned commit
 #   crates/grammars/update.sh <language> <commit>   one grammar, moved to another commit
 #
-# Needs git and cargo, and npx for a grammar whose UPSTREAM names a generator, because that repository
-# does not contain its parser.c.
+# Requires git and cargo. A `generator` pin also requires npx to build parser.c.
+# A `grammar` entry names the upstream source for the local grammar.js override.
+# After editing the override, rerun this script without a commit.
 #
-# External scanners are translated by hand. When upstream's scanner is no longer the one that scanner.rs
-# was translated from, this prints what changed and fails. Carry the change over to scanner.rs, then set
-# `scanner-commit` in UPSTREAM to the new commit.
-#
-# When UPSTREAM has a line `grammar`, grammar.js is ours, made from the file of upstream named there. The
-# parser is then generated from ours, and a change upstream is carried over by hand like one of the
-# scanner. To change such a grammar, edit grammar.js and run this without a commit.
+# For external scanners, the upstream diff runs after writing the parser and
+# `commit` pin. If it fails, port the changes to scanner.rs or grammar.js by
+# hand before advancing `scanner-commit` in UPSTREAM.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

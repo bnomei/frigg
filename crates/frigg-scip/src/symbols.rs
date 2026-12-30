@@ -1,4 +1,4 @@
-//! Names for everything that the files of a project declare.
+//! Stable declaration keys and bounded SCIP symbol formatting.
 
 use std::fmt::Write;
 
@@ -7,31 +7,26 @@ use rustc_hash::FxHashMap;
 use crate::stored::{Mixer, Name};
 use crate::{In, Out, Stored, Written};
 
-/// What the symbols of all indexes that Frigg makes itself start with.
+/// Prefix for Frigg-generated global symbols.
 pub const SYMBOL_PREFIX: &str = "frigg ";
 
-/// What the symbols of open places start with, in all these indexes. The name of the language
-/// follows.
+/// Unresolved reference prefix, followed by the language identifier.
 pub const OPEN_PREFIX: &str = "frigg open ";
 
-/// What the symbols of names that nothing in the project declares start with, in all these indexes.
-/// The name of the language follows.
+/// External reference prefix, followed by the language identifier.
 pub const OUTSIDE_PREFIX: &str = "frigg outside ";
 
-/// Longer names would make symbols that nobody can read, and many symbols can repeat them.
+/// Limit repeated name components before key generation and formatting.
 const MAX_NAME: usize = 200;
-/// The longest symbol, more or less.
+/// Descriptor length threshold for abbreviating enclosing scopes, not a hard byte cap.
 const MAX_SYMBOL: usize = 1_000;
 
-/// Something that a file of the project declares.
-///
-/// It stands for the symbol, so it is the same in every run, and it says nothing about where the
-/// declaration is or what comes before it.
+/// Declaration identity derived from scope, descriptor and duplicate ordinal, not source offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(u64);
 
 impl Key {
-    /// For a [`Mixer`].
+    /// Stable numeric input for [`Mixer`].
     pub fn number(self) -> u64 {
         self.0
     }
@@ -49,7 +44,7 @@ impl Stored for Key {
     }
 }
 
-/// What the last part of a symbol is, in the words of the SCIP schema.
+/// SCIP descriptor syntax for a symbol component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Suffix {
     /// `name/`: modules, packages, files.
@@ -74,41 +69,35 @@ pub enum Suffix {
 struct Entry {
     /// `None` for a package.
     around: Option<Key>,
-    /// Whether this is a package that does not belong to the project.
     is_outside: bool,
     suffix: Suffix,
-    /// How many others with the same name come before this one.
+    /// Zero-based ordinal among duplicates in the same scope.
     position: u32,
     name: Box<str>,
 }
 
-/// The symbols of a project.
-///
-/// They look like `frigg go example.com/app . server/Handler#Serve().`. Leave the version of a
-/// package out: a new version is no reason to write every file again.
+/// Project symbol table. Omit package versions from names to avoid invalidating
+/// every document on a version bump. Names are truncated at a UTF-8 boundary before
+/// interning, so longer names may share a prefix and key.
 #[derive(Debug)]
 pub struct Symbols {
     language: &'static str,
     entries: FxHashMap<Key, Entry>,
-    /// How many more there are with the name of an entry.
+    /// Duplicate counts keyed by the first declaration.
     repeated: FxHashMap<Key, u32>,
 }
 
-/// The symbol of all places where this name could mean something in the project, but where it is
-/// not certain what. See [`Language::open_name`](crate::Language::open_name).
+/// Groups unresolved references by [`crate::Language::open_name`], not by target.
 pub fn open_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OPEN_PREFIX, language, name)
 }
 
-/// The symbol of all places where this name cannot mean anything in the project.
-///
-/// They do not mean the same thing. It says nothing about where the name comes from.
+/// Marks a name as external without implying that equal spellings share a target.
 pub fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OUTSIDE_PREFIX, language, name)
 }
 
-/// The symbol of a package that does not belong to the project, or of a name in it. All places
-/// with this symbol mean the same thing.
+/// Package-qualified identity for grouping external uses.
 pub(crate) fn symbol_in_package(language: &str, package: &str, name: Option<&str>) -> String {
     let mut symbol = format!("{OUTSIDE_PREFIX}{language} . ");
     write_name(&mut symbol, shortened(package), 0);
@@ -127,7 +116,7 @@ fn undeclared_symbol<L: crate::Language>(prefix: &str, language: &L, name: &str)
     symbol
 }
 
-/// The symbol of a file that is no module.
+/// Fallback for a file without a module definition.
 pub(crate) fn file_symbol(language: &str, path: &str) -> String {
     let mut symbol = format!("{SYMBOL_PREFIX}{language} . . ");
     write_name(&mut symbol, path, 0);
@@ -139,7 +128,6 @@ fn shortened(name: &str) -> &str {
     &name[..name.floor_char_boundary(MAX_NAME)]
 }
 
-/// Appends a name as SCIP writes it.
 fn write_name(out: &mut String, name: &str, position: u32) {
     let is_plain =
         |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'+' | b'-');
@@ -195,14 +183,13 @@ impl Symbols {
         }
     }
 
-    /// The package with a name, which is empty if there is none. Everything else is in a package.
+    /// Root scope for project symbols. Use an empty name for the anonymous package.
     pub fn package(&mut self, name: &str) -> Key {
         self.insert(None, Suffix::Namespace, name, 0)
     }
 
-    /// A package that does not belong to the project, such as one of the standard library. A file
-    /// can [refer](crate::Writer::refer) to what is in it, and Frigg lists such places as uses of the
-    /// same thing. It tells the user that the project does not declare it.
+    /// Root scope for external declarations, including bundled libraries. References
+    /// to its members retain their identity without implying a project definition.
     pub fn outside_package(&mut self, name: &str) -> Key {
         let entry = Entry {
             around: None,
@@ -214,8 +201,8 @@ impl Symbols {
         self.add_entry(entry)
     }
 
-    /// Something new. Another one with the same name gets another symbol, so add what the project
-    /// declares in an order that does not change without need: by file, and then as written.
+    /// Allocates a distinct key for each duplicate. Insert in path and source order
+    /// to keep duplicate ordinals stable.
     pub fn add(&mut self, around: Key, suffix: Suffix, name: &str) -> Key {
         let count = self.entries.len();
         let first = self.share(around, suffix, name);
@@ -228,8 +215,7 @@ impl Symbols {
         self.insert(Some(around), suffix, name, position)
     }
 
-    /// Something that several places declare together, such as a namespace. The same names always
-    /// lead to the same key.
+    /// Reuses the first key for a scope, suffix and name, e.g. a split namespace.
     pub fn share(&mut self, around: Key, suffix: Suffix, name: &str) -> Key {
         debug_assert!(self.entries.contains_key(&around), "{name} is in nothing");
         self.insert(Some(around), suffix, name, 0)
@@ -251,7 +237,6 @@ impl Symbols {
         key
     }
 
-    /// The symbol as it is written into an index.
     pub(crate) fn text(&self, key: Key) -> Option<String> {
         let mut parts = Vec::new();
         let mut length = 0;
@@ -269,7 +254,7 @@ impl Symbols {
                 break format!("{SYMBOL_PREFIX}{} {name} . ", self.language);
             };
             if length > MAX_SYMBOL {
-                // A number stands for the rest. Names can be nested as deep as the code likes.
+                // Keep the omitted scope's key to distinguish identical inner descriptors.
                 break format!("{SYMBOL_PREFIX}{} . . `...{:x}`/", self.language, at.0);
             }
             let part = entry.descriptor();
@@ -321,7 +306,6 @@ mod tests {
         assert_eq!(name, format!("{start}Handler."));
     }
 
-    /// The code decides how often a name is repeated and how deep and long names are.
     #[test]
     fn many_deep_and_long_names_stay_small() {
         let long = "ä".repeat(100_000);
@@ -335,7 +319,6 @@ mod tests {
             symbols.add(package, Suffix::Term, "same");
         }
         assert!(longest < 2 * MAX_SYMBOL, "{longest}");
-        // What is left out still tells symbols apart.
         let one = symbols.add(at, Suffix::Term, "x");
         let around = symbols.add(at, Suffix::Type, &long);
         let other = symbols.add(around, Suffix::Term, "x");

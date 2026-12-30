@@ -37,7 +37,7 @@ const SHARED_TERM_POINTS: usize = 10;
 const SAME_STEM_POINTS: usize = 6;
 const SAME_LANGUAGE_POINTS: usize = 3;
 const RUNTIME_SUBJECT_POINTS: usize = 2;
-/// The points of a pair that does not share its file stem, without those for shared terms.
+/// Upper bound on non-term points for a test and subject with different stems.
 const MOST_PATH_POINTS: usize = SAME_LANGUAGE_POINTS + RUNTIME_SUBJECT_POINTS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -46,12 +46,11 @@ pub(in crate::searcher) struct PathOverlayBoost {
     /// The part of `bonus_millis` that comes from SCIP relations.
     scip_bonus_millis: u32,
     provenance_ids: BTreeSet<String>,
-    /// Relations that lift the file, as far as its ids name them. The ids are spelled out only for a
-    /// file that reaches the answer.
+    /// Compact references to contributors; only final matches need formatted provenance IDs.
     relations: Vec<LiftingRelation>,
 }
 
-/// One relation that lifts a file, by its block and its place there.
+/// Contributing relation identified by block and row position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LiftingRelation {
     block: u32,
@@ -61,7 +60,7 @@ struct LiftingRelation {
     shares_terms: bool,
 }
 
-/// A file can have thousands of relations, and an answer row names only the first few.
+/// Limit displayed provenance independently of the number of contributing relations.
 const NAMED_RELATIONS: usize = 3;
 
 impl PathOverlayBoost {
@@ -74,7 +73,7 @@ impl PathOverlayBoost {
         self.relations.extend(other.relations);
     }
 
-    /// Where the bonus comes from. `relations` are those that the boosts were built from.
+    /// Resolve provenance against the same relation blocks used to compute the boost.
     pub(in crate::searcher) fn provenance_ids(
         &self,
         relations: &PathRelations,
@@ -188,7 +187,7 @@ pub(crate) fn encode_test_subject_projection_records(
         .collect()
 }
 
-/// Finds the files that each test is probably about.
+/// Infer likely subjects for each test from path and language evidence.
 pub(crate) fn link_tests_to_subjects(
     files: &[&StoredPathWitnessProjection],
 ) -> Vec<StoredTestSubjectProjection> {
@@ -199,10 +198,10 @@ pub(crate) fn link_tests_to_subjects(
     link_test_subject_candidates(&candidates)
 }
 
-/// The subjects that have a term, by their numbers.
+/// Sparse or dense subject membership for a single term.
 enum SubjectsWithTerm {
     Few(Vec<usize>),
-    /// A one for each subject that has the term, so that the counts of a test add up in blocks.
+    /// One byte per subject for block-wise overlap counting.
     Many(Vec<u8>),
 }
 
@@ -250,8 +249,7 @@ fn link_test_subject_candidates(
         .map(|subject| subject.file_stem_subject.as_str())
         .collect::<HashSet<_>>();
 
-    // Links stay index pairs until both caps are applied. Most tests share a term with most
-    // subjects, so building a projection per pair would allocate tests x subjects rows.
+    // Apply both caps to index pairs before allocating potentially quadratic projection rows.
     let links_by_test = tests
         .par_iter()
         .map_init(
@@ -328,7 +326,7 @@ fn strongest_subjects(
         MOST_PATH_POINTS
     };
     let mut strongest = Vec::new();
-    // Subjects with fewer shared terms cannot get among the best any more.
+    // Skip blocks whose best possible overlap cannot reach the current cutoff.
     let mut fewest_shared_terms = 1;
     for (block, counts) in shared_term_counts.chunks(BLOCK).enumerate() {
         if counts.iter().fold(0, |most, &count| most.max(count)) < fewest_shared_terms {
@@ -545,7 +543,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
     for block in test_subjects.iter() {
-        // Many links share a term, so each is compared with the question only once.
+        // Compare each distinct term with the query once per block, not once per link.
         let terms = block.terms().map(|term| {
             let overlaps = hybrid_term_overlaps_any(term, &query_context.query_overlap_terms);
             let mut exact_terms = query_context.exact_terms.iter();
@@ -566,8 +564,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
     boosts
 }
 
-/// `terms` says for each term of the block whether it overlaps with one of the question and whether it
-/// is an exact term of it.
+/// `terms` holds overlap and exact-match flags indexed by block-local term ID.
 fn add_test_subject_boosts(
     boosts: &mut BTreeMap<String, PathOverlayBoost>,
     block: &TestSubjectBlock,
@@ -768,22 +765,20 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
     boosts
 }
 
-/// A file that relations name, while their boosts add up.
+/// Per-file accumulator for path-relation boosts and provenance.
 struct RelatedFile<'r> {
     path: &'r str,
     own_match: Option<SurfaceTermMatch>,
     boost: PathOverlayBoost,
-    /// SCIP links a central file to many others. Added up, those boosts would lift it for almost any
-    /// question, so a file counts only its strongest one.
+    /// Only the strongest SCIP edge counts, preventing highly connected files from dominating.
     strongest_scip: Option<(u32, LiftingRelation, u32)>,
     /// A bit for each kind and direction among the relations of `boost`.
     kinds: u64,
-    /// How many of them have an exact term, and how many others share one.
+    /// Provenance counts for exact matches and weaker overlaps.
     named: [usize; 2],
 }
 
 impl RelatedFile<'_> {
-    /// `kind` is the number of the kind of the relation.
     fn add_relation(&mut self, bonus_millis: u32, relation: LiftingRelation, kind: u32) {
         let boost = &mut self.boost;
         boost.bonus_millis = boost.bonus_millis.saturating_add(bonus_millis);
@@ -1083,7 +1078,7 @@ impl SurfaceTermMatch {
     }
 }
 
-/// How well the own terms of a file match, before the terms that a relation shares.
+/// File-local overlap before considering terms shared through a relation.
 impl From<TermMatch> for SurfaceTermMatch {
     fn from(found: TermMatch) -> Self {
         Self {
@@ -1095,7 +1090,7 @@ impl From<TermMatch> for SurfaceTermMatch {
     }
 }
 
-/// The bonus of a kind of relation. Without one, the families of the two files decide.
+/// `None` defers scoring to the surface families of the two endpoints.
 fn relation_kind_bonus(kind: &str, intent: &HybridRankingIntent) -> Option<u32> {
     match kind {
         "companion_surface" if wants_companion_surface_overlay(intent) => Some(220),
@@ -1626,7 +1621,7 @@ mod tests {
         };
         let projections = vec![
             link("tests/billing.rs", "src/billing.rs", &["billing"], 12),
-            // Overlaps with the question, but is none of its words.
+            // Plural overlap without an exact query term.
             link("tests/services.rs", "src/services.rs", &["services"], 30),
             user,
         ];

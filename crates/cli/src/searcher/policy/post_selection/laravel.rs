@@ -1,4 +1,4 @@
-//! Laravel post-selection guardrails: blade, Livewire, layout, and UI test-harness visibility.
+//! Laravel guardrails for entrypoints, Blade pages and layouts, Livewire, and UI test harnesses.
 
 use super::*;
 

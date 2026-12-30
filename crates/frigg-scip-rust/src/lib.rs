@@ -1,34 +1,18 @@
-//! Finds what the names in the Rust files of a repository refer to.
+//! Rust SCIP resolution from repository sources, Cargo manifests and bundled standard
+//! library signatures. [`Rust`] builds a shared module graph and resolves bodies per file.
+//! It runs neither Cargo nor project code, build scripts or procedural macros.
 //!
-//! [`Rust`] is one of the languages of [`frigg_scip`]. It reads the declarations of all files, builds
-//! the modules of all crates from them, and then resolves the bodies of each file on its own. It
-//! works from the source text and the manifests alone: nothing is built, no macro or build script
-//! runs, and nothing outside of the repository is read. What the standard library declares comes
-//! with this crate.
+//! Uncertain references stay open. Missing information can still redirect a link:
 //!
-//! A name that the code does not settle, for example because it comes from a macro of another
-//! crate, is left open instead of being guessed.
+//! - An external derive can generate a nearer method, such as a field getter.
+//! - An external trait method on `String` or `Box<T>` can precede one on `str` or `T`.
+//! - A block-local external glob can shadow a module declaration.
+//! - A missing or unparsed module can hide an inherent method that precedes a trait method.
 //!
-//! Some links can still be wrong:
-//!
-//! - A derive macro of another crate can add a method with the name of a field, as
-//!   `#[derive(Getters)]` does. The link then goes to a method with this name that is further away.
-//! - An imported trait of another crate can add a method to `String` or `Box<T>` that has the name
-//!   of a method of `str` or `T` in the repository. The link then goes to the latter.
-//! - A glob import from another crate inside of a block can bring in a name that the module around
-//!   the block declares too. The link then goes to the declaration.
-//! - A module whose file is missing, too large or too costly to parse can add a method to a type of
-//!   another file. A call with the name of a method of a trait then goes to the trait.
-//!
-//! Nothing in the code that can be read tells these cases, and to guard against either of the first
-//! two would open more than a thousand right links in ruff alone.
-//!
-//! Uses without a name are not mentioned, neither of the project nor of the standard library: `a[i]`
-//! uses `Index::index`, and `..` uses `RangeFull`. In `use std::io::{self}`, only `io` is a use.
-//!
-//! The work for what all files share has a limit, and the work for each file too, so that no
-//! repository can occupy the machine. Real projects stay far below. After the first limit all names
-//! are open, and after the second those in the rest of the file.
+//! Only explicit names count as uses. Indexing and range syntax do not reference
+//! `Index::index` or `RangeFull`; `use std::io::{self}` counts `io`, not `self`.
+//! Project work exhaustion leaves references open across files; a file cutoff affects
+//! only the remaining lookups in that file.
 
 mod ast;
 mod body;

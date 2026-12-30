@@ -18,7 +18,6 @@ fn resolve(files: &[(&str, &str)]) -> Run {
     run
 }
 
-/// Resolves a project in which some files cannot be read.
 fn resolve_without(files: &[(&str, &str)], unreadable: &[&str]) -> Run {
     let texts = texts(files);
     let files = texts.iter().map(|(path, text)| File {
@@ -52,9 +51,8 @@ fn resolve_without(files: &[(&str, &str)], unreadable: &[&str]) -> Run {
     }
 }
 
-/// Every name in some lines of a file that refers to something, by line. An open name has a
-/// question mark, and one that the repository does not declare is left out. A local variable is
-/// written as the line and column of its declaration.
+/// Group references by line, omitting external names. `?` marks open names;
+/// `line:column` identifies a local declaration.
 fn names(run: &Run, path: &str, lines: impl std::ops::RangeBounds<u32>) -> String {
     let document = &run.documents[path];
     let mut out = String::new();
@@ -221,8 +219,7 @@ app/parts/Button/Button#view(). app/Page/Page# app/Page/Page#Kind# app/Page/Page
     );
 }
 
-/// The compiler reads the name of a module as the module in front of another type, but in code it
-/// takes the closest type with the name.
+/// Type paths prefer the module; expressions prefer the nearest type with that name.
 #[test]
 fn a_type_can_have_the_name_of_its_module() {
     let run = resolve(&[(
@@ -400,7 +397,6 @@ frame = |side| { size: { side } }
     );
 }
 
-/// What a name means in such a function depends on what the function is used with.
 #[test]
 fn functions_without_annotations_get_their_types_from_their_uses() {
     let run = resolve(&[
@@ -463,7 +459,7 @@ main! = |_| {
 17: 17:9 main/Book#title.
 18: 18:10 ?title"
     );
-    // Another file can call it with another type.
+    // Other files can instantiate the function at different types.
     assert_eq!(
         names(&run, "Helper.roc", 6..),
         "\
@@ -839,7 +835,7 @@ run = |n| {
     );
 }
 
-/// Its files are not there, and what it declares can be called like something in the repository.
+/// External packages can export the same names as repository modules.
 #[test]
 fn a_package_from_elsewhere_is_never_taken_for_the_repository() {
     let run = resolve(&[
@@ -874,7 +870,7 @@ main! = |_| {
 }
 "#,
         ),
-        // It is not the module `Http` of the package.
+        // The local `Http` module is unrelated to the external package.
         (
             "Http.roc",
             r#"Http := [].{
@@ -899,7 +895,7 @@ main! = |_| {
     );
 }
 
-/// Files in parts, each of which can be written in several ways.
+/// Alternative spellings per file fragment for incremental edits.
 const PARTS: &[(&str, &[&[&str]])] = &[
     (
         "main.roc",
@@ -1058,7 +1054,7 @@ main! = |_| {
     );
 }
 
-/// Two types whose values can be told apart by the name of a field, a tag and a method.
+/// Distinct field, tag and method names disambiguate the two types.
 const PETS: &str = r#"Dog := { name : Str }.{
     new : {} -> Dog
     new = |_| Dog.{ name: "dog" }
@@ -1161,7 +1157,7 @@ calls = |_| (called(dog), called(Util.unread({})), dog_called(dog))
 fn a_method_is_not_the_only_one_if_another_could_exist() {
     let shape = "Shape := { size : U64 }.{\n    make : U64 -> Shape\n    make = |size| Shape.{ size }\n    area : Shape -> Str\n    area = |_| \"Shape.area\"\n}\n";
     let util = "Util := [].{\n    same = |it| it\n}\n";
-    // A type in a function has a method of the same name.
+    // A function-local type also defines `area`.
     let local = r#"import Shape
 import Util
 
@@ -1190,7 +1186,7 @@ main! = |_| {
 12: Util/Util# Util/Util#same(). 10:4 ?area
 13: Shape/Shape# Shape/Shape#make(). Shape/Shape#area()."
     );
-    // A module that is not there could have one.
+    // The missing module might also define `area`.
     let missing = r#"import Shape
 import Circle
 
@@ -1348,7 +1344,7 @@ fn an_import_goes_up_only_at_its_start() {
 
 #[test]
 fn names_after_an_error_do_not_mean_what_was_before_it() {
-    // Without the `)` all that follows is a part of the call.
+    // A missing `)` extends the call over subsequent statements.
     let call = r#"comments = |data, base| {
     len = word(data, base
 
@@ -1375,7 +1371,7 @@ picture = |data| {
 10: ?key 4:16 4:24 4:29 5:4 ?bad ?got ?got
 15: ?data"
     );
-    // Nobody has written the name of the member yet.
+    // Incomplete member access must not consume the next identifier.
     let member = r#"import Styles
 
 view = |form, target| {
@@ -1438,7 +1434,7 @@ fn what_grows_faster_than_the_code_is_counted() {
         assert_eq!(names(&run, path, line..=line), expected);
         assert!(run.summary.unfinished > 0);
     };
-    // The type has 2^28 parts, which are the same one in memory.
+    // Shared subtrees represent 2^28 logical leaves.
     let doubled = format!(
         "P(a) : (a, a)\nA := [].{{\n    x : {}U8{}\n    x = 1\n}}\n",
         "P(".repeat(28),
@@ -1451,14 +1447,14 @@ fn what_grows_faster_than_the_code_is_counted() {
         2,
         "2: ?x",
     );
-    // Every use of `Big` has all its parameters.
+    // Each use of `Big` instantiates every parameter.
     let parameters = format!(
         "Big({}a) := {{}}\nf : {}Big -> Big\nf = |it| it\nx = f\n",
         "a, ".repeat(20_000),
         "Big, ".repeat(20_000)
     );
     check(&[("A.roc", &parameters)], "A.roc", 4, "4: ?f");
-    // Every use of `f` has all that it asks of its type.
+    // Each use of `f` instantiates every method requirement.
     let methods = format!(
         "A := [].{{\n    f : a -> a where [{}a.m : a -> a]\n    f = |it| it\n}}\n",
         "a.m : a -> a, ".repeat(5_000)
@@ -1474,7 +1470,7 @@ fn what_grows_faster_than_the_code_is_counted() {
 
 #[test]
 fn imports_with_the_same_name_are_compared_by_where_they_lead() {
-    // The type has 2^40 parts.
+    // Fully expanding the nested tuple alias would produce 2^40 leaves.
     let doubled = format!(
         "P(a) : (a, a)\nA := [].{{\n    x : {}U8{}\n    x = 1\n}}\n",
         "P(".repeat(40),
@@ -1518,7 +1514,6 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&Roc, &project(), 8);
 }
 
-/// Something is nested `depth` times between a start and an end.
 fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth: usize) -> Texts {
     let code = format!(
         "{before}{}{inner}{}{after}",
@@ -1528,7 +1523,7 @@ fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth
     texts(&[("Other.roc", OTHER), ("Nested.roc", &code)])
 }
 
-/// What a wrong link could lead to.
+/// Competing definitions expose accidental links after the nesting limit.
 const OTHER: &str = "\
 Other := [].{
     Point := { x : Point, y : List(Point) }.{
@@ -1565,7 +1560,7 @@ fn what_is_nested_too_deep_stays_open() {
             nested(&before, open, inner, close, after, depth)
         });
     };
-    // Expressions, where every level takes its type from the one inside.
+    // Each expression depends on the innermost type.
     check("c = ", "id(", "a", ")", ".y\n");
     check("c = a", ".x", "", "", ".y\n");
     check("c = a", ".id()", "", "", ".y\n");
@@ -1587,11 +1582,9 @@ fn what_is_nested_too_deep_stays_open() {
     check("c = |_| Ok(", "Ok(", "a", ")?", ".y)\n");
     check("c = ", "\"${", "a.y.to_str()", "}\"", "\n");
     check("c = |_| {\n", "for _ in [1] {\n", "a.y\n", "}\n", "}\n");
-    // Patterns.
     check("c = |", "(", "it\n", ", _)", "| it\n");
     check("c = |", "{ y: ", "it\n", " }", "| it\n");
     check("c = match b {\n", "[", "it\n", "]", " => it\n}\n");
-    // Types.
     check(
         "c : ",
         "List(",

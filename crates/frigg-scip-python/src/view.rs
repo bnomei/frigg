@@ -1,12 +1,6 @@
-//! What code can ask about the project.
-//!
-//! In the rounds of [`crate::project`] a [`View`] notes the values that code reads. When a file is
-//! resolved, it asks a [`Question`] for everything that the file learns from others.
-//!
-//! What an answer refers to is a number, such as a [`ScopeId`]. Whoever has one can look up in the
-//! project what it stands for: its name, whether it is a class, what it is in, and whether it is
-//! from the standard library. All of that is part of its hash, and so of the answer that it came
-//! with. Everything else about it needs another question.
+//! Dependency tracking for Python inference and resolution. Inference rounds record
+//! slot reads; file resolution records cross-file queries. Scope hashes cover the name,
+//! enclosing scope, kind and standard library origin. Other facts need separate queries.
 
 use std::cell::{Cell, RefCell};
 
@@ -20,70 +14,65 @@ use crate::names::Name;
 use crate::project::{Binding, ClassInfo, Exported, Project, Values};
 use crate::types::{Atom, Form, List, ModuleId, ScopeId, Ty, VariableId};
 
-/// How many steps a unit can take in a round, and how many each step of its code adds.
+/// Per-round unit budget scales with instruction count.
 const MIN_STEPS: u64 = 50_000;
 const STEPS_PER_OP: u64 = 50;
 
-/// How many steps a file can take when it is resolved, and how many each byte of its text adds.
-/// Files of real projects need a sixth of that at most, and a budget has much more.
+/// File budget scales with source bytes. Observed workloads used at most one sixth.
 const MIN_FILE_STEPS: u64 = 300_000;
 const FILE_STEPS_PER_BYTE: u64 = 5;
 
-/// How deep functions can call each other in a round.
 const MAX_DEPTH: u32 = 400;
 
 stored! {
-    /// Modules, classes and functions are given by their hashes.
+    /// Cross-file dependency keyed by stable module and scope hashes.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// The file itself and what its imports lead to.
+        /// File identity and resolved import targets.
         File(Name),
-        /// What others say about a variable of the file that asks. Its number only changes with the
-        /// file.
+        /// Inferred binding by file-local variable number within a scope.
         Variable { scope: u64, number: u32 },
-        /// The same for a place in the variables that a scope of the file needs early.
+        /// Definition-time capture indexed within the requesting scope.
         Early { scope: u64, number: u32 },
-        /// What a name in a module is.
+        /// Module attribute, including re-exports.
         Export { module: u64, name: Name },
-        /// What a name is that a module only has from imports with a star.
+        /// Binding introduced into the module by star imports alone.
         Starred { module: u64, name: Name },
-        /// What an import of a module with a star brings under a name.
+        /// Binding exported by `from module import *`.
         PassedOn { module: u64, name: Name },
-        /// What an attribute of a class is, with or without looking in the class itself.
+        /// Attribute lookup, optionally restricted to bases.
         Member { class: u64, name: Name, skips_own: bool },
-        /// What classes below another one have under a name.
+        /// Subclass bindings of the named attribute.
         Below { class: u64, name: Name },
         Class(u64),
         Function(u64),
-        /// What decorators make of a function.
+        /// Function type after decoration.
         Decorated(u64),
-        /// Whether a call of a function or class can assign to an attribute with this name.
+        /// Possible attribute write during a function or constructor call.
         Changes { scope: u64, name: Name },
-        /// Whether anything in the project has a name.
+        /// Candidate project declaration, including parameters for keyword arguments.
         Declared { name: Name, is_keyword: bool },
-        /// Whether a project has a package or module with this name.
         Package(Name),
     }
 }
 
-/// An attribute that a class or one of its bases has.
+/// Attribute resolved through a class hierarchy.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Member {
     pub binding: Binding,
-    /// What methods assign in the place of what the class has.
+    /// Instance writes that can shadow a class value.
     pub in_object: Ty,
     pub variable: VariableId,
-    /// The type arguments of the class that has it.
+    /// Type arguments of the defining class.
     pub arguments: List,
-    /// Only methods bind it, not the class.
+    /// Bound by methods only, not by the class body.
     pub is_own: bool,
     pub is_assigned: bool,
     pub is_declared: bool,
-    /// The class can also be without it.
     pub can_be_absent: bool,
 }
 
-/// A parameter as callers see it.
+/// Call-site parameter metadata and inferred type.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ParameterInfo {
     pub parameter: Parameter,
@@ -103,15 +92,14 @@ pub(crate) enum Content<'p> {
     Declared,
 }
 
-/// What the project says to a [`Question`].
+/// Project data used to validate a recorded [`Question`].
 #[derive(Clone, Copy)]
 pub struct Answer<'p> {
     pub(crate) project: &'p Project,
     pub(crate) content: Content<'p>,
 }
 
-/// Types and definitions are numbers, which change from run to run. Their hashes say all that there
-/// is to know about them.
+/// Persist stable type and definition hashes instead of run-local IDs.
 impl Written for Answer<'_> {
     fn write(&self, out: &mut Out) {
         let Self { project, content } = *self;
@@ -213,8 +201,7 @@ impl Written for Answer<'_> {
     }
 }
 
-/// Something that answers questions and counts work. This is the view of a file, without the
-/// lifetime of the run.
+/// File queries and shared budget independent of the run lifetime.
 pub(crate) trait Ask<'p> {
     fn ask(&self, question: Question) -> Option<Answer<'p>>;
     fn budget(&self) -> &Budget;
@@ -230,7 +217,7 @@ impl<'p, 'q: 'p> Ask<'p> for frigg_scip::View<'q, Python> {
     }
 }
 
-/// A round counts its own steps, because many threads take part in it.
+/// Per-unit accounting keeps parallel evaluations independent.
 struct Round {
     reads: RefCell<Vec<u32>>,
     depth: Cell<u32>,
@@ -239,7 +226,7 @@ struct Round {
 enum Mode<'p> {
     Round(Round),
     File(&'p dyn Ask<'p>),
-    /// Only to write an answer down.
+    /// Serialize an answer without recording further dependencies.
     Answer,
 }
 
@@ -249,12 +236,12 @@ pub(crate) struct View<'p> {
     mode: Mode<'p>,
     steps: Cell<u64>,
     limit: u64,
-    /// What callers of the lambdas in a file say about their parameters.
+    /// Lambda signatures inferred from call sites.
     lambdas: RefCell<FxHashMap<ScopeId, List>>,
 }
 
 impl<'p> View<'p> {
-    /// For code with this many steps.
+    /// `length` counts instructions in the unit.
     pub(crate) fn for_round(project: &'p Project, values: &'p Values, length: u64) -> Self {
         Self {
             project,
@@ -269,7 +256,7 @@ impl<'p> View<'p> {
         }
     }
 
-    /// For a text with this many bytes.
+    /// `length` is the source size in bytes.
     pub(crate) fn for_file(project: &'p Project, ask: &'p dyn Ask<'p>, length: usize) -> Self {
         Self {
             project,
@@ -292,21 +279,18 @@ impl<'p> View<'p> {
         }
     }
 
-    // Work.
-
-    /// Counts work. Nothing is known any more when there was too much of it.
     pub(crate) fn spend(&self, steps: usize) -> bool {
         let all = self.steps.get().saturating_add(steps as u64);
         self.steps.set(all);
         match &self.mode {
-            // Everything in a file is open when its budget is spent.
+            // Exceeding the local limit invalidates resolution for the whole file.
             Mode::File(file) if all > self.limit => file.budget().spend(usize::MAX),
             Mode::File(file) => file.budget().spend(steps),
             _ => all <= self.limit,
         }
     }
 
-    /// Does something one level deeper. `None` says that it is too deep, so nothing is known.
+    /// Return `None` on depth or work exhaustion.
     pub(crate) fn deeper<T>(&self, inner: impl FnOnce() -> T) -> Option<T> {
         match &self.mode {
             Mode::Round(round) => {
@@ -327,7 +311,7 @@ impl<'p> View<'p> {
         }
     }
 
-    /// What the code read in a round, how many steps it took, and whether that was too many.
+    /// Drain distinct slot reads and report step count and budget exhaustion.
     pub(crate) fn take_reads(&self) -> (Vec<u32>, u64, bool) {
         let Mode::Round(round) = &self.mode else {
             return (Vec::new(), 0, false);
@@ -344,14 +328,12 @@ impl<'p> View<'p> {
         matches!(self.mode, Mode::File(_))
     }
 
-    /// Notes with which types a lambda is called: the result, and then the arguments.
+    /// Lambda signature with result first, then argument types.
     pub(crate) fn tell_lambda(&self, lambda: ScopeId, callable: List) {
         self.lambdas.borrow_mut().insert(lambda, callable);
     }
 
-    // Questions.
-
-    /// Asks a question if this is for a file. Returns false if there is no answer to it.
+    /// Only file resolution requires a recorded answer.
     fn ask(&self, question: impl FnOnce() -> Question) -> bool {
         match &self.mode {
             Mode::File(file) => file.ask(question()).is_some(),
@@ -359,8 +341,7 @@ impl<'p> View<'p> {
         }
     }
 
-    /// Asks about a scope, whose hash is in the question. What comes with this crate is always the
-    /// same.
+    /// Bundled stubs are fixed, so only project scopes need dependency records.
     fn ask_about(&self, scope: ScopeId, question: impl FnOnce(u64) -> Question) -> bool {
         self.project.is_standard(scope)
             || self.ask(|| question(self.project.types.scope_hash(scope)))
@@ -387,7 +368,6 @@ impl<'p> View<'p> {
         self.values.slots[slot as usize]
     }
 
-    /// A variable of the file itself.
     pub(crate) fn variable(&self, id: VariableId) -> Binding {
         let question = |scope| Question::Variable {
             scope,
@@ -400,7 +380,6 @@ impl<'p> View<'p> {
         }
     }
 
-    /// What a variable around a scope held where the scope is defined.
     pub(crate) fn early(&self, scope: ScopeId, number: u32) -> Binding {
         let slot = self.project.early_slot(scope, number);
         match slot.filter(|_| self.ask_about(scope, |scope| Question::Early { scope, number })) {
@@ -425,7 +404,6 @@ impl<'p> View<'p> {
         found
     }
 
-    /// What an import of a module with a star brings under a name.
     pub(crate) fn passed_on(&self, module: ModuleId, name: Name) -> Exported {
         if !self.project.modules.is_standard(module) {
             let is_known = self.ask(|| Question::PassedOn {
@@ -442,7 +420,7 @@ impl<'p> View<'p> {
         found
     }
 
-    /// A name that a module does not bind itself.
+    /// Fall back to star imports and builtins for unbound globals.
     pub(crate) fn global(&self, module: ModuleId, name: Name) -> Exported {
         let file = self.project.files.get(module.0 as usize);
         let has_stars = file.is_some_and(|file| !file.code.stars.is_empty());
@@ -478,7 +456,6 @@ impl<'p> View<'p> {
         self.values.classes.get(number).filter(|_| has_answer)
     }
 
-    /// Looks for an attribute in a class and its bases.
     pub(crate) fn member(&self, class: ScopeId, name: Name, skips_own: bool) -> Option<Member> {
         let question = |class| Question::Member {
             class,
@@ -498,7 +475,6 @@ impl<'p> View<'p> {
         found
     }
 
-    /// What classes below another one have under a name, as their code says it.
     pub(crate) fn below(&self, class: ScopeId, name: Name) -> Ty {
         if !self.ask_about(class, |class| Question::Below { class, name }) {
             return Ty::NEVER;
@@ -514,7 +490,7 @@ impl<'p> View<'p> {
         self.project.scope(function).flags
     }
 
-    /// What a function returns, before `async` wraps it.
+    /// Return type before coroutine wrapping.
     pub(crate) fn result(&self, function: ScopeId) -> Ty {
         match self.ask_about(function, Question::Function) {
             true => self.value(self.project.result_slot(function)).ty,
@@ -522,7 +498,7 @@ impl<'p> View<'p> {
         }
     }
 
-    /// The parameter that an argument with this name is for.
+    /// Positional-only and variadic parameters cannot bind a keyword by name.
     pub(crate) fn parameter_named(&self, function: ScopeId, name: Name) -> Option<u32> {
         self.ask_about(function, Question::Function);
         let scope = self.project.scope(function);
@@ -553,7 +529,7 @@ impl<'p> View<'p> {
         })
     }
 
-    /// Only for functions whose parameters were asked for.
+    /// Requires a prior query for the function's parameters.
     pub(crate) fn parameter_type(
         &self,
         function: ScopeId,
@@ -574,12 +550,11 @@ impl<'p> View<'p> {
         };
         match parameter.has_type {
             true => ty,
-            // The default is only one of the values that callers can give.
+            // A default does not constrain explicit arguments.
             false => types.join(ty, given),
         }
     }
 
-    /// The type of a function after its decorators.
     pub(crate) fn function_value(&self, function: ScopeId) -> Ty {
         let types = &self.project.types;
         let flags = self.flags(function);
@@ -602,13 +577,12 @@ impl<'p> View<'p> {
         }
     }
 
-    /// Whether anything in the project can have a name.
     pub(crate) fn declares(&self, name: Name, is_keyword: bool) -> bool {
         self.ask(|| Question::Declared { name, is_keyword })
             && self.project.declares(name, is_keyword)
     }
 
-    /// Whether a name starts with that of a package of the project, as `pytest_collect_file` does.
+    /// Recognize package-prefixed extension names such as `pytest_collect_file`.
     pub(crate) fn is_about_project(&self, name: &str) -> bool {
         name.split_once('_').is_some_and(|(package, _)| {
             let package = Name::of(package);
@@ -616,25 +590,21 @@ impl<'p> View<'p> {
         })
     }
 
-    /// Whether a call of a function or class can assign to an attribute with this name.
     pub(crate) fn can_change(&self, scope: ScopeId, name: Name) -> bool {
         !self.project.is_standard(scope)
             && self.ask_about(scope, |scope| Question::Changes { scope, name })
             && self.project.changes.contains(scope, name)
     }
 
-    /// The type of `self` in the methods of a class.
     pub(crate) fn own_type(&self, class: ScopeId, form: Form) -> Ty {
         self.project.types.one(Atom::Own(class, form))
     }
 }
 
 impl Project {
-    /// Looks for an attribute in a class and its bases. Also returns how many it looked at.
-    ///
-    /// A method that assigns to `self.name` says nothing new if a class declares that name with a
-    /// type or as a property. It binds the attribute of the class then. If the class only has a value
-    /// for it, an instance can have either, and so can a class that binds the name only sometimes.
+    /// Resolve an attribute in method resolution order and return the lookup cost.
+    /// Instance writes bind declared attributes and properties, but can shadow plain
+    /// class values. Conditional bindings leave later bases eligible.
     fn member(
         &self,
         values: &Values,
@@ -650,7 +620,7 @@ impl Project {
         let gap = gap.map_or(order.len(), |gap| gap.place as usize);
         let mut steps = 1;
         let mut first = None::<Member>;
-        // The class always has it. Only what methods assign for an instance can still replace that.
+        // Once a class binding is definite, only instance writes can override it.
         let mut is_settled = false;
         let order = order.iter().zip(0..);
         for ((owner, arguments), place) in order.skip(usize::from(skips_own)) {
@@ -682,7 +652,7 @@ impl Project {
                 is_declared: variable.is_declared,
                 can_be_absent: false,
             };
-            // A base that nobody knows can have the attribute too, unless an instance has its own.
+            // An unknown base can shadow later class attributes but not an instance binding.
             if place >= gap && *owner != self.known.object {
                 match first {
                     Some(own) if own.is_own || is_settled => break,
@@ -699,7 +669,6 @@ impl Project {
             let is_property = || self.types.atoms(binding.ty).iter().any(is_property);
             let Some(known) = &mut first else {
                 is_settled = !can_be_absent && !member.is_own;
-                // Methods can only replace a plain value.
                 let is_plain = member.is_own || member.is_assigned && !is_property();
                 if !can_be_absent && (member.is_declared || !is_plain) {
                     return (Some(member), steps);
@@ -708,7 +677,7 @@ impl Project {
                 continue;
             };
             if known.is_own && (member.is_declared || !member.is_own && is_property()) {
-                // What the project puts there says more than a type from outside.
+                // Retain the project assignment when the declaration only gives an external type.
                 let in_object = match self.types.is_from_outside(binding.ty) {
                     true => known.binding.ty,
                     false => Ty::NEVER,
@@ -729,7 +698,7 @@ impl Project {
                 continue;
             }
             is_settled = !can_be_absent && !member.is_own;
-            // An instance has only one attribute, whichever of its classes binds it.
+            // Instance writes in different classes refer to the same attribute.
             if !(known.is_own && member.is_own) {
                 known.binding.sources = self.types.join_sources(known.binding.sources, sources);
             }
@@ -748,8 +717,7 @@ impl Project {
         (first, steps)
     }
 
-    /// Joins what the classes below another one have under a name. Also returns how many steps that
-    /// took.
+    /// Union of subclass bindings and the lookup cost.
     fn below(
         &self,
         values: &Values,

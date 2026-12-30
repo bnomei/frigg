@@ -1,7 +1,4 @@
-//! JSON merge helpers for Frigg MCP server entries and Claude PreToolUse hooks in project settings.
-//!
-//! Merges Frigg MCP server entries and Claude PreToolUse hooks while preserving unrelated project
-//! JSON keys.
+//! Merge Frigg MCP entries and Claude PreToolUse hooks without replacing unrelated JSON settings.
 
 use serde_json::{Map, Value, json};
 
@@ -16,18 +13,14 @@ const CLAUDE_PRE_TOOL_USE_KEY: &str = "PreToolUse";
 const CLAUDE_HOOK_MATCHER: &str = "Grep|Glob|Bash|Read";
 const CLAUDE_HOOK_COMMAND: &str = "frigg hook pretooluse";
 
-/// Matchers Frigg wrote in earlier releases. Still treated as Frigg-managed so adopt can migrate
-/// an existing install to `CLAUDE_HOOK_MATCHER` instead of leaving a stale duplicate entry behind.
+/// Migrate hooks under these matchers to `CLAUDE_HOOK_MATCHER` instead of duplicating them.
 const LEGACY_CLAUDE_HOOK_MATCHERS: [&str; 1] = ["Grep|Bash|Read"];
 
-/// True when `matcher` is one Frigg owns: the current matcher or a matcher an older Frigg wrote.
-///
-/// Frigg hooks a user placed under any other matcher stay untouched by upsert and uninstall.
+/// Custom matchers remain user-owned even when they run Frigg's hook command.
 fn is_frigg_managed_matcher(matcher: &str) -> bool {
     matcher == CLAUDE_HOOK_MATCHER || LEGACY_CLAUDE_HOOK_MATCHERS.contains(&matcher)
 }
 
-/// True when `entry` is a PreToolUse entry under a Frigg-managed matcher holding a Frigg hook.
 fn entry_has_frigg_hook_under_managed_matcher(entry: &Value) -> bool {
     entry
         .get("matcher")
@@ -39,7 +32,6 @@ fn entry_has_frigg_hook_under_managed_matcher(entry: &Value) -> bool {
             .is_some_and(|hooks| hooks.iter().any(is_frigg_pretooluse_hook))
 }
 
-/// True when `entry` sits under a matcher an older Frigg wrote.
 fn is_legacy_matcher_entry(entry: &Value) -> bool {
     entry
         .get("matcher")
@@ -47,12 +39,8 @@ fn is_legacy_matcher_entry(entry: &Value) -> bool {
         .is_some_and(|matcher| LEGACY_CLAUDE_HOOK_MATCHERS.contains(&matcher))
 }
 
-/// Strips Frigg hooks from entries under a *legacy* matcher, dropping only entries this pass
-/// emptied. Returns true when anything was removed.
-///
-/// Runs before upsert so migrating an install rewrites one entry instead of adding a second.
-/// An already-empty legacy entry is left alone: Frigg did not put it there, so it is not Frigg's
-/// to delete.
+/// Remove legacy Frigg hooks before upsert. Drop only entries emptied by this removal,
+/// preserving sibling hooks and entries that were already empty.
 fn drop_legacy_frigg_hook_entries(pre_tool_use: &mut Vec<Value>) -> bool {
     let mut emptied_by_this_pass = vec![false; pre_tool_use.len()];
     let mut removed_any = false;
@@ -82,7 +70,6 @@ fn drop_legacy_frigg_hook_entries(pre_tool_use: &mut Vec<Value>) -> bool {
     removed_any
 }
 
-/// Classifies whether the desired Frigg MCP server entry is absent, current, or user-diverged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpEntryState {
     Missing,
@@ -90,7 +77,6 @@ pub(crate) enum McpEntryState {
     Diverged,
 }
 
-/// Classifies whether the desired Claude PreToolUse hook command is absent, current, or diverged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaudeHookState {
     Missing,
@@ -98,7 +84,6 @@ pub(crate) enum ClaudeHookState {
     Diverged,
 }
 
-/// Outcome of a JSON merge or removal attempt against an adopt target file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum McpJsonEdit {
     Changed(String),
@@ -106,7 +91,6 @@ pub(crate) enum McpJsonEdit {
     Skipped,
 }
 
-/// JSON adopt-target failure: parse error, unexpected shape, or serialize failure.
 #[derive(Debug)]
 pub(crate) enum McpJsonError {
     Parse(serde_json::Error),
@@ -133,7 +117,6 @@ impl std::error::Error for McpJsonError {
     }
 }
 
-/// Returns the canonical Frigg MCP HTTP server entry written by adopt.
 pub(crate) fn desired_mcp_server(mcp_server_url: &str) -> Value {
     json!({
         "type": "http",
@@ -169,11 +152,8 @@ pub(crate) fn classify_mcp_entry(
     }
 }
 
-/// Classifies an existing Frigg MCP server entry for uninstall.
-///
-/// Install/update remains strict about the exact resolved endpoint URL so user-diverged entries
-/// are not overwritten accidentally. Uninstall treats any HTTP entry under the Frigg key as owned,
-/// because earlier `adopt` runs may have resolved a different CLI bind address or port.
+/// Unlike installation, uninstall accepts any HTTP URL under the Frigg key because the
+/// configured bind address or port may have changed.
 pub(crate) fn classify_mcp_entry_for_uninstall(
     contents: &str,
 ) -> Result<McpEntryState, McpJsonError> {
@@ -274,10 +254,7 @@ pub(crate) fn desired_claude_hook_command(mode: HookMode) -> Value {
     })
 }
 
-/// The hook command line for `mode`.
-///
-/// Nudge stays bare so an install written before hook modes existed keeps comparing equal and is
-/// not rewritten for no reason.
+/// Keep the bare command for nudge mode so existing installations compare equal.
 fn claude_hook_command_for(mode: HookMode) -> String {
     match mode {
         HookMode::Nudge => CLAUDE_HOOK_COMMAND.to_owned(),
@@ -292,7 +269,6 @@ fn desired_claude_pre_tool_use_entry(mode: HookMode) -> Value {
     })
 }
 
-/// Classifies whether the Frigg PreToolUse hook is present in Claude settings JSON.
 pub(crate) fn classify_claude_hook(
     contents: &str,
     mode: HookMode,
@@ -349,10 +325,7 @@ pub(crate) fn upsert_claude_hook(
             frigg_hooks.len() == 1 && frigg_hooks[0] == &desired_claude_hook_command(mode)
         };
 
-        // Report Unchanged only when the entry is already desired AND no legacy entry was stripped
-        // above. Returning early on a migration would discard it and leave `adopt` reporting a
-        // pending change forever. Returning early otherwise keeps a semantically current file from
-        // being rewritten just to reformat it.
+        // Persist legacy removals even when the current hook matches. Otherwise preserve formatting.
         if already_desired && !migrated_legacy {
             return Ok(McpJsonEdit::Unchanged);
         }
@@ -424,10 +397,7 @@ fn is_frigg_http_mcp_entry(entry: &Value) -> bool {
     })
 }
 
-/// True for a Frigg PreToolUse hook in any mode.
-///
-/// Matching the bare command as a prefix keeps uninstall and de-duplication working across modes:
-/// a tree installed with `--hook-mode ask` must still be recognized as Frigg's.
+/// Ownership follows the command prefix, not the flags, across mode switches and uninstall.
 fn is_frigg_pretooluse_hook(hook: &Value) -> bool {
     hook.get("command")
         .and_then(Value::as_str)
@@ -476,8 +446,7 @@ fn pre_tool_use_contains_diverged_frigg_hook(pre_tool_use: &[Value], mode: HookM
                     if !is_frigg_pretooluse_hook(hook) {
                         return false;
                     }
-                    // A byte-identical command still counts as diverged under a legacy matcher:
-                    // the entry has to move to `CLAUDE_HOOK_MATCHER` to pick up new tool coverage.
+                    // An identical command under a legacy matcher still covers different tools.
                     matcher != CLAUDE_HOOK_MATCHER || *hook != desired_claude_hook_command(mode)
                 })
             })
@@ -913,7 +882,6 @@ mod tests {
         assert!(err.to_string().contains("invalid JSON"));
     }
 
-    /// Path to a file in the bundled skill tree, or None when the tree is not next to the crate.
     fn bundled_skill_file(rel: &str) -> Option<String> {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -922,9 +890,6 @@ mod tests {
         std::fs::read_to_string(path).ok()
     }
 
-    /// SSOT: the bundled Claude plugin must declare the same PreToolUse wiring adopt writes into
-    /// `.claude/settings.json`. Two sources of truth would silently diverge on the next matcher
-    /// change, leaving plugin users on stale tool coverage.
     #[test]
     fn bundled_claude_plugin_hook_matches_the_managed_hook() {
         let Some(contents) = bundled_skill_file("hooks/hooks.json") else {
@@ -945,7 +910,6 @@ mod tests {
         );
     }
 
-    /// SSOT: the bundled plugin's MCP entry must match the entry adopt writes to `.mcp.json`.
     #[test]
     fn bundled_claude_plugin_mcp_entry_matches_the_managed_entry() {
         let Some(contents) = bundled_skill_file(".mcp.json") else {
@@ -960,8 +924,6 @@ mod tests {
         );
     }
 
-    /// An install written by an older Frigg still uses the narrower matcher. It must report as
-    /// diverged so `adopt` (and `adopt --check`) sees pending work rather than calling it current.
     #[test]
     fn legacy_matcher_install_classifies_as_diverged() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5}]}]}}"#;
@@ -972,7 +934,6 @@ mod tests {
         );
     }
 
-    /// Migrating must rewrite the single entry in place. A second entry would double the nudge.
     #[test]
     fn upsert_migrates_legacy_matcher_without_leaving_a_duplicate_entry() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5}]}]}}"#;
@@ -999,7 +960,6 @@ mod tests {
         );
     }
 
-    /// Migration must not discard a non-Frigg hook the user parked under the legacy matcher.
     #[test]
     fn upsert_migration_preserves_sibling_hooks_under_legacy_matcher() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5},{"type":"command","command":"audit-log"}]}]}}"#;
@@ -1025,8 +985,7 @@ mod tests {
         );
     }
 
-    /// Regression: a Frigg hook under BOTH matchers used to classify Diverged while upsert returned
-    /// Unchanged, so `adopt` planned an Update that never wrote and `adopt --check` failed forever.
+    // Classification and upsert must agree so `adopt --check` passes after one migration.
     #[test]
     fn upsert_converges_when_frigg_hook_exists_under_legacy_and_current_matcher() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5}]},{"matcher":"Grep|Glob|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5}]}]}}"#;
@@ -1054,7 +1013,6 @@ mod tests {
         );
         assert_eq!(pre_tool_use[0]["matcher"], "Grep|Glob|Bash|Read");
 
-        // Second run must settle.
         assert_eq!(
             classify_claude_hook(&updated, HookMode::Nudge).expect("reclassify"),
             super::ClaudeHookState::Desired
@@ -1066,7 +1024,6 @@ mod tests {
         );
     }
 
-    /// An empty legacy-matcher entry Frigg never wrote is the user's, not Frigg's to delete.
     #[test]
     fn upsert_preserves_user_authored_empty_legacy_entry() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[]}]}}"#;
@@ -1087,7 +1044,6 @@ mod tests {
         assert_eq!(pre_tool_use[1]["matcher"], "Grep|Glob|Bash|Read");
     }
 
-    /// Uninstall has to clean an install written by an older Frigg, or `--uninstall` never converges.
     #[test]
     fn remove_cleans_legacy_matcher_install() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5}]}]}}"#;
@@ -1113,7 +1069,6 @@ mod tests {
         );
     }
 
-    /// The bare command is what nudge installs, so an install predating hook modes stays current.
     #[test]
     fn nudge_mode_keeps_the_bare_hook_command() {
         let command = desired_claude_hook_command(HookMode::Nudge);
@@ -1123,7 +1078,6 @@ mod tests {
         );
     }
 
-    /// Ask mode carries the flag, and switching modes is a pending change rather than a no-op.
     #[test]
     fn ask_mode_installs_the_flag_and_reports_a_mode_switch_as_diverged() {
         let command = desired_claude_hook_command(super::HookMode::Ask);
@@ -1160,7 +1114,6 @@ mod tests {
         );
     }
 
-    /// Uninstall has to recognize a hook installed in any mode, or `--uninstall` never converges.
     #[test]
     fn remove_cleans_an_ask_mode_install() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Glob|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse --mode ask","timeout":5}]}]}}"#;
@@ -1176,8 +1129,6 @@ mod tests {
         );
     }
 
-    /// Migrating a legacy matcher and switching mode happen in the same rewrite. Both must land,
-    /// and the result must be one entry rather than the duplicated nudge migration exists to stop.
     #[test]
     fn legacy_matcher_migration_and_mode_switch_collapse_to_one_entry() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse","timeout":5}]}]}}"#;
@@ -1204,8 +1155,6 @@ mod tests {
         );
     }
 
-    /// Frigg owns its own command line in any form, so a hand-tweaked invocation is reclaimed
-    /// rather than left to sit beside a second canonical copy.
     #[test]
     fn a_hand_tweaked_frigg_hook_command_is_replaced_not_duplicated() {
         let contents = r#"{"hooks":{"PreToolUse":[{"matcher":"Grep|Glob|Bash|Read","hooks":[{"type":"command","command":"frigg hook pretooluse --mode ask 2>/dev/null","timeout":5}]}]}}"#;

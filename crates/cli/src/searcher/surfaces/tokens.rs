@@ -10,8 +10,7 @@ pub(super) fn hybrid_identifier_tokens(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// The parts of `raw` between other characters than ASCII letters and digits, and between a small
-/// and a capital letter. Some are empty.
+/// Split on non-ASCII-alphanumerics and lowercase-to-uppercase transitions, retaining empty parts.
 pub(in crate::searcher) fn identifier_words(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(|ch: char| !ch.is_ascii_alphanumeric())
         .flat_map(|word| {

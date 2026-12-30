@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for manifest diff classification, builder diagnostics, and file-digest ordering invariants.
+//! Manifest identity, incremental projection repair and branch snapshot reuse tests.
 
 use super::support::*;
 
@@ -213,7 +213,7 @@ fn changed_only_directory_hint_rehashes_child_with_matching_metadata() -> FriggR
         unchanged_without_hint.files_checked_at_ns,
         Some(next_minute_ns)
     );
-    // The clock of a file system can be behind by a little, and an older index has no time.
+    // Neither a check within the clock tolerance nor a missing check time permits hash reuse.
     for checked_at_ns in [Some(next_second_ns), None] {
         let checked = builder.build_changed_only_with_diagnostics(
             &root,
@@ -681,7 +681,6 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
                 "repo-001",
                 &changed.snapshot_id,
             )?;
-        // Without the class nothing is left to refer to.
         let refers_to_symbols = relations.iter().any(|row| row.evidence_source == "ast");
         assert_eq!(refers_to_symbols, step != "delete", "{step}");
         FriggResult::Ok((changed.snapshot_id, relations))
@@ -693,7 +692,7 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     let edited_mailer = original_mailer.replace("send()", "deliver() {} public function send()");
     fs::write(&mailer, edited_mailer).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("edit")?;
-    // A stopped run can leave a file without facts.
+    // Simulate an interrupted run that left one file without facts.
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
     let removed = conn.execute(
         "DELETE FROM current_facts WHERE path = 'app/Report.php'",
@@ -706,7 +705,7 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     let ledger = workspace_root.join("src/lib.rs");
     fs::write(&ledger, b"pub struct Ledger; // \xff\n").map_err(FriggError::Io)?;
     assert_same_as_fresh_index("text that is not UTF-8")?;
-    // Edits that move names and references, and edits that change them.
+    // Moving a declaration can change its identity even if the name is unchanged.
     for (path, from, to, relates_to_report) in [
         ("app/Mailer.php", "class", "// Sends mail.\nclass", false),
         ("app/Invoice.php", "class", "// Bills.\nclass", false),
@@ -795,7 +794,7 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     fs::remove_file(&queue).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("delete")?;
 
-    // Rows of unchanged files that another extractor version wrote must not be read.
+    // An extractor change invalidates stored facts even for untouched files.
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
     conn.execute_batch(
         "UPDATE current_facts SET content_key = '0.0.0/' || content_key;
@@ -816,7 +815,7 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
 fn a_file_keeps_the_same_relations_when_its_code_only_moves() -> FriggResult<()> {
     let db_path = temp_db_path("index-relations-of-moved-code");
     let workspace_root = temp_workspace_root("index-relations-of-moved-code");
-    // More classes in one file than a file keeps relations to.
+    // Exceed the per-file relation limit.
     let names = (0..12)
         .rev()
         .map(|number| format!("Kit{number:02}"))
@@ -914,7 +913,7 @@ fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()
         FriggResult::Ok(rows.collect::<Vec<_>>())
     };
 
-    // These stay with the files whose other relations change.
+    // Path and SCIP edges must survive changes to syntax-derived relations.
     let first = relations("first index")?;
     for (evidence, path) in [
         ("path", "app/composer.php"),
@@ -935,13 +934,13 @@ fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()
     type Edit = (&'static str, &'static str, &'static str);
     let steps: [(&[Edit], &[&str]); 9] = [
         (&[("app/Mailer.php", "class Mailer", "class Post")], &[]),
-        // Exact names come before those in another case.
+        // Exact spelling takes priority over a case-insensitive match.
         (&[("app/Mailer.php", "class Mailer", "class mailer")], &all),
         (
             &[("app/Report.php", "Report {}", "Report {} class mailer {}")],
             &[mail, send, "composer.php -> Report.php mailer", test],
         ),
-        // No relation when two classes have the name.
+        // Ambiguous class names suppress the relation.
         (
             &[("app/Report.php", "Report {}", "Report {} class Mailer {}")],
             &[send],
@@ -950,7 +949,7 @@ fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()
             &[("app/Mailer.php", "send()", "deliver()")],
             &[mail, serve, test],
         ),
-        // The name stays, but nothing refers to functions.
+        // A function with the same name is not a class target.
         (
             &[(
                 "app/Mailer.php",
@@ -969,7 +968,7 @@ fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()
                 test,
             ],
         ),
-        // A file whose own names stay, edited together with the one that it refers to.
+        // Simultaneous caller and target edits with unchanged caller names.
         (
             &[
                 ("app/Mailer.php", "class Mailer", "class Post"),
@@ -998,7 +997,7 @@ fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()
         assert_eq!(from_symbols(&format!("undo {edits:?}"))?, all, "{edits:?}");
     }
 
-    // SCIP files relate a file also after it was away.
+    // Restoring the file must restore its SCIP relations too.
     let relates_report = |step: &str| {
         let mut rows = relations(step)?.into_iter();
         let ends = ("app/Invoice.php", "app/Report.php");
@@ -1022,8 +1021,8 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
     let workspace_root = temp_workspace_root("index-relations-by-file");
     let mailer = "<?php\nnamespace App;\nclass Mailer {}\n";
     let invoice = "<?php\nnamespace App;\nclass Invoice { function mail() { return [Mailer::class, Queue::class]; } }\n";
-    // As many classes as a file keeps relations, so nothing is left for those that follow from paths.
-    // As texts, their paths would come before those in `app`.
+    // Class references exhaust the relation budget, displacing path edges.
+    // `app-kits` sorts before `app/` as text but after `app` as a path component.
     let kits = (0..8).map(|number| {
         let text = format!("<?php\nnamespace Kits;\nclass Kit{number} {{}}\n");
         (format!("app-kits/Kit{number}.php"), text)
@@ -1046,7 +1045,6 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
     files.extend(kits.map(|(path, text)| (path.as_str(), text.as_str())));
     prepare_workspace(&workspace_root, &files)?;
 
-    // The relations from the invoice, and those from the composer that follow from paths.
     let relations = |step: &str| {
         let run = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
         let rows = Storage::new(&db_path)
@@ -1105,7 +1103,7 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
     write("docs/invoice.md", "# Invoices\n")?;
     relations("a test and a text")?;
 
-    // The run after the edit stores the facts, but no rows. Then the file is removed.
+    // Simulate deletion after facts were stored but before projection rows were published.
     write("app/mail/Mailer.php", queue)?;
     let (edited, targets) = relations("a class in place of another")?;
     assert_eq!(targets, ["app/mail/Mailer.php", "app/kit/composer.json"]);
@@ -1143,7 +1141,7 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
 fn a_new_runtime_file_relates_to_its_entrypoint_and_its_package() -> FriggResult<()> {
     let db_path = temp_db_path("index-runtime-companion");
     let workspace_root = temp_workspace_root("index-runtime-companion");
-    // `manage.py` is both an entrypoint and a file that others in its folder are related to.
+    // `manage.py` supplies both an entrypoint and a relation target for sibling files.
     let files = [
         ("packages/shop/src/main.rs", "fn main() {}\n"),
         ("packages/shop/src/package.json", "{}\n"),
@@ -1304,7 +1302,7 @@ fn files_that_change_while_an_index_run_reads_them_are_read_again_by_the_next() 
                 &[],
                 |_| Ok(()),
                 |_| {
-                    // The files are listed by now, but not read.
+                    // Change the source between manifest construction and projection extraction.
                     write("Two");
                     Ok(())
                 },
@@ -1384,7 +1382,7 @@ fn every_index_run_names_the_files_on_which_the_parser_gives_up() -> FriggResult
         first_stored_at,
         "it should not be parsed again"
     );
-    // So many new files are another branch. The index keeps the parse results of this one.
+    // Cross the branch-switch threshold to retain the current parse results.
     for number in 0..150 {
         let file = workspace_root.join(format!("src/Part{number}.java"));
         fs::write(file, format!("class Part{number} {{}}")).map_err(FriggError::Io)?;
@@ -1429,7 +1427,6 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
     let refresh = || {
         crate::indexer::refresh_projections_after_scip_change("repo-001", &workspace_root, &db_path)
     };
-    // The files that SCIP relates to `src/user.rs`, after a comparison with a fresh index.
     let related_files = |snapshot_id: &str| -> FriggResult<Vec<String>> {
         let fresh_db_path = temp_db_path("index-scip-fresh");
         let fresh = index_repository_without_semantic(
@@ -1466,7 +1463,7 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
     relate_user_to("src/order.rs")?;
     assert!(!refresh()?, "generator wrote the same content again");
 
-    // Without a refresh, an index run without edits notices the change itself.
+    // A SCIP-only change must refresh projections without advancing the manifest.
     relate_user_to("src/invoice.rs")?;
     assert_eq!(index(IndexMode::ChangedOnly)?.snapshot_id, snapshot_id);
     assert_eq!(related_files(&snapshot_id)?, ["src/invoice.rs"]);
@@ -1474,7 +1471,7 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
     assert_eq!(index(IndexMode::ChangedOnly)?.snapshot_id, snapshot_id);
     assert!(related_files(&snapshot_id)?.is_empty());
 
-    // The rows must describe the files of their snapshot, so an edit leaves them to the next run.
+    // Concurrent source edits defer projection replacement to the next index run.
     let rows_before_edit = stored_projections(&db_path, &snapshot_id);
     relate_user_to("src/order.rs")?;
     let edited = "use crate::user::User;\npub struct Order;\n";
@@ -1485,7 +1482,7 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
     assert_ne!(edited_snapshot_id, snapshot_id);
     assert_eq!(related_files(&edited_snapshot_id)?, ["src/order.rs"]);
 
-    // Edits beside the same SCIP file, of a file with a definition and of one without.
+    // Keep SCIP fixed while editing sources with and without definitions.
     for (path, edited) in [
         ("src/user.rs", "pub struct User;\npub struct Guest;\n"),
         (
@@ -1507,7 +1504,7 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
     Ok(())
 }
 
-/// Heads of a snapshot and all its rows, in the blocks in which they are stored.
+/// Includes block boundaries so comparisons detect changes in storage layout.
 fn stored_projections(db_path: &Path, snapshot_id: &str) -> Vec<String> {
     let conn = rusqlite::Connection::open(db_path).expect("open index database");
     let mut stmt = conn
@@ -1534,7 +1531,6 @@ fn stored_projections(db_path: &Path, snapshot_id: &str) -> Vec<String> {
     .expect("read stored projections")
 }
 
-/// Checks that an index run for changed files stores what a new index of the same files has.
 pub(super) fn assert_changed_run_equals_new_index(
     workspace_root: &Path,
     db_path: &Path,
@@ -1862,7 +1858,7 @@ fn changed_only_index_returns_to_the_snapshot_of_an_earlier_file_state() -> Frig
     fs::remove_file(&scratch_file).map_err(FriggError::Io)?;
     assert_eq!(index()?.snapshot_id, original);
 
-    // The snapshot id depends only on the files, so the earlier snapshot is the newest again.
+    // Restoring the file digests promotes the original snapshot id back to the head.
     let newest = Storage::new(&db_path).load_latest_manifest_for_repository("repo-001")?;
     assert_eq!(newest.map(|snapshot| snapshot.snapshot_id), Some(original));
     let unchanged = index()?;
@@ -1900,7 +1896,6 @@ fn an_index_run_replaces_a_damaged_file_list() -> FriggResult<()> {
     let nothing = (Vec::new(), Vec::new());
 
     assert_eq!(index()?, (both.clone(), Vec::new()));
-    // The files did not change, so this makes the same snapshot again.
     damage();
     assert_eq!(index()?, (both, Vec::new()));
     assert_eq!(index()?, nothing);
@@ -1918,7 +1913,7 @@ fn an_index_run_replaces_a_damaged_file_list() -> FriggResult<()> {
     let intact = witnesses()?;
     assert_eq!(intact.len(), 1, "the deleted file should be gone");
 
-    // The lists of the projections are damaged too, and no file changed since.
+    // Corrupt block lists must trigger repair even without a source edit.
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
     let damaged = conn.execute("UPDATE retrieval_projection_head SET blocks = '[1'", []);
     assert!(damaged.is_ok_and(|heads| heads > 0));
@@ -2013,7 +2008,7 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
         let count = conn().query_row(sql, [], |row| row.get::<_, i64>(0));
         count.expect("count rows")
     };
-    // Each parse result that is stored gets a higher number.
+    // A higher maximum id distinguishes new inserts from reuse of retained rows.
     let parsed = || count("SELECT max(id) FROM source_facts");
     let stored = || count("SELECT count(*) FROM source_facts");
 
@@ -2023,7 +2018,6 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
     write_branch("Item")?;
     fs::remove_file(part(3)).map_err(FriggError::Io)?;
     index("second branch")?;
-    // More runs than snapshots are retained.
     for edit in 0..DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 2 {
         write(part(5), format!("<?php\nclass Edit{edit} {{}}\n"))?;
         index("edit on the second branch")?;
@@ -2049,7 +2043,7 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
     index("back to the second branch")?;
     assert_eq!(parsed(), parsed_before + 1);
 
-    // A run that is stopped after it has kept the last snapshot leaves a parse result of its own.
+    // Interrupt a run after retaining the base and changing one current parse result.
     let stopped_run = conn().execute_batch(
         "UPDATE snapshot SET kept_facts = (SELECT json_group_array(facts_id) FROM current_facts)
          WHERE rowid = (SELECT max(rowid) FROM snapshot);
@@ -2060,8 +2054,7 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
          WHERE path = 'src/Part7.php';",
     );
     stopped_run.expect("store a parse result");
-    // The third branch has some files of the first, and the fourth one of the third. So these are
-    // closer to each other than to the newest.
+    // Shared files make an older retained branch a closer match than the newest snapshot.
     let write_newer_branch = |name: &str| {
         write_branch(name)?;
         match name {
@@ -2090,7 +2083,7 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
     assert_eq!(parsed(), parsed_before);
     assert_eq!(stored(), of_four_branches);
 
-    // Another repository in the same database keeps its own.
+    // Pruning is scoped by repository, not by database.
     let other_root = temp_workspace_root("index-switch-back-other");
     prepare_workspace(&other_root, &[("src/Other.php", "<?php\nclass Other {}\n")])?;
     index_repository_without_semantic("repo-002", &other_root, &db_path, IndexMode::Full)?;
@@ -2110,8 +2103,7 @@ fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()>
     Ok(())
 }
 
-/// Files that come back with their dates give the snapshot that an earlier run has stored. Then a run is
-/// stopped right after it has made this one the newest again.
+/// Restoring mtimes reproduces a prior snapshot id. Interrupt the run just after promotion.
 #[test]
 fn a_stopped_run_leaves_no_finished_rows_of_an_earlier_snapshot() -> FriggResult<()> {
     let db_path = temp_db_path("index-stopped-earlier-snapshot");
@@ -2227,7 +2219,7 @@ fn changed_only_index_sees_a_file_replaced_by_another_of_the_same_size_and_time(
     fs::write(&next, "fn next() {}\n").map_err(FriggError::Io)?;
     let second = index(IndexMode::ChangedOnly)?;
 
-    // The hashes are those of the second snapshot, so the time of another one says nothing.
+    // A check time from another snapshot cannot establish freshness for these hashes.
     rusqlite::Connection::open(&db_path)
         .and_then(|index| {
             let times = "SELECT count(files_checked_at) FROM snapshot";

@@ -1,4 +1,4 @@
-//! The questions that the files of a run asked.
+//! Run-local question interning and answer fingerprints for incremental resolution.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -10,37 +10,31 @@ use crate::{Out, Written};
 
 const PARTS: usize = 64;
 
-/// The answer to a question in this run.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Known {
-    /// Of the question, in the order in which they were asked.
+    /// Assigned on insertion, remapped to sorted order before persistence.
     pub number: u32,
-    /// Stands for the content of the answer and what it costs.
+    /// Fingerprint of the answer and rounded work.
     pub print: u64,
     pub cost: u64,
 }
 
-/// A question as bytes.
 pub(crate) struct Packed {
     bytes: Vec<u8>,
     hash: u64,
 }
 
-/// All questions that were asked in a run.
-///
-/// A large project has a million. So they are kept as bytes, as the state has them, one after the
-/// other. The table that finds them only has their positions.
+/// Each independently locked shard stores questions in state format to avoid
+/// per-question allocations. Hash matches still require byte equality.
 pub(crate) struct Asked {
-    /// Each can be locked for itself.
     parts: Vec<Mutex<Part>>,
     count: AtomicU32,
 }
 
 pub(crate) struct Part {
-    /// Where an entry is, by the hash of its question.
+    /// Indices into `entries`, hashed by question bytes.
     places: HashTable<u32>,
     entries: Vec<Entry>,
-    /// The questions of all entries in a row.
     questions: Vec<u8>,
 }
 
@@ -48,7 +42,7 @@ struct Entry {
     print: u64,
     cost: u64,
     number: u32,
-    /// Where its question ends.
+    /// Exclusive byte offset in `Part::questions`.
     end: u32,
 }
 
@@ -65,9 +59,8 @@ impl Packed {
 }
 
 impl Asked {
-    /// `expected` is how many questions there were the last time.
     pub(crate) fn new(expected: usize) -> Self {
-        // Not every part gets the same number.
+        // Allow for uneven shard occupancy.
         let count = expected / PARTS + expected / PARTS / 8;
         let part = || {
             Mutex::new(Part {
@@ -83,7 +76,7 @@ impl Asked {
     }
 
     fn part(&self, question: &Packed) -> MutexGuard<'_, Part> {
-        // The other bits tell the entries of a part apart.
+        // Leave the low hash bits available for buckets within the shard.
         let part = self.parts[(question.hash >> 32) as usize % PARTS].lock();
         part.unwrap_or_else(PoisonError::into_inner)
     }
@@ -92,7 +85,7 @@ impl Asked {
         self.part(question).get(question)
     }
 
-    /// Keeps an answer, or returns the one that is already there.
+    /// Concurrent inserts of the same question share the first entry.
     pub(crate) fn add(&self, question: &Packed, print: u64, cost: u64) -> Known {
         let mut part = self.part(question);
         part.get(question).unwrap_or_else(|| {
@@ -149,7 +142,7 @@ impl Part {
         (&self.questions[start as usize..entry.end as usize], known)
     }
 
-    /// All questions as bytes, without an order.
+    /// Insertion order depends on worker scheduling.
     pub(crate) fn all(&self) -> impl ExactSizeIterator<Item = (&[u8], Known)> {
         (0..self.entries.len()).map(|place| self.entry(place))
     }
@@ -163,7 +156,6 @@ mod tests {
     fn a_question_is_kept_once() {
         let asked = Asked::new(0);
         let questions = 0..20_000u64;
-        // Some are longer than others.
         let question = |number: u64| Packed::new(&(number, "x".repeat(number as usize % 40)));
         for number in questions.clone() {
             assert!(asked.get(&question(number)).is_none());

@@ -1,9 +1,9 @@
-//! That a run which continues says the same as a fresh one, and that no input breaks a run.
+//! Go incremental equivalence, invalid state recovery and nesting limits.
 
 use frigg_scip::check::{self, Texts};
 use frigg_scip_go::Go;
 
-/// Everything that one file can learn from another has some variants here.
+/// Alternative source fragments exercise cross-file dependencies.
 const PARTS: &[(&str, &[&[&str]])] = &[
     (
         "go.mod",
@@ -195,7 +195,6 @@ const PARTS: &[(&str, &[&[&str]])] = &[
     ),
 ];
 
-/// The first variant of every part.
 fn project() -> Texts {
     let texts = PARTS.iter().map(|(path, parts)| {
         let text = parts.iter().map(|variants| variants[0]);
@@ -225,7 +224,6 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&Go, &project(), 60);
 }
 
-/// A project with one file, in which `code` has all the types it needs.
 fn alone(code: &str) -> Texts {
     let types = "package app\n\
                  type T struct{ x T2; y *T; f func(T) T }\n\
@@ -242,7 +240,6 @@ fn alone(code: &str) -> Texts {
     Texts::from(texts.map(|(path, text)| (path.to_owned(), text.to_owned())))
 }
 
-/// Something with `open` before and `close` behind it, as often as `depth` says.
 fn around(depth: usize, open: &str, inner: &str, close: &str) -> String {
     format!("{}{inner}{}", open.repeat(depth), close.repeat(depth))
 }
@@ -277,7 +274,7 @@ fn types_that_are_nested_too_deep_stay_open() {
         ("struct{ y; x ", "T", "}"),
         ("interface{ y() T; x() ", "T", "}"),
     ] {
-        // The check compares the start of the line that declares something.
+        // Padding keeps the declaration prefix stable for the nesting comparison.
         let nested = |depth: usize| {
             let ty = around(depth, open, inner, close);
             format!("{:40}{ty}", "")
@@ -288,7 +285,7 @@ fn types_that_are_nested_too_deep_stay_open() {
                 nested(depth)
             ))
         });
-        // In its place, other files would see it.
+        // Also exercise the stored package-level declaration.
         check::nesting(&Go, |depth| {
             alone(&format!(
                 "type D {}\nfunc f(p D) {{\n_ = p\nx.y = nil\n}}\n",

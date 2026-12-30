@@ -1,8 +1,7 @@
-//! What is known about the libraries of Java and Kotlin.
+//! Bundled Java and Kotlin declarations for type propagation through library calls.
 //!
-//! These are not their sources, but short descriptions of the classes and functions that are used
-//! most, written for this crate. They only have to tell which types values have, so they leave out
-//! everything else. A method that is missing here ends a chain of names.
+//! These signatures were written for this crate, not copied from library sources. Missing
+//! methods interrupt type propagation along a call chain.
 
 use std::sync::LazyLock;
 
@@ -79,7 +78,7 @@ pub(crate) const FILES: &[(&str, &str)] = files![
     "kotlinx/test.kt",
 ];
 
-/// Whether a name is among those of the libraries.
+/// Tests word presence, not whether the library declares the name.
 pub(crate) fn has(name: &str) -> bool {
     static WORDS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
         let is_end = |char: char| !(char.is_alphanumeric() || char == '_');

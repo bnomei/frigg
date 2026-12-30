@@ -1,4 +1,4 @@
-//! Writes a [`Grammar`] as `tables.bin`, in the format that the table crate reads.
+//! Encodes a [`Grammar`] in the `tables.bin` format consumed by `frigg-syntax-tables`.
 
 use crate::Result;
 use crate::grammar::{Grammar, ParseAction};
@@ -37,8 +37,7 @@ pub(crate) fn write_tables(grammar: &Grammar) -> Result<Vec<u8>> {
     out.flag(grammar.metadata.is_some());
     out.0.extend(grammar.metadata.iter().flatten());
 
-    // The parse table without its zeros: one bit per symbol, and the number of values before each
-    // group of 64 symbols.
+    // Each 64-symbol group stores a presence bitmap and the count of preceding nonzero entries.
     let mut words = Vec::new();
     let mut values = Vec::new();
     for row in grammar.parse_table.chunks(grammar.symbol_count) {

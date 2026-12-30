@@ -1,7 +1,5 @@
-//! PHP type and target evidence extraction for graph edge construction.
-//!
-//! Collects type and call-target evidence from PHP sources for heuristic graph edges when
-//! precise SCIP coverage is absent.
+//! PHP declaration, type, target and literal evidence for heuristic graph edges
+//! when precise SCIP coverage is absent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -62,7 +60,7 @@ pub(crate) struct PhpLiteralEvidence {
     pub(crate) line: usize,
 }
 
-/// Aggregated PHP declaration, type, target, and literal evidence of one parsed source file.
+/// File-local evidence and canonical names keyed by indexed symbol ID.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PhpSourceEvidence {
     pub(crate) canonical_names_by_stable_id: BTreeMap<StableSymbolId, String>,
@@ -72,7 +70,6 @@ pub(crate) struct PhpSourceEvidence {
     pub(crate) literal_evidence: Vec<PhpLiteralEvidence>,
 }
 
-/// What a node inherits from the declarations around it.
 #[derive(Clone)]
 struct Scope<'a> {
     context: Rc<PhpNameResolutionContext>,
@@ -81,7 +78,7 @@ struct Scope<'a> {
     owner_symbol_id: Option<StableSymbolId>,
 }
 
-/// Extracts PHP graph evidence from parsed source and the file's symbol inventory.
+/// Parses PHP source and associates evidence with the file's indexed symbols.
 pub(crate) fn extract_source_evidence_from_source(
     path: &Path,
     source: &str,
@@ -101,7 +98,7 @@ pub(crate) fn extract_source_evidence_from_source(
     ))
 }
 
-/// Extracts the same evidence from a tree the caller already has.
+/// Reuses a PHP tree parsed from `source` to avoid a second parse during indexing.
 pub(crate) fn extract_source_evidence_from_tree(
     source: &str,
     tree: &Tree,
@@ -111,8 +108,7 @@ pub(crate) fn extract_source_evidence_from_tree(
     let nodes = root.descendants();
     let context = Rc::new(super::php_name_resolution_context_from_root(source, root));
     let mut evidence = PhpSourceEvidence::default();
-    // The scopes around a node, each with the index of the first node after it. A call per level
-    // would overflow the stack in a deeply nested file.
+    // Exclusive subtree ends let the traversal restore scopes without recursing on deep input.
     let mut scopes = vec![(
         nodes.len(),
         Scope {
@@ -135,7 +131,8 @@ pub(crate) fn extract_source_evidence_from_tree(
     evidence
 }
 
-/// Resolves PHP target-evidence records into concrete graph relation edges.
+/// Emits distinct, non-self `RefersTo` edges. An unresolved member falls back to its
+/// enclosing class-like symbol only if that symbol resolves uniquely.
 pub(crate) fn resolve_target_evidence_edges(
     symbols: &[SymbolDefinition],
     symbol_index_by_stable_id: impl Fn(StableSymbolId) -> Option<usize>,
@@ -176,8 +173,7 @@ pub(crate) fn resolve_target_evidence_edges(
     edges
 }
 
-/// Collects the evidence of one node, and returns the scope of its children when it differs from
-/// the scope of the node.
+/// Returns a new scope only when children inherit different context.
 fn collect_node_evidence<'a>(
     source: &'a str,
     node: Node<'_>,

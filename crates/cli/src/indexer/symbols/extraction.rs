@@ -1,7 +1,5 @@
-//! Tree-sitter-backed symbol extraction for single sources and parallel path batches.
-//!
-//! Parses supported language grammars, collects definition nodes into stable symbol records, and
-//! batches path reads so indexer symbol passes stay bounded on large repositories.
+//! Extracts symbol definitions from source or parallel file batches, separating file access
+//! paths from the paths used for stable identity.
 
 use super::*;
 use rayon::prelude::*;
@@ -9,7 +7,7 @@ use rayon::prelude::*;
 /// Stable-symbol identity algorithm version included in public corpus snapshot tokens.
 pub const STABLE_SYMBOL_ID_ALGORITHM_VERSION: u32 = 2;
 
-/// Extracts symbol definitions from parsed source for a known language adapter.
+/// Uses `path` for both navigation and stable ids.
 pub fn extract_symbols_from_source(
     language: SymbolLanguage,
     path: &Path,
@@ -18,10 +16,7 @@ pub fn extract_symbols_from_source(
     extract_symbols_from_source_with_identity_path(language, path, path, source)
 }
 
-/// Extracts symbols while keeping the operational source path separate from public identity.
-///
-/// `path` remains available for file reads and source navigation. `identity_path` is the
-/// repository-relative path hashed into every stable symbol ID.
+/// Hashes the repository-relative `identity_path` into stable ids and retains `path` for navigation.
 pub fn extract_symbols_from_source_with_identity_path(
     language: SymbolLanguage,
     path: &Path,
@@ -32,9 +27,8 @@ pub fn extract_symbols_from_source_with_identity_path(
         .map(|(symbols, _)| symbols)
 }
 
-/// Extracts symbols and returns the syntax tree they were read from, for further extraction.
-///
-/// Without an identity path the symbols have no stable ids, for callers that do not read them.
+/// Shares the parse tree with evidence extraction. Without `identity_path`, callers must
+/// not rely on the returned ids.
 pub(crate) fn extract_symbols_and_tree(
     language: SymbolLanguage,
     path: &Path,
@@ -69,7 +63,6 @@ pub(crate) fn extract_symbols_and_tree(
     Ok((symbols, tree))
 }
 
-/// Reassigns extracted symbols to one repository-relative identity path.
 pub(crate) fn assign_symbol_identity_path(symbols: &mut [SymbolDefinition], identity_path: &Path) {
     for symbol in symbols {
         symbol.stable_id = stable_symbol_id(
@@ -159,7 +152,7 @@ fn extract_symbols_for_ordered_paths(ordered_paths: Vec<PathBuf>) -> SymbolExtra
     output
 }
 
-/// Rebinds a batch extraction to repository-relative identity while preserving operational paths.
+/// Recomputes ids relative to `root`. Symbols outside the root become diagnostics.
 pub(crate) fn assign_repository_relative_symbol_identities(
     root: &Path,
     output: &mut SymbolExtractionOutput,
@@ -238,7 +231,6 @@ fn collect_symbols_from_tree(
     Ok(())
 }
 
-/// Appends a symbol definition when the name is non-empty and the stable id is not already present.
 pub(crate) fn push_symbol_definition(
     symbols: &mut Vec<SymbolDefinition>,
     language: SymbolLanguage,

@@ -1,19 +1,15 @@
-//! What a Python file says, as short programs for a machine with a stack of types.
+//! Stack programs for Python module, class, function and lambda scopes. [`crate::lower`]
+//! emits separate headers and bodies for [`crate::machine`] to evaluate on types.
 //!
-//! Every module, class, function and lambda is a [`Scope`]. Its header has the decorators, bases and
-//! annotations, and its body the statements. [`crate::lower`] writes these programs, and
-//! [`crate::machine`] runs them to find out what the names in them refer to.
-//!
-//! What [`crate::slice`] keeps of them are the facts of a file. Their numbers can come from a state
-//! that anybody could have written. Whoever follows one has to expect that it leads nowhere.
+//! [`crate::slice`] retains cross-file operations as stored facts. Saved state is untrusted:
+//! an index need not identify an existing entry.
 
 use frigg_scip::{In, Out, Stored, Written, stored};
 
-/// Stands for a number that is not there.
+/// Sentinel for an absent index.
 pub(crate) const NONE: u32 = u32::MAX;
 
-/// Where a name starts in the text of the file. Its end follows from its length. Only the code of a
-/// file that is resolved has places.
+/// Identifier start byte in the full program. Stored outlines omit positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct At(pub u32);
 
@@ -25,7 +21,7 @@ impl At {
     }
 }
 
-/// Facts have no places, so there is nothing to compare or to keep.
+/// Source offsets must not affect stored facts or incremental comparisons.
 impl Written for At {
     fn write(&self, _: &mut Out) {}
 }
@@ -56,66 +52,59 @@ stored! {
         List,
         Set,
         Tuple,
-        /// A tuple with a part that has an unknown number of elements.
+        /// Tuple with a variable-length segment.
         LongTuple,
-        /// Keys and values take turns.
+        /// Alternating keys and values.
         Dict,
         Generator,
         AsyncGenerator,
     }
 
-    /// What a condition says about a value.
+    /// Type narrowing predicate.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Test {
-        /// It is an instance of a class.
         Instance,
         NotInstance,
-        /// It is a class with this base.
         Subclass,
     }
 
-    /// An object that code reaches from a name.
+    /// Receiver identity for tracking attribute writes.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub(crate) enum Place {
         Name(u32),
-        /// A variable without a name of the current scope, also one for an attribute.
+        /// Scope-local slot, possibly synthetic.
         Variable(u32),
-        /// Some attributes of a name that `lower` has not looked up yet. It never leaves that
-        /// module.
+        /// Temporary attribute path resolved before lowering completes.
         Path(u32),
     }
 
-    /// One step. A step takes its operands from the stack and puts its result there.
+    /// Stack operation over inferred types and definition targets.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Op {
         Const(Const),
-        /// A name that `lower` has not looked up yet. It never leaves that module.
+        /// Temporary unresolved name used only by `lower`.
         Name { name: u32, at: At, hint: u32 },
-        /// A variable of this scope, as it is at this point.
         Local { variable: u32, at: At },
-        /// A variable of a scope around this one.
         Outer { scope: u32, variable: u32, at: At },
-        /// The same for what it held where the scope is defined, see [`Scope::early`].
+        /// Enclosing binding at definition time; see [`Scope::early`].
         Early { scope: u32, variable: u32, at: At },
-        /// A name that no scope of the file binds.
+        /// No lexical scope in the file binds this name.
         Global { name: u32, at: At },
-        /// The value of an earlier definition of the same property.
+        /// Previous definition in a property accessor group.
         Previous { scope: u32, at: At },
-        /// `chain` is the variable that holds what is known about this very attribute, for example
-        /// after an assignment to it.
+        /// `chain` points to the tracked value of this attribute after local writes.
         Attr { name: u32, at: At, chain: Option<u32> },
-        /// The arguments are in [`FileCode::arguments`]. Their values are above the callee. `place`
-        /// is the object whose method is called.
+        /// Argument metadata indexes [`FileCode::arguments`]. Values sit above the callee;
+        /// `place` identifies the method receiver.
         Call { first: u32, count: u32, place: Option<Place> },
-        /// What is on the stack, a marker as in `pytest.mark.slow`, is called next. The project can
-        /// read what its own markers get.
+        /// Project code can inspect arguments to custom pytest markers.
         Marker,
         /// `super()` without arguments.
         Super { at: At },
         Index { count: u32 },
-        /// An index with a number, for tuples. Negative numbers count from the end.
+        /// Constant tuple index; negative indices count from the end.
         Element { number: i32 },
-        /// The number leads to [`OPERATORS`]. `is_update` is for `+=` and its like.
+        /// Index into [`OPERATORS`]; `is_update` selects augmented assignment.
         Binary { operator: u32, is_update: bool },
         /// `-x`, `+x` and `~x`.
         Unary,
@@ -129,85 +118,76 @@ stored! {
         Yield,
         YieldFrom,
         Display { kind: DisplayKind, count: u32 },
-        /// The elements of what is on the stack.
         Iterate { is_async: bool },
-        /// What `with` binds.
+        /// Context manager entry result bound by `with`.
         Enter { is_async: bool },
-        /// What `except` binds.
+        /// Exception bound by `except`.
         Caught,
         Lambda { scope: u32 },
-        /// Turns the value of an annotation into the type that it stands for.
+        /// Converts an annotation value to its represented type.
         Instantiate,
         Dup,
         Pop,
 
-        /// Binds a name of this scope.
         Store { variable: u32, at: At },
         StoreOuter { scope: u32, variable: u32, at: At },
-        /// Binds an attribute of `self`, which is on the stack above the value.
+        /// The `self` receiver lies above the assigned value.
         StoreSelf { variable: u32, at: At, chain: Option<u32> },
         StoreAttr { name: u32, at: At, chain: Option<u32> },
-        /// The type is below the value, if there is one.
+        /// The annotation lies below the optional value on the stack.
         Declare { variable: u32, at: At, has_value: bool },
         DeclareSelf { variable: u32, at: At, has_value: bool },
-        /// Puts one value for each target on the stack, the first on top. `star` is the target with
-        /// a star.
+        /// Push one value per target, first target on top. `star` indexes the starred target.
         Unpack { count: u32, star: Option<u32> },
-        /// Nothing is known about an attribute any more, because its object changed, or `del` took
-        /// a name away.
+        /// Invalidate an attribute after receiver mutation or a binding after `del`.
         Forget { variable: u32 },
-        /// Other code puts elements into the list or dictionary on the stack.
+        /// Mutation may introduce unknown container elements.
         Grow,
-        /// Takes the tested value and then the class that it was compared with.
+        /// The tested class lies above the value to narrow.
         Narrow { variable: u32, test: Test },
-        /// Like `Narrow` before the name is looked up.
+        /// Unresolved form of `Narrow` during lowering.
         NarrowName { name: u32, test: Test },
 
-        /// Binds a class or function. The decorators of a class are on the stack, the one next to
-        /// the class on top.
+        /// Class decorators are stacked with the innermost on top.
         Define { scope: u32, variable: u32, at: At, decorators: u32 },
-        /// `import a.b` binds `a`, and `import a.b as c` binds `a.b`.
+        /// `import a.b` binds `a`; `import a.b as c` binds the submodule to `c`.
         Import { import: u32, variable: u32, at: At, is_first: bool },
         FromImport { import: u32, name: u32, name_at: At, variable: u32, at: At },
-        /// `from a import *`
         Star { import: u32 },
-        /// Only for the links of the names in the path of a module.
+        /// Emits module path links without binding a variable.
         ImportPath { import: u32 },
 
-        /// Starts a set of branches.
         Split,
-        /// Starts a branch.
         Then,
-        /// Ends a branch. What follows is what happens without it.
+        /// Save the branch outcome and restore the incoming state for alternatives.
         Branch,
-        /// Joins the branches, and what happens without any of them if that is possible.
+        /// Join branch outcomes, optionally including the fallthrough path.
         Merge { falls_through: bool },
-        /// Only `break` ends an endless loop.
+        /// Only `break` can exit an endless loop normally.
         Loop { number: u32, is_endless: bool },
         EndLoop,
         Try,
-        /// Ends what `try` protects. What follows happens after an exception anywhere in it.
+        /// Enter a handler after an exception at any point in the protected region.
         Except,
-        /// Ends what comes before `finally`. What follows happens after all of it and after an
-        /// exception anywhere in it.
+        /// `finally` runs on both normal and exceptional paths.
         Finally,
-        /// Ends the code after `finally`. What follows happens only without an exception.
+        /// Only normal completion continues beyond `finally`.
         EndFinally,
         Break,
         Continue,
-        /// `raise NotImplementedError` says that a subclass knows better.
+        /// `raise NotImplementedError` marks an abstract result.
         Raise { is_abstract: bool },
         Return { has_value: bool },
 
         // Only in headers.
         Base,
-        /// `metaclass=...` and others.
+        /// Class header keyword such as `metaclass`.
         ClassKeyword { name: u32, at: At },
         Decorate,
         Parameter { number: u32 },
         Default { number: u32 },
         Returns,
-        /// The bound of a type parameter.
+        /// Type parameter bound.
         TypeParameter { variable: u32 },
     }
 
@@ -222,19 +202,17 @@ stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Argument {
         pub kind: ArgumentKind,
-        /// Of a keyword argument.
+        /// Present for keyword arguments.
         pub name: Option<u32>,
         pub at: At,
-        /// Where the value is from, if something is known about its attributes.
+        /// Tracked receiver for invalidating attributes across a call.
         pub place: Option<Place>,
     }
 
-    /// A variable for what is known about an attribute depends on the attributes on the way there,
-    /// with one of these for each.
+    /// One link in a tracked attribute path. Rebinding the receiver invalidates its dependents.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Chain {
         pub variable: u32,
-        /// The object that has the attribute.
         pub place: Place,
         pub name: u32,
     }
@@ -247,7 +225,6 @@ stored! {
         Lambda,
     }
 
-    /// Yes or no answers about a scope.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub(crate) struct Flags {
         pub bits: u32,
@@ -255,14 +232,14 @@ stored! {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum VariableKind {
-        /// It has no name in the code, such as what an attribute is known to hold.
+        /// Synthetic slot, including tracked attribute values.
         Hidden,
-        /// Only this scope can use it.
+        /// Local to this scope.
         Private,
         Plain,
         Parameter,
         TypeParameter,
-        /// An attribute that methods bind, but not the class itself.
+        /// Attribute bound by methods but not by the class body.
         Member,
     }
 
@@ -270,15 +247,14 @@ stored! {
     pub(crate) struct Variable {
         pub name: u32,
         pub kind: VariableKind,
-        /// An assignment binds it, not only an import, class or function.
+        /// Bound by assignment, not solely by imports or definitions.
         pub is_assigned: bool,
-        /// Other scopes use it.
+        /// Read by other scopes.
         pub is_shared: bool,
-        /// Other scopes bind it, after `global` or `nonlocal`, or methods with `self.name`.
+        /// Assigned from another scope via `global`, `nonlocal` or `self.name`.
         pub is_rebound: bool,
-        /// Its annotation says the type.
+        /// Has an explicit type annotation.
         pub is_declared: bool,
-        /// Where its definition is.
         pub at: At,
     }
 
@@ -291,7 +267,7 @@ stored! {
         DoubleStar,
     }
 
-    /// The variable of a parameter has the same number.
+    /// Parameter indices match their variable indices.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Parameter {
         pub kind: ParameterKind,
@@ -303,30 +279,27 @@ stored! {
     pub(crate) struct Scope {
         pub kind: ScopeKind,
         pub flags: Flags,
-        /// The scope around it, which has a smaller number.
+        /// Parents precede children in the scope table.
         pub parent: u32,
         pub name: u32,
         pub at: At,
-        /// The first of the scopes that define the same thing together, such as the overloads of a
-        /// function or the parts of a property.
+        /// First scope in an overload or property accessor group.
         pub head: u32,
         pub variables: Vec<Variable>,
         pub parameters: Vec<Parameter>,
-        /// Variables of scopes around this one, as pairs of both numbers in order, that get several
-        /// values. The header of a scope and the body of a class run where the definition is, so
-        /// they see the value from there. A function sees the name of an exception like this, because
-        /// that is gone after the code that handles it.
+        /// Sorted `(scope, variable)` pairs captured at definition time. Headers and class
+        /// bodies run immediately. Functions also need snapshots of exception targets,
+        /// which disappear when their handlers exit.
         pub early: Vec<(u32, u32)>,
         pub chains: Vec<Chain>,
-        /// The attributes that a function assigns to on any object.
+        /// Attributes assigned on any receiver.
         pub writes: Vec<u32>,
-        /// The names of what a function calls, or of the bases of a class.
+        /// Callee names for functions, base names for classes.
         pub calls: Vec<u32>,
         pub header: Vec<Op>,
         pub body: Vec<Op>,
     }
 
-    /// The path of an imported module.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct ImportPath {
         /// The number of leading dots.
@@ -334,41 +307,38 @@ stored! {
         pub parts: Vec<(u32, At)>,
     }
 
-    /// The code of a file. In its facts, only what other files can notice is left of it.
+    /// Full resolution program or its cross-file outline in stored facts.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct FileCode {
         pub names: Vec<Box<str>>,
-        /// The first one is the module.
+        /// Scope zero is the module.
         pub scopes: Vec<Scope>,
         pub arguments: Vec<Argument>,
         pub imports: Vec<ImportPath>,
-        /// Imports with a star, in order, and whether nothing decides if they happen.
+        /// Star imports in source order, with unconditionality flags.
         pub stars: Vec<(u32, bool)>,
-        /// What `__all__` lists.
+        /// Statically known `__all__` entries.
         pub exports: Option<Vec<u32>>,
-        /// Code does something with `__all__` that this does not follow.
+        /// Unsupported writes make the export list uncertain.
         pub has_open_exports: bool,
-        /// Attributes that code sets on something else than `self`.
+        /// Attributes assigned through receivers other than `self`.
         pub set_names: Vec<u32>,
-        /// Those that it sets on a module.
         pub patches: Vec<Patch>,
     }
 
-    /// `module.name = value`
+    /// Attribute assignment through an imported module path.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct Patch {
-        /// The import that binds the first name of the path to the module, and whether that name
-        /// is the first part of the import.
+        /// Import binding the path root. `is_first` selects its first component.
         pub import: u32,
         pub is_first: bool,
-        /// The names after what the import leads to.
+        /// Remaining module path after the imported binding.
         pub path: Vec<u32>,
         pub name: u32,
     }
 }
 
-/// The operators with the methods that they call: for the left side, for the right side, and for an
-/// assignment such as `+=`.
+/// Operator spelling and its ordinary, reflected and in-place methods, in that order.
 pub(crate) const OPERATORS: &[(&str, [&str; 3])] = &[
     ("+", ["__add__", "__radd__", "__iadd__"]),
     ("-", ["__sub__", "__rsub__", "__isub__"]),
@@ -385,11 +355,10 @@ pub(crate) const OPERATORS: &[(&str, [&str; 3])] = &[
     ("@", ["__matmul__", "__rmatmul__", "__imatmul__"]),
 ];
 
-/// The place of `|` in [`OPERATORS`].
+/// Index of `|` in [`OPERATORS`].
 pub(crate) const OR_OPERATOR: u32 = 7;
 
 impl VariableKind {
-    /// Whether only its own scope can use a variable.
     pub(crate) fn is_private(self) -> bool {
         matches!(self, Self::Hidden | Self::Private)
     }
@@ -398,25 +367,22 @@ impl VariableKind {
 impl Flags {
     pub(crate) const ASYNC: Self = Self { bits: 1 };
     pub(crate) const GENERATOR: Self = Self { bits: 1 << 1 };
-    /// The type of the result is written down.
     pub(crate) const TYPED_RESULT: Self = Self { bits: 1 << 2 };
     pub(crate) const STATIC: Self = Self { bits: 1 << 3 };
     pub(crate) const CLASS_METHOD: Self = Self { bits: 1 << 4 };
     pub(crate) const PROPERTY: Self = Self { bits: 1 << 5 };
     pub(crate) const OVERLOAD: Self = Self { bits: 1 << 6 };
     pub(crate) const ABSTRACT: Self = Self { bits: 1 << 7 };
-    /// `@name.setter` and its like.
+    /// Property accessor such as `@name.setter`.
     pub(crate) const ACCESSOR: Self = Self { bits: 1 << 8 };
-    /// There are decorators that can turn the definition into something else.
+    /// A decorator may replace the definition.
     pub(crate) const DECORATED: Self = Self { bits: 1 << 9 };
 
-    /// It hands its other keyword arguments to the same method of a base:
-    /// `super().name(**others)`.
+    /// Forwards remaining keywords to the corresponding base method via `super()`.
     pub(crate) const FORWARDS: Self = Self { bits: 1 << 10 };
-    /// `staticmethod(name)` takes it, so its first parameter can be anything.
+    /// `staticmethod(name)` leaves the first parameter unbound.
     pub(crate) const LOOSE: Self = Self { bits: 1 << 11 };
 
-    /// Whether any of the others is set.
     pub(crate) fn has(self, other: Self) -> bool {
         self.bits & other.bits != 0
     }
@@ -427,7 +393,7 @@ impl Flags {
 }
 
 impl FileCode {
-    /// A file about which nothing is known.
+    /// A module scope with no known declarations.
     pub(crate) fn empty() -> Self {
         Self {
             scopes: vec![Scope {
@@ -450,8 +416,8 @@ impl FileCode {
         }
     }
 
-    /// Whether the scopes are a tree, the names exist, and calls share no arguments. That is all
-    /// that nobody checks later.
+    /// Checks scope ancestry, definition groups, name indices and argument ownership before
+    /// reuse. Other references still require bounds checks at the point of use.
     pub(crate) fn is_sound(&self) -> bool {
         let is_name = |name: u32| name == NONE || (name as usize) < self.names.len();
         let is_scope = |(number, scope): (usize, &Scope)| {
@@ -471,8 +437,8 @@ impl FileCode {
                     .iter()
                     .all(|variable| is_name(variable.name))
         };
-        // Every call has arguments of its own, one after the other. Shared ones would let a small
-        // state ask for any amount of work.
+        // Disjoint, contiguous argument ranges prevent a small state from amplifying work
+        // by pointing many calls at one long argument list.
         let mut arguments = 0;
         let ops = self.scopes.iter();
         let mut ops = ops.flat_map(|scope| scope.header.iter().chain(&scope.body));
@@ -495,7 +461,6 @@ impl FileCode {
 mod tests {
     use super::*;
 
-    /// A small state could otherwise name the same long list of arguments in thousands of calls.
     #[test]
     fn calls_share_no_arguments() {
         let is_sound = |calls: &[(u32, u32)]| {

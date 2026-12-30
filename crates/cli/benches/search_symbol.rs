@@ -1,4 +1,4 @@
-//! Criterion benchmarks for symbol search ranking latency across query shapes.
+//! Warm `search_symbol` lookup versus rebuilding a stale symbol corpus.
 
 #[path = "common/mod.rs"]
 mod support;
@@ -60,7 +60,7 @@ fn bench_search_symbol(c: &mut Criterion) {
     let revision = Cell::new(0usize);
 
     group.bench_function(BenchmarkId::from_parameter("stale_corpus_rebuild"), |b| {
-        // The rewrite sleeps until the file time moves, so it belongs in the untimed setup.
+        // Keep the wait for a new mtime outside the timed lookup.
         b.iter_batched(
             || {
                 let next_revision = revision.get().saturating_add(1);

@@ -1,9 +1,6 @@
-//! The network of all-MiniLM-L6-v2: BERT with 6 layers, 12 attention heads and vectors of 384.
-//!
-//! Written from the BERT and MiniLM papers and the settings in the model's `config.json`. Two
-//! things make it fast. Texts of a batch are laid one after the other instead of being padded to
-//! the longest, so nothing is computed that does not count. And all threads share one step at a
-//! time, each taking the next [`BLOCK`] rows, so a long text does not hold up a batch.
+//! all-MiniLM-L6-v2 encoder based on the BERT and MiniLM papers and the model's `config.json`.
+//! A batch packs token rows without padding texts to equal length. Attention stays within
+//! each text even when workers split its rows across blocks.
 
 use std::io;
 use std::ops::{Deref, DerefMut, Range};
@@ -14,16 +11,15 @@ use rayon::prelude::*;
 use crate::kernels::{Kernels, Rows};
 use crate::team;
 
-/// Values of the vector that represents one id.
 pub(crate) const WIDTH: usize = 384;
 pub(crate) const VOCABULARY: usize = 30522;
 pub(crate) const POSITIONS: usize = 512;
 const LAYERS: usize = 6;
 const HEADS: usize = 12;
 const HEAD: usize = WIDTH / HEADS;
-/// The middle of the feed-forward part is this many times wider.
+/// Expansion factor of the feed-forward layer.
 const WIDER: usize = 4;
-/// Query, key and value of one id lie beside each other.
+/// Each row stores query, key and value contiguously.
 const ATTENTION: usize = 3 * WIDTH;
 
 pub(crate) struct Encoder {
@@ -34,9 +30,9 @@ pub(crate) struct Encoder {
     layers: Vec<Layer>,
 }
 
-/// Every matrix of a layer is cut into squares of `WIDTH`, so one shape is enough.
+/// All projections use `WIDTH` × `WIDTH` weight blocks.
 struct Layer {
-    /// To query, key and value.
+    /// Query, key and value projections, in that order.
     attention: [Square; 3],
     context: Square,
     context_norm: Norm,
@@ -57,23 +53,22 @@ struct Norm {
     bias: Vec<f32>,
 }
 
-/// Rows of a group of texts, for each thread. With fewer, threads wait for each other more often.
+/// Row budget per worker to bound intermediate storage.
 const GROUP_PER_THREAD: usize = 512;
-/// Rows that one thread handles before it takes the next ones, if there are enough. A multiple of
-/// the rows of every matrix kernel that runs on the thread's own core.
+/// Maximum block height, divisible by each per-core matrix kernel's tile height.
 const BLOCK: usize = 84;
-/// With fewer rows for each thread, sharing the columns is faster.
+/// Below this many rows per worker, split products by column instead.
 const FEW_ROWS: usize = 5;
 
-/// The rows of one text among those of its group.
+/// Token rows for one text within a batch.
 type Text = Range<usize>;
 type Read<'a> = dyn Fn(&str, &[usize]) -> io::Result<Vec<f32>> + Sync + 'a;
 
 impl Encoder {
-    /// `read` returns the weight with this name in the model file, which must have this shape.
+    /// `read` must check each named tensor against the requested shape.
     pub(crate) fn load(kernels: Kernels, read: &Read) -> io::Result<Self> {
         let mut positions = read("embeddings.position_embeddings.weight", &[POSITIONS, WIDTH])?;
-        // Every text is a first sentence, so its type is always 0.
+        // Single-segment inputs always use token type 0, so fold it into the positions.
         let types = read("embeddings.token_type_embeddings.weight", &[2, WIDTH])?;
         for position in positions.as_chunks_mut::<WIDTH>().0 {
             for (value, of_type) in position.iter_mut().zip(&types) {
@@ -98,9 +93,7 @@ impl Encoder {
         })
     }
 
-    /// One vector of length 1 for each text. No text is empty or longer than `POSITIONS`.
     pub(crate) fn encode(self: &Arc<Self>, texts: &[Vec<u32>]) -> Vec<Vec<f32>> {
-        // Bounds the memory: a row takes 11 KB while its group is encoded.
         let most = GROUP_PER_THREAD * rayon::current_num_threads();
         let mut vectors = Vec::with_capacity(texts.len());
         let mut rest = texts;
@@ -134,7 +127,7 @@ impl Encoder {
         let threads = rayon::current_num_threads();
         let share = end.div_ceil(threads);
         let states = if self.kernels.one_for_all_cores {
-            // The rows of a tile, so that no thread wastes the time of the unit.
+            // Align blocks to whole tiles on the shared matrix unit.
             let tile = self.kernels.panel;
             let block = share.next_multiple_of(tile).min(4 * tile);
             self.run_by_rows(ids, Arc::clone(&ranges), block)
@@ -149,7 +142,7 @@ impl Encoder {
             .collect()
     }
 
-    /// Sets `states` to what the first layer reads: the words and their positions.
+    /// Combines token and position embeddings before the first layer.
     fn look_up(&self, ids: &[(usize, u32)], states: &mut [f32]) {
         for ((position, id), state) in ids.iter().zip(states.as_chunks_mut::<WIDTH>().0) {
             state.copy_from_slice(row(&self.words, *id as usize));
@@ -158,7 +151,7 @@ impl Encoder {
         }
     }
 
-    /// Runs all layers. The threads share the rows in blocks, and wait once for each layer.
+    /// Workers process row blocks with one barrier per layer.
     fn run_by_rows(
         self: &Arc<Self>,
         ids: Vec<(usize, u32)>,
@@ -167,7 +160,7 @@ impl Encoder {
     ) -> Arc<Table<WIDTH>> {
         let table = Arc::new(Table::<WIDTH>::new(ids.len(), block));
         let (encoder, states) = (Arc::clone(self), Arc::clone(&table));
-        // Each layer reads one of these while the threads fill the other one for the next layer.
+        // Double-buffer attention so workers can prepare the next layer during this one.
         let attention = [(); 2].map(|()| Table::<ATTENTION>::new(ids.len(), block));
         let blocks = states.blocks.len();
         team::run(blocks, 1 + LAYERS, move |mut member| {
@@ -198,8 +191,7 @@ impl Encoder {
         table
     }
 
-    /// Runs all layers for a few rows, such as a search query. The threads share the columns of
-    /// each product in panels.
+    /// Split short inputs such as search queries into column panels instead of row blocks.
     fn run_by_columns(
         self: &Arc<Self>,
         ids: &[(usize, u32)],
@@ -273,7 +265,7 @@ impl Encoder {
     }
 }
 
-/// Rows of `N` values in blocks, so that threads can write some while others read.
+/// Independently locked blocks of `N`-wide rows.
 struct Table<const N: usize> {
     /// Rows in every block but the last.
     block: usize,
@@ -295,8 +287,8 @@ impl<const N: usize> Table<N> {
     }
 }
 
-/// The steps of a team keep readers and writers apart, so nobody waits here. After a panic the
-/// values do not matter, because the team passes it on.
+/// Step barriers separate reads from writes. A worker panic invalidates the whole
+/// batch, so the remaining workers can finish even with poisoned locks.
 fn read(values: &RwLock<Aligned>) -> RwLockReadGuard<'_, Aligned> {
     values.read().unwrap_or_else(PoisonError::into_inner)
 }
@@ -305,7 +297,7 @@ fn write(values: &RwLock<Aligned>) -> RwLockWriteGuard<'_, Aligned> {
     values.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Lays panels of columns beside each other, as rows of `N` values.
+/// Converts column panels back to row-major order.
 fn from_panels<const N: usize>(panels: &[RwLock<Aligned>], rows: &mut [f32]) {
     let panel = N / panels.len();
     for (at, values) in panels.iter().enumerate() {
@@ -317,7 +309,7 @@ fn from_panels<const N: usize>(panels: &[RwLock<Aligned>], rows: &mut [f32]) {
     }
 }
 
-/// Memory that one thread uses again for each block.
+/// Per-worker buffers reused across blocks.
 #[derive(Default)]
 struct Scratch {
     keys: Aligned,
@@ -377,7 +369,7 @@ impl Layer {
         }
     }
 
-    /// Turns `states` into the output of the layer. `scratch.context` is what [`attend`] left.
+    /// Updates token states in place using `scratch.context` from [`attend`].
     fn update(&self, kernels: &Kernels, states: &mut [f32], scratch: &mut Scratch) {
         let out = scratch.out.resize(states.len());
         fill_rows(out, &self.context.bias);
@@ -396,8 +388,7 @@ impl Layer {
     }
 }
 
-/// Fills `scratch.context`: for each of `rows` and each head, the values of all rows of the same
-/// text, weighted by how well their keys match the query of the row.
+/// Each query in `rows` attends to its entire text, including rows in other blocks.
 fn attend(
     kernels: &Kernels,
     attention: &Table<ATTENTION>,
@@ -464,7 +455,7 @@ fn attend(
 }
 
 impl Square {
-    /// Takes `WIDTH` rows of `WIDTH` values that lie `stride` apart.
+    /// Pack a strided `WIDTH` × `WIDTH` matrix into column panels.
     fn new(values: &[f32], stride: usize, panel: usize, bias: Vec<f32>) -> Self {
         let mut weights = Aligned::zeros(WIDTH * WIDTH);
         for (from, row) in values.chunks(stride).take(WIDTH).enumerate() {
@@ -544,7 +535,7 @@ fn mean_direction(rows: impl Iterator<Item = [f32; WIDTH]>) -> Vec<f32> {
     sum
 }
 
-/// Floats that start at a cache line, so that no vector load crosses one.
+/// Cache-line-aligned storage for vector loads.
 #[derive(Default)]
 struct Aligned {
     values: Vec<f32>,
@@ -565,7 +556,7 @@ impl Aligned {
         }
     }
 
-    /// Makes room for `length` values, which keep whatever they were.
+    /// Reused storage is not cleared; growing past capacity discards the old contents.
     fn resize(&mut self, length: usize) -> &mut [f32] {
         if self.start + length > self.values.len() {
             *self = Self::zeros(length);

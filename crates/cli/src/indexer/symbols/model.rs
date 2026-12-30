@@ -1,7 +1,4 @@
-//! Shared symbol, structural-query, and heuristic-reference types for indexer outputs.
-//!
-//! Defines serde-stable symbol definitions, spans, and heuristic reference records exchanged
-//! between extraction, graph registration, and MCP structural delivery surfaces.
+//! Symbol identity, source coordinates and serialized results for structural search and navigation.
 
 use std::fmt;
 
@@ -89,7 +86,7 @@ impl SymbolKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Byte and line/column bounds for one source excerpt.
+/// Half-open byte range with one-based lines and byte columns.
 pub struct SourceSpan {
     pub start_byte: usize,
     pub end_byte: usize,
@@ -99,19 +96,17 @@ pub struct SourceSpan {
     pub end_column: usize,
 }
 
-/// Tells a symbol from all others: a hash of its language, kind, path, name and span. Written as
-/// `sym-` and 64 hexadecimal digits, which sort like the bytes. A server holds one for each symbol
-/// of a repository, and the text would take three times the memory.
+/// Versioned hash of language, kind, normalized path, name and byte range. The wire form
+/// `sym-` followed by 64 lowercase hex digits preserves the binary sort order.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StableSymbolId([u8; blake3::OUT_LEN]);
 
 impl StableSymbolId {
     const PREFIX: &str = "sym-";
 
-    /// Reads what [`fmt::Display`] writes.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let digits = text.strip_prefix(Self::PREFIX)?;
-        // The hash accepts capital letters, but nothing writes an id with them.
+        // BLAKE3 accepts uppercase hex, but symbol ids have one canonical spelling.
         let is_written = !digits.bytes().any(|byte| byte.is_ascii_uppercase());
         let hash = blake3::Hash::from_hex(digits).ok()?;
         is_written.then_some(Self::from(hash))
@@ -157,7 +152,7 @@ pub struct SymbolDefinition {
     pub language: SymbolLanguage,
     pub kind: SymbolKind,
     pub name: String,
-    /// One allocation for all symbols of a file.
+    /// Shared across all definitions extracted from the same file.
     pub path: Arc<Path>,
     pub line: usize,
     pub span: SourceSpan,
@@ -172,7 +167,6 @@ pub struct SymbolExtractionDiagnostic {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-/// Batch symbol extraction result with per-file diagnostics.
 pub struct SymbolExtractionOutput {
     pub symbols: Vec<SymbolDefinition>,
     pub diagnostics: Vec<SymbolExtractionDiagnostic>,
@@ -238,7 +232,6 @@ pub struct SyntaxTreeInspection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-/// Confidence tier for heuristic symbol references surfaced outside precise graph resolution.
 pub enum HeuristicReferenceConfidence {
     Low,
     Medium,
@@ -267,7 +260,7 @@ pub enum HeuristicReferenceEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Probabilistic reference to a symbol discovered outside precise graph resolution.
+/// A possible reference inferred without a precise SCIP occurrence.
 pub struct HeuristicReference {
     pub repository_id: String,
     pub symbol_id: String,

@@ -1,6 +1,4 @@
-//! Wire contracts for Frigg's public MCP tool surface. These types keep workspace lifecycle,
-//! search, navigation, and health-reporting semantics explicit so server code, tests, and schema
-//! generation all describe the same external API.
+//! Public MCP tool manifests and wire types shared by handlers and schema generation.
 
 use std::borrow::Cow;
 use std::ops::Deref;
@@ -108,9 +106,9 @@ pub const PUBLIC_READ_ONLY_TOOL_NAMES: &[&str] = &[
     "search_structural",
     "impact_bundle",
 ];
-/// Public tools whose behavior depends on per-session workspace attachment state.
+/// Tools that manage the session's workspace attachments.
 pub const PUBLIC_SESSION_STATEFUL_TOOL_NAMES: [&str; 1] = ["workspace"];
-/// Public tools that can change ignored `.frigg/` maintenance state and therefore require confirmation.
+/// Tools requiring explicit write confirmation. Ignored `.frigg/` maintenance is read-only here.
 pub const PUBLIC_WRITE_TOOL_NAMES: [&str; 0] = [];
 /// Request parameter name used by write-capable tools to require explicit confirmation.
 pub const WRITE_CONFIRM_PARAM: &str = "confirm";

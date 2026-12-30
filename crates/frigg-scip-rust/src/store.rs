@@ -1,7 +1,5 @@
-//! Declarations as bytes, so that a later run does not have to parse files that stayed the same.
-//!
-//! The bytes come back from a file that anybody could have written. Reading them returns `None` for
-//! numbers that lead nowhere, and for types that contain themselves or share too many parts.
+//! Rust declaration encoding and validation for incremental reuse. Treat cached AST
+//! indices as untrusted and reject cycles, invalid references and excessive expansion.
 
 use frigg_scip::{In, Out, Stored, Written};
 
@@ -13,11 +11,10 @@ use crate::ast::{
 use crate::cfg::Removal;
 use crate::tokens::{Origin, Snippet};
 
-/// The deepest type that is read. Parsing stops far earlier.
 const MAX_DEPTH: u32 = 1_000;
 
-/// What `frigg_scip::stored!` does, for types that are defined elsewhere and have variants with
-/// several values. The compiler complains if a part is missing.
+/// Extend `frigg_scip::stored!` conventions to existing types and multi-field tuple
+/// variants. Exhaustive patterns catch missing fields at compile time.
 macro_rules! stored {
     (struct $name:ident { $($field:ident),+ }) => {
         impl Written for $name {
@@ -103,7 +100,7 @@ impl Stored for Span {
     }
 }
 
-/// The conditions are stored. What they mean depends on the manifests.
+/// Persist unevaluated conditions because manifests can change independently.
 impl Written for Removal {
     fn write(&self, _: &mut Out) {}
 }
@@ -192,7 +189,7 @@ impl Stored for FileItems {
     }
 }
 
-/// How deep a type or path is, and how many parts it has.
+/// Type depth and node count after expanding shared references.
 #[derive(Clone, Copy, Default)]
 struct Extent {
     depth: u32,
@@ -208,17 +205,13 @@ impl Extent {
     }
 }
 
-/// The extents of all types and paths of a file.
-///
-/// Lowering adds the parts of a type or path before the whole, so they are looked at in that order.
-/// A part that was not looked at yet does not exist or contains the whole.
+/// Lowering stores children first. Only previously validated nodes may be referenced,
+/// excluding forward references and cycles in untrusted state.
 struct Extents<'a> {
     ast: &'a Ast,
     types: Vec<Extent>,
     paths: Vec<Extent>,
-    /// How many parts can still be looked at. In what lowering writes, nothing is a part of more
-    /// than one thing. In other files, a few types can share so many parts that reading them never
-    /// ends.
+    /// Bound repeated traversal even if cached nodes share subtrees.
     left: usize,
 }
 
@@ -245,7 +238,6 @@ impl Extents<'_> {
         })
     }
 
-    /// Looks at the types before this number.
     fn add_types(&mut self, end: usize) -> Option<()> {
         while self.types.len() < end {
             let parts = match *self.ast.types.get(self.types.len())? {
@@ -298,7 +290,7 @@ impl Extents<'_> {
         Some(())
     }
 
-    // What the items use.
+    // Charge each use by expanded size, not just the number of shared nodes.
 
     fn uses(&mut self, extent: Option<Extent>) -> bool {
         extent.is_some_and(|extent| self.look_at(extent.size).is_some())
@@ -383,7 +375,7 @@ fn part<T>(all: &[T], list: List) -> Option<&[T]> {
     all.get(list.start as usize..)?.get(..list.length as usize)
 }
 
-/// Whether all numbers lead somewhere, and nothing contains itself or has too many parts.
+/// Validate type and path references, item ancestry and expanded traversal cost.
 fn is_sound(file: &FileItems) -> bool {
     let ast = &file.ast;
     let parts = ast.types.len()
@@ -414,7 +406,6 @@ fn is_sound(file: &FileItems) -> bool {
         })
 }
 
-/// How many parts can be looked at in a small file. For others, it is a multiple of what they have.
 const MIN_PARTS: usize = 1000;
 
 #[cfg(test)]
@@ -439,7 +430,7 @@ mod tests {
             is_sound(&file)
         };
         assert!(is_sound(2));
-        // As a tree, this has 2^40 parts.
+        // Forty shared pairs expand to 2^40 leaves.
         assert!(!is_sound(40));
     }
 }

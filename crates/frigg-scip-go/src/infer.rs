@@ -1,25 +1,23 @@
-//! Finds the types for the type parameters of a function from its arguments.
+//! Infers Go type arguments by unifying call arguments and iterating dependent constraints.
 
 use crate::resolver::Resolver;
 use crate::types::{Form, Owner, Ty, Tys};
 
-/// How often to go through the constraints. One can tell a type that another one before it needs.
 const MAX_ROUNDS: usize = 20;
 
-/// What it costs to look at one constraint.
+/// Per-parameter cost of a constraint round.
 const ROUND_WORK: usize = 10;
 
-/// What is known about type parameters so far.
 struct Inference {
     owner: Owner,
     types: Vec<Option<Ty>>,
-    /// Parameters for which there is an argument from outside of the repository.
+    /// External arguments prevent inference from untyped constants alone.
     are_outside: Vec<bool>,
 }
 
 impl Resolver<'_, '_> {
-    /// Types for all type parameters of a function, or [`Ty::UNKNOWN`] for some. `given` are those
-    /// that the call has written, and `params` the types of the parameters.
+    /// Completes explicit type arguments from parameter and argument types. Unresolved slots
+    /// retain `Ty::UNKNOWN` or `Ty::OUTSIDE` for exclusively external evidence.
     pub(crate) fn infer(
         &mut self,
         owner: Owner,
@@ -64,7 +62,7 @@ impl Resolver<'_, '_> {
                 ty => self.unify(param, ty, &mut state, 0),
             }
         }
-        // Constants only decide what nothing else does.
+        // Untyped constants cannot override a typed argument.
         for (param, ty) in untyped {
             if let Form::Param(own, number) = self.form(param)
                 && own == owner
@@ -72,7 +70,7 @@ impl Resolver<'_, '_> {
                 && let Some(at) = state.types.get_mut(number as usize)
                 && !state.are_outside[number as usize]
             {
-                // The largest kind of several constants counts.
+                // Numeric constants promote to the widest untyped kind.
                 let ty = match *at {
                     Some(before) if before.is_untyped() => before.max(ty),
                     Some(before) => before,
@@ -84,7 +82,7 @@ impl Resolver<'_, '_> {
         for ty in state.types.iter_mut().flatten() {
             *ty = ty.of_variable();
         }
-        // A constraint such as `S ~[]E` tells one from another, and again others from that.
+        // `S ~[]E` propagates the element type of S to E, possibly unlocking earlier constraints.
         let mut is_settled = false;
         for _ in 0..MAX_ROUNDS {
             if !self.spend(ROUND_WORK * count) {
@@ -93,7 +91,6 @@ impl Resolver<'_, '_> {
             let before = state.types.clone();
             for number in 0..count {
                 let constraint = self.constraint(owner, number as u32);
-                // The type also has the methods of its constraint.
                 if let Some(ty) = state.types[number] {
                     let under = self.underlying(constraint);
                     if let Form::Interface(interface, args) = self.form(under) {
@@ -124,13 +121,13 @@ impl Resolver<'_, '_> {
             }
         }
         if !is_settled {
-            // What is known so far could still change.
+            // No partial binding is reliable before convergence.
             state.types.fill(None);
         }
         self.known_types(&state)
     }
 
-    /// The type for a type parameter with arguments of two types.
+    /// Conflicting argument types leave the parameter unknown.
     fn either(&mut self, one: Ty, other: Ty) -> Ty {
         if one == other || one == Ty::UNKNOWN {
             return one;
@@ -142,10 +139,10 @@ impl Resolver<'_, '_> {
             )
         };
         match (has_name(one), has_name(other)) {
-            // One with a name can take the other.
+            // Prefer a named type over an assignable unnamed composite.
             (true, false) if !matches!(self.form(other), Form::Basic(_)) => one,
             (false, true) if !matches!(self.form(one), Form::Basic(_)) => other,
-            // They can be written in two places.
+            // Distinct literals can denote identical types.
             _ if self.matches(one, other, None, &mut [], 0) => one,
             _ => Ty::UNKNOWN,
         }
@@ -199,7 +196,6 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// Compares the type of a parameter with that of its argument.
     fn unify(&mut self, param: Ty, argument: Ty, state: &mut Inference, depth: u32) {
         if depth > 30 || !self.types.has_params(param) || !self.spend(1) {
             return;
@@ -236,7 +232,7 @@ impl Resolver<'_, '_> {
             (Form::Named(..), _) => {
                 let under = self.underlying(param);
                 match self.form(under) {
-                    // The argument implements it.
+                    // Interface methods can constrain the argument's type parameters.
                     Form::Interface(number, args) => {
                         self.unify_methods(number, args, argument, state, next);
                     }

@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Integration tests for session adoption boundaries and repository escape prevention.
+//! Session adoption, repository containment, and MCP tool annotations.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;

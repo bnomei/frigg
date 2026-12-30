@@ -1,4 +1,4 @@
-//! Goes through a file and writes down what its names refer to.
+//! Emit Go definitions, interface implementations, references and open occurrences.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -32,7 +32,6 @@ impl Kind {
 }
 
 impl<'a> Resolver<'a, '_> {
-    /// Goes through a whole file.
     fn file(&mut self, file: &'a File) {
         if let Some(package) = &file.package {
             let target = Target::Key(self.own.package.key);
@@ -59,7 +58,6 @@ impl<'a> Resolver<'a, '_> {
         let kind = Kind::of(decl);
         for (name, key) in decl.names.iter().zip(info.keys) {
             let Some(key) = *key else { continue };
-            // Only values have a type of their own.
             let ty = matches!(kind, Kind::Var | Kind::Const).then(|| {
                 self.type_of(Found {
                     key,
@@ -85,10 +83,10 @@ impl<'a> Resolver<'a, '_> {
                     }
                     own = Some((receiver.name, ty));
                 }
-                // They are in one block with the parameters.
+                // Type parameters and ordinary parameters share a scope.
                 self.type_params(decl, type_params);
                 self.signature(signature, true);
-                // Its name can only be used in the body, where it is like a parameter.
+                // The receiver is visible in the body, not in the signature.
                 if let Some((name, ty)) = own {
                     self.declare_local(name, SymbolKind::Parameter, ty);
                 }
@@ -115,7 +113,7 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// The type of the project that a value has, also behind a pointer.
+    /// Named project type after at most one pointer indirection.
     fn key_of_type(&self, ty: Ty) -> Option<Key> {
         let ty = match self.form(ty) {
             Form::Pointer(inner) => inner,
@@ -127,7 +125,7 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// The methods that an interface of the project declares itself.
+    /// Excludes methods inherited from embedded interfaces.
     fn declared_methods(&mut self, key: Key) -> Vec<(Name, Key)> {
         let ty = self.right_side(key);
         let Form::Interface(number, _) = self.form(ty) else {
@@ -141,9 +139,8 @@ impl<'a> Resolver<'a, '_> {
         methods.collect()
     }
 
-    /// What each type and method of the file implements, as far as there are steps for it.
     fn all_implemented(&mut self, file: &File) -> FxHashMap<Key, Vec<Key>> {
-        // What implements an interface in a test does so everywhere.
+        // Implementation links include test declarations even outside test files.
         self.sees_tests = true;
         let mut all = FxHashMap::<Key, Vec<Key>>::default();
         let mut with_methods = BTreeMap::<Name, Vec<(Name, Key)>>::new();
@@ -199,7 +196,6 @@ impl Imported {
     }
 }
 
-/// Resolves a file. `tokens` is what it consists of.
 pub(crate) fn write(
     path: &str,
     text: &str,
@@ -210,7 +206,7 @@ pub(crate) fn write(
     let idents = tokens.iter().filter(|token| token.kind == Tok::Ident);
     let idents = idents.map(|token| token.start as usize..token.end as usize);
     let idents = idents.filter(|place| &text[place.clone()] != "_");
-    // Nothing is known about a file that is too large, so neither about its names.
+    // Without matching project facts, no identifier can safely resolve.
     let Some(Answer::File(own)) = view.ask(Question::File(frigg_scip::Name::of(path))) else {
         return idents.for_each(|place| out.open(place));
     };
@@ -219,12 +215,12 @@ pub(crate) fn write(
         return idents.for_each(|place| out.open(place));
     }
     let mut resolver = Resolver::new(view, path, file, own);
-    // Real files need up to 14 steps for a byte. A project can have many small ones.
+    // A fixed allowance covers small files; the variable cost scales with source bytes.
     resolver.limit = 50_000 + 40 * text.len();
     resolver.file(file);
     resolver.limit = usize::MAX;
 
-    // They come first, because the size of the document has a limit, and other files link to them.
+    // Reserve space for definitions before references: other files may link to them.
     resolver.reserve = 200_000 + 5 * text.len() as u64;
     resolver.embedder_steps = 1_500_000 + 50 * text.len();
     let implemented = resolver.all_implemented(file);
@@ -268,7 +264,6 @@ pub(crate) fn write(
             }
         }
     };
-    // Whether a name could be a field or method of something in the project.
     let mut members = FxHashMap::<Name, bool>::default();
     let mut links = std::mem::take(&mut resolver.links);
     links.sort_by_key(|link| link.at);
@@ -298,7 +293,7 @@ pub(crate) fn write(
         while defined.next_if(|definition| definition.at <= at).is_some() {
             is_known = true;
         }
-        // It is in text that could not be read, or in code that is nested too deeply.
+        // Skipped or over-nested text still needs an open occurrence.
         if !is_known {
             write(place, Target::Open);
         }
@@ -309,7 +304,7 @@ pub(crate) fn write(
         write(place, imported.target());
     }
 
-    // The next run must not take the document for a complete one.
+    // Prevent reuse of a truncated document as a complete result.
     if resolver.is_cut {
         let _ = resolver.budget.spend(usize::MAX);
     }

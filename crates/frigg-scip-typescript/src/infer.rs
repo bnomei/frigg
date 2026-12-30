@@ -1,4 +1,5 @@
-//! Types of declarations and expressions.
+//! Type inference for declarations and expressions, including generic substitution,
+//! union reduction and contextual typing.
 
 use rustc_hash::FxHashMap;
 
@@ -13,7 +14,6 @@ use crate::members::{Index, Lookup, Member};
 use crate::memo::{Memo, Slot};
 use crate::types::{Data, Env, Ty};
 
-/// What was found out.
 #[derive(Debug, Default)]
 pub(crate) struct InferCache {
     nodes: Memo<At, Ty>,
@@ -22,25 +22,21 @@ pub(crate) struct InferCache {
     contexts: Memo<At, Ty>,
     results: Memo<At, Ty>,
     expanded: Memo<Ty, Ty>,
-    /// Unions without others in them.
     flat: Memo<Ty, Ty>,
     substituted: Memo<(Ty, Env), Ty>,
-    /// The type arguments of a class or interface that a type is or extends.
     instances: Memo<(Ty, Sym), Option<Rc<[Ty]>>>,
-    /// The type parameters in a type that depends on them.
     free: Memo<At, Rc<[At]>>,
 }
 
-/// Types with more parts than this say nothing useful.
+/// Bound expansion of composite types.
 pub(crate) const MAX_PARTS: usize = 512;
-/// A longer list of types is not searched for those that extend others.
+/// Skip subtype elimination for larger unions.
 const MAX_MERGED: usize = 64;
 
-/// So many types of arguments are compared with each other to find the one that a type parameter is.
+/// Limit pairwise comparisons when inferring a common type argument.
 const MAX_COMMON: usize = 8;
 
 impl Checker<'_, '_> {
-    /// A type that belongs to a place in the code.
     fn type_once(
         &mut self,
         memo: fn(&mut Self) -> &mut Memo<At, Ty>,
@@ -53,20 +49,18 @@ impl Checker<'_, '_> {
         }
     }
 
-    // Making types.
+    // Type construction.
 
     pub(crate) fn parameter(&mut self, at: At) -> Ty {
         self.types.add_open(Data::Parameter(at), &[at])
     }
 
-    /// An instance of a class or interface.
     pub(crate) fn named(&mut self, sym: Sym, arguments: &[Ty]) -> Ty {
         let arguments = self.arguments_for(sym, arguments);
         self.types
             .add_of(Data::Named(sym, Rc::clone(&arguments)), &arguments)
     }
 
-    /// The type arguments of a symbol, with defaults for those that are not given.
     fn arguments_for(&mut self, sym: Sym, given: &[Ty]) -> Rc<[Ty]> {
         let decls = self.decls(sym);
         let mut decls = decls.iter().copied();
@@ -79,7 +73,7 @@ impl Checker<'_, '_> {
                 )
         });
         let Some(own) = own else {
-            // Additions such as `interface Request {}` can leave out the parameters of a package.
+            // An augmentation such as `interface Request {}` can omit external type parameters.
             return match self.is_outside(sym) {
                 true => given.into(),
                 false => Rc::default(),
@@ -186,8 +180,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The union of what several expressions give. Instances of a class count as those of the class
-    /// that they extend, if that is there as well.
+    /// Merge expression types, omitting derived instances when the base is present.
     pub(crate) fn merged(&mut self, parts: Vec<Ty>) -> Ty {
         if let [only] = parts[..] {
             return only;
@@ -201,7 +194,6 @@ impl Checker<'_, '_> {
         self.union(left)
     }
 
-    /// Leaves out types that extend another one in the list.
     pub(crate) fn without_lower(&mut self, all: Vec<Ty>) -> Vec<Ty> {
         let mut left = all.clone();
         if all.len() > MAX_MERGED || !self.spend(all.len() * all.len()) {
@@ -218,9 +210,8 @@ impl Checker<'_, '_> {
         left
     }
 
-    /// What a type parameter is that got these types from arguments. A later one only counts if the
-    /// first fits it, and an argument that fits neither is a mistake. It is all of them together if
-    /// nobody knows which fit.
+    /// Infer a shared type parameter from argument types. Prefer a candidate that
+    /// accepts earlier ones; keep the union when the comparison is inconclusive.
     pub(crate) fn common_type(
         &mut self,
         all: Vec<Ty>,
@@ -260,7 +251,7 @@ impl Checker<'_, '_> {
                 Data::Members(at, _) if self.decl(at).kind == DeclKind::Object
             );
             match is_object {
-                // Objects in the code are not mistakes for each other.
+                // Compare the union of object literals as one candidate.
                 true => {
                     if objects.is_empty() {
                         left.push(ty);
@@ -300,14 +291,14 @@ impl Checker<'_, '_> {
                 (Some(true), Some(false)) => best = other,
                 (Some(false), Some(fits)) => fits_all &= fits,
                 _ => {
-                    // All of them together are right without it.
+                    // The union does not depend on the inconclusive comparison.
                     self.doubt.set(doubt);
                     return whole;
                 }
             }
         }
         if !fits_all {
-            // What can only be read counts like the others then, and the last one that fits.
+            // Retry without `readonly` preference, keeping the last compatible candidate.
             best = first;
             for other in left {
                 match self.takes_all(other, best, call, keeps_literals, SUBTYPE) {
@@ -323,8 +314,8 @@ impl Checker<'_, '_> {
         with_nothing(self, best)
     }
 
-    /// Whether a type is an object in the arguments of the call that leaves out members of another
-    /// type. Then it is meant to be the other one, also if it is a mistake to leave them out.
+    /// Prefer the fuller shape when an argument literal omits some of its properties,
+    /// even if the omission would be a type error.
     fn has_only_some(
         &mut self,
         ty: Ty,
@@ -342,7 +333,7 @@ impl Checker<'_, '_> {
             && self.takes_all(ty, whole, call, keeps_literals, COMMON) == Some(true)
     }
 
-    /// Whether a type is an object that stands in the arguments of a call.
+    /// Whether this object literal occurs in the call's arguments.
     fn is_written(&self, ty: Ty, call: Option<At>) -> bool {
         match *self.types.data(ty) {
             Data::Members(at, _) if self.decl(at).kind == DeclKind::Object => {
@@ -352,14 +343,13 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Which of several types it is that have the same members: the first that is an object in the
-    /// arguments of the call, or the last.
+    /// For equivalent shapes prefer the first object literal in the call, otherwise the last type.
     fn alike(&mut self, all: &[Ty], call: Option<At>, keeps_literals: Option<bool>) -> Option<Ty> {
         let mut parts = Vec::new();
         for ty in all {
             let ty = self.non_null(*ty);
             match self.types.data(ty) {
-                // Which part of a union stays there depends on the order of the text.
+                // Union reduction depends on source order.
                 Data::Union(_) => return None,
                 _ => parts.push(ty),
             }
@@ -383,8 +373,7 @@ impl Checker<'_, '_> {
         written.or(parts.last()).copied()
     }
 
-    /// Whether two types have the same members. Literals in an object count as any text or number if
-    /// it does not keep them.
+    /// Compare member shapes after widening literals unless the context preserves them.
     pub(crate) fn is_like(&mut self, one: Ty, other: Ty, keeps_literals: bool) -> bool {
         let (one, other) = (self.expand(one), self.expand(other));
         if one == other {
@@ -430,8 +419,8 @@ impl Checker<'_, '_> {
             })
     }
 
-    /// The type of a member, which is any text for `{ a: 'b' }` without `as const`. Unknown if
-    /// nobody knows whether it is.
+    /// Widen object literal properties (`{ a: 'b' }` gives `a: string`) unless `as const`
+    /// preserves them. Return `UNKNOWN` if widening depends on an unresolved expression.
     pub(crate) fn written_type(&mut self, member: &Member) -> Ty {
         let ty = self.type_of_member(member);
         let Some((at, _)) = member.decls.first() else {
@@ -473,8 +462,8 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether an expression has a literal type because a literal stands there, and not because
-    /// something was declared like that. `None` if nobody knows.
+    /// Distinguish a written literal from a reference declared with a literal type.
+    /// `None` means the expression's origin is uncertain.
     fn is_literal(&mut self, at: At) -> Option<bool> {
         match *self.expr_node(at) {
             Expr::Text(_) | Expr::Number(_) | Expr::Keyword(_) => Some(true),
@@ -489,7 +478,6 @@ impl Checker<'_, '_> {
                 yes.filter(|_| yes == no)
             }
             Expr::Member { object, .. } => {
-                // The members of an enum are literals.
                 let object = self.type_of(at.to(object));
                 let is_value = matches!(self.types.data(object), Data::Value(_));
                 (!is_value).then_some(false)
@@ -499,7 +487,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether a member of a type can only be read. `None` if nobody knows.
+    /// `None` when the member's `readonly` status is unresolved.
     pub(crate) fn is_readonly(&mut self, ty: Ty, member: &Member) -> Option<bool> {
         if let Data::Members(at, _) = *self.types.data(ty)
             && self.decl(at).kind == DeclKind::Object
@@ -512,9 +500,8 @@ impl Checker<'_, '_> {
         is_known.then(|| decl.has(flags::CONST))
     }
 
-    /// The union of what several expressions give, in the order of the text. TypeScript keeps the
-    /// type that it met first of several with the same members. That is only certain for an object
-    /// in one of the expressions with such a type before it. The same goes for lists of objects.
+    /// Reduce expression types in source order. Drop a duplicate object literal only
+    /// when an earlier type has the same shape. Apply the same rule to array elements.
     fn reduced(&mut self, parts: Vec<Ty>, code: Vec<At>) -> Ty {
         let all = self.merged(parts);
         let Data::Union(parts) = self.types.data(all).clone() else {
@@ -530,7 +517,7 @@ impl Checker<'_, '_> {
                 _ => Vec::new(),
             });
         let (inside, _) = self.objects_in(inside.collect());
-        // The different ones: each with what is compared, and the object that it stands for.
+        // Original type, comparison type (element for arrays), and source object if literal.
         let mut left = Vec::<(Ty, Ty, Option<At>)>::new();
         for ty in parts.iter().copied() {
             let element = self.is_list(ty).then(|| self.element_of(ty));
@@ -563,7 +550,6 @@ impl Checker<'_, '_> {
                                 !self.is_like(*inner, *own, false)
                                     && self.takes_in(*inner, *object, false) == Some(true)
                             }
-                            // An empty list.
                             None => is_list && *own == Ty::NEVER,
                         }
                 })
@@ -575,10 +561,9 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether an object in the code is one of another type, so that a union only keeps that. `None`
-    /// if it depends on something that is not known.
+    /// Can the union drop this object literal in favor of `other`? `None` means uncertain.
     pub(crate) fn takes_in(&mut self, other: Ty, object: At, keeps_literals: bool) -> Option<bool> {
-        // `{}` does not take in `{ a: 1 }`, both stay with an `a` that can be missing.
+        // Keep both `{}` and `{ a: 1 }` so `a` remains optional.
         let is_written = matches!(
             *self.types.data(other),
             Data::Members(at, _) if self.decl(at).kind == DeclKind::Object
@@ -614,7 +599,7 @@ impl Checker<'_, '_> {
         is_sure.then_some(true)
     }
 
-    /// The objects that stand in expressions and are what these give, and the lists.
+    /// Object and array literals that can supply the result of these expressions.
     fn objects_in(&self, code: Vec<At>) -> (Vec<At>, Vec<At>) {
         let (mut found, mut lists) = (Vec::new(), Vec::new());
         let mut left = code;
@@ -646,8 +631,7 @@ impl Checker<'_, '_> {
         (found, lists)
     }
 
-    /// Whether a type is an instance of a class or interface, or of one that extends it. All parts
-    /// of a union have to be, and one part of the other type is enough.
+    /// Every source alternative must match a target instance directly or by inheritance.
     fn extends(&mut self, ty: Ty, other: Ty) -> bool {
         match self.types.data(other).clone() {
             Data::Named(sym, arguments) => match self.types.data(ty).clone() {
@@ -676,7 +660,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// One of these types.
+    /// Unresolved alternatives; only facts shared by all choices are certain.
     pub(crate) fn choice(&mut self, parts: Vec<Ty>) -> Ty {
         let mut all = Vec::<Ty>::with_capacity(parts.len());
         for part in parts {
@@ -716,14 +700,14 @@ impl Checker<'_, '_> {
                 _ => all.push(part),
             }
         }
-        // Nothing is a string and a number.
+        // Intersecting disjoint primitive kinds yields `never`.
         let mut kinds = all.iter().filter_map(|part| self.simple_kind(*part));
         let first = kinds.next();
         if kinds.any(|kind| Some(kind) != first) {
             return Ty::NEVER;
         }
         if let Some(value) = all.iter().copied().find(|part| self.is_value(*part)) {
-            // `"a" & "b"` is nothing, and `string & "a"` is `"a"`.
+            // `"a" & "b"` is `never`; `string & "a"` is `"a"`.
             let is_other = |part: &Ty| match self.types.data(*part) {
                 Data::Members(..) | Data::Named(..) | Data::Function(..) => {
                     matches!(value, Ty::UNDEFINED | Ty::NULL)
@@ -745,7 +729,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// What kind of value a type stands for. Types of different kinds have no value in common.
+    /// Distinct primitive kinds have disjoint sets of values.
     fn simple_kind(&self, ty: Ty) -> Option<Ty> {
         Some(match self.types.data(ty) {
             Data::String | Data::Text(_) => Ty::STRING,
@@ -757,7 +741,7 @@ impl Checker<'_, '_> {
         })
     }
 
-    /// Whether a type only stands for certain values, as `"a" | "b"` does.
+    /// Finite literal alternatives, such as `"a" | "b"`.
     fn has_only_values(&self, ty: Ty) -> bool {
         match self.types.data(ty) {
             Data::Boolean | Data::Enum(_) => true,
@@ -768,7 +752,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether a type is one value that no other type like this can be.
+    /// Singleton types, including enum members and unique symbols.
     fn is_value(&self, ty: Ty) -> bool {
         matches!(
             self.types.data(ty),
@@ -783,13 +767,13 @@ impl Checker<'_, '_> {
         )
     }
 
-    /// What something from outside gives back for these types. It can have them in it.
+    /// An external result may carry project types supplied through its arguments.
     pub(crate) fn outside_with(&mut self, arguments: &[Ty]) -> Ty {
         let is_plain = arguments.iter().all(|ty| self.is_plain(*ty));
         if is_plain { Ty::OUTSIDE } else { Ty::UNKNOWN }
     }
 
-    /// Whether a type has certainly nothing of the project in it.
+    /// True only if the type cannot contain project declarations.
     pub(crate) fn is_plain(&mut self, ty: Ty) -> bool {
         match self.types.data(ty).clone() {
             Data::Unknown
@@ -848,7 +832,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    // Replacing type parameters.
+    // Type parameter substitution.
 
     pub(crate) fn substitute(&mut self, ty: Ty, env: Env) -> Ty {
         if env == Env::EMPTY || !self.types.is_open(ty) {
@@ -874,8 +858,8 @@ impl Checker<'_, '_> {
         all.iter().map(|ty| self.substitute(*ty, env)).collect()
     }
 
-    /// Entries for exactly these parameters: what `inner` has for them, with `outer` applied to it,
-    /// or what `outer` has.
+    /// Restrict to `own`. Substitute `outer` into `inner` bindings, using `outer`
+    /// directly for parameters missing from `inner`.
     fn compose(&mut self, own: &[At], inner: Env, outer: Env) -> Env {
         let mut entries = Vec::new();
         for parameter in own {
@@ -970,7 +954,7 @@ impl Checker<'_, '_> {
         self.types.add_open(Data::Node(at, env), &free)
     }
 
-    /// The type parameters in a type that depends on them, without those that it has itself.
+    /// Free type parameters, excluding those bound by the node itself.
     fn free_in(&mut self, at: At) -> Rc<[At]> {
         self.once(
             |this| &mut this.inferred.free,
@@ -1020,7 +1004,7 @@ impl Checker<'_, '_> {
         all
     }
 
-    // Types in the code.
+    // Type syntax.
 
     pub(crate) fn type_at(&mut self, at: At) -> Ty {
         self.type_once(
@@ -1030,7 +1014,7 @@ impl Checker<'_, '_> {
         )
     }
 
-    /// The type at a place, if it was looked at before.
+    /// Read a completed inference result without starting a query.
     pub(crate) fn known_type_at(&self, at: At) -> Option<Ty> {
         match self.inferred.nodes.get(&at) {
             Some(Slot::Known(ty, doubt)) if *doubt != Doubt::Cut => {
@@ -1116,7 +1100,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// A name in a type, with type arguments.
     fn reference(&mut self, at: At, arguments: &[Ty]) -> Ty {
         let sym = match self.entity(at, Meaning::TYPE) {
             Meant::Symbol(sym) => sym,
@@ -1143,7 +1126,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Looks into aliases and into types that can be worked out.
+    /// Follow aliases and evaluate resolvable type expressions.
     pub(crate) fn expand(&mut self, ty: Ty) -> Ty {
         if !matches!(self.types.data(ty), Data::Alias(..) | Data::Node(..)) {
             return ty;
@@ -1161,7 +1144,7 @@ impl Checker<'_, '_> {
         )
     }
 
-    /// Like [`Self::expand`], but no part of a union is one itself.
+    /// Expand aliases and flatten nested unions.
     pub(crate) fn flat(&mut self, ty: Ty) -> Ty {
         let ty = self.expand(ty);
         if !matches!(
@@ -1200,8 +1183,8 @@ impl Checker<'_, '_> {
         self.union(all)
     }
 
-    /// Whether nothing can be of a type because of a member, as in `{ kind: "a" } & { kind: "b" }`.
-    /// Only members that certain values are written for tell this. Two objects do not.
+    /// Detect conflicting literal discriminants such as `{ kind: "a" } & { kind: "b" }`.
+    /// Object-valued properties alone do not prove a contradiction.
     fn is_impossible(&mut self, ty: Ty) -> bool {
         let Data::Intersection(parts) = self.types.data(ty).clone() else {
             return false;
@@ -1214,7 +1197,7 @@ impl Checker<'_, '_> {
             }
         }
         all.sort_by_key(|(names, _)| names.len());
-        // What only the last one has cannot contradict another.
+        // Keys unique to the largest set cannot conflict.
         let Some((_, before)) = all.split_last() else {
             return false;
         };
@@ -1245,8 +1228,8 @@ impl Checker<'_, '_> {
         })
     }
 
-    /// The parts of a union. `A & (B | C)` is `A & B | A & C`, and `{ [K in keyof T]: ... }` for a
-    /// union is one such type for each of its parts.
+    /// Distribute intersections and mapped types over unions, e.g. `A & (B | C)`
+    /// becomes `(A & B) | (A & C)`.
     fn variants(&mut self, ty: Ty) -> Option<Vec<Ty>> {
         match self.types.data(ty).clone() {
             Data::Union(parts) => Some(parts.to_vec()),
@@ -1256,7 +1239,7 @@ impl Checker<'_, '_> {
                 }
                 let parts = parts.iter().map(|part| {
                     let flat = self.flat(*part);
-                    // Names of types with members stay as they are.
+                    // Preserve named types with members.
                     match self.has_members(flat) {
                         true => *part,
                         false => flat,
@@ -1366,7 +1349,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The names of all members as a type.
+    /// Represent `keyof` as a type of member names.
     fn keys_of(&mut self, ty: Ty) -> Option<Ty> {
         let inner = self.expand(ty);
         match self.types.data(inner) {
@@ -1384,8 +1367,7 @@ impl Checker<'_, '_> {
     pub(crate) fn access(&mut self, object: Ty, index: Ty) -> Ty {
         let index = self.expand(index);
         match self.types.data(index).clone() {
-            // The lists of a package can have things of the project in them, such as the calls that
-            // a mock remembers.
+            // External arrays may contain project values, such as a mock's recorded arguments.
             Data::Digits(_) if self.expand(object) == Ty::OUTSIDE => Ty::UNKNOWN,
             Data::Text(name) | Data::Digits(name) => self.property_type(object, name),
             Data::Union(parts) => {
@@ -1408,7 +1390,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// What an index signature gives.
     fn indexed(&mut self, object: Ty, index: Index) -> Ty {
         let object = self.expand(object);
         match self.types.data(object).clone() {
@@ -1509,7 +1490,7 @@ impl Checker<'_, '_> {
             let env = this.types.add_env(all);
             this.substitute(ty, env)
         };
-        // A type parameter goes over all parts of a union.
+        // A naked type parameter distributes the conditional over unions.
         if let Data::Parameter(parameter) = *self.types.data(own) {
             match self.types.data(checked).clone() {
                 Data::Never => return Some(Ty::NEVER),
@@ -1540,7 +1521,7 @@ impl Checker<'_, '_> {
             matches!(this.type_node(at.to(node)), Type::Keyword(Keyword::Never))
         };
         let fits = match fits {
-            // The code uses the result, so it is not `never`.
+            // Assume a usable result excludes a `never` branch.
             None if is_never(self, *no) => Some(true),
             None if is_never(self, *yes) => Some(false),
             fits => fits,
@@ -1556,8 +1537,7 @@ impl Checker<'_, '_> {
         })
     }
 
-    /// Whether the first type in a conditional type extends the second. `None` if that is not
-    /// certain.
+    /// Evaluate the `extends` test of a conditional type. `None` means indeterminate.
     pub(crate) fn condition(&mut self, at: At, env: Env) -> Option<bool> {
         let Type::Conditional { check, extends, .. } = *self.type_node(at) else {
             return None;
@@ -1569,7 +1549,7 @@ impl Checker<'_, '_> {
         self.is_assignable(checked, extended)
     }
 
-    /// What a type that depends on type parameters can be at most.
+    /// Upper bound of a dependent type under the current substitutions.
     pub(crate) fn bound_of_node(&mut self, at: At, env: Env) -> Ty {
         match self.type_node(at) {
             Type::KeyOf(_) => Ty::STRING,
@@ -1603,7 +1583,7 @@ impl Checker<'_, '_> {
 
     // Elements and promises.
 
-    /// The type arguments of a class or interface that a type is or extends.
+    /// Type arguments of `wanted` on the type itself or an inherited instance.
     pub(crate) fn as_instance(&mut self, ty: Ty, wanted: Sym) -> Option<Rc<[Ty]>> {
         let ty = self.expand(ty);
         self.once(
@@ -1655,7 +1635,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// What is in an array, or what a loop with `of` gets.
+    /// Array element or `for ... of` iteration type.
     pub(crate) fn element_of(&mut self, ty: Ty) -> Ty {
         let ty = self.expand(ty);
         match self.types.data(ty).clone() {
@@ -1693,7 +1673,7 @@ impl Checker<'_, '_> {
                 self.deeper(Ty::UNKNOWN, |this| {
                     let iterator = this.called_property(ty, WORDS.iterator);
                     if iterator == Ty::UNKNOWN {
-                        // Something like an array has an index signature.
+                        // Array-like types may expose only a numeric index signature.
                         return this.indexed(ty, Index::Number);
                     }
                     let own = this.global(WORDS.iterable);
@@ -1710,7 +1690,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// What a loop with `for await` gets.
+    /// Element type for `for await ... of`.
     fn async_element_of(&mut self, ty: Ty) -> Ty {
         let ty = self.expand(ty);
         if let Some(sym) = self.global(WORDS.async_iterable)
@@ -1734,7 +1714,6 @@ impl Checker<'_, '_> {
         self.awaited(element)
     }
 
-    /// What a function without arguments returns.
     fn called(&mut self, function: Ty) -> Ty {
         let signatures = self.signatures(function, false);
         let mut fitting = signatures.iter();
@@ -1751,7 +1730,6 @@ impl Checker<'_, '_> {
         self.called(function)
     }
 
-    /// What `await` gives.
     pub(crate) fn awaited(&mut self, ty: Ty) -> Ty {
         let ty = self.expand(ty);
         match self.types.data(ty).clone() {
@@ -1772,7 +1750,7 @@ impl Checker<'_, '_> {
                         return self.deeper(Ty::UNKNOWN, |this| this.awaited(inner));
                     }
                 }
-                // Something with an own `then`.
+                // Structural thenable rather than a known Promise instance.
                 match self.property(ty, WORDS.then) {
                     Lookup::No => ty,
                     Lookup::Outside | Lookup::Unknown => ty,
@@ -1818,7 +1796,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Does something with every type that is possible.
+    /// Transform each alternative without turning an uncertain choice into a union.
     fn each(&mut self, parts: &[Ty], mut change: impl FnMut(&mut Self, Ty) -> Ty) -> Ty {
         let mut all = Vec::with_capacity(parts.len());
         for part in parts {
@@ -1843,7 +1821,7 @@ impl Checker<'_, '_> {
         self.type_of_decls(&decls)
     }
 
-    /// The type of something with several declarations.
+    /// Resolve a merged declaration group.
     pub(crate) fn type_of_decls(&mut self, decls: &[At]) -> Ty {
         if !self.spend(decls.len()) {
             return Ty::UNKNOWN;
@@ -1908,7 +1886,7 @@ impl Checker<'_, '_> {
                     return Ty::OUTSIDE;
                 }
                 if decl.value != NONE && !decl.results.is_empty() {
-                    // A list that was empty at first.
+                    // Infer the element type of `[]` from subsequent writes.
                     let results = self.values_given(at);
                     let code = decl.results.iter().map(|result| at.to(*result));
                     let element = self.reduced(results, code.collect());
@@ -1916,11 +1894,11 @@ impl Checker<'_, '_> {
                 }
                 if decl.value != NONE {
                     if self.is_empty_list(at.to(decl.value)) {
-                        // It gets its type from something that is not understood.
+                        // No recorded writes establish the element type.
                         return self.array_of(Ty::UNKNOWN);
                     }
                     let ty = self.type_of(at.to(decl.value));
-                    // What a `const` stands for can never be something else.
+                    // Only mutable bindings widen literal initializers.
                     return match decl.has(flags::CONST) {
                         true => ty,
                         false => self.widen(ty),
@@ -1942,8 +1920,7 @@ impl Checker<'_, '_> {
                     return self.type_at(at.to(decl.ty));
                 }
                 if decl.value == NONE {
-                    // A signature without a type is `any`. The constructor of a class can say
-                    // more, but not in a way that others see.
+                    // Constructor assignments are not available to infer an untyped property here.
                     return Ty::UNKNOWN;
                 }
                 let ty = self.type_of(at.to(decl.value));
@@ -1975,12 +1952,11 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether an expression is `[]`.
     pub(crate) fn is_empty_list(&self, at: At) -> bool {
         matches!(self.expr_node(at), Expr::Array { elements, .. } if elements.is_empty())
     }
 
-    /// The types of what a variable gets behind its declaration.
+    /// Types of assignments after the variable declaration.
     fn values_given(&mut self, at: At) -> Vec<Ty> {
         let results = self.decl(at).results.iter().map(|result| {
             let ty = self.type_of(at.to(*result));
@@ -2023,10 +1999,10 @@ impl Checker<'_, '_> {
         Ty::UNKNOWN
     }
 
-    /// The type that the place of a function gives its parameter.
+    /// Infer an unannotated parameter from its function's contextual type.
     fn parameter_from_context(&mut self, at: At) -> Ty {
         let decl = self.decl(at);
-        // A property that a parameter declares has the class around it, not the constructor.
+        // Parameter properties belong to the class, not the constructor.
         let Some(function) = self
             .parent(at)
             .filter(|_| !decl.has(flags::PARAMETER_PROPERTY))
@@ -2056,7 +2032,7 @@ impl Checker<'_, '_> {
         })
     }
 
-    /// Something that the place of a function says about it.
+    /// Query the function's contextual type.
     fn told_by_context(
         &mut self,
         function: At,
@@ -2075,8 +2051,7 @@ impl Checker<'_, '_> {
         self.choice(possible)
     }
 
-    /// Whether an object is the result of a function, and one of the types that are expected for that
-    /// function is not known.
+    /// An unannotated return whose contextual function union contains `UNKNOWN`.
     pub(crate) fn is_result_for_unknown(&mut self, context: At) -> bool {
         let mut context = context;
         if let Context::Object { context: outer, .. } = *self.context_node(context) {
@@ -2097,14 +2072,13 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type that the place of a function gives to what `this` is in it.
     fn this_from_context(&mut self, function: At) -> Ty {
         self.told_by_context(function, Self::this_type)
     }
 
-    // What functions return.
+    // Return type inference.
 
-    /// What a function returns, with its type parameters in it.
+    /// Return type before substituting the function's type arguments.
     pub(crate) fn result_of(&mut self, at: At) -> Ty {
         self.type_once(
             |this| &mut this.inferred.results,
@@ -2152,12 +2126,12 @@ impl Checker<'_, '_> {
             decl.kind == DeclKind::Method && self.decl(at.to(decl.parent)).kind == DeclKind::Object
         };
         let result = match results.is_empty() {
-            // Declarations and the methods of classes have to say it.
+            // Function declarations and class methods need an explicit `never` annotation.
             true if !decl.has(flags::ENDS) && (decl.has(flags::EXPRESSION) || is_in_object()) => {
                 Ty::NEVER
             }
             true => Ty::VOID,
-            // Literals stay as they are, which only makes the type more precise.
+            // Preserve literal return types rather than widening them.
             false => {
                 let code = decl.results.iter().map(|result| at.to(*result));
                 self.reduced(results, code.collect())
@@ -2180,14 +2154,13 @@ impl Checker<'_, '_> {
         )
     }
 
-    /// The type of the instance or class that `this` is in a member of a class, or in a function.
+    /// Resolve `this` from the enclosing function, class or instance context.
     fn type_of_this(&mut self, owner: At) -> Ty {
         let mut at = owner;
         while at.index != NONE && self.spend(1) {
             let decl = self.decl(at);
             match decl.kind {
                 DeclKind::Class => {
-                    // A static block.
                     let sym = self.symbol_of(at);
                     return self.types.add(Data::Value(sym));
                 }
@@ -2237,9 +2210,8 @@ impl Checker<'_, '_> {
         Ty::UNKNOWN
     }
 
-    /// What `this` is in the methods of an object.
     fn this_in_object(&mut self, object: At) -> Ty {
-        // The nearest `ThisType` around it counts, and without one the type that is expected.
+        // Prefer the nearest enclosing `ThisType` over the contextual type.
         let mut expected = Ty::UNKNOWN;
         let mut next = Some(object);
         while let Some(at) = next {
@@ -2392,7 +2364,7 @@ impl Checker<'_, '_> {
             Expr::NonNull(inner) => {
                 let ty = self.type_of(at.to(*inner));
                 match self.non_null(ty) {
-                    // Whoever writes this knows more than the conditions say.
+                    // If flow rules out every non-null value, retry `x!` on the declared type.
                     Ty::NEVER | Ty::UNDEFINED | Ty::NULL | Ty::VOID => {
                         let ty = self.declared_type(at.to(*inner));
                         self.non_null(ty)
@@ -2427,7 +2399,7 @@ impl Checker<'_, '_> {
                 let left = self.non_null(left);
                 let right = at.to(*right);
                 let types = vec![left, self.type_of(right)];
-                // An object on the left is never replaced by what stands on the right.
+                // A left-hand object always wins `||` and `??`.
                 self.reduced(types, vec![right])
             }
             Expr::Choice { yes, no, .. } => {
@@ -2477,7 +2449,7 @@ impl Checker<'_, '_> {
                 };
                 self.with_default(ty, at.to(*default))
             }
-            // Members that were taken before are not asked for in code that compiles.
+            // Reuse the source type for rest, assuming valid code never reads excluded keys.
             Expr::Rest { source, .. } => self.type_of(at.to(*source)),
             Expr::RestElements(source) => {
                 let source = self.type_of(at.to(*source));
@@ -2494,7 +2466,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The element of an array in the code, if it is certain which one it is.
+    /// Resolve a literal array index only when its position is known.
     fn element_in(&self, array: At, index: u32) -> Option<At> {
         let Expr::Array { elements, .. } = self.expr_node(array) else {
             return None;
@@ -2530,7 +2502,7 @@ impl Checker<'_, '_> {
         let default = self.type_of(default);
         let default = self.widen(default);
         match ty {
-            // The default alone would say too little.
+            // The default applies only to `undefined`, not every unknown value.
             Ty::UNKNOWN => Ty::UNKNOWN,
             _ => self.merged(vec![ty, default]),
         }
@@ -2573,7 +2545,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type of a name or member without what is known at its place.
+    /// Type before control-flow narrowing at this use site.
     pub(crate) fn declared_type(&mut self, at: At) -> Ty {
         match self.expr_node(at) {
             Expr::Name { binding, .. } => {
@@ -2594,7 +2566,7 @@ impl Checker<'_, '_> {
             } => {
                 let object = at.to(*object);
                 let ty = self.type_of(object);
-                // `super` has the members of the base, but `this` stays the same in them.
+                // Resolve `super` on the base without rebinding `this`.
                 let receiver = match self.expr_node(object) {
                     Expr::Super(owner) => self.type_of_this(object.to(*owner)),
                     _ => self.expand(ty),
@@ -2623,7 +2595,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type of a member that is read, which can be missing.
+    /// Include `undefined` when reading an optional member.
     fn read_property(&mut self, ty: Ty, name: Name, receiver: Ty) -> Ty {
         let ty = self.expand(ty);
         match self.property_on(ty, name, receiver) {
@@ -2636,7 +2608,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Adds `undefined` to the type of something that can be missing.
     pub(crate) fn or_nothing(&mut self, ty: Ty, can_miss: bool) -> Ty {
         match ty {
             Ty::UNKNOWN | Ty::OUTSIDE | Ty::ANY => ty,
@@ -2653,7 +2624,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    // What is expected at a place.
+    // Contextual typing.
 
     pub(crate) fn context_type(&mut self, at: At) -> Ty {
         self.type_once(
@@ -2695,8 +2666,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The parts of a union that an object can be. `{ type: "a" }` is not `{ type: "b" }`. If that
-    /// is not known for a part, it is one of these.
+    /// Discard only incompatible union alternatives, such as `{ type: "b" }` for `{ type: "a" }`.
     pub(crate) fn fitting(&mut self, ty: Ty, object: At) -> Ty {
         let flat = self.flat(ty);
         let mut parts = match self.types.data(flat).clone() {
@@ -2758,7 +2728,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type of an expression if only one value has it, or if nobody knows the type.
+    /// Keep singleton types and `UNKNOWN` distinct from known non-singletons.
     fn single_value(&mut self, at: At) -> Option<Ty> {
         let mut at = at;
         while let Expr::Same(inner) = self.expr_node(at)

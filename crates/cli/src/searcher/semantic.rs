@@ -459,8 +459,8 @@ pub(super) fn search_semantic_channel_hits(
                     "semantic storage chunk preview load failed for repository '{storage_repository_id}' snapshot '{snapshot_id}': {err}"
                 ))
             })?;
-        // Files can be newer than their embeddings. A passage of such a file counts only while the
-        // file still contains it, at the line where it is now.
+        // Older embeddings remain valid only for passages still present in live text.
+        // Report each surviving passage at its current line.
         let embeddings_are_older = repository.snapshot_id.as_ref() != Some(&snapshot_id);
         let to_find = previews
             .values()
@@ -700,8 +700,7 @@ pub(super) fn search_semantic_channel_hits(
     })
 }
 
-/// The line where a stored passage starts in `text`, the closest to its old line if it occurs more
-/// than once.
+/// Resolve duplicate passages to the occurrence nearest the indexed line.
 fn current_start_line(text: &str, passage: &SemanticChunkPayload) -> Option<usize> {
     let mut line = 1;
     let mut counted = 0;

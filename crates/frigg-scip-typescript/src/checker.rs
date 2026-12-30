@@ -1,8 +1,5 @@
-//! What one file sees of the project, and what its names lead to.
-//!
-//! A [`Checker`] reads the units of other files when something in them matters, and finds out
-//! types with the functions in [`crate::infer`], [`crate::members`], [`crate::calls`] and
-//! [`crate::narrow`]. Everything about other files comes from the questions of a [`View`].
+//! File-scoped TypeScript lookup and declaration merging. [`Checker`] loads external units
+//! on demand through [`View`] queries so incremental updates track cross-file dependencies.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,7 +22,7 @@ use crate::memo::{Circles, Memo};
 use crate::project::{Answer, DeclId, Entity, FileAnswer, Question, Space, UnitId};
 use crate::types::Types;
 
-/// Something in a list of a unit, by the number of the unit in the [`Checker`].
+/// Unit-local index paired with its unit number in the [`Checker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct At {
     pub unit: u32,
@@ -33,36 +30,34 @@ pub(crate) struct At {
 }
 
 impl At {
-    /// Another entry of the same unit.
     pub(crate) fn to(self, index: u32) -> Self {
         Self { index, ..self }
     }
 }
 
-/// What stands between a result and the certainty that the code means it.
+/// Uncertainty propagated through dependent lookups, ordered by severity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Doubt {
     #[default]
     None,
-    /// It comes from something that nobody knows, such as a module in JavaScript. That can have
-    /// names that nothing else declares.
+    /// An unindexed source such as JavaScript may introduce otherwise undeclared names.
     Unread,
-    /// Something was left out because of a limit, or code that nobody can read could say more.
+    /// A traversal limit or parse gap may hide relevant declarations.
     Cut,
 }
 
-/// All declarations that together are one thing, by its number in the [`Checker`].
+/// Checker-local identity of a merged declaration group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Sym(pub u32);
 
-/// What a name stands for.
+/// Resolved binding or reason for the absence of a project target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Meant {
     Symbol(Sym),
     Module(Space),
-    /// Something from a package or from the platform.
+    /// External package or platform binding.
     Outside,
-    /// The code does not settle it, or it could not be found out.
+    /// Lookup could not establish a unique meaning.
     Unknown,
 }
 
@@ -70,7 +65,7 @@ pub(crate) enum Meant {
 struct UnitView<'v> {
     unit: &'v Unit,
     keys: &'v [Option<Key>],
-    /// The module that it is in. Modules of the file itself have their number instead.
+    /// Local modules use file-relative indices rather than project keys.
     module: Home,
     is_library: bool,
     is_outside: bool,
@@ -93,10 +88,10 @@ pub(crate) struct Checker<'v, 'p> {
     /// For each module of the file, the number of its first unit and the names of its specifiers.
     own_modules: Vec<(u32, Vec<Name>)>,
     answer: Rc<FileAnswer<'p>>,
-    /// Whether `undefined` is a type of its own. Without that, everything can be `undefined`.
+    /// Whether strict null checking treats `undefined` as a distinct type.
     pub(crate) is_strict: Option<bool>,
     pub(crate) has_strict_functions: Option<bool>,
-    /// Numbers of the declarations of each own unit in the facts of the file.
+    /// Maps local declaration indices to pruned facts.
     orders: Vec<Option<&'v Order>>,
     /// The first units are those of the file itself.
     units: Vec<UnitView<'v>>,
@@ -106,7 +101,7 @@ pub(crate) struct Checker<'v, 'p> {
     symbols: Vec<Rc<[At]>>,
     symbol_numbers: FxHashMap<At, Sym>,
     symbols_of: FxHashMap<At, Sym>,
-    /// Symbols with declarations that are not known.
+    /// Symbols whose declaration lists may be incomplete.
     incomplete: FxHashSet<Sym>,
     bindings: Memo<(Home, u32, u32, Name, u8), Meant>,
     entities: Memo<At, Meant>,
@@ -116,7 +111,7 @@ pub(crate) struct Checker<'v, 'p> {
     /// The type parameters around the members of a declaration.
     around: FxHashMap<At, Rc<[At]>>,
 
-    /// What was met since this was cleared.
+    /// Highest uncertainty encountered since the last reset.
     pub(crate) doubt: Cell<Doubt>,
     pub(crate) circles: Circles,
     pub(crate) types: Types<'v>,
@@ -127,11 +122,11 @@ pub(crate) struct Checker<'v, 'p> {
 
 static NOTHING: LazyLock<Unit> = LazyLock::new(Unit::default);
 
-/// What a name means is not known if there are more declarations of it than this.
+/// Larger declaration groups cannot resolve to a definite symbol.
 pub(crate) const MAX_MERGED: usize = 256;
 
 impl<'v, 'p> Checker<'v, 'p> {
-    /// Returns `None` if nothing is known about the declarations of the file.
+    /// Requires declaration facts for the current file.
     pub(crate) fn new(
         path: &str,
         own: &'v FileIr<'v>,
@@ -201,7 +196,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         })
     }
 
-    /// Does something one level deeper. `other` is the result if that is too deep.
+    /// On depth exhaustion record a cut and return the caller's fallback.
     pub(crate) fn deeper<T>(&mut self, other: T, inner: impl FnOnce(&mut Self) -> T) -> T {
         let budget = self.budget;
         budget.deeper(|| inner(self)).unwrap_or_else(|| {
@@ -210,7 +205,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         })
     }
 
-    /// Something is left out, so nothing is certain that comes from it.
+    /// Mark all dependent results inconclusive.
     pub(crate) fn cut(&self) {
         self.doubt.set(Doubt::Cut);
     }
@@ -227,7 +222,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.budget.spend(steps)
     }
 
-    // Units and what is in them.
+    // Unit indexing.
 
     fn unit_number(&mut self, id: UnitId) -> u32 {
         if let Some(number) = self.units_by_id.get(&id) {
@@ -284,7 +279,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         })
     }
 
-    /// The unit with a number in a module of the file itself.
     pub(crate) fn own_unit(&self, module: u32, unit: u32) -> u32 {
         self.own_modules[module as usize].0 + unit
     }
@@ -303,7 +297,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         *unit.keys.get(index as usize)?
     }
 
-    /// The symbol of a module of the file itself.
     pub(crate) fn own_module_key(&self, module: u32) -> Option<Key> {
         let module = self.answer.modules.get(module as usize);
         module.map(|module| module.key)
@@ -313,8 +306,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.units[unit as usize].unit
     }
 
-    /// Whether the code says which of two declarations with the same name comes first. Between
-    /// modules it does not, and what the platform has comes last.
+    /// Declaration order is undefined across modules. Platform declarations come last.
     pub(crate) fn has_order(&self, first: At, other: At) -> bool {
         let of = |at: At| self.units[at.unit as usize].module;
         of(first) == of(other) || self.is_library(other)
@@ -355,8 +347,8 @@ impl<'v, 'p> Checker<'v, 'p> {
         some(self.decl(at).parent).map(|parent| at.to(parent))
     }
 
-    /// The type parameters that are visible in a declaration and not its own. Classes and
-    /// interfaces stand for `this` in them.
+    /// Collect enclosing type parameters, excluding the declaration's own. Classes and
+    /// interfaces also bind the `this` type.
     pub(crate) fn parameters_around(&mut self, at: At) -> Rc<[At]> {
         let Some(parent) = self.parent(at) else {
             return Rc::default();
@@ -372,7 +364,7 @@ impl<'v, 'p> Checker<'v, 'p> {
                 break;
             }
             match decl.kind {
-                // Only those of `infer` and mapped types are around something.
+                // Only `infer` and mapped type parameters can enclose other bindings.
                 DeclKind::TypeParameter | DeclKind::Class | DeclKind::Interface => all.push(at),
                 _ => {}
             }
@@ -390,7 +382,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         Rc::clone(&self.symbols[sym.0 as usize])
     }
 
-    /// The symbol that consists of these declarations. There is at least one.
+    /// Intern a nonempty group of merged declarations.
     fn intern(&mut self, decls: &[At]) -> Sym {
         if let Some(sym) = self.symbol_numbers.get(&decls[0]) {
             return *sym;
@@ -430,13 +422,12 @@ impl<'v, 'p> Checker<'v, 'p> {
         }
     }
 
-    /// Something that broken code could say. Nothing is certain that comes from it.
+    /// Propagate uncertainty from a possible declaration in a parse gap.
     fn lost(&self) -> Meant {
         self.cut();
         Meant::Unknown
     }
 
-    /// The symbol that a declaration belongs to, with all other declarations of it.
     pub(crate) fn symbol_of(&mut self, at: At) -> Sym {
         if let Some(sym) = self.symbols_of.get(&at) {
             return *sym;
@@ -452,7 +443,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         sym
     }
 
-    /// Whether something can have other declarations than those that are known.
     pub(crate) fn is_incomplete(&self, sym: Sym) -> bool {
         let is_broken = |at: &At| {
             let decl = self.decl(*at);
@@ -461,7 +451,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.incomplete.contains(&sym) || self.decls(sym).iter().any(is_broken)
     }
 
-    /// All declarations that belong together with this one. `None` if that is not known.
+    /// Collect merged declarations, returning `None` if the full set cannot be established.
     fn find_merged(&mut self, at: At) -> Option<Vec<At>> {
         let decl = self.decl(at);
         if !decl.has(flags::NAMED) {
@@ -494,7 +484,7 @@ impl<'v, 'p> Checker<'v, 'p> {
             }
             return Some(decls);
         }
-        // Nobody else sees it.
+        // Unit-local declarations cannot merge across files.
         let Some(id) = self.id_of(at) else {
             return Some(vec![at]);
         };
@@ -515,14 +505,13 @@ impl<'v, 'p> Checker<'v, 'p> {
         Meant::Symbol(self.symbol_of(at))
     }
 
-    /// The first declaration of a symbol that can be used in a way.
+    /// First declaration supporting the requested meaning.
     pub(crate) fn decl_with(&self, sym: Sym, meaning: Meaning) -> Option<At> {
         let mut decls = self.symbols[sym.0 as usize].iter().copied();
         decls.find(|at| self.decl(*at).kind.meaning().overlaps(meaning))
     }
 
-    /// Whether the main part of something is not in the repository, so that it can have more
-    /// members than those that are known.
+    /// An external declaration may have members beyond the project's augmentations.
     pub(crate) fn is_outside(&self, sym: Sym) -> bool {
         let decls = &self.symbols[sym.0 as usize];
         decls.iter().any(|at| {
@@ -531,7 +520,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         })
     }
 
-    /// The members that a namespace exports, or those of an enum.
     pub(crate) fn namespace_table(&mut self, sym: Sym) -> Rc<Table> {
         if let Some(table) = self.namespace_tables.get(&sym) {
             return Rc::clone(table);
@@ -557,8 +545,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         table
     }
 
-    /// Something that a namespace exports, or a member of an enum. `None` if there is nothing with
-    /// this name.
+    /// Look up a namespace export or enum member, allowing for merged static members.
     pub(crate) fn namespace_member(&mut self, sym: Sym, name: Name) -> Option<Meant> {
         let table = self.namespace_table(sym);
         let Some(decls) = table.get(&name) else {
@@ -578,7 +565,7 @@ impl<'v, 'p> Checker<'v, 'p> {
 
     // Names.
 
-    /// What a specifier means for the code in a unit.
+    /// Resolve a specifier relative to the unit's home module.
     fn target(&mut self, home: Home, specifier: Name) -> Meant {
         let module = match home {
             Home::Own(module) => self.own_module_key(module),
@@ -596,7 +583,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.target(self.units[unit as usize].module, specifier)
     }
 
-    /// What a module exports with a name, or what it means that it does not.
     pub(crate) fn export(&mut self, space: Space, name: Name) -> Meant {
         match self.find_export(space, name) {
             Some(meant) => meant,
@@ -616,7 +602,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         Some(self.meant(Some(answer)))
     }
 
-    /// What an import in the file itself brings.
     pub(crate) fn imported(&mut self, module: u32, specifier: u32, name: Imported) -> Meant {
         let Some(specifier) = self.own_specifier(module, specifier) else {
             return Meant::Unknown;
@@ -634,7 +619,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         }
     }
 
-    /// The name of a specifier in the file itself, by its number in the module.
     pub(crate) fn own_specifier(&self, module: u32, number: u32) -> Option<Name> {
         let (_, specifiers) = self.own_modules.get(module as usize)?;
         specifiers.get(number as usize).copied()
@@ -644,7 +628,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         &self.own.modules[module as usize].names
     }
 
-    /// What a name means at the top of a module.
     fn top_name(&mut self, home: Home, name: Name, meaning: Meaning) -> Meant {
         let ask = |this: &mut Self, module: Key| {
             let answer = this.view.ask(Question::Top {
@@ -696,8 +679,7 @@ impl<'v, 'p> Checker<'v, 'p> {
             });
             return self.meant(answer);
         }
-        // A block sees the names of the file around it, and what the module exports to which it
-        // adds something.
+        // An augmentation sees the enclosing file's bindings and the target module's exports.
         if module != 0 && !self.own_names(0).locals_of(name).is_empty() {
             return self.top_name(Home::Own(0), name, meaning);
         }
@@ -722,7 +704,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         found
     }
 
-    /// Something that every file sees, by its name.
     pub(crate) fn global(&mut self, name: Name) -> Option<Sym> {
         if let Some((known, doubt)) = self.known_globals.get(&name) {
             self.add_doubt(*doubt);
@@ -743,7 +724,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         found
     }
 
-    /// What a name in a unit means.
     pub(crate) fn binding(&mut self, at: At, binding: &Binding, meaning: Meaning) -> Meant {
         if let Some(local) = some(binding.local) {
             return self.meant_by_decl(at.to(local));
@@ -801,7 +781,6 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.top_name(home, binding.name, meaning)
     }
 
-    /// What a name in a type means, by its node.
     pub(crate) fn entity(&mut self, at: At, meaning: Meaning) -> Meant {
         self.once(
             |this| &mut this.entities,
@@ -835,17 +814,16 @@ impl<'v, 'p> Checker<'v, 'p> {
         }
     }
 
-    /// Whether anything in the project has this name. If not, the name cannot mean something in it.
     pub(crate) fn is_declared(&self, name: Name) -> bool {
         self.view.ask(Question::Declared(name)).is_some()
     }
 
-    /// Whether a type from outside has more members than those from outside.
+    /// Does the project augment an external type with this member name?
     pub(crate) fn is_added_outside(&self, name: Name) -> bool {
         self.view.ask(Question::AddedOutside(name)).is_some()
     }
 
-    /// Whether code that nobody could read may declare this name anywhere.
+    /// Could unreadable code declare this name?
     pub(crate) fn is_unsure(&self, name: Name) -> bool {
         self.view.ask(Question::Unsure(name)).is_some()
     }

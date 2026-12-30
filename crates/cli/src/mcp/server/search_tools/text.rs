@@ -1,7 +1,4 @@
-//! `search_text` implementation with repository scoping and freshness metadata.
-//!
-//! Lexical search over manifest-scoped files with repository freshness metadata for
-//! response-cache eligibility.
+//! `search_text` pattern and path filters, lexical results, and snapshot-bound pagination.
 
 use super::*;
 use crate::mcp::server_cache::ContinuationBinding;

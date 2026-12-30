@@ -1,4 +1,4 @@
-//! Turns a lex function into the tables that `LexTable` in the table crate reads.
+//! Compiles lexer transitions into ASCII classes and shared non-ASCII range tables.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -52,8 +52,7 @@ impl LexTable {
             })
         };
 
-        // The columns of the ASCII characters and, last, of the end of the file. Equal columns are
-        // one class.
+        // ASCII and EOF share a class only when every state gives them identical transitions.
         let columns: Vec<Vec<u16>> = (0..=128)
             .map(|column| match column {
                 128 => states.iter().map(|state| next(state, 0, true)).collect(),

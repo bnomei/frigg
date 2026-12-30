@@ -1,8 +1,5 @@
-//! Reads the part of TOML that Cargo manifests use: tables, arrays of tables, dotted and quoted
-//! keys, strings, arrays, inline tables, and bare values.
-//!
-//! A manifest that Cargo rejects may be read anyway. Bare values other than `true` and `false` keep
-//! their text, because no number or date in a manifest matters here.
+//! Permissive TOML subset for Cargo metadata, not manifest validation.
+//! Bare values other than booleans retain their spelling; dates and numbers are not interpreted.
 
 use std::collections::BTreeMap;
 
@@ -40,7 +37,6 @@ impl Value {
     }
 }
 
-/// Follows `path` through nested tables.
 pub(crate) fn get<'t>(table: &'t Table, path: &[&str]) -> Option<&'t Value> {
     let (last, parents) = path.split_last()?;
     let mut table = table;
@@ -50,7 +46,7 @@ pub(crate) fn get<'t>(table: &'t Table, path: &[&str]) -> Option<&'t Value> {
     table.get(*last)
 }
 
-/// Reads a document. Lines that make no sense are skipped, so an unfinished edit costs one line.
+/// Recover from malformed entries by skipping to the next line.
 pub(crate) fn parse(text: &str) -> Table {
     let mut parser = Parser {
         rest: text,
@@ -94,7 +90,7 @@ pub(crate) fn parse(text: &str) -> Table {
     }
 }
 
-/// The table at `path`, which is created if it is missing. An array of tables means its last one.
+/// Create missing tables. An array of tables selects its most recent element.
 fn open<'t>(root: &'t mut Table, path: &[String]) -> Option<&'t mut Table> {
     let mut table = root;
     for name in path {
@@ -121,13 +117,13 @@ fn insert(table: &mut Table, key: &[String], value: Value) {
     }
 }
 
-/// Longer keys and deeper values are skipped. No manifest comes close.
+/// Bound nested values and dotted key depth independently of key component length.
 const MAX_DEPTH: usize = 32;
 const MAX_KEY: usize = 1000;
 
 struct Parser<'a> {
     rest: &'a str,
-    /// How many arrays and inline tables are around the value that is read now.
+    /// Array and inline-table nesting, separate from dotted key depth.
     depth: usize,
 }
 

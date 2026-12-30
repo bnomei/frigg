@@ -1,7 +1,6 @@
 //! Protobuf wire format primitives: varints, tags, and length-delimited values.
 //!
-//! The reader never trusts a length. Every length is checked against the bytes that are left before
-//! it is used, and values borrow from the input, so malformed bytes can neither panic nor allocate.
+//! The reader checks lengths against the enclosing message before borrowing field values.
 
 use std::ops::Range;
 
@@ -12,16 +11,14 @@ const FIXED64: u8 = 1;
 const LENGTH_DELIMITED: u8 = 2;
 const FIXED32: u8 = 5;
 
-/// Position and reason for bytes that are not a valid protobuf message.
+/// Wire errors use absolute offsets even within nested messages.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[error("{reason} at byte {offset}")]
 pub(crate) struct WireError {
-    /// Byte offset from the start of the payload.
     pub offset: usize,
     pub reason: WireErrorReason,
 }
 
-/// What made a protobuf message unreadable.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WireErrorReason {
     #[error("message ends in the middle of a value")]
@@ -36,7 +33,7 @@ pub(crate) enum WireErrorReason {
     InvalidUtf8,
 }
 
-/// One field value; `Fixed` covers the two fixed-width types, which no SCIP field uses.
+/// `Fixed` skips both fixed-width wire types without decoding their values.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Value<'a> {
     Varint(u64),
@@ -44,7 +41,6 @@ pub(super) enum Value<'a> {
     Fixed,
 }
 
-/// What stands before the value of a field.
 enum Head {
     Varint(u64),
     Bytes { length: u64, is_message: bool },
@@ -58,14 +54,13 @@ pub(super) struct Message<'a> {
 }
 
 impl<'a> Message<'a> {
-    /// The most bytes that the head of a field takes: two varints.
+    /// Upper bound for the tag and length or value: two ten-byte varints.
     pub(super) const MAX_HEAD: usize = 20;
 
     pub(super) fn new(bytes: &'a [u8], offset: usize) -> Self {
         Self { bytes, offset }
     }
 
-    /// Reads these bytes as a string.
     pub(super) fn text(self) -> Result<&'a str, WireError> {
         std::str::from_utf8(self.bytes).map_err(|error| WireError {
             offset: self.offset + error.valid_up_to(),
@@ -97,9 +92,9 @@ impl<'a> Message<'a> {
         Ok(Some((number, value)))
     }
 
-    /// Finds the next field without its bytes, of which this message may hold only the first
-    /// [`Self::MAX_HEAD`]. Returns the field number, where the value lies in the payload that ends
-    /// at `payload_end`, and whether it is a nested message.
+    /// Locates a field from its header alone, checking the body against `payload_end`.
+    /// Returns the field number, absolute body range and length-delimited flag.
+    /// Varints are part of the header and have an empty body range.
     pub(super) fn locate_field(
         mut self,
         payload_end: usize,
@@ -196,7 +191,6 @@ impl<'a> Message<'a> {
     }
 }
 
-/// Appends a varint.
 pub(super) fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value > 0x7f {
         out.push((value & 0x7f) as u8 | 0x80);
@@ -233,6 +227,6 @@ pub(super) fn put_message(out: &mut Vec<u8>, field: u32, encode: impl FnOnce(&mu
     encode(out);
     let body = out.len();
     put_length_prefix(out, field, body - start);
-    // The prefix was written after the body; rotate it to the front.
+    // In-place rotation avoids a second buffer for the nested message.
     out[start..].rotate_left(body - start);
 }

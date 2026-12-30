@@ -1,11 +1,6 @@
-//! Per-file extraction results, kept across snapshots.
-//!
-//! A row belongs to a path and carries the key of the content and extractor that produced it, so
-//! readers compare that key with the current file and never depend on which snapshot wrote the row.
-//!
-//! `source_facts` can have several versions for a path, and `current_facts` names the one that the
-//! last index run saw. The others belong to a snapshot that is kept, because the files may go back to
-//! it, as when someone switches between two branches.
+//! Versioned extraction results for incremental indexing. `current_facts` selects
+//! one stored version per path; retained snapshots can reference other versions.
+//! Readers must check the content and extractor key before reusing either version.
 
 use std::collections::HashSet;
 
@@ -14,12 +9,12 @@ use rustc_hash::FxHashMap;
 
 use super::*;
 
-/// Ids of the facts that belong to a kept snapshot. A damaged list has none, so their files are parsed.
+/// Invalid JSON exposes no retained IDs, forcing a fresh parse instead of reuse.
 const KEPT_FACTS: &str =
     "json_each(iif(json_valid(snapshot.kept_facts), snapshot.kept_facts, '[]'))";
 
 impl StorageSession {
-    /// Loads the stored facts, current or not, of the files whose path satisfies `wanted`.
+    /// Selects current versions by path without checking them against the working tree.
     pub(crate) fn load_source_facts(
         &self,
         repository_id: &str,
@@ -55,8 +50,7 @@ impl StorageSession {
         .map_err(failed)
     }
 
-    /// Several kept branches can have different versions of the same path. Select by content
-    /// without loading their parse results. A version shared by several snapshots occurs once.
+    /// Filters by path and content key without reading parse results. Returns one ID per path.
     pub(crate) fn kept_source_facts_ids(
         &self,
         repository_id: &str,
@@ -80,7 +74,7 @@ impl StorageSession {
         Ok(ids)
     }
 
-    /// Ids can be reused after pruning. Return the actual path and key for the reader to check.
+    /// IDs can be reused after pruning. Return the actual path and key for the reader to check.
     pub(crate) fn load_kept_source_facts(
         &self,
         repository_id: &str,
@@ -103,7 +97,7 @@ impl StorageSession {
             .collect()
     }
 
-    /// Calls `read` with the path of each file that has facts, and with their content key.
+    /// Visits current paths and content keys without reading the fact blobs.
     pub(crate) fn read_source_facts_keys(
         &self,
         repository_id: &str,
@@ -125,7 +119,7 @@ impl StorageSession {
             })
     }
 
-    /// Loads the names of the files that have any, by path.
+    /// Returns paths with nonempty declared or referenced name hashes.
     pub(crate) fn load_link_names(
         &self,
         repository_id: &str,
@@ -158,7 +152,7 @@ impl StorageSession {
             })
     }
 
-    /// Lists the files on which the parser gave up. Their facts have no bytes.
+    /// An empty facts blob marks a file for which parsing produced no syntax tree.
     pub(crate) fn load_paths_without_tree(&self, repository_id: &str) -> FriggResult<Vec<String>> {
         let failed = |err: rusqlite::Error| {
             FriggError::Internal(format!(
@@ -182,7 +176,7 @@ impl StorageSession {
             .map_err(failed)
     }
 
-    /// Loads the stored facts, current or not, of one file.
+    /// The current database record can be stale relative to the working tree.
     pub(crate) fn load_file_source_facts(
         &self,
         repository_id: &str,
@@ -210,11 +204,8 @@ impl StorageSession {
             })
     }
 
-    /// Stores each of `batches` when it comes in, then removes the facts of those `outdated_paths`
-    /// that got no new ones.
-    ///
-    /// Every row is right on its own, so other connections can use a batch at once, and a run that
-    /// is stopped keeps what it has stored.
+    /// Each batch commits independently, so readers can reuse completed work after an
+    /// interruption. Outdated paths without replacements are removed after the last batch.
     pub(crate) fn update_source_facts(
         &mut self,
         repository_id: &str,
@@ -249,7 +240,6 @@ impl StorageSession {
         tx.commit().map_err(failed)
     }
 
-    /// Ids of the facts that belong to kept snapshots.
     fn load_kept_facts(&self, repository_id: &str) -> rusqlite::Result<HashSet<i64>> {
         self.conn
             .prepare(&format!(
@@ -260,8 +250,7 @@ impl StorageSession {
             .collect()
     }
 
-    /// Keeps a snapshot and the facts of its files, which are the current ones, from being pruned. The
-    /// files of the repository are about to become those of another snapshot.
+    /// Pin current fact IDs before changing snapshots. Repeated calls preserve the first set.
     pub(crate) fn keep_snapshot(&self, repository_id: &str, snapshot_id: &str) -> FriggResult<()> {
         self.conn
             .execute(
@@ -310,7 +299,7 @@ impl StorageSession {
             ))
         };
         let tx = self.conn.transaction().map_err(failed)?;
-        // Current facts that no kept snapshot has come from a run that was stopped.
+        // Discard unretained versions left by an interrupted run.
         tx.execute(
             &format!(
                 "DELETE FROM source_facts WHERE id IN (
@@ -349,8 +338,8 @@ impl StorageSession {
         tx.commit().map_err(failed)
     }
 
-    /// Keeps only the `limit` newest kept snapshots, without `continued`, whose place a newer snapshot
-    /// has taken. Facts that belong only to the others are deleted.
+    /// Retains the newest `limit` sets of facts excluding the superseded `continued` snapshot.
+    /// Only versions outside both the current and retained sets are reclaimed.
     pub(crate) fn release_kept_snapshots(
         &mut self,
         repository_id: &str,
@@ -361,10 +350,9 @@ impl StorageSession {
     }
 }
 
-/// Changes which facts are the current ones of a file.
 struct FactsWriter<'a> {
     repository_id: &'a str,
-    /// Facts that a kept snapshot has, which stay when they are no longer current.
+    /// Pinned versions survive replacement of their current path mapping.
     kept: &'a HashSet<i64>,
     delete_current: Statement<'a>,
     delete_version: Statement<'a>,

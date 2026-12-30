@@ -1,4 +1,4 @@
-//! Calls: which parameter an argument is for, and what a call gives.
+//! PHP argument binding and call-site inference for generic and conditional returns.
 
 use frigg_scip::{Budget, Name};
 
@@ -8,30 +8,30 @@ use crate::inherit::{Found, Way};
 use crate::project::Origin;
 use crate::types::{Scope, Ty};
 
-/// What a call goes to.
+/// Signature specialized for the receiver, before call-site generic substitution.
 pub(crate) struct Callee<'v> {
     pub parameters: &'v [Parameter],
     pub types: Vec<Ty>,
     pub result: Ty,
-    /// What `static` means in the result.
+    /// Late-bound receiver for `static` in the result type.
     pub receiver: Ty,
     pub bounds: Bounds,
     pub origin: Origin,
-    /// Whether it ends the program or throws something, whatever extends its class.
+    /// No possible override can return normally.
     pub is_never: bool,
-    /// Whether an array that it gets as a reference has nothing new inside afterwards.
+    /// A by-reference array argument gains no unmodeled element types.
     pub keeps_elements: bool,
 }
 
 pub(crate) struct Argument {
     pub name: Option<Name>,
     pub ty: Ty,
-    /// Whether it is `...$values`, which can be any number of arguments.
+    /// `...$values` supplies an unknown number of arguments.
     pub is_unpacked: bool,
 }
 
 impl<'v> Callee<'v> {
-    /// The parameter that an argument is for.
+    /// Named arguments bypass position. Excess positional arguments require a variadic tail.
     pub(crate) fn parameter(
         &self,
         position: usize,
@@ -56,7 +56,6 @@ impl<'v> Callee<'v> {
 }
 
 impl<'v> Infer<'v, '_> {
-    /// What a call of a method goes to.
     pub(crate) fn method_callee(
         &self,
         found: &Found<'v>,
@@ -70,7 +69,7 @@ impl<'v> Infer<'v, '_> {
             let bound = bound.map(|bound| self.view.fill(bound, &found.of));
             ((Scope::Function, template.name), bound)
         });
-        // Laravel gives the query to a scope, and the call only what comes after it.
+        // Laravel injects the query into a scope before the caller's arguments.
         let first = usize::from(found.way == Way::Scope).min(signature.parameters.len());
         let types = self.method_parameters(found);
         Callee {
@@ -82,14 +81,15 @@ impl<'v> Infer<'v, '_> {
             receiver: receiver.clone(),
             bounds: bounds.collect(),
             origin: found.origin,
-            // Of comments, a class that extends this one can say something else.
+            // A subclass may override a PHPDoc-only `never` unless the method is private.
             is_never: signature.native == Some(Ty::Never)
                 || signature.doc == Some(Ty::Never) && found.member.facts.is_private(),
             keeps_elements: false,
         }
     }
 
-    /// What the type parameters of a function stand for in a call.
+    /// Infers generic arguments from explicit values and defaults. Unpacking prevents
+    /// distinguishing omitted parameters from supplied ones.
     pub(crate) fn solution(&self, callee: &Callee<'v>, arguments: &[Argument]) -> Solution {
         let mut solution = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
@@ -115,7 +115,6 @@ impl<'v> Infer<'v, '_> {
         solution
     }
 
-    /// The argument that a call has for a parameter.
     fn argument_for<'a>(
         &self,
         callee: &Callee<'v>,
@@ -133,8 +132,8 @@ impl<'v> Infer<'v, '_> {
         found.map(|(_, argument)| argument)
     }
 
-    /// The type of what `$object->method()` gives, with these arguments, in the code of the class
-    /// `from`.
+    /// Resolves a method call with `from` as the visibility context. Incomplete lookup
+    /// or exhausted work budget yields `Ty::Unknown`.
     pub(crate) fn call(
         &self,
         object: &Ty,
@@ -164,7 +163,7 @@ impl<'v> Infer<'v, '_> {
         }
     }
 
-    /// The type of what a call gives. `own` says what type parameters around the call stand for.
+    /// Instantiates the result using the receiver, arguments and enclosing class bindings.
     pub(crate) fn result(&self, callee: &Callee<'v>, arguments: &[Argument], own: &Solution) -> Ty {
         let is_plain = !callee.result.has(&mut |ty| {
             matches!(
@@ -207,7 +206,7 @@ impl<'v> Infer<'v, '_> {
     }
 }
 
-/// The type parameters of the class around stand for themselves, if a call says nothing else.
+/// Enclosing class bindings fill gaps but never override call-site inference.
 pub(crate) fn add_own(solution: &mut Solution, own: &Solution) {
     for (key, ty) in own {
         if key.0 == Scope::Class && !solution.iter().any(|(known, _)| known == key) {

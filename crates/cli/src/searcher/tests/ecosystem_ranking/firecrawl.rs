@@ -1,4 +1,4 @@
-//! Regression tests for Firecrawl repository hybrid ranking across API routes, workers, and docs witnesses.
+//! Firecrawl runtime and JavaScript SDK queries must prefer TypeScript over Python matches.
 
 use super::*;
 

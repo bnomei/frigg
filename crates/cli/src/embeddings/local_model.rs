@@ -1,7 +1,5 @@
-//! Local embedding model artifact resolution and explicit preparation.
-//!
-//! Resolves Hugging Face model aliases, downloads artifacts into the Frigg cache, and surfaces
-//! preparation errors before the local provider is constructed at runtime.
+//! Resolves local model aliases and checks cached Hugging Face snapshots offline.
+//! Only preparation and explicit downloads can fetch missing files.
 
 #[cfg(feature = "local-embeddings")]
 mod enabled {
@@ -22,16 +20,14 @@ mod enabled {
 
     /// Environment variable override for the local semantic model cache root.
     pub const FRIGG_SEMANTIC_MODEL_CACHE_ENV: &str = "FRIGG_SEMANTIC_MODEL_CACHE";
-    /// Default local embedding model alias supported by the v1 local provider.
     pub const DEFAULT_LOCAL_EMBEDDING_MODEL: &str = "all-MiniLM-L6-v2";
     const HF_HOME_ENV: &str = "HF_HOME";
     const HF_ENDPOINT_ENV: &str = "HF_ENDPOINT";
     const DEFAULT_ENDPOINT: &str = "https://huggingface.co";
     const DEFAULT_MODEL_REPOSITORY: &str = "Qdrant/all-MiniLM-L6-v2-onnx";
-    /// The commit of the repository that a new cache is filled from. It has the first `contents`.
+    /// New caches use this revision and the first entry in each file's `contents`.
     const MODEL_COMMIT: &str = "d13954661f83248295ba75c1ed411eef3b7b936e";
-    /// The files that Frigg reads. The weights never changed. The other two changed in September
-    /// 2026, and a cache keeps the content it has, because its stored vectors depend on it.
+    /// Accept older tokenizer files because stored vectors depend on their truncation settings.
     const MODEL_FILES: [ModelFile; 3] = [
         ModelFile {
             name: "model.onnx",
@@ -119,7 +115,7 @@ mod enabled {
     }
 
     impl CacheResolutionEnv {
-        /// Reads cache-related environment variables used for platform cache-root resolution.
+        /// Treats empty paths as unset.
         pub fn from_process_env() -> Self {
             Self {
                 frigg_semantic_model_cache: non_empty_env_path(FRIGG_SEMANTIC_MODEL_CACHE_ENV),
@@ -142,7 +138,7 @@ mod enabled {
         pub required_files: Vec<String>,
     }
 
-    /// Whether a resolved local model artifact is ready for provider construction.
+    /// `Ready` means all required files exist, not that their contents were verified.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum LocalModelArtifactStatus {
         Ready(LocalModelArtifact),
@@ -181,7 +177,6 @@ mod enabled {
         },
     }
 
-    /// Result alias for local model artifact resolution and preparation.
     pub type LocalModelResult<T> = Result<T, LocalModelError>;
 
     /// Resolves on-disk layout for a semantic model using the process environment and host OS.
@@ -195,7 +190,7 @@ mod enabled {
         )
     }
 
-    /// Resolves on-disk layout with injectable platform/env for tests and offline tooling.
+    /// Computes the cache layout without probing the filesystem.
     pub fn resolve_local_model_artifact_with_env(
         semantic_model: &str,
         platform: Option<CachePlatform>,
@@ -222,7 +217,7 @@ mod enabled {
         )
     }
 
-    /// Resolves cache root with injectable platform/env; `FRIGG_SEMANTIC_MODEL_CACHE` wins if set.
+    /// `FRIGG_SEMANTIC_MODEL_CACHE` takes precedence over platform defaults.
     pub fn resolve_cache_root_with_env(
         platform: Option<CachePlatform>,
         env: &CacheResolutionEnv,
@@ -271,7 +266,7 @@ mod enabled {
         }
     }
 
-    /// Resolves then verifies whether prepared artifacts exist for a semantic model name.
+    /// Checks snapshot completeness without downloading files.
     pub fn check_local_model_artifact(
         semantic_model: &str,
     ) -> LocalModelResult<LocalModelArtifactStatus> {
@@ -324,7 +319,7 @@ mod enabled {
         Ok(LocalModelArtifactStatus::Ready(artifact))
     }
 
-    /// The directory with all model files: the revision of `refs/main`, or else any complete one.
+    /// Prefers `refs/main`, falling back to any complete snapshot.
     pub(in crate::embeddings) fn complete_snapshot(
         artifact: &LocalModelArtifact,
     ) -> io::Result<Option<PathBuf>> {
@@ -342,7 +337,7 @@ mod enabled {
         }))
     }
 
-    /// The first file of `snapshot` that is no published version of the model.
+    /// Returns the first file that fails the load-time check (size only for large files).
     pub(in crate::embeddings) fn damaged_file(snapshot: &Path) -> io::Result<Option<PathBuf>> {
         for file in &MODEL_FILES {
             let path = snapshot.join(file.name);
@@ -353,7 +348,7 @@ mod enabled {
         Ok(None)
     }
 
-    /// A file of the prepared model that has to be downloaded again.
+    /// Returns `None` if the snapshot is absent, unreadable or passes the load-time check.
     pub fn damaged_local_model_file(semantic_model: &str) -> Option<PathBuf> {
         let artifact = resolve_local_model_artifact(semantic_model).ok()?;
         let snapshot = complete_snapshot(&artifact).ok()??;
@@ -373,9 +368,8 @@ mod enabled {
         }
     }
 
-    /// Downloads and validates the local model when semantic runtime is local and enabled.
-    ///
-    /// Rejects `HF_HOME` overrides so Frigg cache roots control placement. No-ops when already ready.
+    /// Requires the enabled local provider. Reuses a complete snapshot without
+    /// loading it, otherwise downloads and validates the model.
     pub fn prepare_local_semantic_model(
         semantic_runtime: &SemanticRuntimeConfig,
     ) -> LocalModelResult<LocalModelArtifact> {
@@ -428,7 +422,8 @@ mod enabled {
         download_local_model(model)
     }
 
-    /// Downloads the files of the local model that are missing or damaged, and loads it once.
+    /// Repairs missing or damaged files and loads the model once. Rejects `HF_HOME`
+    /// overrides so Frigg controls cache placement.
     pub fn download_local_model(semantic_model: &str) -> LocalModelResult<LocalModelArtifact> {
         let artifact = resolve_local_model_artifact(semantic_model)?;
         if std::env::var_os(HF_HOME_ENV).is_some() {
@@ -463,7 +458,7 @@ mod enabled {
     fn prefetch_local_model_files(artifact: &LocalModelArtifact) -> LocalModelResult<()> {
         let endpoint =
             std::env::var(HF_ENDPOINT_ENV).unwrap_or_else(|_| DEFAULT_ENDPOINT.to_owned());
-        // An existing cache is completed with the files of its own commit.
+        // Repair the existing revision first to preserve tokenizer compatibility.
         let main = artifact.repository_cache_dir.join("refs").join("main");
         let commit = complete_snapshot(artifact)
             .ok()
@@ -718,7 +713,7 @@ mod enabled {
         format!("{ELLIPSIS}{suffix}")
     }
 
-    /// Maps supported semantic/short/repository aliases to the v1 local model metadata.
+    /// Resolves model names and repository aliases case-insensitively.
     pub fn resolve_model_alias(semantic_model: &str) -> LocalModelResult<&'static LocalModelAlias> {
         let normalized = semantic_model.trim();
         if normalized.eq_ignore_ascii_case(DEFAULT_LOCAL_EMBEDDING_MODEL)
@@ -1038,6 +1033,8 @@ mod enabled {
 #[cfg(feature = "local-embeddings")]
 pub use enabled::*;
 
+/// Without `local-embeddings`, model operations return `LocalModelError::Unavailable`
+/// and the damage check reports no file.
 #[cfg(not(feature = "local-embeddings"))]
 mod disabled {
     use std::path::PathBuf;
@@ -1046,12 +1043,9 @@ mod disabled {
 
     use crate::settings::SemanticRuntimeConfig;
 
-    /// Environment variable override for the local semantic model cache root.
     pub const FRIGG_SEMANTIC_MODEL_CACHE_ENV: &str = "FRIGG_SEMANTIC_MODEL_CACHE";
-    /// Default local embedding model alias supported by the v1 local provider.
     pub const DEFAULT_LOCAL_EMBEDDING_MODEL: &str = "all-MiniLM-L6-v2";
 
-    /// Resolved on-disk artifact layout for a supported local embedding model.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct LocalModelArtifact {
         pub semantic_model: String,
@@ -1063,14 +1057,12 @@ mod disabled {
         pub required_files: Vec<String>,
     }
 
-    /// Whether a resolved local model artifact is ready for provider construction.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum LocalModelArtifactStatus {
         Ready(LocalModelArtifact),
         Missing(LocalModelArtifact),
     }
 
-    /// Failure modes for local model resolution, verification, and preparation.
     #[derive(Debug, Error, Clone, PartialEq, Eq)]
     pub enum LocalModelError {
         #[error(
@@ -1079,34 +1071,28 @@ mod disabled {
         Unavailable,
     }
 
-    /// Result alias for local model artifact resolution and preparation.
     pub type LocalModelResult<T> = Result<T, LocalModelError>;
 
-    /// Stub when `local-embeddings` is disabled; always returns [`LocalModelError::Unavailable`].
     pub fn resolve_local_model_artifact(
         _semantic_model: &str,
     ) -> LocalModelResult<LocalModelArtifact> {
         Err(LocalModelError::Unavailable)
     }
 
-    /// Stub when `local-embeddings` is disabled; always returns [`LocalModelError::Unavailable`].
     pub fn check_local_model_artifact(
         _semantic_model: &str,
     ) -> LocalModelResult<LocalModelArtifactStatus> {
         Err(LocalModelError::Unavailable)
     }
 
-    /// Stub when `local-embeddings` is disabled; there is no model that could be damaged.
     pub fn damaged_local_model_file(_semantic_model: &str) -> Option<PathBuf> {
         None
     }
 
-    /// Stub when `local-embeddings` is disabled; always returns [`LocalModelError::Unavailable`].
     pub fn download_local_model(_semantic_model: &str) -> LocalModelResult<LocalModelArtifact> {
         Err(LocalModelError::Unavailable)
     }
 
-    /// Stub when `local-embeddings` is disabled; always returns [`LocalModelError::Unavailable`].
     pub fn prepare_local_semantic_model(
         _semantic_runtime: &SemanticRuntimeConfig,
     ) -> LocalModelResult<LocalModelArtifact> {

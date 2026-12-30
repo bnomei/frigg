@@ -1,14 +1,11 @@
-//! Lexical search backend selection for manifest-backed text retrieval.
-//!
-//! Chooses between the search inside Frigg and an external `rg` so lexical channels honor the
-//! same backend policy across CLI startup, MCP serve, and hybrid search execution.
+//! Native and ripgrep backends for manifest-backed text search.
 
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// Lexical search backend selection for manifest-backed text retrieval.
+/// CLI parsing accepts `rg` as an alias for `ripgrep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LexicalBackendMode {

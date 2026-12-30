@@ -1,7 +1,4 @@
-//! Per-stage timing and cardinality samples for hybrid search execution.
-//!
-//! Attribution records how many candidates entered each pipeline stage and how many records left,
-//! so MCP surfaces can explain latency without re-running retrieval.
+//! Hybrid stage timings and cardinalities for MCP latency diagnostics without replaying retrieval.
 
 use std::time::Instant;
 
@@ -19,7 +16,6 @@ pub struct SearchStageSample {
 }
 
 impl SearchStageSample {
-    /// Builds a stage sample from measured timing and cardinality.
     pub const fn new(elapsed_us: u64, input_count: usize, output_count: usize) -> Self {
         Self {
             elapsed_us,
@@ -41,7 +37,7 @@ pub struct SearchStageAttribution {
     pub scan: SearchStageSample,
     /// Path-witness frontier scoring and recall.
     pub witness_scoring: SearchStageSample,
-    /// Graph-precise expansion from lexical seeds.
+    /// Graph expansion from lexical seeds and projected relations.
     pub graph_expansion: SearchStageSample,
     /// Query embedding and vector top-k retrieval.
     pub semantic_retrieval: SearchStageSample,

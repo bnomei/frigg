@@ -1,4 +1,4 @@
-//! Regression tests for TypeScript/Node hybrid ranking across package manifests, server entrypoints, and config witnesses.
+//! TypeScript workspace locality, root manifests, and runtime entrypoints under test and CI crowding.
 
 use super::*;
 

@@ -1,4 +1,4 @@
-//! Regression suite for hybrid search ranking, path-witness projection, lexical recall, and ecosystem-specific witness ordering.
+//! Shared workspace, manifest, projection, and embedding fixtures for lexical and hybrid search.
 
 use std::env;
 use std::fs;

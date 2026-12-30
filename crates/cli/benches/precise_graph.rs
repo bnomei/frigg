@@ -1,4 +1,4 @@
-//! Criterion benchmarks for precise-graph generation and SCIP ingest on fixture repositories.
+//! Cold SCIP ingest versus reuse of a cached precise graph.
 
 #[path = "common/mod.rs"]
 mod support;

@@ -1,4 +1,4 @@
-//! Integration tests for `search_symbol` handler tree-sitter matching, path filters, and response modes.
+//! Symbol ranking, path scope, and search fallback when syntax trees are unavailable.
 
 use super::*;
 
@@ -85,7 +85,7 @@ async fn search_symbol_preserves_exact_case_prefix_and_infix_rank_order() {
     let workspace_root = temp_workspace_root("search-symbol-rank-order");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
-    // The names are compared in blocks of 4,096. These come first, so the others are in the second.
+    // Put all matching names beyond the first 4,096-name block.
     let many = (0..4_100).map(|number| format!("fn filler_{number}() {{}}\n"));
     fs::write(src_root.join("filler.rs"), many.collect::<String>())
         .expect("failed to seed temporary fixture source");
@@ -371,8 +371,8 @@ async fn search_hybrid_declares_ranked_discovery_incompleteness_and_top_k() {
     cleanup_workspace_root(&workspace_root);
 }
 
-/// Ranking looks at four matches per row, and the matches of one file take up most of them. A
-/// question about configuration also searches by path, which leaves less room for text matches.
+/// One file can consume the four-hits-per-row ranking budget. Configuration queries
+/// also reserve space for path matches, leaving fewer text hits to rank.
 #[tokio::test]
 async fn search_hybrid_fills_empty_rows_with_the_other_files_it_found() {
     let workspace_root = temp_workspace_root("search-hybrid-empty-rows");
@@ -722,7 +722,7 @@ async fn search_symbol_resolves_php_canonical_queries() {
     assert_eq!(method_match.container.as_deref(), Some("OrderHandler"));
     assert!(method_match.signature.is_some());
 
-    // The name of a namespace is also its full name.
+    // Matching a PHP namespace by both short and qualified name must not duplicate it.
     let namespace_response = server
         .search_symbol(Parameters(SearchSymbolParams {
             query: "App\\Empty".to_owned(),
@@ -854,7 +854,7 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     let metadata = serde_json::to_value(found.metadata).expect("metadata is JSON");
     assert_eq!(metadata["path_class"], "any");
 
-    // The next page continues in the same rows.
+    // Continuations retain the widened scope across pages.
     let first = search(SearchSymbolParams {
         limit: Some(1),
         ..open_store()
@@ -874,7 +874,7 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     });
     assert_eq!(paths(&in_tests.await), ["tests/store.rs"]);
 
-    // Who asks for runtime code gets nothing else.
+    // An explicit runtime filter disables widening even on a miss.
     let runtime = search(SearchSymbolParams {
         path_class: Some(SearchSymbolPathClass::Runtime),
         ..open_store()
@@ -884,7 +884,7 @@ async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
     let scope = runtime.recovery.scope.expect("the answer names its scope");
     assert_eq!(scope.path_class.as_deref(), Some("runtime"));
 
-    // After a miss there is no other class to try.
+    // After searching all classes, recovery should not suggest widening again.
     let missing = search(SearchSymbolParams {
         query: "CloseStore".to_owned(),
         ..Default::default()
@@ -1316,7 +1316,7 @@ async fn search_text_recomputes_stale_manifest_scoped_results_after_edit() {
     cleanup_workspace_root(&workspace_root);
 }
 
-/// The parser gives up on the first file, and C did not come to an end there.
+/// Malformed TSX still contributes text matches even when it yields no symbols.
 #[tokio::test]
 async fn a_file_without_a_syntax_tree_is_found_by_its_text() {
     let workspace_root = temp_workspace_root("search-text-without-tree");

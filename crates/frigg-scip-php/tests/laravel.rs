@@ -1,4 +1,4 @@
-//! What names lead to in projects with Laravel.
+//! Laravel model, query, factory and facade resolution in PHP projects.
 
 mod support;
 
@@ -158,7 +158,7 @@ class ServiceTest extends \Illuminate\Foundation\Testing\TestCase {
     ]);
 }
 
-/// A model finds what belongs to it by name only if the project does not change how.
+/// Custom factory resolution disables the naming-convention fallback.
 #[test]
 fn a_project_can_say_what_belongs_to_a_model() {
     let project = |more: (&str, &str), wanted: &str| {
@@ -205,7 +205,7 @@ class TwoFactory extends Factory { function mark() {} }
     );
 }
 
-/// A parent that the repository does not have can only be a model if the class has relations.
+/// A declared relation type identifies an Eloquent model despite a missing parent.
 #[test]
 fn models_can_extend_a_class_of_a_package() {
     expect(&[
@@ -227,7 +227,7 @@ function f(Team $team, Page $page) {                       //= Team# Page#
     ]);
 }
 
-/// A text in the place of a closure is a column.
+/// A string accepted alongside a typed closure can identify a column, not a callback.
 #[test]
 fn columns_are_no_functions() {
     expect(&[
@@ -242,7 +242,7 @@ Post::where('value', 1)->orWhere('value', 2)->get()->contains('value'); //= App/
     ]);
 }
 
-/// A name that no class declares can be a method of the project that Laravel calls.
+/// Dynamic Laravel calls can target project methods even without a matching declaration.
 #[test]
 fn names_are_open_where_laravel_can_mean_a_method() {
     expect(&[
@@ -273,7 +273,6 @@ function f($some, Model $model, Builder $query, User $user) { //= App/Models/Use
     ]);
 }
 
-/// Laravel lets a project add methods to most of its classes.
 #[test]
 fn methods_that_the_project_adds_to_a_class_are_open() {
     expect(&[
@@ -299,8 +298,7 @@ function f(Column $column, \Illuminate\Http\Request $request, \ArrayObject $list
     ]);
 }
 
-/// Facades have names without a namespace. A project can give such a name to another class, and
-/// `app('auth')` is about something else.
+/// Project aliases can override facade names. The string in `app('auth')` is a container key.
 #[test]
 fn facades_have_short_names() {
     expect(&[
@@ -328,7 +326,7 @@ fn facades_have_short_names() {
     ]);
 }
 
-/// In Laravel itself, only the code of `__call` says that a model has the methods of its queries.
+/// The framework's own `__call` forwards model calls to the query builder.
 #[test]
 fn models_have_the_methods_of_their_queries_in_laravel_itself() {
     expect(&[(
@@ -344,7 +342,7 @@ Post::whereNot('a', 1)->whereTitle('b')->first()->publish(); //= Illuminate/Data
     )]);
 }
 
-/// Without Laravel, its names mean nothing. If the repository has it, its code is what counts.
+/// Framework sources take precedence over the bundled stubs.
 #[test]
 fn only_projects_with_laravel_know_it() {
     let code = r"class User extends \Illuminate\Database\Eloquent\Model { function run() {} }

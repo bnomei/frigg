@@ -1,7 +1,6 @@
-//! Finds out what the expressions of one file can be.
-//!
-//! Nothing here depends on the order in which files are looked at: what other files say comes from
-//! the [`World`](crate::world::World) of the round before, and so does what is asked while it is being found out.
+//! Evaluates one Lua file against the previous round's [`World`](crate::world::World).
+//! Cross-file reads use that immutable snapshot. Recursive local reads can also use
+//! partial values accumulated in the current evaluation.
 
 use std::collections::BTreeMap;
 
@@ -19,34 +18,31 @@ use crate::world::{
     Clarity, Field, FileResults, First, Gathered, Link, Merged, Only, Seen, SetBy, Setters,
 };
 
-/// How deep the search for a value goes. What is deeper has the value of the round before.
+/// Bounds recursive evaluation. Deep locals reuse prior results; expressions become unknown.
 const MAX_DEPTH: u32 = 60;
 
-/// How many tables are searched for a field.
+/// Limits traversal of parent and metatable chains per field lookup.
 const MAX_TABLES: usize = 40;
 
-/// The most results of a call that are told apart.
+/// Positions beyond this limit have unknown values.
 const MAX_RESULTS: usize = crate::lower::MAX_RESULTS as usize;
 
-/// What a name in the code means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Meaning {
     Known(Target),
-    /// Something that the repository does not declare.
     Outside,
     Open,
 }
 
-/// The values of an expression or variable while they are being found out.
 #[derive(Debug, Clone, Copy)]
 enum Slot {
     New,
-    /// With what is known so far.
+    /// Recursive reads see the partial value instead of re-entering evaluation.
     Busy(Vals),
     Done(Vals),
 }
 
-/// What the file adds to the next world, as it is found.
+/// Contributions accumulated while evaluating a single file.
 #[derive(Default)]
 struct Added {
     fields: Gathered<(Val, Name), Field>,
@@ -58,11 +54,10 @@ struct Added {
     parameter_links: BTreeMap<(FunctionId, u32), Vals>,
 }
 
-/// What a call returns.
 #[derive(Debug, Clone, Default)]
 struct Results {
     first: Vec<Vals>,
-    /// All results after those.
+    /// Shared tail for positions beyond the explicit results.
     rest: Vals,
 }
 
@@ -102,20 +97,18 @@ impl Results {
     }
 }
 
-/// Where a field was found.
 enum FoundField {
     In(Val),
-    /// Several tables have it, or something that is not known could have it too.
+    /// Multiple owners or a possible shadowing field.
     Several {
         owners: Vals,
-        /// What it holds if it is not from the repository.
+        /// Values contributed by external owners.
         outside: Vals,
         is_open: bool,
     },
-    /// The value is from outside of the repository, or a part of the standard library.
     Outside(Vals),
     Missing {
-        /// Whether something that is not known could have it.
+        /// A missing source or computed key may supply the field.
         is_open: bool,
     },
 }
@@ -128,26 +121,25 @@ pub(crate) struct Eval<'p> {
     pub facts: &'p Facts,
     exprs: Vec<Slot>,
     locals: Vec<Slot>,
-    /// The results of calls after the first one.
+    /// Additional return values beyond each call's first result.
     results: FxHashMap<ExprId, Results>,
     returns: Vec<Option<Box<[Vals]>>>,
     receivers: Vec<Slot>,
-    /// The tables that a call made instances in the round before, with their class.
+    /// Previous instance-to-class merges grouped by call site.
     merged: FxHashMap<ExprId, Vec<(Val, Val)>>,
     out: Added,
     depth: u32,
     work: usize,
 }
 
-/// The arguments of a call, with the expressions behind them.
 #[derive(Clone, Copy)]
 struct Arguments<'a> {
     values: &'a [Vals],
-    /// All arguments after those.
+    /// Shared tail for variadic arguments.
     rest: Vals,
-    /// Parallel to the values after the receivers. The last one can stand for several values.
+    /// Excludes implicit receivers. The final expression can supply multiple values.
     exprs: &'a [ExprId],
-    /// How many values come before those of the expressions.
+    /// Leading implicit arguments without expression IDs.
     receivers: usize,
 }
 
@@ -175,7 +167,6 @@ impl Arguments<'_> {
 }
 
 impl<'p> Eval<'p> {
-    /// `work` is how many steps there are.
     pub(crate) fn new(project: &'p Project, id: u32, work: usize) -> Self {
         let file = &project.files[id as usize];
         let facts = &file.facts;
@@ -204,13 +195,11 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Steps that are left.
     pub(crate) fn work(&self) -> usize {
         self.work
     }
 
-    /// Goes through the whole file. Also returns marks of all that it looked at, and the steps that
-    /// are left.
+    /// Returns this file's contributions, dependency marks and remaining work.
     pub(crate) fn run(mut self) -> (FileResults, FxHashSet<u64>, usize) {
         for id in 0..self.facts.exprs.len() as ExprId {
             self.eval(id);
@@ -281,22 +270,22 @@ impl<'p> Eval<'p> {
         (results, self.world.into_marks(), self.work)
     }
 
-    /// The file that a table belongs to, if it is only one.
+    /// Find the owning file through any synthetic field identities.
     fn home(&self, table: Val) -> Option<u32> {
         let mut root = table;
         while let Kind::Nested = root.kind() {
-            // Each one is inside of fewer others than the one before.
+            // Each parent has a smaller encoded nesting depth.
             root = self.world.nested(root)?.0;
         }
         match root.kind() {
-            // A file can add fields to a class of another one without an annotation.
+            // A nested field can belong to an annotated class in another file.
             Kind::Class(name) if root != table => self.project.classes.get(&name)?.get(),
             Kind::Global(file, _) if root != table => Some(file),
             _ => root.home(),
         }
     }
 
-    /// What to say about something that is not in the world.
+    /// Delay unknowns until the second evaluation phase so cyclic values can converge.
     fn unknown(&self) -> Vals {
         match self.world.is_settled() {
             true => Vals::UNKNOWN,
@@ -304,7 +293,6 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Counts steps. Returns `false` when there are none left. Everything is unknown then.
     fn spend(&mut self, steps: usize) -> bool {
         self.work = self.work.saturating_sub(steps);
         self.work > 0
@@ -314,7 +302,7 @@ impl<'p> Eval<'p> {
 
     pub(crate) fn eval(&mut self, id: ExprId) -> Vals {
         if let Expr::Local(local) = self.facts.exprs[id as usize] {
-            // The variable knows what is known about it so far, as `it = it or {}` needs.
+            // Read the current partial binding to handle `it = it or {}`.
             return self.local(local);
         }
         match self.exprs[id as usize] {
@@ -378,7 +366,6 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// `one or other`.
     fn either(&mut self, one: ExprId, other: ExprId) -> Vals {
         let mut first = self.eval(one);
         let mut second = self.eval(other);
@@ -388,15 +375,15 @@ impl<'p> Eval<'p> {
         if let Expr::Table(table) = self.facts.exprs[other as usize] {
             let is_unnamed = |value: &Val| matches!(value.kind(), Kind::Nested);
             if first.list().iter().all(is_unnamed) {
-                // `table.field or {}` gives an unknown field a value.
+                // Replace the synthetic identity of `table.field` with its default table.
                 first = Vals::NOTHING;
                 second.has_default = true;
             } else if self.facts.tables[table as usize].is_empty {
-                // `given or {}` is `given` for all that can be said about fields.
+                // An empty default contributes no fields to `given or {}`.
                 return first;
             }
             if first.is_open {
-                // The table shows what the unknown value looks like.
+                // A nonempty default describes the otherwise unknown fields.
                 first.is_open = false;
                 second.has_default = true;
             }
@@ -436,7 +423,7 @@ impl<'p> Eval<'p> {
         }
         let earlier = self.world.local(id);
         if earlier.is_full() {
-            // With fewer values, the next round would find too many again.
+            // Keep overflow sticky to prevent oscillation in later rounds.
             return earlier;
         }
         let is_given = matches!(local.kind, LocalKind::Parameter | LocalKind::Receiver);
@@ -453,13 +440,12 @@ impl<'p> Eval<'p> {
             out.join(self.eval(*value));
         }
         if out.is_empty() && out.is_open && values.len() == 1 {
-            // Whatever it is, all places that use the variable mean the same.
+            // A single unknown assignment still gives the local a consistent identity.
             return Vals::one(own);
         }
         out
     }
 
-    /// What a global variable means, and what it holds.
     pub(crate) fn global(&mut self, name: Name) -> (Meaning, Vals) {
         self.spend(1);
         let own = (Val::globals(self.id), name);
@@ -467,8 +453,8 @@ impl<'p> Eval<'p> {
         let setters = self.project.globals.get(&name).copied().unwrap_or_default();
         if self.world.field(own.0, own.1).is_some() {
             let (target, mut value) = self.found_field(own.0, name);
-            // A test exchanges what others set. In other files, what others set can be meant as well,
-            // unless it is only a number or text that they share.
+            // Tests may deliberately override globals. Elsewhere, multiple writers make
+            // the target ambiguous unless all assignments are plain values.
             let is_hidden = self.facts.has_environment || self.facts.is_old_module;
             let is_only = setters.seen_from(false) == SetBy::One(self.id) || setters.is_plain;
             let is_own = is_hidden || self.file.is_test || self.world.is_complete() && is_only;
@@ -506,7 +492,6 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// The target and value of a field that exists.
     fn found_field(&mut self, owner: Val, name: Name) -> (Target, Vals) {
         let target = Target::Field(owner, name);
         let Some(field) = self.world.field(owner, name) else {
@@ -537,8 +522,7 @@ impl<'p> Eval<'p> {
         })
     }
 
-    /// What this file can say about something that others set. A file of which not everything is
-    /// known could set it too.
+    /// Incomplete projects and isolated tests cannot establish a unique external writer.
     fn set_by(&self, setters: Setters) -> SetBy {
         let is_open = |file: u32| {
             file != self.id
@@ -550,7 +534,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Follows a field that hands on another one.
+    /// Bounds alias traversal so re-export cycles terminate.
     fn follow(&self, mut target: Target) -> Target {
         for _ in 0..8 {
             let Target::Field(owner, name) = target else {
@@ -565,7 +549,7 @@ impl<'p> Eval<'p> {
         target
     }
 
-    /// What a field means in one of these values, and what it holds.
+    /// Resolves a field across candidate owners and combines its possible values.
     pub(crate) fn field(&mut self, base: Vals, name: Name) -> (Meaning, Vals) {
         let mut target = None;
         let mut is_certain = true;
@@ -617,7 +601,6 @@ impl<'p> Eval<'p> {
         (meaning, value)
     }
 
-    /// Fields that libraries add to a class.
     fn special_field(&self, table: Val, name: Name) -> Vals {
         let Some(link) = self.world.link(table).filter(|link| link.is_class) else {
             return Vals::NOTHING;
@@ -635,8 +618,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Searches a table and its parents for a field, and then its children and instances, because a
-    /// class can use what those have.
+    /// A class method may access a field defined only by a child or instance.
     fn find(&mut self, table: Val, name: Name) -> FoundField {
         let (found, tables) = self.find_above(table, name);
         if !matches!(found, FoundField::Missing { .. }) {
@@ -656,14 +638,14 @@ impl<'p> Eval<'p> {
         found
     }
 
-    /// Searches a table and its parents for a field, and also returns those. A table can have several
-    /// parents because it is not certain which one it has, so all of them count.
+    /// Searches all plausible parents, not just the first match. Returns the visited
+    /// tables for the child lookup fallback.
     fn find_above(&mut self, table: Val, name: Name) -> (FoundField, Vec<Val>) {
         let mut tables = vec![table];
         let mut owners = Vals::NOTHING;
         let mut outside = None::<Vals>;
         let mut is_open = !self.world.is_complete();
-        // Whether something that is not known could have the field instead of a parent.
+        // A possible shadowing assignment prevents a definitive parent link.
         let mut is_hidden = false;
         let mut index = 0;
         while let Some(table) = tables.get(index).copied() {
@@ -691,7 +673,7 @@ impl<'p> Eval<'p> {
                 Kind::Type(file, ty) => {
                     let facts = &self.project.files[file as usize].facts;
                     match facts.types[ty as usize] {
-                        // A key of a map is not declared anywhere.
+                        // Typed map keys do not have individual declarations.
                         Type::Values(value) => {
                             Some(FoundField::Outside(self.type_value(file, value, 0)))
                         }
@@ -718,7 +700,7 @@ impl<'p> Eval<'p> {
                 Some(_) => is_open = true,
                 None if self.world.field(table, name).is_some() => owners.add(table),
                 None => {
-                    // The table could have the field itself, and then it is not that of a parent.
+                    // An unobserved local assignment could shadow an inherited field.
                     is_hidden |= !self.world.is_complete();
                     if let Some(link) = self.world.link(table) {
                         self.spend(2 * link.parents.list().len());
@@ -735,9 +717,9 @@ impl<'p> Eval<'p> {
             }
         }
         if owners != Vals::NOTHING {
-            // A class has everything of its parents, also of those that are not here.
+            // A class can inherit from both project and external parents.
             let is_outside = outside.is_some() && !matches!(table.kind(), Kind::Class(_));
-            // An annotation says that all children have the field.
+            // Annotated fields apply to every subclass.
             let is_hidden = |owner| {
                 let is_annotated = self.world.is_complete() && self.is_annotated(owner, name);
                 is_hidden && !is_annotated
@@ -760,8 +742,7 @@ impl<'p> Eval<'p> {
         (found, tables)
     }
 
-    /// What a field holds that a table from outside of the repository has. The repository can add
-    /// fields of its own to it, as `function love.graphics.draw()` does.
+    /// Project code may extend an external table, as in `function love.graphics.draw()`.
     fn outside_field(&mut self, table: Val, name: Name) -> Vals {
         if self.project.has_fields[name as usize]
             && let Some(nested) = Val::nested(table, name)
@@ -795,7 +776,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// The values that a table holds without a name.
+    /// Candidate values of unnamed table elements.
     fn element(&mut self, base: Vals) -> Vals {
         let mut out = Vals::NOTHING;
         out.is_open = base.is_open;
@@ -851,7 +832,7 @@ impl<'p> Eval<'p> {
         out
     }
 
-    /// What a `for` gives to the variable at this position.
+    /// Iterator result bound to one position in a generic `for`.
     fn step(&mut self, iterator: ExprId, position: usize) -> Vals {
         if let Expr::Call(call) = self.facts.exprs[iterator as usize] {
             let callee = self.eval(call.callee);
@@ -903,7 +884,7 @@ impl<'p> Eval<'p> {
 
     // Functions
 
-    /// What a function returns at a position, whoever calls it.
+    /// Call-independent result at one position, preferring explicit annotations.
     fn returned(&mut self, file: u32, function: FunctionId, position: usize) -> Vals {
         let facts = &self.project.files[file as usize].facts;
         let types = facts.functions[function as usize].types;
@@ -936,7 +917,7 @@ impl<'p> Eval<'p> {
         if self.depth >= MAX_DEPTH {
             return earlier;
         }
-        // What the function returns when it calls itself.
+        // Seed recursive calls before evaluating return expressions.
         self.returns[function as usize] = Some(earlier);
         self.depth += 1;
         let list = self.facts.functions[function as usize].returns;
@@ -953,7 +934,7 @@ impl<'p> Eval<'p> {
         for (index, returned) in list.iter().enumerate() {
             let position = returned.position as usize;
             add(position, self.eval(returned.value));
-            // The last value can stand for several.
+            // Only the final expression expands to multiple results.
             let next = list.get(index + 1);
             if next.is_none_or(|next| next.position == 0) {
                 let (more, rest) = self.more(returned.value);
@@ -971,13 +952,12 @@ impl<'p> Eval<'p> {
         out
     }
 
-    /// The results of a call or `...` after the first one, and all that come after those.
+    /// Additional results of a call or `...`, split into known positions and a shared tail.
     fn more(&self, value: ExprId) -> (&[Vals], Vals) {
         match self.facts.exprs[value as usize] {
             Expr::Unknown => (&[], Vals::UNKNOWN),
             Expr::Call(_) => match (self.results.get(&value), self.exprs[value as usize]) {
                 (Some(results), _) => (results.first.get(1..).unwrap_or(&[]), results.rest),
-                // The call is what needs this value.
                 (None, Slot::Busy(_)) => (&[], Vals::NOTHING),
                 (None, _) => (&[], Vals::UNKNOWN),
             },
@@ -985,7 +965,6 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// What `self` is, if the variable is one.
     fn receiver_of(&mut self, file: u32, local: LocalId) -> Option<Vals> {
         let known = &self.project.files[file as usize];
         let (function, position) = known.parameters[local as usize]?;
@@ -999,7 +978,7 @@ impl<'p> Eval<'p> {
         Some(receiver.unwrap_or(self.unknown()))
     }
 
-    /// The table that has a function as a field, which is what `self` is in it.
+    /// The table owning a method supplies its `self` receiver.
     fn receiver(&mut self, function: FunctionId) -> Vals {
         match self.receivers[function as usize] {
             Slot::Done(value) | Slot::Busy(value) => return value,
@@ -1022,7 +1001,7 @@ impl<'p> Eval<'p> {
         value
     }
 
-    /// Replaces `self` by what it is, for a value that leaves its function.
+    /// Substitute the receiver for `self` before a value leaves its function.
     fn escape(&mut self, values: Vals) -> Vals {
         let mut out = values.emptied();
         for value in values.list() {
@@ -1079,7 +1058,6 @@ impl<'p> Eval<'p> {
         }
         let is_empty = first.is_open && first.is_empty();
         if !is_known || is_empty || first.list() == [Val::EXTERNAL] {
-            // If the function is known, then its result is not just what its name says.
             let is_known = is_known && is_empty;
             if let Some(made) = self.make_by_name(id, call, receiver, arguments, is_known) {
                 return Results::one(made);
@@ -1091,7 +1069,7 @@ impl<'p> Eval<'p> {
         out
     }
 
-    /// Results of functions that nothing is known about, by what libraries call them.
+    /// Fallback models for conventional class, constructor and table-merge names.
     fn make_by_name(
         &mut self,
         id: ExprId,
@@ -1141,7 +1119,7 @@ impl<'p> Eval<'p> {
             return self.is_class(class).then_some(receiver);
         }
         if self.project.merges.contains(&name) {
-            // The tables show what the result looks like, as in `given or { .. }`.
+            // The input tables approximate the merged result's fields.
             let mut out = Vals::NOTHING;
             let given = arguments.values.iter().flat_map(|values| values.list());
             given.filter(is_table).for_each(|table| out.add(*table));
@@ -1151,7 +1129,7 @@ impl<'p> Eval<'p> {
         None
     }
 
-    /// Whether a table looks like a class, so that a call of it makes an instance.
+    /// Methods and class factories provide evidence for constructor-style calls.
     fn is_class(&mut self, table: Val) -> bool {
         let mut table = table;
         if let Kind::Local(file, local) = table.kind()
@@ -1173,7 +1151,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Whether a table is a class that no function makes, so that a function only has instances.
+    /// Top-level and annotated classes keep a separate identity from factory-local tables.
     fn is_declared_class(&mut self, table: Val) -> bool {
         let is_top_level = match table.kind() {
             Kind::Table(file, id) => {
@@ -1193,7 +1171,7 @@ impl<'p> Eval<'p> {
         call: Call,
         arguments: Arguments<'_>,
     ) -> Results {
-        // `pcall(pcall, pcall, ..)` calls as often as it has arguments.
+        // Nested `pcall` can recurse once per argument even in a flat syntax tree.
         if !self.spend(1 + arguments.values.len()) || self.depth >= MAX_DEPTH {
             return Results::all(Vals::UNKNOWN);
         }
@@ -1217,7 +1195,7 @@ impl<'p> Eval<'p> {
             Kind::Library(entry) => self.call_library(entry, id, call, arguments),
             Kind::External | Kind::Global(..) => {
                 let mut values = arguments.values.iter().flat_map(|values| values.list());
-                // What goes out can come back.
+                // An external function may return one of the project's own arguments.
                 match values.any(|value| value.has_fields() && *value != callee) {
                     true => Results::all(Vals::UNKNOWN),
                     false => Results::all(Vals::one(Val::EXTERNAL)),
@@ -1245,7 +1223,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Calls a table, which its metatable has to allow. Nearly always this makes an instance.
+    /// Follows `__call` before falling back to class construction.
     fn call_table(
         &mut self,
         table: Val,
@@ -1307,7 +1285,7 @@ impl<'p> Eval<'p> {
                 .iter()
                 .take_while(|((other, _), _)| *other == id)
             {
-                // As much as other calls of `setmetatable`.
+                // Charge the same cost as an explicit `setmetatable` call.
                 if !self.spend(10) {
                     return Results::all(Vals::UNKNOWN);
                 }
@@ -1332,7 +1310,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Results with annotated types, which can depend on the arguments.
+    /// Instantiates annotated return types using the call's arguments.
     fn annotated_results(
         &mut self,
         file: u32,
@@ -1357,7 +1335,7 @@ impl<'p> Eval<'p> {
                 },
                 _ => return self.type_value(file, *ty, 0),
             };
-            // Everything that is given for the type parameter counts.
+            // Combine every argument that binds this type parameter.
             let mut out = None::<Vals>;
             for (position, parameter) in parameters.iter().enumerate().take(MAX_RESULTS) {
                 let ty = facts.locals[*parameter as usize].ty;
@@ -1397,8 +1375,8 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Replaces the parameters of a function by what a call gives, and the tables that it makes by
-    /// new ones. `entity` is [`NONE`] if the result gets no name. Nothing can add fields to it then.
+    /// Substitutes actual arguments and gives fresh tables call-site identities.
+    /// An unnamed result (`entity == NONE`) cannot acquire fields through a binding.
     fn substitute(
         &mut self,
         values: Vals,
@@ -1474,8 +1452,8 @@ impl<'p> Eval<'p> {
         self.out.links.add(child, link);
     }
 
-    /// Where tables with this metatable find other fields. The flag says that the metatable is the
-    /// class itself, as after `Class.__index = Class`.
+    /// Resolves `__index` delegates. The flag identifies a class acting as its own
+    /// lookup table, as in `Class.__index = Class`.
     fn index_of(&mut self, metatables: Vals) -> (Vals, bool) {
         let mut out = metatables.emptied();
         let mut is_own = false;
@@ -1499,12 +1477,12 @@ impl<'p> Eval<'p> {
                             out.add(*metatable);
                             is_own = true;
                         }
-                        // The function of a class looks into the class.
+                        // Treat a class's `__index` function as delegation to the class.
                         Kind::Function(..) if self.is_class(*metatable) => {
                             out.add(*metatable);
                             is_own = true;
                         }
-                        // Any name can be the key.
+                        // A dynamic `__index` function can handle arbitrary keys.
                         Kind::Function(..) => out.is_open = true,
                         _ => out.add(*parent),
                     }
@@ -1527,7 +1505,6 @@ impl<'p> Eval<'p> {
         (out, is_own)
     }
 
-    /// `setmetatable(tables, metatables)`. Returns the tables.
     fn set_metatable(
         &mut self,
         tables: Vals,
@@ -1536,7 +1513,7 @@ impl<'p> Eval<'p> {
         is_top_level: bool,
     ) -> Vals {
         let (parents, is_own) = self.index_of(metatables);
-        // What is made by several calls with a metatable is of the same kind.
+        // A shared top-level metatable can identify instances across calls.
         let is_top_level_table = |table: &Val| match table.kind() {
             Kind::Table(file, table) => {
                 let facts = &self.project.files[file as usize].facts;
@@ -1548,7 +1525,7 @@ impl<'p> Eval<'p> {
         let class = match (parents.single(), shared) {
             (Some(parent), _) if is_own => Some(parent),
             (Some(parent), Some(metatable)) => {
-                // Several metatables can lead to one table, for things that differ in the rest.
+                // Distinct metatables can share `__index` but differ in other fields.
                 self.link(metatable, parents, Vals::NOTHING, false);
                 let children = &mut self.out.children;
                 children.add((parent, NONE), Only::One(metatable));
@@ -1560,7 +1537,7 @@ impl<'p> Eval<'p> {
             _ => None,
         };
         for index in 0..self.merged.get(&call).map_or(0, Vec::len) {
-            // Everything else sees only the class. This call can find out that there are others.
+            // Revisit prior merges here: this call may now identify a different class.
             let (table, earlier) = self.merged[&call][index];
             if tables.list().contains(&earlier) {
                 self.out.merged.add(table, Merged { class, call });
@@ -1576,7 +1553,7 @@ impl<'p> Eval<'p> {
                 && !self.world.has_methods(*table)
                 && self.world.field(*table, self.project.words.index).is_none()
             {
-                // An instance: its fields belong to the class.
+                // Instance fields share the class's identity.
                 let earlier = self.world.merged(*table);
                 if let Some(several) = earlier.filter(|earlier| earlier.class.is_none()) {
                     self.out.merged.add(*table, several);
@@ -1590,7 +1567,7 @@ impl<'p> Eval<'p> {
                 }
             }
             if !is_top_level && self.is_declared_class(*table) {
-                // An instance of this class becomes one of another class.
+                // Reclassify the instance, not the top-level class table.
                 match parents.single().filter(|_| is_own) {
                     Some(class) => out.add(class),
                     None => out.add(*table),
@@ -1692,7 +1669,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// The module that an argument of `require` names, and what it returns.
+    /// Resolves both the module reference and the value returned by `require`.
     pub(crate) fn required(&mut self, argument: Option<ExprId>) -> (Meaning, Vals) {
         let argument = argument.map(|argument| self.facts.exprs[argument as usize]);
         let Some(Expr::Text(name) | Expr::Ending(name)) = argument else {
@@ -1726,7 +1703,6 @@ impl<'p> Eval<'p> {
 
     // Types
 
-    /// A value of an annotated type.
     fn type_value(&mut self, file: u32, ty: TypeId, depth: u32) -> Vals {
         if !self.spend(1) || depth > 20 {
             return Vals::UNKNOWN;
@@ -1765,7 +1741,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    // What the file adds
+    // Per-file contributions
 
     fn add_element(&mut self, tables: Vals, value: Vals) {
         for table in self.escape(tables).list() {
@@ -1881,7 +1857,7 @@ impl<'p> Eval<'p> {
                 is_guessed: matches!(table.kind(), Kind::Nested),
                 is_function,
                 takes_self,
-                // If the table can be one of several, they all get the same field.
+                // A shared assignment gives every candidate owner the same field.
                 alias: alias.or(first).filter(|_| !is_foreign),
             };
             if !is_foreign {
@@ -1891,8 +1867,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// The parent that has the field which a set gives another value to, if the table itself does
-    /// not declare it.
+    /// A write to an inherited field belongs to its unique parent unless it declares a new field.
     fn owner(&mut self, table: Val, set: u32) -> Option<Val> {
         let set = self.facts.sets[set as usize];
         let declares = match set.kind {
@@ -1916,7 +1891,7 @@ impl<'p> Eval<'p> {
                 owners.add(owner);
             }
         }
-        // A function replaces that of a parent, unless an annotation says what the field is.
+        // A function assignment overrides an inherited method unless its field is annotated.
         let owner = owners.single()?;
         let is_own = is_function && !self.is_annotated(owner, set.name);
         (!is_own).then_some(owner)
@@ -1929,7 +1904,7 @@ impl<'p> Eval<'p> {
         })
     }
 
-    /// What `{ name = name }` or `table.name = other.name` hands on.
+    /// Recognizes same-name re-exports such as `{ name = name }` or `table.name = other.name`.
     fn alias(&mut self, value: Expr, name: Name, held: Vals, depth: u32) -> Option<Target> {
         let is_declaration = matches!(
             held.single()?.kind(),
@@ -1950,7 +1925,7 @@ impl<'p> Eval<'p> {
                 match self.facts.exprs[value as usize] {
                     Expr::Function(_) | Expr::Table(_) => Some(Target::Local(self.id, id)),
                     Expr::Call(call) => {
-                        // What another file returns is not declared here.
+                        // `require` re-exports a value declared in another file.
                         let callee = self.eval(call.callee);
                         let is_required = callee.list().iter().any(|callee| match callee.kind() {
                             Kind::Library(id) => {
@@ -1974,7 +1949,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// What the place means that sets a field, and whether it declares it.
+    /// Returns the common assignment target and whether this occurrence defines it.
     pub(crate) fn set_meaning(&mut self, id: u32) -> (Meaning, bool) {
         let set = self.facts.sets[id as usize];
         let tables = self.eval(set.table);
@@ -2019,7 +1994,7 @@ impl<'p> Eval<'p> {
         (Meaning::Known(target), is_first || is_other)
     }
 
-    /// Whether a function replaces one of a parent, and which one.
+    /// Identifies an overridden method only through a single parent.
     pub(crate) fn replaced(&mut self, owner: Val, name: Name) -> Option<Target> {
         let parents = self.world.link(owner)?.parents;
         let [parent] = parents.list() else {

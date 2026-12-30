@@ -1,6 +1,4 @@
-//! `go_to_definition` and `find_declarations` shared resolution and response assembly.
-//!
-//! Shared resolution and response assembly for definition and declaration location tools.
+//! Definition and declaration responses share a cursor lookup before falling back to name search.
 
 use super::*;
 use crate::mcp::types::{
@@ -40,10 +38,10 @@ struct SelectedNavigationLocationArgs {
     precision: Option<String>,
 }
 
-/// The answer of [`FriggMcpServer::answer_at_place`], and what it says about its source.
+/// Location response and resolution provenance.
 struct PlaceAnswer {
     response: GoToDefinitionResponse,
-    /// The repository, if the answer is only about one.
+    /// Set only for a single-repository answer.
     repository_id: Option<String>,
     precise_symbol: Option<String>,
     precision: String,
@@ -165,9 +163,7 @@ impl FriggMcpServer {
         matches
     }
 
-    /// What a place refers to, as far as this is known without a search for symbols with the same
-    /// name. `go_to_definition` and `find_declarations` both ask this first, so that they agree.
-    /// Also returns the precise data that it loaded.
+    /// Return the loaded graph even when the cursor alone cannot identify a target.
     fn answer_at_place(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -364,8 +360,7 @@ impl FriggMcpServer {
         Ok((precise_graph, Some(answer)))
     }
 
-    /// Resolve a place the index did not answer. Keep that same graph through the fallback:
-    /// a newer index could turn a guess into a different selection halfway through a request.
+    /// Keep the cursor lookup's graph so a concurrent rebuild cannot change the fallback target.
     fn resolve_place_fallback(
         corpora: &[Arc<RepositorySymbolCorpus>],
         (path, line, column): (&str, usize, Option<usize>),
@@ -558,8 +553,6 @@ impl FriggMcpServer {
                                 )
                             });
 
-                            // What follows uses the same data, because Frigg can finish its own
-                            // index in between.
                             let (precise_graph, answer) = server.answer_at_place(
                                 &corpora,
                                 (path, line, column),
@@ -1558,9 +1551,8 @@ impl FriggMcpServer {
                                 response.recovery.related_tools =
                                     vec!["search_symbol".to_owned(), "go_to_definition".to_owned()];
                             }
-                            // This branch knows an exact file but not a symbol. Keep the warning and
-                            // offer only the complete document-symbol target; never invent a symbol
-                            // retry from the ambiguous path+line anchor.
+                            // An ambiguous line identifies a file, not a symbol. Offer document
+                            // symbols rather than guessing a target for the retry.
                             if let Some(path) = params_for_blocking
                                 .path
                                 .as_ref()

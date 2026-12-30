@@ -1,7 +1,4 @@
-//! Workspace ignore matching shared by manifest walks and runtime path filtering.
-//!
-//! Evaluates workspace `.gitignore` and `.ignore` files at every directory level so runtime
-//! candidates and filesystem watching honor the same nested project rules as manifest walks.
+//! Nested `.gitignore` and `.ignore` rules for runtime candidates and watch events.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,7 +10,7 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use tracing::warn;
 
-/// A workspace-scoped matcher for nested project ignore rules.
+/// Clones share the workspace's cache of compiled rules.
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceIgnoreMatcher {
     root: PathBuf,
@@ -29,8 +26,7 @@ struct CompiledIgnoreFile {
     rules: Option<Arc<Gitignore>>,
 }
 
-/// Build a workspace ignore matcher. Ignore files are looked up when a path is checked, so edits to
-/// nested ones take effect immediately. Only a file that changed is compiled again.
+/// Look up ignore files lazily so nested rule changes can take effect between path checks.
 pub(crate) fn build_root_ignore_matcher(root: &Path) -> WorkspaceIgnoreMatcher {
     WorkspaceIgnoreMatcher {
         root: root.to_path_buf(),
@@ -39,10 +35,7 @@ pub(crate) fn build_root_ignore_matcher(root: &Path) -> WorkspaceIgnoreMatcher {
 }
 
 impl WorkspaceIgnoreMatcher {
-    /// Returns whether the path is excluded by the workspace ignore hierarchy.
-    ///
-    /// Paths are matched even after deletion so ignored generated files do not spuriously dirty a
-    /// watched repository.
+    /// Match deleted paths too, so removing ignored output does not dirty a watched repository.
     fn is_ignored(&self, path: &Path) -> bool {
         let path = if path.is_absolute() {
             path.to_path_buf()
@@ -66,8 +59,7 @@ impl WorkspaceIgnoreMatcher {
         decision.or(self.match_rules(&self.root, &path, is_dir)) == Some(true)
     }
 
-    /// Returns the last rule result from one directory, where `.ignore` takes precedence over the
-    /// sibling `.gitignore` as it does in the `ignore` crate's standard walkers.
+    /// A matching `.ignore` rule overrides its sibling `.gitignore`.
     fn match_rules(&self, directory: &Path, path: &Path, is_dir: bool) -> Option<bool> {
         let mut decision = None;
         for filename in [".gitignore", ".ignore"] {

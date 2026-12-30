@@ -1,4 +1,4 @@
-//! Regression tests that serialize hard-pack hybrid ranking traces for offline diffing of witness and policy behavior.
+//! Hard-pack ranking traces for comparing channel hits, policy scores, and witness repairs offline.
 
 use serde::Serialize;
 

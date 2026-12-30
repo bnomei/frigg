@@ -1,7 +1,4 @@
-//! Hybrid fusion: ranker blending, document aggregation, and diversification.
-//!
-//! Merges lexical, path-witness, graph, and semantic channel hits into ranked anchors, builds a
-//! coverage-grouped pool, and produces the final diversified match list.
+//! Hybrid fusion blends channel hits by anchor, then groups documents by coverage for diversification.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -55,7 +52,7 @@ pub(super) fn run_hybrid_fusion(
     coverage_hints: &CoverageProjectionHintMap,
     path_facts: &QueryPathFacts,
 ) -> FriggResult<HybridFusionOutput> {
-    // Text matches that are not ranked can only fill empty rows, which the other path does.
+    // Only the general path can backfill from text hits excluded from ranking.
     let lexical_only_fast_path = witness_hits.is_empty()
         && graph_hits.is_empty()
         && semantic_hits.is_empty()
@@ -147,8 +144,8 @@ pub(super) fn run_hybrid_fusion(
     let mut matches =
         diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text, path_facts);
     if matches.len() < limit {
-        // A few files with many matches can take up the bounded pool. The other files that the
-        // search found fill the empty rows, first those that took part in the ranking.
+        // Dense files can exhaust the anchor pool. Backfill missing documents from all
+        // ranked anchors before falling back to lexical-only scores.
         let all_anchors = all_anchors.iter().map(RankedAnchor::to_evidence).collect();
         let found_text = blend_hybrid_evidence(lexical_hits, &[], &[], weights)?;
         let mut listed = matches.iter().map(file_key).collect::<BTreeSet<_>>();
@@ -257,6 +254,7 @@ pub(super) fn build_hybrid_channel_results(
     for result in &mut channel_results {
         result.stats.match_count = match_count_for_hits(matches, &result.hits);
         if result.channel == EvidenceChannel::Semantic {
+            // Report distinct matched documents, not the pre-fusion hits used by guardrails.
             result.stats.hit_count = result.stats.match_count;
         }
     }

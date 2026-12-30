@@ -1,12 +1,11 @@
-//! What a file declares, as it is written.
+//! Nim declarations before import and type resolution.
 
 use frigg_scip::{Budget, In, Name, Out, Stored, Written, stored};
 use rustc_hash::FxHashMap;
 
 use crate::syntax::normalized;
 
-/// Where a name is. This is known only while the file is resolved: facts are the same wherever
-/// things are, so it is neither stored nor compared.
+/// Transient byte span. Moving a declaration alone must not affect stored facts or equality.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct At {
     pub start: u32,
@@ -30,14 +29,13 @@ impl Stored for At {
 }
 
 stored! {
-    /// A name where it is declared.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Ident {
         pub text: Box<str>,
         pub at: At,
     }
 
-    /// A type as the code writes it.
+    /// Unresolved type syntax.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) enum TypeCode {
         Unknown,
@@ -46,7 +44,7 @@ stored! {
         Qualified { module: Name, name: Name },
         /// `base[arguments]`
         Apply { base: Box<TypeCode>, arguments: Vec<TypeCode> },
-        /// Something between types that is not one, as in `Matrix[N + 1, int]`.
+        /// A non-type argument, e.g. `N + 1` in `Matrix[N + 1, int]`.
         Value,
         /// `array[3, int]`
         Number(i64),
@@ -59,7 +57,6 @@ stored! {
         Routine {
             parameters: Vec<TypeCode>,
             result: Option<Box<TypeCode>>,
-            /// Like those of a routine.
             macros: Vec<Name>,
             is_iterator: bool,
         },
@@ -75,11 +72,11 @@ stored! {
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Parameter {
         pub name: Ident,
-        /// `None` if only a default value says what it is.
+        /// `None` for parameters typed solely by their default value.
         pub ty: Option<TypeCode>,
-        /// The type of the default value, if a literal shows it.
+        /// Type inferred from a literal default.
         pub default: Option<TypeCode>,
-        /// The default value, if it is short and nothing else says the type.
+        /// Short default expression retained for later type inference.
         pub code: Option<Box<str>>,
     }
 
@@ -93,7 +90,7 @@ stored! {
     pub(crate) struct Field {
         pub name: Ident,
         pub is_exported: bool,
-        /// Whether a `when` decides about it.
+        /// Conditional on a `when` branch.
         pub is_maybe: bool,
         pub ty: TypeCode,
     }
@@ -107,7 +104,7 @@ stored! {
         Enum { values: Vec<Ident>, is_pure: bool },
         Distinct(TypeCode),
         Alias(TypeCode),
-        /// Something that the compiler knows, such as `int`.
+        /// Compiler intrinsic such as `int`.
         Magic,
         Concept,
         Unknown,
@@ -124,25 +121,22 @@ stored! {
         pub kind: RoutineKind,
         pub parameters: Vec<Parameter>,
         pub result: Option<TypeCode>,
-        /// Pragmas that can be macros, which get the whole routine and can change it.
+        /// Pragma macros can rewrite the entire routine.
         pub macros: Vec<Name>,
         pub has_body: bool,
-        /// What a template declares in the code around its call.
+        /// Fixed names injected into the caller's scope.
         pub injects: Vec<Name>,
-        /// The parameters of a template whose arguments become names, by position, and whether
-        /// only the code that it gets sees them.
+        /// Argument positions declared as names. The flag restricts visibility to supplied code.
         pub declares: Vec<(u32, bool)>,
-        /// Those whose arguments could become names.
+        /// Argument positions that may introduce names.
         pub hides: Vec<u32>,
-        /// Those whose arguments do not see all names of `declares`, at least at one of the places
-        /// where the template uses them.
+        /// Arguments used at least once outside the scope of some `declares` binding.
         pub blind: Vec<u32>,
-        /// Whether a template declares more names than anyone keeps.
+        /// Injected names exceeded the tracking limit.
         pub is_vast: bool,
-        /// All other names in the code of a template, which can be templates that declare
-        /// something, and whether the code could hand the name on to one.
+        /// Other names in the template and whether each could be passed to another template.
         pub uses: Vec<(Name, bool)>,
-        /// The whole code, if it is short and the type of the result has to be read from it.
+        /// Short routine body retained for return type inference.
         pub code: Option<Box<str>>,
     }
 
@@ -151,16 +145,16 @@ stored! {
         Variable {
             keyword: Keyword,
             ty: Option<TypeCode>,
-            /// The value, if it is short and nothing else says the type.
+            /// Short initializer retained for type inference.
             code: Option<Box<str>>,
-            /// Which part of a tuple it gets, from the outside to the inside.
+            /// Tuple destructuring indices, outermost first.
             path: Vec<u32>,
         },
         Type(Body),
         Routine(Box<Routine>),
     }
 
-    /// One alternative of a `when`, and the number of the `when` in the file.
+    /// A branch of a file-local `when`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub(crate) struct Branch {
         pub when: u32,
@@ -178,7 +172,7 @@ stored! {
         pub what: What,
     }
 
-    /// Which names of a module something is about.
+    /// Import filter on module names.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Choice {
         All,
@@ -190,12 +184,12 @@ stored! {
     pub(crate) struct Import {
         /// As in `std/strutils` or `../foo`.
         pub path: Box<str>,
-        /// What the file calls it.
+        /// Local module name after aliasing.
         pub name: Name,
         pub choice: Choice,
         /// `{.all.}` also shows what is not exported.
         pub with_private: bool,
-        /// Whether a `when` decides about it.
+        /// Conditional on a `when` branch.
         pub is_maybe: bool,
     }
 
@@ -211,7 +205,7 @@ stored! {
         pub module: Option<Name>,
         pub name: Name,
         pub except: Vec<Name>,
-        /// Whether a `when` decides about it.
+        /// Conditional on a `when` branch.
         pub is_maybe: bool,
     }
 
@@ -221,9 +215,9 @@ stored! {
         pub(crate) includes: Vec<Include>,
         pub(crate) exports: Vec<Export>,
         pub(crate) items: Vec<Item>,
-        /// Where a configuration says that modules are, relative to its directory.
+        /// Module search paths relative to the configuration directory.
         pub(crate) paths: Vec<Box<str>>,
-        /// What only a part of the code sees, and whether that is a routine.
+        /// Locally scoped names and whether each could be a routine.
         pub(crate) locals: Vec<(Name, bool)>,
     }
 }
@@ -239,7 +233,6 @@ pub(crate) fn name_of(written: &str) -> Name {
 }
 
 impl Routine {
-    /// How many parts the types of the parameters have.
     pub(crate) fn size(&self) -> usize {
         let sizes = self
             .parameters
@@ -251,13 +244,11 @@ impl Routine {
 }
 
 impl Parameter {
-    /// The type, as far as the code says it.
     pub(crate) fn says(&self) -> Option<&TypeCode> {
         self.ty.as_ref().or(self.default.as_ref())
     }
 }
 
-/// What a declared name is, with the item that it belongs to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Declared<'f> {
     Item(&'f Item),
@@ -269,7 +260,7 @@ pub(crate) enum Declared<'f> {
 }
 
 impl TypeCode {
-    /// What is wanted of the type in `typedesc[wanted]`, or nothing for `typedesc` alone.
+    /// Constraint in `typedesc[T]`; absent for bare `typedesc`.
     pub(crate) fn typedesc(&self) -> Option<Option<&Self>> {
         let is_typedesc = |ty: &Self| *ty == Self::Name(name_of("typedesc"));
         match self {
@@ -281,7 +272,6 @@ impl TypeCode {
         }
     }
 
-    /// How many parts it has.
     pub(crate) fn size(&self) -> usize {
         let all = |types: &[Self]| types.iter().map(Self::size).sum::<usize>();
         1 + match self {
@@ -297,9 +287,8 @@ impl TypeCode {
         }
     }
 
-    /// The named fields of all tuples in it.
     pub(crate) fn tuple_fields<'f>(&'f self, found: &mut dyn FnMut(&'f [TupleField], &'f Ident)) {
-        // Reading the state and lowering the code both limit how deep types are.
+        // Both deserialization and lowering bound recursion depth.
         match self {
             Self::Unknown
             | Self::Name(_)
@@ -331,8 +320,8 @@ impl TypeCode {
 }
 
 impl Item {
-    /// Everything that it declares, itself first. The order says which symbol a name gets, so it
-    /// is the same for the facts of the project and those of the file that is resolved.
+    /// Item name first, then nested declarations. Project indexing and file
+    /// resolution must use the same order to assign matching symbols.
     pub(crate) fn names<'f>(&'f self, found: &mut impl FnMut(Declared<'f>, &'f Ident)) {
         found(Declared::Item(self), &self.name);
         for generic in &self.generics {
@@ -366,14 +355,13 @@ impl Item {
         }
     }
 
-    /// Whether both can never be there together, because a `when` chooses between them.
     pub(crate) fn excludes(&self, other: &Self) -> bool {
         excludes(&self.branches, &other.branches)
     }
 }
 
-/// Whether one of these is there whatever the conditions are, because every `when` on the way has an
-/// `else`, and all of its alternatives lead to one.
+/// A declaration is unconditional only if every enclosing `when` covers all
+/// alternatives, including `else`.
 pub(crate) fn is_certain(all: &[&[Branch]], budget: &Budget) -> bool {
     if !budget.spend(8 * all.len()) {
         return false;
@@ -397,8 +385,7 @@ pub(crate) fn is_certain(all: &[&[Branch]], budget: &Budget) -> bool {
     })
 }
 
-/// Whether these are in different alternatives of the same `when`. They are from the outside to
-/// the inside, so only the first difference counts.
+/// Branch paths run outermost first. Only the first divergence can prove exclusion.
 pub(crate) fn excludes(one: &[Branch], other: &[Branch]) -> bool {
     let mut both = one.iter().zip(other);
     let different = both.find(|(one, other)| one != other);

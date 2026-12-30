@@ -1,15 +1,15 @@
-//! The types that come with Roc, as `library.roc` has them.
+//! Built-in Roc types and methods from the bundled `library.roc` declarations.
 
 use std::sync::LazyLock;
 
 use rustc_hash::FxHashSet;
 
-/// The path of the file. No file of a repository is called like this.
+/// Synthetic path for the built-in module.
 pub(crate) const PLACE: &str = "$builtin/Builtin.roc";
 
 pub(crate) const FILES: &[(&str, &str)] = &[(PLACE, include_str!("library.roc"))];
 
-/// Types at the top of the file that code can only use under another name, or not at all.
+/// Top-level declarations unavailable under their own names in user code.
 pub(crate) const HIDDEN: &[&str] = &[
     "Num",
     "ScannedJsonString",
@@ -18,7 +18,7 @@ pub(crate) const HIDDEN: &[&str] = &[
     "StrUtf8Problem",
 ];
 
-/// Whether the library has this word anywhere.
+/// Checks for a whole word, not necessarily a declaration.
 pub(crate) fn mentions(name: &str) -> bool {
     static WORDS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
         let ends = |c: char| !c.is_alphanumeric() && c != '_' && c != '!';

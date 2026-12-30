@@ -1,9 +1,4 @@
-//! The languages whose names Frigg resolves itself, so that navigation in them is precise without an
-//! external tool.
-//!
-//! To add one, implement [`Language`] in a crate of its own and list it in [`RESOLVERS`]. The rest
-//! of Frigg finds it there: it makes an index of every repository with such files, writes it again
-//! when they change, and reads it for navigation.
+//! Built-in name resolvers and SCIP document encoding for incremental navigation indexes.
 
 use std::io;
 
@@ -23,10 +18,8 @@ mod toy;
 
 const SCIP_SYMBOL_ROLE_DEFINITION: u32 = 1;
 
-/// Every resolver with a language that it is for.
-///
-/// If there is a generator for that language that runs an external tool, Frigg stands in for the
-/// tool. Otherwise the resolver is the generator. No file can be a source for two of them.
+/// Built-in resolvers replace external tools or serve as standalone index generators.
+/// At most one resolver may claim a file as source.
 pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Rust, &frigg_scip_rust::Rust),
     (SymbolLanguage::Go, &frigg_scip_go::Go),
@@ -42,7 +35,7 @@ pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Php, &frigg_scip_php::Php),
     (SymbolLanguage::Python, &frigg_scip_python::Python),
     (SymbolLanguage::Blood, &super::blood::Blood),
-    // Any language without a resolver and a generator would do.
+    // The test resolver needs a language without a production resolver or generator.
     #[cfg(test)]
     (SymbolLanguage::Blade, &toy::Toy),
 ];
@@ -51,26 +44,27 @@ pub(crate) type ReadText<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
 pub(crate) type TakeDocument<'a> =
     &'a mut (dyn FnMut(&str, Option<Vec<u8>>) -> io::Result<()> + Send);
 
-/// A [`Language`] without its types, so that all of them can be in one list.
+/// Object-safe adapter for [`Language`] implementations with different associated types.
 pub(crate) trait Resolver: Sync {
-    /// The second word of its symbols, and the name of the directory of its indexes.
+    /// Resolver identifier shared by SCIP symbol prefixes and index directories.
     fn name(&self) -> &'static str;
-    /// Another number means that the same files can give other results.
+    /// Changes when identical inputs can produce different index results.
     fn version(&self) -> u64;
+    /// Classifies a repository path, returning `None` to skip it.
     fn role_of(&self, path: &str) -> Option<Role>;
-    /// The symbol of all places where a name is left open.
+    /// Shared symbol for unresolved occurrences of a name.
     fn open_symbol(&self, name: &str) -> String;
-    /// The symbol of all places where a name is from outside, and nobody knows of which package.
+    /// Shared symbol for external references whose package is unknown.
     fn outside_symbol(&self, name: &str) -> String;
-    /// See [`Language::can_guess`].
+    /// Whether an open reference may match a unique project symbol heuristically.
     fn can_guess(&self, guess: &Guess<'_>) -> bool;
-    /// See [`Language::is_sure_of_outside`].
+    /// Whether an external reference rules out a same-named project declaration.
     fn is_sure_of_outside(&self, written: &str) -> bool;
-    /// See [`Language::peak_memory`].
+    /// Estimated peak bytes for admission control. The default avoids listing files.
     fn peak_memory(&self, _sizes: &mut dyn Iterator<Item = u64>) -> u64 {
         0
     }
-    /// Does what [`frigg_scip::update`] does, with documents as a SCIP file has them.
+    /// Runs [`frigg_scip::update`] with SCIP-encoded documents and returns reusable state.
     fn update(
         &self,
         threads: usize,
@@ -133,13 +127,13 @@ pub(crate) fn resolver_for(language: SymbolLanguage) -> Option<&'static dyn Reso
     Some(*resolver)
 }
 
-/// The resolver that names a declaration like this.
+/// Identifies the resolver from a built-in declaration symbol prefix.
 pub(crate) fn resolver_of_symbol(symbol: &str) -> Option<&'static dyn Resolver> {
     let (name, _) = symbol.strip_prefix(SYMBOL_PREFIX)?.split_once(' ')?;
     resolver_named(name)
 }
 
-/// The resolver that says that a name is from outside of the repository.
+/// Identifies the resolver from a built-in external reference prefix.
 pub(crate) fn resolver_of_outside_name(symbol: &str) -> Option<&'static dyn Resolver> {
     let (name, _) = symbol.strip_prefix(OUTSIDE_PREFIX)?.split_once(' ')?;
     resolver_named(name)

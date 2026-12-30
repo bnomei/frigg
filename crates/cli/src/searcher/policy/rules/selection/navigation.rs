@@ -1,7 +1,4 @@
-//! Selection rules for navigation-runtime and reference-doc fallback surfaces.
-//!
-//! Biases navigation-runtime and reference-doc fallback surfaces when precise navigation context
-//! is thin.
+//! Navigation selection favors runtime pivots over repeated reference documentation.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

@@ -1,40 +1,38 @@
-//! Types with symbols instead of names, and how they are made from what the code writes.
+//! Resolves Roc type syntax into symbol-based types and polymorphic signatures.
 
 use std::sync::Arc;
 
 use frigg_scip::{Budget, Key, Name, written};
 use rustc_hash::FxHashMap;
 
-/// What a part of a type costs, because of the memory that it needs: every value can have a type of
-/// its own until its file is done.
+/// Budget charge per type component retained during file resolution.
 pub(crate) const PART: usize = 32;
 
 use crate::facts::{Annotation, Ident, Rest, TypeCode, TypeKind, WhereCode};
 
 written! {
-    /// Something that is declared.
+    /// Symbol identity or a site awaiting type resolution.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Id {
         Key(Key),
-        /// Something that only its file knows, with a number.
+        /// File-local symbol number.
         Local(u32),
-        /// A field or a tag of a type that comes with Roc.
+        /// Built-in Roc field or tag.
         Outside,
-        /// A name in the code that made the type, by the number of its [`crate::solve::Site`].
+        /// Index of the originating [`crate::solve::Site`].
         Site(u32),
     }
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Ty {
         Unknown,
-        /// Declared by a package that is not in the repository.
+        /// Type declared by an external package.
         Outside,
-        /// Found out while a file is read. The number is one of [`crate::solve::Table`].
+        /// Inference variable indexed in the file's [`crate::solve::Table`].
         Open(u32),
-        /// A variable of an annotation. Every use of the value can mean something else with it.
+        /// Instantiated separately at each use of the annotated value.
         Variable(Name),
-        /// A variable of the annotation that the code belongs to, by its number in the file. Nobody
-        /// knows more about it there.
+        /// Annotation variable fixed within the annotated body.
         Rigid(u32),
         Named { id: Id, arguments: Arc<[Ty]> },
         Record(Arc<Fields>),
@@ -59,7 +57,7 @@ written! {
     #[derive(Debug, Clone, PartialEq)]
     pub struct Field {
         pub name: Name,
-        /// Where it is declared, if that is in a type with a name.
+        /// Declaration identity for fields of named types.
         pub id: Option<Id>,
         pub is_optional: bool,
         pub ty: Ty,
@@ -79,36 +77,34 @@ written! {
         pub values: Vec<Ty>,
     }
 
-    /// A method that a variable of an annotation has to have.
+    /// Method constraint on a type variable.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Required {
         pub variable: Name,
         pub method: Name,
-        /// Where it is written. Another file sees none if that is inside of an annotation.
+        /// Annotation-local method IDs are unavailable across files.
         pub id: Option<Id>,
         pub ty: Ty,
     }
 
-    /// The type of a value. Every use can put other types in the place of the variables.
+    /// A value's type and method requirements, instantiated together at each use.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Scheme {
         pub ty: Ty,
         pub required: Arc<[Required]>,
     }
 
-    /// What the declaration of a type says.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Definition {
         pub parameters: Arc<[Name]>,
         pub kind: TypeKind,
         pub backing: Ty,
-        /// The file that sees what is in an opaque type.
+        /// Only this file can access an opaque type's representation.
         pub file: Name,
-        /// Whether the compiler brings it along.
         pub is_builtin: bool,
     }
 
-    /// What a `where` with a name stands for.
+    /// Named set of `where` constraints.
     #[derive(Debug, Clone, PartialEq)]
     pub struct WhereSet {
         pub key: Key,
@@ -118,7 +114,7 @@ written! {
     }
 }
 
-/// What comes in the place of parts of a type. `None` leaves them as they are.
+/// Type substitutions. Returning `None` preserves the original component.
 pub(crate) trait Change {
     /// For a variable or an open type.
     fn leaf(&mut self, ty: &Ty) -> Option<Ty>;
@@ -155,8 +151,7 @@ impl Ty {
         Self::Tags(Arc::new(Tags { tags, rest }))
     }
 
-    /// The type with other types in the place of its parts, as `change` says for the variables and
-    /// open types in it. What stays the same is shared.
+    /// Rewrites variables and open types, sharing unchanged subtrees.
     pub(crate) fn map(&self, budget: &Budget, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Ty {
         self.map_all(budget, &mut Leaves(change))
     }
@@ -227,7 +222,7 @@ impl Ty {
         })
     }
 
-    /// The type with values in the place of its variables. A variable without one is not known.
+    /// Substitutes variables, mapping missing arguments to `Unknown`.
     pub(crate) fn with(&self, values: &Values, budget: &Budget) -> Ty {
         self.map(budget, &mut |ty| match ty {
             Self::Variable(name) => Some(values.get(name).cloned().unwrap_or(Self::Unknown)),
@@ -250,7 +245,7 @@ impl Scheme {
     }
 }
 
-/// The list with other things in the place of some. `None` if all stay the same.
+/// Allocates a replacement list only if a component changes.
 fn changed_all<T: Clone>(
     all: &[T],
     budget: &Budget,
@@ -271,7 +266,6 @@ fn changed_all<T: Clone>(
     Some(changed)
 }
 
-/// What stands for some variables.
 pub(crate) type Values = FxHashMap<Name, Ty>;
 
 pub(crate) fn values(parameters: &[Name], arguments: &[Ty], budget: &Budget) -> Values {
@@ -283,7 +277,7 @@ pub(crate) fn values(parameters: &[Name], arguments: &[Ty], budget: &Budget) -> 
 }
 
 impl Definition {
-    /// What is in the type, as another type.
+    /// Instantiates the underlying representation with the supplied type arguments.
     pub(crate) fn backing(&self, arguments: &[Ty], budget: &Budget) -> Ty {
         match self.parameters.is_empty() {
             true => self.backing.clone(),
@@ -295,17 +289,15 @@ impl Definition {
     }
 }
 
-/// Knows what the names of types mean at some place.
+/// Name lookup shared by project declarations and file-local annotations.
 pub(crate) trait Scope {
     fn budget(&self) -> &Budget;
 
-    /// What a field, a tag or a required method in a type is known as.
+    /// Symbol or inference site for a field, tag or required method.
     fn id(&self, ident: &Ident) -> Option<Id>;
 
-    /// The type with this name.
     fn named(&self, path: &[Name], arguments: Vec<Ty>) -> Ty;
 
-    /// The `where` with this name. `None` if nobody knows it.
     fn where_set(&self, path: &[Name]) -> Option<WhereSet>;
 
     fn ty(&self, code: &TypeCode) -> Ty {
@@ -357,7 +349,7 @@ pub(crate) trait Scope {
         }
     }
 
-    /// What a `where` asks for, as far as it is known.
+    /// Expands named `where` constraints into method requirements.
     fn required(&self, wheres: &[WhereCode]) -> Vec<Required> {
         let mut found = Vec::new();
         if !self.budget().spend(PART * wheres.len()) {

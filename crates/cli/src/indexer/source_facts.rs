@@ -1,8 +1,5 @@
-//! What parsing one source file yields, in a form that can be stored and read back.
-//!
-//! Extraction depends only on the file's path, its bytes and the extractor code. Stored facts carry
-//! all three in their key, so index runs and requests parse only files whose content changed and can
-//! never pick up the result of an older version of a file.
+//! Encodes per-file symbols and relation evidence for reuse across requests and index runs.
+//! The repository-relative path selects the record; the content key checks bytes and extractor.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -25,8 +22,7 @@ use crate::languages::{
 };
 use crate::storage::{SourceFactsRecord, Storage, StorageSession, resolve_provenance_db_path};
 
-/// Raise this when symbol or evidence extraction, a grammar, or the encoding changes what a file
-/// yields. The crate version is part of the key too, so a release never reads older facts.
+/// Bump when extraction, grammar or encoding changes invalidate facts within a crate version.
 const SOURCE_FACTS_VERSION: u32 = 18;
 
 const PHP_DECLARATION_KINDS: [RelationKind; 2] = [RelationKind::Extends, RelationKind::Implements];
@@ -57,7 +53,7 @@ pub(crate) struct SourceFacts {
     pub(crate) symbols: Vec<SymbolDefinition>,
     /// Absent for files without symbols: evidence only ever links symbols.
     pub(crate) evidence: Option<SourceEvidence>,
-    /// The parser gave up on the file, so it has no symbols. Stored as facts of zero bytes.
+    /// A zero-byte record distinguishes parser failure from successful extraction of no symbols.
     pub(crate) parser_gave_up: bool,
 }
 
@@ -67,8 +63,7 @@ pub(crate) enum SourceEvidence {
     Blade(BladeSourceEvidence),
 }
 
-/// Stored shape of [`SourceFacts`]. Symbols are referred to by position, because their stable ids
-/// are long hashes that follow from the path, kind, name and span.
+/// Evidence references symbols by position. Stable ids are recomputed on decode.
 #[derive(Serialize, Deserialize)]
 struct EncodedFacts<S> {
     symbols: Vec<(SymbolKind, S, [usize; 6])>,
@@ -112,7 +107,6 @@ pub(crate) fn source_facts_key(content_digest: &str) -> String {
     )
 }
 
-/// Whether `key` is [`source_facts_key`] of this content.
 pub(crate) fn is_source_facts_key(key: &str, content_digest: &str) -> bool {
     static KEY_WITHOUT_DIGEST: LazyLock<String> = LazyLock::new(|| source_facts_key(""));
     key.strip_suffix(content_digest) == Some(&KEY_WITHOUT_DIGEST)
@@ -149,7 +143,6 @@ impl SourceFacts {
             return Ok(Vec::new());
         }
         let mut index_by_id = HashMap::new();
-        // Only evidence refers to symbols.
         let referred_symbols = self.evidence.as_ref().map(|_| &self.symbols);
         for (index, symbol) in referred_symbols.into_iter().flatten().enumerate() {
             index_by_id.entry(symbol.stable_id).or_insert(index);
@@ -411,13 +404,11 @@ impl SourceFacts {
     }
 }
 
-/// Parse results that the last index run stored, by repository-relative path. They only save
-/// parsing, so a database that cannot be read is the same as one without them.
+/// Optional parse cache. An unreadable database is a cache miss, not a source read failure.
 #[derive(Default)]
 pub(crate) struct StoredSourceFacts(HashMap<String, SourceFactsRecord>);
 
 impl StoredSourceFacts {
-    /// Loads the stored facts of the files whose path satisfies `wanted`.
     pub(crate) fn load(root: &Path, repository_id: &str, wanted: impl Fn(&str) -> bool) -> Self {
         Self::open(root)
             .and_then(|session| session.load_source_facts(repository_id, wanted).ok())
@@ -426,7 +417,6 @@ impl StoredSourceFacts {
             .collect()
     }
 
-    /// Loads the stored facts of one file from the database that [`Self::open`] returned.
     pub(crate) fn load_file(
         session: Option<&StorageSession>,
         repository_id: &str,
@@ -457,8 +447,7 @@ impl StoredSourceFacts {
         })
     }
 
-    /// Facts of a file with this source, whose hash is `hash`. Returns `None` when the file cannot
-    /// be parsed.
+    /// Falls back to parsing on a cache miss. `hash` must describe `source`.
     pub(crate) fn current(
         &self,
         path: &Path,
@@ -476,14 +465,13 @@ impl StoredSourceFacts {
         self.0.extend(other.0);
     }
 
-    /// Whether the facts of a file are stored that came from the bytes with this hash.
+    /// Checks content and extractor identity without decoding the record.
     pub(crate) fn is_current(&self, relative_path: &str, hash: &blake3::Hash) -> bool {
         self.0
             .get(relative_path)
             .is_some_and(|record| record.content_key == source_facts_key(&hash.to_hex()))
     }
 
-    /// The stored facts of a file, if they came from the bytes with this hash.
     pub(crate) fn stored(
         &self,
         path: &Path,

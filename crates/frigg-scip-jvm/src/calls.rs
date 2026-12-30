@@ -1,7 +1,5 @@
-//! Chooses the function that a call means, and finds the type of its result.
-//!
-//! Both languages look at the types of the arguments. When one of those is not known and several
-//! functions could take it, the call stays open.
+//! Selects Java and Kotlin overloads and infers call results. If an unknown argument type
+//! prevents distinguishing applicable overloads, the call stays open.
 
 use std::sync::LazyLock;
 
@@ -20,21 +18,20 @@ use crate::view::{Candidate, Candidates, Link, Meaning};
 
 const COPY: &str = "copy";
 
-/// A name with what is passed to it.
+/// Call-site information available before overload selection.
 #[derive(Debug, Default)]
 pub(super) struct Calling {
     pub name: Ident,
     pub types: Vec<Ty>,
     pub passed: Vec<Passed>,
     pub has_trailing: bool,
-    /// Whether this is a call without a receiver whose result nobody asks for. Otherwise the code
-    /// around it can decide what a generic function is about.
+    /// No explicit receiver or expected result type constrains generic inference.
     pub is_alone: bool,
-    /// Whether what it is called on can be `null`.
+    /// Receiver nullability.
     pub on: Null,
-    /// Whether what is in front of the name has a type from outside.
+    /// Receiver type is external to the project.
     pub is_on_foreign: bool,
-    /// The way to what it is called on.
+    /// Stable path to the receiver for flow-sensitive checks.
     pub stable: Option<Stable>,
 }
 
@@ -48,14 +45,13 @@ pub(super) struct Passed {
 #[derive(Debug)]
 pub(super) enum What {
     Value(Value),
-    /// A lambda, whose parameters can depend on the function that gets it. The count is `None` if
-    /// it does not say how many it has.
+    /// A contextually typed lambda. An omitted parameter list leaves its arity unknown.
     Lambda {
         id: ExprId,
         count: Option<usize>,
-        /// The types that it writes for its parameters.
+        /// Explicit parameter types, if present.
         written: Vec<Option<Ty>>,
-        /// The type of `fun(..) { .. }`, which says all of it.
+        /// Explicit signature of an anonymous function (`fun(..) { .. }`).
         own: Option<Ty>,
     },
     Reference {
@@ -66,7 +62,6 @@ pub(super) enum What {
 }
 
 impl What {
-    /// Whether it is certainly a function.
     fn is_function(&self) -> bool {
         match self {
             Self::Value(value) => matches!(value.ty, Ty::Function { .. }),
@@ -76,7 +71,7 @@ impl What {
 }
 
 impl Calling {
-    /// About how much work it is to compare it with a function.
+    /// Work estimate for testing one candidate.
     pub(super) fn steps(&self) -> usize {
         self.passed.len() * 8 + 8
     }
@@ -85,19 +80,18 @@ impl Calling {
         self.passed.len()
     }
 
-    /// Whether nothing but a lambda or a reference to a function is passed.
+    /// The sole argument is a lambda or callable reference.
     pub(super) fn is_function(&self) -> bool {
         matches!(&*self.passed, [only] if !matches!(only.what, What::Value(_)))
     }
 
-    /// A reference to something that is not known seems to fit every function type.
+    /// An unresolved callable reference cannot rule out a function type.
     pub(super) fn has_unknown_reference(&self) -> bool {
         self.passed
             .iter()
             .any(|passed| matches!(passed.what, What::Reference { behind: None, .. }))
     }
 
-    /// The first value that is passed.
     pub(super) fn first(&self) -> Option<&Value> {
         match &self.passed.first()?.what {
             What::Value(value) => Some(value),
@@ -108,12 +102,12 @@ impl Calling {
 
 pub(super) enum Choice<'p> {
     One(Candidate<'p>),
-    /// Any of these.
+    /// Remaining candidates when no unique target is certain.
     Open(Vec<Candidate<'p>>),
     None,
 }
 
-/// What stands for the type parameters of a call, as far as it is known.
+/// Partial substitution of type parameters at a call site.
 struct Bindings {
     free: Vec<Key>,
     found: Vec<Option<Ty>>,
@@ -137,13 +131,13 @@ impl Bindings {
     }
 }
 
-/// How the arguments of a call belong to the parameters of a function.
+/// Argument mapping and applicability for one candidate.
 struct Fit {
     /// The parameter for every argument. The receiver has none.
     places: Vec<Option<usize>>,
-    /// How well it fits in each of the phases in which Java looks for a method. Kotlin has one.
+    /// Applicability in Java's three overload phases. Kotlin uses a single phase.
     phases: [Likely; 3],
-    /// How many parameters get no argument.
+    /// Parameters without a supplied argument.
     missing: usize,
 }
 
@@ -155,7 +149,7 @@ impl Fit {
     }
 }
 
-/// Whether Java turns a number into another one without being asked.
+/// Java primitive widening conversions.
 fn widens(one: Primitive, other: Primitive) -> bool {
     use Primitive::{Boolean, Byte, Char, Double, Float, Int, Long, Short};
     let rank = |primitive| match primitive {
@@ -171,7 +165,7 @@ fn widens(one: Primitive, other: Primitive) -> bool {
 }
 
 impl<'p> Coder<'_, '_, 'p> {
-    /// Follows the arguments of a call, except for those that depend on the function.
+    /// Defer arguments whose types depend on overload selection.
     pub(super) fn calling(
         &mut self,
         name: Ident,
@@ -222,7 +216,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The type of an anonymous function of Kotlin.
     fn own_type(&self, lambda: &Lambda) -> Option<Ty> {
         let function = lambda.function.as_deref()?;
         let ty = |id| {
@@ -265,7 +258,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Puts what the type parameters of a function extend in their place.
+    /// Substitute upper bounds for free method type parameters.
     pub(super) fn free_bounds(&self, found: &Candidate<'p>, ty: &Ty) -> Ty {
         let ty = ty.with(found.parameters, &found.args);
         match &ty {
@@ -278,7 +271,6 @@ impl<'p> Coder<'_, '_, 'p> {
 
     // Choosing.
 
-    /// Which parameter gets which argument, and how many get none.
     fn places(
         &self,
         found: &Candidate<'p>,
@@ -288,7 +280,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let passed = &calling.passed;
         let is_kotlin = self.view.is_kotlin();
         let (types, parameters) = (calling.types.len(), found.info.parameters.len());
-        // Java ignores types that are passed to a method without parameters for them.
+        // Java permits explicit type arguments on non-generic methods.
         let is_ignored = !is_kotlin && parameters == 0;
         if types > 0 && types != parameters && found.info.kind == MemberKind::Method && !is_ignored
         {
@@ -330,7 +322,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 next = if value.is_vararg { place } else { place + 1 };
             }
         }
-        // All that `copy` is not told stays as it is.
+        // Omitted `copy` arguments retain their original property values.
         let is_copy =
             found.info.kind == MemberKind::Constructor && calling.name.name == Name::of(COPY);
         let mut missing = 0;
@@ -347,7 +339,7 @@ impl<'p> Coder<'_, '_, 'p> {
         Some((places, missing))
     }
 
-    /// Whether a function that a Kotlin one overrides has a value for a parameter.
+    /// Kotlin overrides can inherit default argument values.
     fn inherits_default(&self, found: &Candidate<'p>, place: usize) -> Likely {
         let info = found.info;
         let Some(owner) = info.owner else {
@@ -357,7 +349,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return Likely::No;
         }
         let above = self.view.same_above(owner, found.key);
-        // It says that it overrides something, but nobody knows what.
+        // The overridden declaration is unknown, so inherited defaults remain possible.
         if above.is_empty() {
             return Likely::Maybe;
         }
@@ -368,7 +360,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }))
     }
 
-    /// Whether all parameters that get nothing certainly have a value of their own.
+    /// Check that every omitted parameter has a known default.
     fn defaults(&self, found: &Candidate<'p>, places: &[Option<usize>]) -> Likely {
         if !found.info.flags.has(Flags::OVERRIDE) {
             return Likely::Yes;
@@ -384,7 +376,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The type that an argument has to have.
     fn wanted(&self, found: &Candidate<'p>, place: Option<usize>, is_element: bool) -> Ty {
         let Some(types) = found.types else {
             return Ty::Unknown;
@@ -408,7 +399,7 @@ impl<'p> Coder<'_, '_, 'p> {
 
     fn fit(&self, found: &Candidate<'p>, calling: &Calling) -> Option<Fit> {
         let (places, missing) = self.places(found, calling)?;
-        // What is left out can have a value further up.
+        // Omitted parameters may inherit defaults.
         let most = match missing > 0 && self.defaults(found, &places) == Likely::Maybe {
             true => Likely::Maybe,
             false => Likely::Yes,
@@ -444,7 +435,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 {
                     all = all.and(match value.null {
                         _ if value.ty == Ty::Null => Likely::No,
-                        // A condition around the code can say that it is not.
+                        // A flow condition may already exclude null.
                         Null::Can => Likely::Maybe,
                         _ => Likely::Yes,
                     });
@@ -473,7 +464,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether the code around a call has what the function needs as `context(..)`.
+    /// Check whether the surrounding scope supplies the required `context(..)` values.
     fn has_contexts(&self, found: &Candidate<'p>) -> Likely {
         let values = found.info.values.iter();
         let mut contexts = values.enumerate().filter(|(_, value)| value.is_context);
@@ -488,7 +479,7 @@ impl<'p> Coder<'_, '_, 'p> {
         all
     }
 
-    /// Whether a lambda that writes the types of its parameters gets values that have them.
+    /// Match explicitly typed lambda parameters against the expected inputs.
     fn takes_written(&self, found: &Candidate<'p>, written: &[Option<Ty>], wanted: &Ty) -> Likely {
         let Some((values, _)) = self.view.function_type(wanted) else {
             return Likely::Yes;
@@ -514,7 +505,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// The type parameters of a function that stand for more than any object, with what they extend.
+    /// Non-Object class bounds, with generic arguments erased.
     pub(super) fn limits(&self, found: &Candidate<'p>) -> Vec<(Key, Ty)> {
         let own = found.info.parameters.iter();
         let bounds = found.types.map_or(&[][..], |types| &types.bounds);
@@ -527,7 +518,7 @@ impl<'p> Coder<'_, '_, 'p> {
         limits.collect()
     }
 
-    /// Whether type parameters can stand for what a value makes of them.
+    /// Check inferred type arguments against their bounds.
     pub(super) fn is_within(&self, limits: &[(Key, Ty)], wanted: &Ty, passed: &Ty) -> Likely {
         let mut bindings = Bindings {
             free: limits.iter().map(|(key, _)| *key).collect(),
@@ -560,7 +551,7 @@ impl<'p> Coder<'_, '_, 'p> {
             (Ty::Class(wanted, args), Ty::Class(own, _)) if wanted == own => args.wild().ins,
             _ => 0,
         };
-        // For `? extends Integer`, nobody knows whether `T` is a `Comparable<T>`.
+        // `? extends Integer` alone cannot establish `T : Comparable<T>`.
         let is_unclear = wild.ins & !taken != 0
             || wild != Wild::default() && limits.iter().any(|(_, bound)| is_generic(bound));
         match all.fold(Likely::Yes, Likely::and) {
@@ -571,8 +562,8 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether the types fit for type parameters that extend other ones, such as `V` in
-    /// `<T, E : Id<T>, V : T> List<E>.find(id: V)`. Where they do not seem to, `T` can be something
+    /// Check dependent bounds such as `V : T` in `<T, E : Id<T>, V : T> List<E>.find(id: V)`.
+    /// A shared supertype for `T` can still satisfy an apparent mismatch.
     /// above both.
     fn follows_others(
         &self,
@@ -621,7 +612,6 @@ impl<'p> Coder<'_, '_, 'p> {
         bound.fold(Likely::Yes, Likely::and)
     }
 
-    /// Whether a value with a function type can be called like this.
     pub(super) fn fits_value(&self, value: &Ty, calling: &Calling) -> Likely {
         let Ty::Function {
             has_receiver,
@@ -664,7 +654,7 @@ impl<'p> Coder<'_, '_, 'p> {
         found
     }
 
-    /// Whether a value with a function for a receiver can be called on this one.
+    /// Check a function value's receiver against the supplied receiver type.
     pub(super) fn fits_on(&self, receiver: &Ty, value: &Ty, calling: &Calling) -> Likely {
         let Ty::Function {
             has_receiver: true,
@@ -686,7 +676,6 @@ impl<'p> Coder<'_, '_, 'p> {
         )
     }
 
-    /// Whether a function can be called like this.
     pub(super) fn fits(&self, found: &Candidate<'p>, calling: &Calling) -> Likely {
         let fit = self.fit(found, calling);
         fit.map_or(Likely::No, |fit| {
@@ -694,7 +683,6 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether a function takes exactly the types that are passed.
     pub(super) fn is_exact(&self, found: &Candidate<'p>, calling: &Calling) -> bool {
         let Some((places, _)) = self.places(found, calling) else {
             return false;
@@ -708,7 +696,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether a parameter takes an argument. In the first phase, Java puts nothing into boxes.
+    /// Java's first applicability phase excludes boxing.
     pub(super) fn takes(&self, what: &What, wanted: &Ty, phase: usize) -> Likely {
         match what {
             What::Value(value) => self.takes_value(value, wanted, phase),
@@ -748,8 +736,8 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether the arguments fit to what an extension is called on, where both are about the same
-    /// type parameter. It can be about a type above both, so this is not needed for a call.
+    /// Agreement on shared type arguments favors an extension but is not required:
+    /// a common supertype can satisfy the receiver and argument together.
     pub(super) fn agrees(&self, found: &Candidate<'p>, receiver: &Ty, calling: &Calling) -> bool {
         let own = found.types.and_then(|types| types.receiver.as_deref());
         let (Some(own), Some((places, _)), false) = (
@@ -786,7 +774,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether something that is not known to be a type of functions could be one.
+    /// Could an unresolved parameter type accept a function?
     fn takes_function(&self, wanted: &Ty) -> Likely {
         match wanted {
             Ty::Class(class, _) => {
@@ -846,7 +834,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether the class of a member is below that of another one.
     pub(super) fn is_below(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> bool {
         let (Some(own), Some(theirs)) = (one.info.owner, other.info.owner) else {
             return false;
@@ -856,9 +843,8 @@ impl<'p> Coder<'_, '_, 'p> {
         !self.view.spend(above.classes.len()) || classes.any(|(class, _)| *class == theirs)
     }
 
-    /// Whether the value of a member has a closer type than that of the same member of another
-    /// class. Kotlin takes that one from an object of both, and otherwise the first. Nothing
-    /// overrides a field of Java.
+    /// Kotlin prefers the more specific result type on an intersection receiver, falling
+    /// back to declaration order. Java fields cannot be overridden.
     pub(super) fn gives_closer(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> Likely {
         let is_field = |found: &Candidate<'p>| found.info.kind == MemberKind::Field;
         if is_field(one) != is_field(other) {
@@ -869,7 +855,7 @@ impl<'p> Coder<'_, '_, 'p> {
             let has_no_code = [Flags::ABSTRACT, Flags::EXPECT].iter();
             let mut has_no_code = has_no_code.map(|flag| found.info.flags.has(*flag));
             if ty.is_unknown() && has_no_code.any(|has| has) {
-                // Its type would be there.
+                // No body is available for inference on abstract or `expect` members.
                 return Ty::Void;
             }
             let own = |key: Key| found.info.parameters.iter().any(|own| own.key == key);
@@ -880,7 +866,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if self.view.is_some(&own) || self.view.is_some(&theirs) {
             return Likely::No;
         }
-        // Java does not say whether its values can be `null`, and Kotlin takes one that does.
+        // Kotlin prefers explicit nullability over a Java platform type.
         let is_vague = |found: &Candidate<'p>, ty: &Ty| {
             found.info.language == crate::ast::Language::Java
                 && !matches!(ty, Ty::Primitive(_) | Ty::Void)
@@ -901,7 +887,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether a method can be the one that another class above has already.
     fn hides(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> bool {
         if self.view.is_same_method(one, other) != Likely::Yes {
             return false;
@@ -912,8 +897,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if self.is_below(one, other) {
             return true;
         }
-        // Something can have the types of two classes that do not know each other. Their methods
-        // are the same only with exactly the same types.
+        // Unrelated receiver types can intersect. Only identical parameter types unify methods.
         let types = |found: &Candidate<'p>| {
             let values = found.types.map_or(&[][..], |types| &types.values);
             let values = values.iter();
@@ -924,14 +908,12 @@ impl<'p> Coder<'_, '_, 'p> {
             && (!self.view.is_kotlin() || self.gives_closer(other, one) == Likely::No)
     }
 
-    /// Leaves out what a class overrides. Members come from the class itself upwards. When the
-    /// steps end, nothing is certain any more.
+    /// Candidates arrive subclass first. Budget exhaustion makes override filtering inconclusive.
     pub(super) fn without_overridden(&self, found: &[Candidate<'p>]) -> Vec<Candidate<'p>> {
         let mut kept = Vec::<Candidate<'p>>::new();
         for candidate in found {
             let owner = candidate.info.owner;
             let is_member = owner.is_some() && !candidate.info.is_top;
-            // A class does not override its own methods.
             let is_other = |other: &&Candidate<'p>| is_member && other.info.owner != owner;
             let count = kept.iter().filter(is_other).count();
             if !self.view.spend(count * 8 + kept.len() / 4 + 4) {
@@ -965,7 +947,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let mut fits = Vec::with_capacity(kept.len());
         kept.retain(|found| match self.fit(found, calling) {
             Some(mut fit) => {
-                // Of several extensions, one fits only as surely as it is for this receiver.
+                // Cap extension applicability at the certainty of the receiver match.
                 let extends = found.types.is_some_and(|types| types.receiver.is_some());
                 if let (Some(receiver), true, true) = (receiver, extends, self.view.is_kotlin()) {
                     let accepts = self.accepts(found, receiver);
@@ -979,7 +961,7 @@ impl<'p> Coder<'_, '_, 'p> {
             None => false,
         });
         if let ([only], false) = (&*kept, self.view.is_kotlin()) {
-            // The code is right, so it fits even if a type here says otherwise.
+            // Assume valid Java: incomplete type information cannot rule out the sole candidate.
             return Choice::One(only.clone());
         }
         let mut fitting = kept.into_iter().zip(fits);
@@ -1003,7 +985,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 return Choice::One(only.clone());
             }
         }
-        // Kotlin changes what is passed only if nothing else fits.
+        // Kotlin prefers direct matches over argument adaptation.
         if self.view.is_kotlin() {
             let is_made = |(found, fit): &(Candidate<'p>, Fit)| self.adapts(found, fit, calling);
             let (made, plain): (Vec<_>, Vec<_>) = fitting.into_iter().partition(is_made);
@@ -1059,7 +1041,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
         let mut best = find(&rivals);
         if best.is_none() && self.view.is_kotlin() {
-            // Those that take the function as it is come first then.
+            // Prefer candidates accepting the function without adaptation.
             let plain = rivals.iter().copied();
             let plain = plain.filter(|(found, fit)| !self.makes_object(found, fit, calling));
             let plain = plain.collect::<Vec<_>>();
@@ -1092,7 +1074,7 @@ impl<'p> Coder<'_, '_, 'p> {
             let mut before = before.iter().filter(|_| is_member);
             before.any(|(other, _)| self.view.is_same_method(other, best) == Likely::Maybe)
         };
-        // One that this code may not see is only meant if no other one fits.
+        // Use a potentially inaccessible overload only as a fallback.
         let is_far =
             |best: &Candidate<'p>| best.is_far && fitting.iter().any(|(other, _)| !other.is_far);
         match best.map(|index| (index, &rivals[index].0)) {
@@ -1105,7 +1087,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether a call makes an object of an interface from a function that is passed.
+    /// Does the argument require conversion to a functional interface?
     fn makes_object(&self, found: &Candidate<'p>, fit: &Fit, calling: &Calling) -> bool {
         let mut passed = calling.passed.iter().zip(&fit.places);
         passed.any(|(argument, place)| {
@@ -1114,8 +1096,8 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether a call puts something around a function that is passed: something in Kotlin gets an
-    /// object of an interface of Java, or a reference has values or a result that nobody wants.
+    /// Check for Java functional interface conversion or adaptation of a callable
+    /// reference by omitting arguments or discarding its result.
     fn adapts(&self, found: &Candidate<'p>, fit: &Fit, calling: &Calling) -> bool {
         let is_kotlin = found.info.language == crate::ast::Language::Kotlin;
         let mut passed = calling.passed.iter().zip(&fit.places);
@@ -1159,8 +1141,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether functions want different things from a lambda or a reference. Then the code in it
-    /// decides which of them can be called.
+    /// Differing target signatures may require inspecting a lambda body or callable reference.
     fn depends_on_code(&self, fitting: &[(Candidate<'p>, Fit)], calling: &Calling) -> bool {
         let passed = calling.passed.iter().enumerate();
         let mut functions = passed.filter(|(_, passed)| match passed.what {
@@ -1203,7 +1184,6 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether a function is certainly preferred to another one that fits too.
     fn is_better(
         &self,
         one: &(Candidate<'p>, Fit),
@@ -1227,13 +1207,12 @@ impl<'p> Coder<'_, '_, 'p> {
             is_other_closer &= self.is_closer(other, one, argument);
         };
         let mut nulls = Vec::new();
-        // How many objects of interfaces have to be made.
+        // Compare the number of functional interface conversions.
         let mut made = (0, 0);
         let mut is_within = true;
         let mut is_other_within = true;
         for (index, argument) in calling.passed.iter().enumerate() {
             let (own, others) = (written(one, index), written(other, index));
-            // One that takes less is closer.
             is_within &= self.is_within(&other_limits, &others, &own) != Likely::No;
             is_other_within &= self.is_within(&limits, &own, &others) != Likely::No;
             // A function that calls itself can be inside of its own type parameters.
@@ -1287,7 +1266,7 @@ impl<'p> Coder<'_, '_, 'p> {
             is_closer &= !has_other_next || self.is_closer(&own, &others, None);
             is_other_closer &= !has_next || self.is_closer(&others, &own, None);
         }
-        // Of two equal types, the one that takes no `null` is closer.
+        // Break ties between equal types in favor of non-null parameters.
         for pair in nulls {
             let is_vague = |one, other| one == Some(Null::Unknown) && other == Some(Null::Never);
             if is_vague(pair.0, pair.1) || is_vague(pair.1, pair.0) {
@@ -1300,7 +1279,7 @@ impl<'p> Coder<'_, '_, 'p> {
             (true, false) => true,
             (false, _) => false,
             (true, true) => {
-                // The same types. Kotlin prefers functions that need less.
+                // For equal types, prefer the Kotlin overload requiring fewer adaptations.
                 let needs = |found: &(Candidate<'p>, Fit)| {
                     let has_vararg = found.0.info.values.iter().any(|value| value.is_vararg);
                     let is_generic = !found.0.info.parameters.is_empty();
@@ -1346,12 +1325,10 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether a parameter of one type is a better one for an argument than another type.
     fn is_closer(&self, one: &Ty, other: &Ty, argument: Option<&What>) -> bool {
         if one == other {
             return !one.is_unknown();
         }
-        // What has exactly the type of the argument is as close as can be.
         if let Some(What::Value(value)) = argument
             && !value.ty.is_unknown()
         {
@@ -1373,7 +1350,7 @@ impl<'p> Coder<'_, '_, 'p> {
 
     // Results.
 
-    /// Follows what is passed to a function that is known, and returns the type of the result.
+    /// Resolve deferred arguments against the chosen signature and infer the result type.
     pub(super) fn apply(
         &mut self,
         found: &Candidate<'p>,
@@ -1415,7 +1392,7 @@ impl<'p> Coder<'_, '_, 'p> {
             known(self.wanted(found, *place, is_element))
         });
         let all_wanted = wanted.collect::<Vec<_>>();
-        // What a function takes only says something about a type if nothing else does.
+        // Use function parameter types only when other arguments leave a binding unresolved.
         let is_function = |what: &What| matches!(what, What::Value(value) if matches!(value.ty, Ty::Function { .. }));
         let pairs = || calling.passed.iter().zip(&all_wanted);
         let plain = pairs().filter(|(argument, _)| !is_function(&argument.what));
@@ -1498,8 +1475,8 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// What a call tells the compiler about its arguments. The contracts of the project are not read
-    /// here, so nobody knows afterwards what their arguments are.
+    /// Apply known library null checks. Project `implies` contracts invalidate smart casts
+    /// on the receiver and arguments because their predicates are not interpreted.
     fn promises(&mut self, found: &Candidate<'p>, calling: &Calling) -> Option<Box<Implied>> {
         static OF_NULL: LazyLock<[Name; 2]> =
             LazyLock::new(|| ["isNullOrEmpty", "isNullOrBlank"].map(Name::of));
@@ -1526,7 +1503,6 @@ impl<'p> Coder<'_, '_, 'p> {
         Some(Implied::always(hints))
     }
 
-    /// The name of a parameter in front of an argument.
     fn say_value(&mut self, name: Ident, found: &Candidate<'p>, place: Option<usize>) {
         let value = place.and_then(|place| found.info.values.get(place));
         match value {
@@ -1541,7 +1517,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Finds out what type parameters stand for, from what is passed.
+    /// Infer type arguments by matching a parameter against the supplied value.
     fn bind(&self, wanted: &Ty, passed: &Ty, bindings: &mut Bindings) {
         if bindings.free.is_empty() || bindings.is_written || !self.view.spend(1) {
             return;
@@ -1553,7 +1529,6 @@ impl<'p> Coder<'_, '_, 'p> {
         };
         match (wanted, passed) {
             (_, Ty::Null | Ty::Nothing) => {}
-            // With something unknown, it stands for something unknown.
             (Ty::Parameter(key), passed) => {
                 let Some(index) = bindings.index(*key) else {
                     return;
@@ -1593,7 +1568,7 @@ impl<'p> Coder<'_, '_, 'p> {
                     if !is_unclear || self.view.function_type(wanted).is_none() {
                         pairs(args, &found, bindings);
                     }
-                    // Nobody knows what is in it, as with `list ?: emptyList()`.
+                    // An empty argument list supplies no element type, as in `list ?: emptyList()`.
                     if found.as_slice().is_empty() {
                         for wanted in args.as_slice() {
                             self.bind(wanted, &Ty::Unknown, bindings);
@@ -1623,7 +1598,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The same for what a function takes. It can take more than what it gets.
+    /// Function inputs are contravariant: the parameter can accept a wider type.
     fn bind_taken(&self, wanted: &Ty, passed: &Ty, bindings: &mut Bindings) {
         let is_bound = match wanted {
             Ty::Parameter(key) => {
@@ -1637,7 +1612,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Follows what is passed to one of several functions. The result is known if all agree.
+    /// Keep the result type of an ambiguous call only when all candidates agree.
     pub(super) fn apply_any(&mut self, among: &[Candidate<'p>], calling: &Calling) -> Ty {
         let written = Args::new(calling.types.iter().cloned()).unwrap_or_default();
         let mut results = among.iter().map(|found| {
@@ -1659,7 +1634,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if is_same { first } else { Ty::Unknown }
     }
 
-    /// What several functions say in the same way about the only lambda that is passed to them.
+    /// Common parameter and result expectations for a single lambda argument.
     pub(super) fn shape_among(among: &[Candidate<'p>], calling: &Calling) -> Shape {
         let is_lambda = |passed: &&Passed| matches!(passed.what, What::Lambda { .. });
         let mut shapes = among.iter().map(|found| {
@@ -1690,7 +1665,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Follows what is passed to something that is not known.
+    /// Resolve arguments without a known callee.
     pub(super) fn loose(&mut self, calling: &Calling) {
         let name = calling.name.name;
         let is_imported = || {
@@ -1703,9 +1678,8 @@ impl<'p> Coder<'_, '_, 'p> {
         self.loose_like(calling, &shape);
     }
 
-    /// What there is to know about a lambda for a function from a library, if that cannot have to
-    /// do with a type of the project. Otherwise it can be `mock<A> { .. }`, where the lambda has
-    /// an `A` as its receiver.
+    /// Only a standalone library call without project inputs can imply a foreign lambda.
+    /// In `mock<A> { .. }`, for example, the receiver may be the project type `A`.
     pub(super) fn foreign_shape(&self, calling: &Calling, is_foreign: bool) -> Shape {
         if !is_foreign || !calling.is_alone || !calling.types.is_empty() {
             return Shape::default();
@@ -1729,7 +1703,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The same with what there is to know about lambdas.
     pub(super) fn loose_like(&mut self, calling: &Calling, shape: &Shape) {
         // No data class declares `copy`, but it takes the names of the constructor.
         let can_be_own = calling.name.name == Name::of(COPY) && !calling.is_on_foreign;
@@ -1752,7 +1725,6 @@ impl<'p> Coder<'_, '_, 'p> {
         self.implied = None;
     }
 
-    /// Calls a value.
     pub(super) fn invoke(&mut self, value: &Ty, calling: &Calling) -> Ty {
         match value {
             Ty::Function { parts, .. } => {
@@ -1817,7 +1789,6 @@ impl<'p> Coder<'_, '_, 'p> {
 
     // Operators.
 
-    /// Calls the function behind an operator, and returns its result.
     pub(super) fn operator(
         &mut self,
         name: &str,
@@ -1855,13 +1826,12 @@ impl<'p> Coder<'_, '_, 'p> {
             return Ty::Unknown;
         }
         let before = std::mem::replace(&mut self.is_operator, true);
-        // What is passed was followed already, except for functions.
+        // Only function arguments still need contextual typing.
         let ty = self.call_method(on, &calling);
         self.is_operator = before;
         ty
     }
 
-    /// Calls an operator if there is one with this name.
     pub(super) fn own_operator(
         &mut self,
         name: &str,
@@ -1906,9 +1876,8 @@ impl<'p> Coder<'_, '_, 'p> {
 
     // Constructors.
 
-    /// Calls what nothing declares although a data class has it: `component1` and those after it,
-    /// and `copy`, which takes what the primary constructor does. `own` is what the class declares
-    /// with the name of the call.
+    /// Resolve generated data-class `componentN` and `copy` against the primary constructor.
+    /// `own` contains explicit declarations competing for the same name.
     pub(super) fn call_data(
         &mut self,
         of: &Ty,
@@ -1969,7 +1938,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Makes an object of a class whose name was said already.
+    /// Resolve a constructor after linking the class name.
     pub(super) fn construct_class(&mut self, class: Key, calling: &Calling) -> Ty {
         let plain = Ty::class(class, calling.types.iter().cloned());
         let constructors = self.constructors(class);
@@ -2024,7 +1993,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// What is known about the names in something that is not a class of the project.
     fn link_like(ty: &Ty) -> Link {
         match ty.is_unknown() {
             true => Link::Open,

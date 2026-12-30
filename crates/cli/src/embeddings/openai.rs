@@ -1,7 +1,4 @@
-//! OpenAI embeddings HTTP provider with retry and normalized response mapping.
-//!
-//! Shapes document and query batches for the OpenAI embeddings API and maps responses into the
-//! shared `EmbeddingVector` contract used by indexing and semantic recall.
+//! Batch embeddings over the OpenAI HTTP protocol, including compatible endpoints.
 
 use std::sync::Arc;
 
@@ -53,9 +50,7 @@ struct OpenAiErrorPayload {
     error_type: Option<String>,
 }
 
-/// OpenAI embeddings client implementing the shared [`EmbeddingProvider`] contract.
-///
-/// Also used for [`EmbeddingProviderKind::OpenAiCompat`] with a custom endpoint and kind identity.
+/// Reports the configured provider identity even when the wire protocol is shared.
 pub struct OpenAiEmbeddingProvider {
     http: Arc<dyn HttpExecutor>,
     sleeper: Arc<dyn BackoffSleeper>,
@@ -70,12 +65,12 @@ impl OpenAiEmbeddingProvider {
         Self::with_config(api_key, OpenAiEmbeddingProviderConfig::default())
     }
 
-    /// Builds an official OpenAI embeddings client with a custom endpoint/timeout/retry policy.
+    /// Retains the OpenAI provider identity even if the endpoint changes.
     pub fn with_config(api_key: impl Into<String>, config: OpenAiEmbeddingProviderConfig) -> Self {
         Self::with_config_kind(api_key, config, EmbeddingProviderKind::OpenAi)
     }
 
-    /// Builds an OpenAI-protocol client with an explicit provider kind (`openai` or `openai_compat`).
+    /// `kind` must be `OpenAi` or `OpenAiCompat`.
     pub fn with_config_kind(
         api_key: impl Into<String>,
         config: OpenAiEmbeddingProviderConfig,

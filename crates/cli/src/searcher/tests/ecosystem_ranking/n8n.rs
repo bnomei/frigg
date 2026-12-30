@@ -1,4 +1,4 @@
-//! Regression tests for n8n workflow hybrid ranking across node packages, CLI entrypoints, and editor witnesses.
+//! n8n workspace locality and CLI visibility without confusing editor workflows with CI.
 
 use super::*;
 

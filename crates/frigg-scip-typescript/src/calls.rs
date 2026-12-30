@@ -1,5 +1,4 @@
-//! Functions: their signatures, which overload a call means, and what types it has for the type
-//! parameters.
+//! Selects overloads and infers generic arguments using contextual types and structural comparison.
 
 use std::rc::Rc;
 
@@ -13,48 +12,45 @@ use crate::members::{Lookup, Member};
 use crate::memo::Memo;
 use crate::types::{Data, Env, Ty};
 
-/// One way to call something.
+/// One callable or constructible signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Signature {
-    /// The function. A class without a constructor has none.
+    /// Declaration site, absent for an implicit constructor.
     pub at: Option<At>,
     pub env: Env,
-    /// What it returns, if that is not what the function says.
+    /// Override for the declared result type.
     result: Option<Ty>,
-    /// The type parameters for which a call finds types.
+    /// Parameters inferred at the call site.
     parameters: Rc<[At]>,
 }
 
-/// What is known about type parameters.
+/// Inference state for one candidate signature.
 #[derive(Debug, Clone)]
 struct Inference {
-    /// The call that it is about.
     call: Option<At>,
     parameters: Vec<At>,
-    /// For each rank the types of each parameter. They only count if there are none before. Every
-    /// second rank has what functions take, as `X` for `T` in `(x: T) => void`.
+    /// Candidates by priority and parameter. Earlier ranks win; odd ranks hold function
+    /// inputs such as `T` in `(x: T) => void`.
     candidates: [Vec<Vec<Ty>>; 8],
-    /// The rank of what is found now.
     rank: usize,
-    /// How often something was found, also if it was known already.
+    /// Count matches including duplicates.
     finds: usize,
-    /// What was compared already for an argument. Types that contain each other would be compared
-    /// again and again.
+    /// Avoid revisiting recursive type pairs at the same rank within one argument.
     seen: FxHashSet<(Ty, Ty, usize)>,
-    /// Functions whose parameters have no types wait until all others were looked at.
+    /// Defer context-sensitive functions until other arguments provide types.
     skips_sensitive: bool,
-    /// The parameters are in a type itself, which does not say that it depends on them.
+    /// Pattern inference handles parameters embedded in the target type.
     is_pattern: bool,
-    /// Those about which only what is expected for the result says something.
+    /// Parameters inferred only from the expected return type.
     expected: Vec<At>,
 }
 
-/// What was found for a type parameter.
+/// Candidate types for one type parameter.
 #[derive(Debug, Clone, Copy)]
 struct Candidates<'i> {
     parameter: At,
     given: &'i [Ty],
-    /// What functions take.
+    /// Contravariant candidates from function inputs.
     taken: &'i [Ty],
 }
 
@@ -67,13 +63,12 @@ impl<'i> Candidates<'i> {
         self.given.iter().chain(self.taken).copied()
     }
 
-    /// Whether only what functions take counts. An empty list says less than that.
+    /// Use callback inputs when direct evidence is absent or limited to `never` and `any`.
     fn is_taken(self) -> bool {
         let says_nothing = |ty: &Ty| matches!(*ty, Ty::NEVER | Ty::ANY);
         !self.taken.is_empty() && self.given.iter().all(says_nothing)
     }
 
-    /// Those that count first.
     fn best(self) -> &'i [Ty] {
         match self.is_taken() {
             true => self.taken,
@@ -82,12 +77,10 @@ impl<'i> Candidates<'i> {
     }
 }
 
-/// The overloads that a call can mean, with what is known before arguments whose types depend on
-/// the overload. There is at least one.
+/// Nonempty overload set with inference results preceding context-sensitive arguments.
 #[derive(Debug)]
 struct Chosen(Vec<(Signature, Inference)>);
 
-/// How two types are compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Rules {
     /// The target comes from the source, so both have the same unknown types in them.
@@ -95,20 +88,18 @@ pub(crate) struct Rules {
     missing: Missing,
     /// The target is a part of an intersection, so it does not have all of the members.
     is_part: bool,
-    /// One of the two is wanted that takes in the other. What can only be read takes in what can be
-    /// written as well, and not the other way around.
+    /// For common-type selection, mutable values fit readonly targets but not vice versa.
     is_common: bool,
     /// `{ a: 'b' }` in the code stands for `{ a: string }`.
     is_widened: bool,
 }
 
-/// Where something that is optional in the target may be missing.
+/// Where optional target properties may be absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Missing {
     Everywhere,
-    /// In objects that stand in the arguments of this call. Overloads are tried like this first.
+    /// First overload pass: permit missing optional members only in argument literals.
     InArguments(At),
-    /// In this object.
     In(At),
     Nowhere,
 }
@@ -128,7 +119,7 @@ pub(crate) const COMMON: Rules = Rules {
     is_common: true,
     ..SUBTYPE
 };
-/// The same, but it does not matter what can only be read.
+/// Subtype checks ignore `readonly` differences.
 pub(crate) const SUBTYPE: Rules = Rules {
     missing: Missing::Nowhere,
     ..LOOSE
@@ -142,57 +133,51 @@ pub(crate) struct CallCache {
     predicates: Memo<At, Option<(usize, Ty)>>,
     taken: Memo<Sym, Rc<[Option<bool>]>>,
     assignable: Memo<(Ty, Ty, Rules), Option<bool>>,
-    /// How many comparisons of types are around this one.
     comparing: u32,
-    /// Arguments that decide themselves which type is expected for them.
+    /// Arguments that determine their own contextual type.
     own: FxHashSet<(At, u32)>,
 }
 
-/// The parts of a call in the code.
 struct CallParts<'v> {
     callee: At,
     arguments: &'v [u32],
-    /// The attributes of an element.
+    /// JSX attributes act as an object argument.
     attributes: Option<At>,
     type_arguments: &'v [u32],
-    /// The type that is expected for the result.
     context: Option<At>,
     is_new: bool,
 }
 
-/// Types that are compared inside of others, and those that are compared with each other to find
-/// type parameters, only go this deep. Generated code could go on without end.
+/// Bound nested comparison and inference on recursive types.
 const MAX_INNER: u32 = 24;
 
-/// Something with more overloads than this is not looked at, and the same goes for functions with
-/// more type parameters, and for values that can be more functions.
+/// Bound overload sets, generic parameters and possible callees separately.
 const MAX_OVERLOADS: usize = 1_000;
 const MAX_TYPE_PARAMETERS: usize = 64;
 const MAX_CALLEES: usize = 64;
 
-/// What an argument says about a type parameter can count less than what another one says. These
-/// are the ranks behind the first, for `T | U`, `T extends U ? never : T` and
-/// `{ [K in keyof T]: T[K] }`.
+/// Lower-priority inference sites: `T | U`, `T extends U ? never : T` and
+/// `{ [K in keyof T]: T[K] }`, respectively.
 const IN_UNION: usize = 2;
 const IN_CONDITION: usize = 4;
 const IN_ALL_MEMBERS: usize = 6;
-/// The bit of a rank for what functions take.
+/// Low rank bit marks contravariant candidates.
 const IS_TAKEN: usize = 1;
 
-/// A type with more variants is compared without taking it apart. All of them stay until the end.
+/// Compare larger unions without expanding their variants.
 const MAX_VARIANTS: usize = 32;
 
-/// So many types are kept as what a type parameter could be.
+/// Maximum inference candidates per type parameter.
 const MAX_CANDIDATES: usize = 64;
 
-/// Two types are only compared this deep. What differs further inside does not matter to people.
+/// Depth limit for structural comparison.
 const MAX_COMPARED: u32 = 10;
-/// Overloads are compared with each other if there are not more pairs.
+/// Maximum overload pairs to compare.
 const MAX_COMPARED_OVERLOADS: usize = 16;
 
-/// Where an object belongs to.
+/// Source of an object literal's contextual type.
 enum Place {
-    /// The path to it in the argument starts with what is inside.
+    /// Context path ordered from the innermost node outward.
     Argument {
         call: At,
         index: u32,
@@ -223,7 +208,7 @@ impl Inference {
         self.finds += 1;
         let all = &mut self.candidates[self.rank][index];
         if all.len() == MAX_CANDIDATES {
-            // Too many to say anything.
+            // Exhausting the candidate limit invalidates the inferred type.
             all.fill(Ty::UNKNOWN);
         } else if !all.contains(&ty) {
             all.push(ty);
@@ -235,7 +220,6 @@ impl Inference {
         self.candidates.iter().flatten().map(Vec::len).sum()
     }
 
-    /// The parameters with the types that count for them.
     fn found(&self) -> impl Iterator<Item = Candidates<'_>> {
         let all = self.parameters.iter().enumerate();
         all.map(|(index, parameter)| {
@@ -250,7 +234,7 @@ impl Inference {
         })
     }
 
-    /// From now on, what is found has a rank or one behind it. Gives the one before.
+    /// Lower inference priority for nested matches and return the previous rank.
     fn lower(&mut self, rank: usize) -> usize {
         let before = self.rank;
         self.rank = before.max(rank | before & IS_TAKEN);
@@ -279,7 +263,7 @@ impl<'v> Checker<'v, '_> {
     }
 
     fn signatures_of(&mut self, decls: &[At], env: Env) -> Vec<Signature> {
-        // The function behind overloads cannot be called itself.
+        // An implementation signature is not itself an overload.
         let has_overloads = decls.iter().any(|at| !self.decl(*at).has(flags::HAS_BODY));
         let mut all = Vec::new();
         for at in decls {
@@ -432,7 +416,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// New entries in front of others.
+    /// Prepend bindings so they shadow earlier entries.
     fn joined(&mut self, mut entries: Vec<(At, Ty)>, env: Env) -> Env {
         entries.extend(self.types.env(env).iter().copied());
         self.types.add_env(entries)
@@ -450,7 +434,6 @@ impl<'v> Checker<'v, '_> {
         all
     }
 
-    /// How many arguments a function needs at least.
     pub(crate) fn needed_arguments(&self, signature: &Signature) -> usize {
         let own = self.parameters_of(signature);
         let is_needed = |at: &At| {
@@ -467,7 +450,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// The type of something that is given where it `can_miss`. Then it can be `undefined`.
+    /// Missing optional arguments may contribute `undefined`.
     pub(crate) fn if_given(&mut self, ty: Ty, can_miss: bool) -> Ty {
         match self.types.data(ty) {
             _ if !can_miss => ty,
@@ -526,7 +509,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// What a signature returns with its type parameters as they are.
+    /// Return type before substituting call-site type arguments.
     fn result_type(&mut self, signature: &Signature) -> Ty {
         let ty = match (signature.result, signature.at) {
             (Some(result), _) => result,
@@ -536,7 +519,6 @@ impl<'v> Checker<'v, '_> {
         self.substitute(ty, signature.env)
     }
 
-    /// What a signature returns for some type arguments.
     pub(crate) fn result_with(&mut self, signature: &Signature, arguments: &[Ty]) -> Ty {
         let mut inference = Inference::new(&signature.parameters);
         for (parameter, ty) in signature.parameters.iter().zip(arguments) {
@@ -546,7 +528,6 @@ impl<'v> Checker<'v, '_> {
         self.result_type(&signature)
     }
 
-    /// The signature with the types that were found for its parameters.
     fn settle(&mut self, signature: &Signature, inference: &Inference) -> Signature {
         let entries = self.settled(inference, true, signature.env);
         Signature {
@@ -555,8 +536,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// `x is T` as the result: which parameter it is about, or `None` for `this`, and `T`, which
-    /// `asserts x` does not have.
+    /// Extract `x is T`: the parameter is absent for `this`, and `asserts x` omits `T`.
     pub(crate) fn predicate_of(
         &mut self,
         signature: &Signature,
@@ -578,8 +558,7 @@ impl<'v> Checker<'v, '_> {
         Some((Some(index), own))
     }
 
-    /// What a function without a written result says about a parameter if it returns `true`, such
-    /// as `x => x !== null`.
+    /// Infer a predicate from an unannotated function such as `x => x !== null`.
     fn inferred_predicate(&mut self, at: At) -> Option<(usize, Ty)> {
         self.once(
             |this| &mut this.calls.predicates,
@@ -605,7 +584,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// The only result of a function, if it can say something about a parameter.
+    /// A single return expression may establish a type predicate.
     fn tested_result(&self, at: At) -> Option<At> {
         let decl = self.decl(at);
         let is_open = decl.ty == NONE && !decl.has(flags::ASYNC | flags::GENERATOR | flags::BROKEN);
@@ -615,7 +594,6 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// Whether an expression is `true` or `false`, and tests a parameter itself.
     fn is_tested(&self, at: At, parameter: At) -> bool {
         let is_it = |at: At| {
             let mut at = at;
@@ -657,8 +635,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// The signatures that can be expected where a function is. One of the lists is, and the
-    /// function has to fit all in it.
+    /// Each alternative is a list of contextual signatures that must all match.
     pub(crate) fn signatures_from_context(&mut self, function: At) -> Vec<Vec<Signature>> {
         let Some(context) = some(self.decl(function).context) else {
             return Vec::new();
@@ -691,7 +668,7 @@ impl<'v> Checker<'v, '_> {
         if !matches!(self.types.data(ty), Data::Union(_)) {
             return Some(all);
         }
-        // It is one of them, which only helps if they say the same.
+        // Alternative signatures can provide context only where they agree.
         for other in &all[1..] {
             let count = self.parameters_of(&first).len();
             if self.parameters_of(other).len() != count {
@@ -707,7 +684,6 @@ impl<'v> Checker<'v, '_> {
         Some(vec![first])
     }
 
-    /// How many parameters a function in the code needs to get.
     fn needed_by(&self, function: At) -> usize {
         let decl = self.decl(function);
         let needed = decl.members.iter().filter(|member| {
@@ -717,7 +693,6 @@ impl<'v> Checker<'v, '_> {
         needed.count()
     }
 
-    /// A function with these type arguments.
     pub(crate) fn instantiated(&mut self, function: Ty, arguments: &[Ty]) -> Ty {
         let function = self.expand(function);
         let Data::Function(decls, env) = self.types.data(function).clone() else {
@@ -733,9 +708,9 @@ impl<'v> Checker<'v, '_> {
         self.function(&decls, env)
     }
 
-    // Finding types for type parameters.
+    // Type argument inference.
 
-    /// The types that some parameters in `target` stand for if it is `source`.
+    /// Infer parameters of `target` by matching it against `source`.
     pub(crate) fn infer_from(
         &mut self,
         parameters: &[At],
@@ -763,8 +738,7 @@ impl<'v> Checker<'v, '_> {
         all
     }
 
-    /// The types that were found for the parameters. Those without one stay as they are, or get
-    /// what they are at least if the call is `complete`.
+    /// Keep unresolved parameters free until the call is complete, then apply fallback types.
     fn settled(&mut self, inference: &Inference, complete: bool, around: Env) -> Vec<(At, Ty)> {
         let mut entries = Vec::<(At, Ty)>::new();
         for candidates in inference.found() {
@@ -773,7 +747,7 @@ impl<'v> Checker<'v, '_> {
             if !candidates.is_empty() {
                 let ty = self.type_from(candidates, inference.call);
                 entries.push((parameter, ty));
-                // Functions in an object can wait for this call to know their types.
+                // Contextually typed methods may depend on the call being inferred.
                 let is_waiting = matches!(
                     *self.types.data(ty),
                     Data::Members(at, _) if self.is_sensitive_decl(at)
@@ -783,7 +757,6 @@ impl<'v> Checker<'v, '_> {
                     let env = self.joined(entries.clone(), around);
                     let bound = self.substitute(bound, env);
                     if self.is_assignable(ty, bound) == Some(false) {
-                        // Then it is what the parameter is at least.
                         entries.pop();
                         entries.push((parameter, bound));
                     }
@@ -807,14 +780,13 @@ impl<'v> Checker<'v, '_> {
         entries
     }
 
-    /// What a type parameter is that got these types from a call.
     fn type_from(&mut self, candidates: Candidates<'_>, call: Option<At>) -> Ty {
         let decl = self.decl(candidates.parameter);
         let keeps_literals = match decl.has(flags::CONST) {
             true => Some(true),
             false => self.is_about_literals(candidates.parameter),
         };
-        // In an object, a literal can also stay what it is because of what the parameter extends.
+        // A constraint can preserve literal types inside an object.
         let keeps_inside = match decl.ty {
             _ if decl.has(flags::CONST) => Some(true),
             NONE => Some(false),
@@ -834,8 +806,8 @@ impl<'v> Checker<'v, '_> {
         if candidates.taken.is_empty() {
             return ty;
         }
-        // It has to be something that the functions take and that all others fit, or else it is what
-        // the functions take.
+        // Prefer a common argument type accepted by callback inputs. Otherwise fall back
+        // to the callback input types.
         let mut is_unsure = self.has_strict_functions.is_none();
         let mut is_right = true;
         for given in candidates.given {
@@ -858,7 +830,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// The type that fits all others, or all of them together if nobody knows which one does.
+    /// Prefer the candidate assignable to all others; retain alternatives if uncertain.
     fn narrowest_type(&mut self, all: Vec<Ty>) -> Ty {
         let mut best = all[0];
         if all.len() > MAX_CANDIDATES || !self.spend(all.len()) {
@@ -874,8 +846,7 @@ impl<'v> Checker<'v, '_> {
         best
     }
 
-    /// Whether a type takes in another one, which comes from an argument of a call. Literals in an
-    /// object can be kept or not.
+    /// Check argument compatibility with or without widening object literals.
     pub(crate) fn takes_all(
         &mut self,
         ty: Ty,
@@ -906,7 +877,7 @@ impl<'v> Checker<'v, '_> {
         found
     }
 
-    /// Whether what a parameter extends has literals or other simple types. `None` if nobody knows.
+    /// Does the parameter constraint preserve literal types?
     fn is_about_literals(&mut self, parameter: At) -> Option<bool> {
         let bound = self.decl(parameter).ty;
         if bound == NONE {
@@ -916,7 +887,7 @@ impl<'v> Checker<'v, '_> {
         self.has_literals(ty)
     }
 
-    /// Whether a type has literals or other simple types as its parts. `None` if nobody knows.
+    /// Check for literal or primitive components. `None` means the type is unresolved.
     fn has_literals(&mut self, ty: Ty) -> Option<bool> {
         let ty = self.expand(ty);
         let is_simple = |data: &Data, this: &Self| match data {
@@ -946,7 +917,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// Nothing is known about what these parameters stand for.
+    /// Add an unknown candidate for every parameter.
     fn add_everywhere(&mut self, inference: &mut Inference, target: Ty, ty: Ty) {
         let free = Rc::clone(self.types.free(target));
         _ = self.spend(free.len());
@@ -957,7 +928,7 @@ impl<'v> Checker<'v, '_> {
 
     fn unify(&mut self, inference: &mut Inference, target: Ty, source: Ty, depth: u32) {
         if depth == 0 {
-            // More can be known than for the last argument.
+            // Different arguments can supply new constraints for the same type pair.
             inference.seen.clear();
         }
         if !inference.is_pattern && !self.types.is_open(target) {
@@ -968,7 +939,7 @@ impl<'v> Checker<'v, '_> {
             return;
         }
         if depth > MAX_INNER {
-            // What is further inside could say more, and nobody knows what.
+            // Truncated subtrees may contribute to any parameter.
             return self.add_everywhere(inference, target, Ty::UNKNOWN);
         }
         _ = self.spend(1);
@@ -1032,7 +1003,6 @@ impl<'v> Checker<'v, '_> {
                     let inner = if is_list.contains(&name) {
                         let element = self.element_of(source);
                         if element == Ty::UNKNOWN && self.property_names(source).is_some() {
-                            // An object that is no list.
                             return;
                         }
                         Some(element)
@@ -1187,7 +1157,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// Compares what the same generic type has for its type parameters.
+    /// Compare corresponding arguments of the same generic type.
     fn unify_arguments(
         &mut self,
         inference: &mut Inference,
@@ -1204,7 +1174,6 @@ impl<'v> Checker<'v, '_> {
             let bit = match self.taken_by(sym).get(number) {
                 Some(Some(true)) => IS_TAKEN,
                 Some(Some(false)) => {
-                    // That is certain, also if something else was left out.
                     self.doubt.set(doubt);
                     0
                 }
@@ -1220,8 +1189,8 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// Which type parameters only stand where the functions of a type take something, as in
-    /// `interface Handler<T> { on: (event: T) => void }`. `None` if nobody knows.
+    /// Find parameters used only in contravariant positions, as in
+    /// `interface Handler<T> { on: (event: T) => void }`. `None` means variance is uncertain.
     fn taken_by(&mut self, sym: Sym) -> Rc<[Option<bool>]> {
         self.once(
             |this| &mut this.calls.taken,
@@ -1270,12 +1239,11 @@ impl<'v> Checker<'v, '_> {
         found.collect()
     }
 
-    /// A type at a place that was looked at before.
     fn type_at_known(&self, at: At) -> Ty {
         self.known_type_at(at).unwrap_or(Ty::UNKNOWN)
     }
 
-    /// The types of all members together.
+    /// Union of member value types.
     fn values_of(&mut self, ty: Ty) -> Ty {
         let Some(names) = self.property_names(ty) else {
             return self.access(ty, Ty::STRING);
@@ -1362,7 +1330,7 @@ impl<'v> Checker<'v, '_> {
             return;
         }
         let ty = self.union(left);
-        // Each of several could be all of it.
+        // Competing union branches lower the priority of each inference.
         let before = inference.lower(if simple.len() > 1 { IN_UNION } else { 0 });
         for parameter in simple {
             inference.add(parameter, ty);
@@ -1370,7 +1338,7 @@ impl<'v> Checker<'v, '_> {
         inference.rank = before;
     }
 
-    /// Whether two types are made in the same way, so that one can stand for the other.
+    /// Compare outer type constructors before inferring their arguments.
     fn is_same_kind(&mut self, target: Ty, source: Ty) -> bool {
         let target = self.expand(target);
         let source = self.expand(source);
@@ -1420,7 +1388,7 @@ impl<'v> Checker<'v, '_> {
         let others = self.parameters_of(&source);
         let has_type = others.iter().map(|at| !self.decl(*at).has(flags::UNTYPED));
         let has_type = has_type.collect::<Vec<_>>();
-        // The parameters of methods can be used in both directions.
+        // Method parameters are bivariant.
         let is_method = target
             .at
             .is_some_and(|at| self.decl(at).kind == DeclKind::Method);
@@ -1508,7 +1476,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// Whether the types in an expression depend on where it is.
+    /// Does the expression require contextual typing?
     fn is_sensitive(&self, at: At) -> bool {
         let found = self.budget.deeper(|| match self.expr_node(at) {
             Expr::Declared(decl) => self.is_sensitive_decl(at.to(*decl)),
@@ -1615,7 +1583,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// Whether the number of arguments fits. A spread one can be any number.
+    /// Spreads may contribute an unknown number of arguments.
     fn takes(&self, signature: &Signature, parts: &CallParts<'_>, call: At) -> bool {
         if parts.attributes.is_some() {
             return true;
@@ -1655,14 +1623,14 @@ impl<'v> Checker<'v, '_> {
         });
         let mut fitting = fitting.cloned().collect::<Vec<_>>();
         if fitting.is_empty() {
-            // Then the rules above are wrong for this call, and only a single way is certain.
+            // An inconclusive arity check can recover only a unique signature.
             let [only] = &signatures[..] else {
                 return None;
             };
             fitting.push(only.clone());
         }
         let is_only = fitting.len() == 1;
-        // The flag says that it only counts if none fits best.
+        // Mark fallback candidates for use only if no preferred signature applies.
         let mut possible = Vec::new();
         let (mut certain, mut fallbacks) = (Vec::new(), Vec::new());
         for signature in fitting {
@@ -1710,7 +1678,7 @@ impl<'v> Checker<'v, '_> {
         (!possible.is_empty()).then_some(Chosen(possible))
     }
 
-    /// Whether the call means one of the signatures that `certain`ly fit before this one.
+    /// Does an earlier applicable signature take precedence?
     fn is_behind(&self, signature: &Signature, certain: &[At]) -> bool {
         let is_before = |first: &At| signature.at.is_none_or(|at| self.has_order(*first, at));
         certain.iter().any(is_before)
@@ -1727,11 +1695,11 @@ impl<'v> Checker<'v, '_> {
         let mut inference = Inference::new(&signature.parameters);
         inference.call = Some(call);
         if !given.is_empty() {
-            // Written types count, and nothing else is inferred.
+            // Explicit type arguments disable inference.
             for (candidates, ty) in inference.candidates[0].iter_mut().zip(given) {
                 candidates.push(*ty);
             }
-            // Those that the list leaves out have defaults.
+            // Omitted trailing parameters use defaults.
             let all = self.settled(&inference, true, signature.env);
             for (candidates, (_, ty)) in inference.candidates[0].iter_mut().zip(all) {
                 *candidates = vec![ty];
@@ -1866,8 +1834,7 @@ impl<'v> Checker<'v, '_> {
         (!is_unsure).then_some(true)
     }
 
-    /// Whether a call wants a value of a type parameter from around it, and gets something that
-    /// has a type of its own. Whoever calls the code around it can choose another type.
+    /// A concrete argument cannot determine an enclosing type parameter chosen by a caller.
     fn is_no_parameter(&mut self, ty: Ty, wanted: Ty, signature: &Signature) -> bool {
         let wanted = self.expand(wanted);
         let Data::Parameter(at) = *self.types.data(wanted) else {
@@ -1891,7 +1858,7 @@ impl<'v> Checker<'v, '_> {
         is_own && self.is_listed(at) && !signature.parameters.contains(&at)
     }
 
-    /// Whether something was found for a type parameter that may not be what it has to extend.
+    /// Could an inferred type argument violate its constraint?
     fn has_unsure_bounds(&mut self, signature: &Signature, inference: &Inference) -> bool {
         let found = inference.found().filter(|found| !found.is_empty());
         let found = found.map(|found| found.parameter).collect::<Vec<_>>();
@@ -1910,8 +1877,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// Whether an object in the code, or one in it, has a property that the type of a parameter
-    /// does not have.
+    /// Check nested object literals for properties absent from the parameter type.
     fn has_excess(&mut self, argument: At, parameter: Ty) -> bool {
         match self.expr_node(argument) {
             Expr::Array { elements, .. } => {
@@ -1958,7 +1924,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// The names that an object in the code can have if it has a type. It is `false` if it can
+    /// Collect permitted property names. Return `false` for unrestricted keys.
     /// have any.
     fn collect_names(&mut self, ty: Ty, names: &mut FxHashSet<Name>) -> bool {
         let ty = self.expand(ty);
@@ -1968,7 +1934,7 @@ impl<'v> Checker<'v, '_> {
                 && parts.all(|part| self.deeper(false, |this| this.collect_names(*part, names)));
         }
         match self.property_names(ty) {
-            // Without names it is `{}`, which takes everything.
+            // The empty object type `{}` imposes no property requirements.
             Some(own) if !own.is_empty() && self.spend(own.len()) => {
                 names.extend(own.iter().copied());
                 true
@@ -1977,7 +1943,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// Whether something with functions whose types are not known yet can be passed for a parameter.
+    /// Check provisional applicability before context-sensitive functions are typed.
     fn could_fit(&mut self, argument: At, parameter: Ty, rules: Rules) -> Option<bool> {
         let Expr::Declared(decl) = self.expr_node(argument) else {
             return None;
@@ -2064,7 +2030,7 @@ impl<'v> Checker<'v, '_> {
             return match self.types.data(parameter) {
                 _ if self.is_primitive(parameter) => Some(false),
                 Data::Named(..) | Data::Members(..) => {
-                    // An object without a way to call it.
+                    // A bare callback cannot supply the properties required by a non-callable object.
                     match self.property_names(parameter) {
                         Some(names) if !names.is_empty() => Some(false),
                         _ => None,
@@ -2084,7 +2050,6 @@ impl<'v> Checker<'v, '_> {
         fits
     }
 
-    /// Whether a type has neither objects nor functions in it.
     fn is_primitive(&self, ty: Ty) -> bool {
         matches!(
             self.types.data(ty),
@@ -2099,7 +2064,7 @@ impl<'v> Checker<'v, '_> {
         )
     }
 
-    /// Whether a function whose types are not known yet can be called like this.
+    /// Test call shape before contextual parameter types are available.
     fn could_be_called(&self, function: At, signature: &Signature) -> Option<bool> {
         let decl = self.decl(function);
         let own = self.parameters_of(signature);
@@ -2110,7 +2075,7 @@ impl<'v> Checker<'v, '_> {
         if !self.has_written_predicate(signature) || self.is_predicate(function.to(decl.ty)) {
             return Some(true);
         }
-        // It can have one without saying so, but that depends on the types.
+        // Inferring a predicate without an annotation requires parameter types.
         let result = self.tested_result(function)?;
         let mut own = decl.members.iter().map(|number| function.to(*number));
         match own.any(|parameter| self.is_tested(result, parameter)) {
@@ -2137,8 +2102,7 @@ impl<'v> Checker<'v, '_> {
             .is_some_and(|at| self.is_predicate(at.to(self.decl(at).ty)))
     }
 
-    /// Whether all functions that are passed say about their parameters what the signature wants
-    /// to know from them. `None` if it wants nothing.
+    /// Check required callback predicates. `None` means the signature requires none.
     fn has_predicates(&mut self, call: At, signature: &Signature) -> Option<bool> {
         let parts = self.call_parts(call)?;
         let mut found = None;
@@ -2161,8 +2125,7 @@ impl<'v> Checker<'v, '_> {
         found
     }
 
-    /// What is known about the type parameters of an overload before an argument whose types
-    /// depend on them.
+    /// Infer type arguments before checking an argument that needs contextual typing.
     fn inferred_before(
         &mut self,
         call: At,
@@ -2217,8 +2180,7 @@ impl<'v> Checker<'v, '_> {
         Some(inference)
     }
 
-    /// Finds types for parameters that no argument says something about, from what the result is
-    /// expected to be.
+    /// Infer remaining type arguments from the expected result.
     fn infer_from_result(&mut self, inference: &mut Inference, signature: &Signature, at: At) {
         let missing = inference.found();
         let missing = missing.filter(|candidates| candidates.is_empty());
@@ -2234,7 +2196,7 @@ impl<'v> Checker<'v, '_> {
         }
         let (expected, is_circular) = self.watch_circles(|this| this.context_type(at));
         if is_circular || self.types.is_open(expected) {
-            // It is expected by something that waits for this call.
+            // The expected result depends on this call.
             return;
         }
         let mut own = Inference::new(&missing);
@@ -2243,7 +2205,7 @@ impl<'v> Checker<'v, '_> {
             let parameter = candidates.parameter;
             let mut all = candidates.best().iter();
             if all.any(|ty| *ty == Ty::UNKNOWN) && self.decl(parameter).default_type != NONE {
-                // Often it waits for this call, and then the default counts.
+                // A circular expectation cannot displace a parameter default.
                 continue;
             }
             for ty in candidates.best() {
@@ -2260,7 +2222,6 @@ impl<'v> Checker<'v, '_> {
         self.non_null(ty)
     }
 
-    /// What type an argument is expected to have.
     pub(crate) fn argument_context(&mut self, call: At, index: u32) -> Ty {
         let Some(parts) = self.call_parts(call) else {
             return Ty::UNKNOWN;
@@ -2357,13 +2318,11 @@ impl<'v> Checker<'v, '_> {
         match all.is_empty() {
             true => Ty::UNKNOWN,
             false if is_choice => self.choice(all),
-            // It has to fit all of them.
             false => self.intersection(all),
         }
     }
 
-    /// The type parameter that an argument stands for, if nothing else says what it is. Then only
-    /// what the parameter extends is expected for the argument.
+    /// When a single argument determines a type parameter, only its bound can provide context.
     fn decided_by(
         &mut self,
         signature: &Signature,
@@ -2388,8 +2347,8 @@ impl<'v> Checker<'v, '_> {
             .then_some(own)
     }
 
-    /// Whether nothing but an argument says what a type parameter is. What is expected for the
-    /// result counts less than any argument.
+    /// Check whether this argument alone determines a type parameter. Argument inference
+    /// outranks the expected result type.
     fn is_only_from(&mut self, inference: &Inference, own: At, ty: Ty, argument: At) -> bool {
         if inference.expected.contains(&own) {
             return true;
@@ -2406,8 +2365,8 @@ impl<'v> Checker<'v, '_> {
         all.all().all(is_own)
     }
 
-    /// Whether an object is a part of an argument or of a new member of a function, and decides its
-    /// type itself. Then its properties are declared there, and not in the type that is expected.
+    /// An object that determines a type argument or adds a function member declares its
+    /// own properties rather than borrowing them from the expected type.
     pub(crate) fn is_decided_here(&mut self, context: At) -> bool {
         match self.place_of(context) {
             Some(Place::Argument { call, index, path }) => {
@@ -2453,8 +2412,8 @@ impl<'v> Checker<'v, '_> {
         None
     }
 
-    /// The types that take in an object that decides a type parameter, like the declared type of
-    /// `one` in `list.map(it => it ? { a: 1 } : one)`.
+    /// Candidate contextual types for an inferred object, such as the type of `one` in
+    /// `list.map(it => it ? { a: 1 } : one)`.
     pub(crate) fn takers(&mut self, context: At, object: At) -> Option<Ty> {
         let Some(Place::Argument { call, index, path }) = self.place_of(context) else {
             return None;
@@ -2498,8 +2457,8 @@ impl<'v> Checker<'v, '_> {
         Some(self.fitting(all, object))
     }
 
-    /// Whether an object is in the first list of `() => a ? [{ b: 1 }] : [c]`. If the types of the
-    /// lists have the same members, TypeScript keeps the first one there, and nowhere else.
+    /// For structurally equivalent lists in `() => a ? [{ b: 1 }] : [c]`, TypeScript
+    /// preserves the first list's type.
     fn is_in_first_list(&self, object: At, path: &[At]) -> bool {
         let mut functions = path.iter().filter_map(|at| match self.context_node(*at) {
             Context::Result(function) => Some(at.to(*function)),
@@ -2529,8 +2488,7 @@ impl<'v> Checker<'v, '_> {
             && elements.any(|part| matches!(part, Expr::Declared(at) if function.to(*at) == object))
     }
 
-    /// What else is expected for an object that decides a type parameter, like `Settings` for
-    /// `T & Settings`.
+    /// Additional context beside an inferred type parameter, such as `Settings` in `T & Settings`.
     pub(crate) fn beside(&mut self, context: At) -> Option<(Ty, bool)> {
         let Some(Place::Argument { call, index, path }) = self.place_of(context) else {
             return None;
@@ -2572,8 +2530,8 @@ impl<'v> Checker<'v, '_> {
             && matches!(self.property(object, name), Lookup::No | Lookup::Unknown)
     }
 
-    /// Whether an argument decides what a type parameter is that stands at a place in it, as in
-    /// `list.map(() => ({ a: 1 }))`. The path to the place starts with what is inside.
+    /// Check whether an argument determines a nested type parameter, as in
+    /// `list.map(() => ({ a: 1 }))`. The path runs from the innermost context outward.
     fn decides(&mut self, call: At, index: u32, path: &[At]) -> bool {
         let Some(parts) = self.call_parts(call) else {
             return false;
@@ -2600,8 +2558,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// The type parameter of a signature that stands at a place in the type of an argument, what
-    /// stands beside it, and how many steps lead to it.
+    /// Locate the type parameter, adjacent constraint and path depth within an argument type.
     fn parameter_at(
         &mut self,
         signature: &Signature,
@@ -2621,7 +2578,6 @@ impl<'v> Checker<'v, '_> {
                     ty = self.union(lists);
                 }
             }
-            // What is further inside belongs to it as well.
             let found = self.parameter_in(signature, ty);
             if !self.spend(1) || found.is_some() {
                 return found.map(|(found, others)| (found, others, steps));
@@ -2632,8 +2588,7 @@ impl<'v> Checker<'v, '_> {
         found.map(|(found, others)| (found, others, path.len()))
     }
 
-    /// The type of a part of something at the end of a path, and whether something that nobody
-    /// knows could say more about it.
+    /// Follow a context path and report whether unresolved members may change its type.
     fn follow<'p>(&mut self, ty: Ty, path: impl Iterator<Item = &'p At>) -> Option<(Ty, bool)> {
         let mut ty = ty;
         let mut is_open = false;
@@ -2645,7 +2600,6 @@ impl<'v> Checker<'v, '_> {
                 is_open |= matches!(found, Lookup::Found(member) if member.is_open);
             }
             let Some(next) = self.step(ty, *step) else {
-                // Nobody knows whether it is a function either.
                 return (is_open || ty == Ty::UNKNOWN).then_some((Ty::UNKNOWN, true));
             };
             ty = next;
@@ -2653,7 +2607,6 @@ impl<'v> Checker<'v, '_> {
         Some((ty, is_open))
     }
 
-    /// The type of a part of something, as a context leads to it.
     fn step(&mut self, ty: Ty, step: At) -> Option<Ty> {
         let ty = self.non_null(ty);
         Some(match *self.context_node(step) {
@@ -2674,8 +2627,8 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// The type parameter of a signature that a type is, or that is a part of a union or of
-    /// `T & Settings`, and `Settings`. There, `T` has all members of an object that is passed.
+    /// Find a signature parameter in a direct type, union or intersection. In `T & Settings`,
+    /// `T` captures all supplied properties and `Settings` supplies additional context.
     fn parameter_in(&mut self, signature: &Signature, ty: Ty) -> Option<(At, Vec<Ty>)> {
         let ty = self.non_null(ty);
         let parts = match self.types.data(ty).clone() {
@@ -2781,7 +2734,7 @@ impl<'v> Checker<'v, '_> {
         self.or_nothing(result, is_missing)
     }
 
-    /// The class that a value is, if all of its constructors make the same type.
+    /// Return the instance type only when all constructors agree.
     fn plain_class(&self, value: Ty) -> Option<Sym> {
         let Data::Value(sym) = *self.types.data(value) else {
             return None;
@@ -2799,7 +2752,7 @@ impl<'v> Checker<'v, '_> {
         self.choice(all)
     }
 
-    /// The signature of a call, if there is only one that it can mean, with all types in it.
+    /// Return the instantiated signature only for an unambiguous call.
     pub(crate) fn called_signature(&mut self, call: At) -> Option<Signature> {
         let parts = self.call_parts(call)?;
         let callee = self.callee_type(&parts);
@@ -2808,7 +2761,7 @@ impl<'v> Checker<'v, '_> {
         only.filter(|_| all.is_empty())
     }
 
-    /// Whether nothing runs after a call, because the function says that it returns `never`.
+    /// A declared `never` result makes the continuation unreachable.
     pub(crate) fn never_returns(&mut self, call: At) -> bool {
         let Some(parts) = self.call_parts(call) else {
             return false;
@@ -2832,7 +2785,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// The overloads that a call can mean, with all types in them.
+    /// Instantiate all remaining overloads.
     fn settled_overloads(&mut self, call: At, callee: Ty) -> Vec<Signature> {
         let Some(chosen) = self.choose(call, callee) else {
             return Vec::new();
@@ -2840,7 +2793,6 @@ impl<'v> Checker<'v, '_> {
         let mut all = Vec::with_capacity(chosen.0.len());
         let mut certain = Vec::new();
         for (number, (signature, _)) in chosen.0.iter().enumerate() {
-            // Overloads are tried in their order.
             if !self.spend(certain.len()) || self.is_behind(signature, &certain) {
                 continue;
             }
@@ -2865,7 +2817,7 @@ impl<'v> Checker<'v, '_> {
 
     // Comparing types.
 
-    /// Whether a value of a type can be used as another. `None` if that is not certain.
+    /// `None` means incomplete information prevents an assignability decision.
     pub(crate) fn is_assignable(&mut self, source: Ty, target: Ty) -> Option<bool> {
         self.relate(source, target, LOOSE)
     }
@@ -2896,7 +2848,7 @@ impl<'v> Checker<'v, '_> {
         if self.calls.comparing >= MAX_COMPARED {
             return None;
         }
-        // Types that contain themselves fit if everything else does.
+        // A recursive pair is compatible if its remaining members are compatible.
         let key = (source, target, rules);
         self.calls.comparing += 1;
         let fits = self.once(
@@ -2913,14 +2865,14 @@ impl<'v> Checker<'v, '_> {
         fits
     }
 
-    /// Whether a type is the same wherever it stands. Two types that nobody knows can differ.
+    /// Two unresolved types can differ even when their internal IDs match.
     fn is_known(&mut self, ty: Ty) -> bool {
         !self.has_part(ty, |data| {
             matches!(data, Data::Unknown | Data::Outside | Data::Choice(_))
         })
     }
 
-    /// Whether a type or one that it is made of is of a kind, or it is too long to tell.
+    /// Treat a traversal limit as a possible match.
     fn has_part(&mut self, ty: Ty, is_kind: fn(&Data) -> bool) -> bool {
         let data = self.types.data(ty);
         if is_kind(data) {
@@ -2938,8 +2890,8 @@ impl<'v> Checker<'v, '_> {
         parts.any(|part| !self.spend(1) || self.deeper(true, |this| this.has_part(*part, is_kind)))
     }
 
-    /// Whether an object can be several parts of a union at once, like `{ kind: "a" | "b" }`. It
-    /// can fit the union without fitting any part of it.
+    /// An object such as `{ kind: "a" | "b" }` can fit a discriminated union without
+    /// being assignable to any single variant.
     fn has_variants(&mut self, ty: Ty, union: Ty) -> bool {
         match *self.types.data(ty) {
             Data::Members(..) | Data::Intersection(_) | Data::Node(..) => {}
@@ -2962,7 +2914,7 @@ impl<'v> Checker<'v, '_> {
             })
     }
 
-    /// Whether a member can have a value that it cannot have in any part of a union.
+    /// Check whether a property value rules out every union variant.
     fn is_nowhere(&mut self, ty: Ty, name: Name, union: Ty) -> bool {
         let Data::Union(parts) = self.types.data(union).clone() else {
             return false;
@@ -2986,7 +2938,6 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// Whether a member is not the same in every part of a union.
     fn differs(&mut self, union: Ty, name: Name) -> bool {
         let Data::Union(parts) = self.types.data(union).clone() else {
             return false;
@@ -3006,7 +2957,7 @@ impl<'v> Checker<'v, '_> {
         false
     }
 
-    /// Whether everything about the members of a type is known from its members.
+    /// Can structural comparison use the member list alone?
     pub(crate) fn has_members(&mut self, ty: Ty) -> bool {
         let ty = self.expand(ty);
         match self.types.data(ty).clone() {
@@ -3078,7 +3029,7 @@ impl<'v> Checker<'v, '_> {
             (_, Data::Top | Data::Any) | (Data::Never, _) => return Some(true),
             (Data::Unknown | Data::Outside | Data::Any | Data::Choice(_), _)
             | (_, Data::Unknown | Data::Outside | Data::Choice(_)) => return None,
-            // What `infer` declares takes everything.
+            // An `infer` binding accepts any candidate during matching.
             (_, Data::Parameter(at)) if !self.is_listed(*at) => return Some(true),
             (Data::Union(parts), _) => {
                 let mut parts = parts.iter();
@@ -3120,7 +3071,7 @@ impl<'v> Checker<'v, '_> {
                     }
                     is_whole = is_whole && self.has_members(*part);
                 }
-                // All of them together can still have what the target needs, or not.
+                // The combined intersection may still provide the missing members.
                 if !is_whole {
                     return None;
                 }
@@ -3159,7 +3110,7 @@ impl<'v> Checker<'v, '_> {
                 let parent = self.parent(*at);
                 return Some(parent.is_some_and(|parent| self.symbol_of(parent) == *sym));
             }
-            // Members of enums are numbers or texts, and which is not kept.
+            // The representation does not distinguish string and numeric enum members.
             (Data::Enum(_) | Data::EnumMember(_), Data::Number | Data::String) => return None,
             _ if is_simple(&own) && is_simple(&other) => return Some(false),
             (Data::Unique(_), Data::Unique(_)) => return Some(false),
@@ -3170,7 +3121,6 @@ impl<'v> Checker<'v, '_> {
         if self.only_index(target) == Some(Ty::ANY) {
             return Some(!is_simple(&own));
         }
-        // The target is an object, a function or something like that.
         let is_new = match &other {
             Data::Function(decls, _) => self.decl(decls[0]).kind == DeclKind::ConstructorType,
             Data::Members(..) | Data::Named(..) => {
@@ -3194,7 +3144,7 @@ impl<'v> Checker<'v, '_> {
             if wanted.len() * given.len() > MAX_COMPARED_OVERLOADS {
                 return None;
             }
-            // Every way to call the target has to be one of the source.
+            // Each target signature must match a source signature.
             let fits = all(&mut wanted.iter().map(|wanted| {
                 any(&mut given
                     .iter()
@@ -3210,7 +3160,7 @@ impl<'v> Checker<'v, '_> {
             if let Some(others) = self.as_instance(source, *sym) {
                 let pairs = others.iter().zip(arguments.iter());
                 let fits = all(&mut pairs.map(|(own, other)| self.relate(*own, *other, rules)));
-                // Parameters can also be used the other way around.
+                // Allow bivariant parameter matching.
                 return if fits == Some(true) { fits } else { None };
             }
             let first = self.decls(*sym)[0];
@@ -3225,7 +3175,6 @@ impl<'v> Checker<'v, '_> {
                 }
                 let has_elements = matches!(own, Data::Tuple(_));
                 if name == WORDS.array && !has_elements && self.is_list(source) {
-                    // A list that is only for reading, or something else that has elements.
                     return Some(false);
                 }
                 if self.is_list(target) && (has_elements || self.is_list(source)) {
@@ -3237,7 +3186,7 @@ impl<'v> Checker<'v, '_> {
                 if self.is_list(target) && !(has_length && matches!(own, Data::Named(..))) {
                     return Some(false);
                 }
-                // The library leaves members out, so something without them can still fit.
+                // Bundled library declarations may omit compatible members.
                 if is_simple(&own) {
                     return Some(false);
                 }
@@ -3280,7 +3229,7 @@ impl<'v> Checker<'v, '_> {
         if let Data::Named(sym, _) = other
             && rules.missing != Missing::Everywhere
         {
-            // The library leaves members out.
+            // Missing library members make a negative comparison inconclusive.
             is_unsure |= self.is_library(self.decls(sym)[0]);
         }
         let is_dictionary = self.only_index(source).is_some();
@@ -3344,8 +3293,7 @@ impl<'v> Checker<'v, '_> {
         (!is_unsure).then_some(true)
     }
 
-    /// Whether the members fit that a part of an intersection does not have. The part itself fits,
-    /// so they are optional.
+    /// Check optional target members contributed by other parts of the source intersection.
     fn fits_beside(&mut self, whole: Ty, part: Ty, target: Ty, rules: Rules) -> Option<bool> {
         let mut is_unsure = false;
         for name in self.some_names(target).iter() {
@@ -3420,7 +3368,7 @@ impl<'v> Checker<'v, '_> {
         Some(self.substitute(ty, env))
     }
 
-    /// Whether all members of something can be this type.
+    /// Check all members against an index signature's value type.
     fn fits_index(&mut self, source: Ty, wanted: Ty, rules: Rules) -> Option<bool> {
         let own = self.access(source, Ty::STRING);
         if own != Ty::UNKNOWN {
@@ -3428,7 +3376,7 @@ impl<'v> Checker<'v, '_> {
         }
         let names = self.property_names(source)?;
         if let Data::Named(sym, _) = *self.types.data(source) {
-            // Classes and interfaces have to say it, because others can add to them.
+            // Augmentable classes and interfaces require explicit index signatures.
             let first = self.decls(sym)[0];
             return (!self.is_library(first)).then_some(false);
         }
@@ -3447,8 +3395,7 @@ impl<'v> Checker<'v, '_> {
         (!is_unsure).then_some(true)
     }
 
-    /// Whether all members of an object type can be missing, and something has members but none of
-    /// those. Then the one is not the other.
+    /// A nonempty object must share a property with an all-optional target (weak type check).
     fn is_unrelated(&mut self, source: Ty, target: Ty) -> bool {
         let target = self.expand(target);
         if let Data::Intersection(parts) | Data::Union(parts) = self.types.data(target).clone() {
@@ -3472,7 +3419,7 @@ impl<'v> Checker<'v, '_> {
         }
         names.iter().all(|name| {
             let is_optional = match self.property(target, *name) {
-                // The library leaves members out, and those can be the ones that both have.
+                // Omitted library members could provide the required overlap.
                 Lookup::Found(wanted) => {
                     let mut decls = wanted.decls.iter();
                     wanted.is_optional && !decls.any(|(at, _)| self.is_library(*at))
@@ -3485,8 +3432,7 @@ impl<'v> Checker<'v, '_> {
             .all(|is_new| self.signatures(target, is_new).is_empty())
     }
 
-    /// Whether an object in the code is an argument of a call or a part of one. `None` if it is
-    /// behind `satisfies`, which does not say.
+    /// Check for an object literal nested in a call argument. `satisfies` obscures this context.
     pub(crate) fn is_in_arguments(
         &self,
         object: At,
@@ -3573,7 +3519,7 @@ impl<'v> Checker<'v, '_> {
         (!is_unsure).then_some(true)
     }
 
-    /// Whether a type parameter is in the list of something, and not from `infer`.
+    /// Explicit type parameter rather than an `infer` binding.
     fn is_listed(&self, at: At) -> bool {
         let decl = self.decl(at);
         if decl.kind != DeclKind::TypeParameter {

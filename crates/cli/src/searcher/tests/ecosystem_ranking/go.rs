@@ -1,4 +1,4 @@
-//! Regression tests for Go hybrid ranking that surfaces `cmd/` entrypoints and package manifests over workflow noise.
+//! Go `cmd/` entrypoints, package tests, and lexical-only runtime versus test ranking.
 
 use super::*;
 

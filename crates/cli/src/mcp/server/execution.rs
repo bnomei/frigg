@@ -1,7 +1,4 @@
-//! Read-only tool execution scoping, blocking offload, and normalized workload metadata assembly.
-//!
-//! Scopes read-only tool work to attached repositories and offloads blocking IO; assembles
-//! normalized workload metadata for provenance on MCP responses.
+//! Repository scoping, cancellation, and progress reporting for read-only MCP tool calls.
 
 use super::*;
 use rmcp::model::ProgressNotificationParam;
@@ -116,7 +113,6 @@ pub(super) struct ToolExecutionFinalization {
 }
 
 impl ToolExecutionFinalization {
-    /// Bundles provenance source refs with optional normalized workload metadata.
     pub(super) fn new(
         source_refs: Value,
         normalized_workload: Option<NormalizedWorkloadMetadata>,
@@ -199,7 +195,8 @@ impl FriggMcpServer {
         Self::run_blocking_task(context.tool_name, task_fn).await
     }
 
-    /// Runs exact-search work with a hard deadline and cooperative cancellation on request drop.
+    /// Bounds the caller's wait. Timeout or request drop signals the blocking worker to stop
+    /// at its next cancellation check.
     pub(super) async fn run_cancellable_search_blocking<T, F>(
         &self,
         context: &ReadOnlyToolExecutionContext,
@@ -263,8 +260,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// Run CPU/IO work off the async path. Multi-thread runtimes use `block_in_place` so short
-    /// exact-search tools avoid spawn_blocking pool hops that dominate small-repo latency.
+    /// Avoids a pool handoff on multithreaded Tokio. Single-thread runtimes must offload the work.
     pub(super) async fn run_blocking_task<T, F>(
         operation: &'static str,
         task_fn: F,
@@ -297,9 +293,7 @@ impl FriggMcpServer {
         ToolExecutionFinalization::new(source_refs, normalized_workload)
     }
 
-    /// Installs or clears the optional CLI tool-call display sink for this process.
-    ///
-    /// When set, tool handlers may stream human-readable call summaries without changing MCP wire payloads.
+    /// Installs or clears the CLI progress sink without changing MCP responses.
     pub fn set_tool_call_display_sink(&self, sink: Option<ToolCallDisplaySink>) {
         *self
             .runtime_state

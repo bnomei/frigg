@@ -1,8 +1,5 @@
-//! Snapshot-scoped decoded retrieval projection caches.
-//!
-//! The projection service keeps decoded projection families in process-wide caches so repeated
-//! search and navigation requests can reuse them across requests. An index run leaves most rows as
-//! they were, so the next question reloads only the blocks that changed.
+//! Snapshot-scoped retrieval projection caches shared by search and navigation requests.
+//! Invalidation expires snapshot IDs but retains decoded blocks for incremental reload.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -55,8 +52,7 @@ type RepositoryKey = (String, PathBuf);
 type FamilyCache<T> = Arc<RwLock<BTreeMap<RepositoryKey, CachedRows<T>>>>;
 
 struct CachedRows<T> {
-    /// The snapshot that has these rows. `None` after an index run, until a question loads the rows
-    /// of the new snapshot, which takes over the blocks that did not change.
+    /// `None` requires revalidation before reuse, even if the snapshot ID has not changed.
     snapshot_id: Option<String>,
     rows: Arc<ProjectionRows<T>>,
 }
@@ -71,9 +67,9 @@ pub(crate) struct ProjectionStoreService {
     subtree_coverage_cache: FamilyCache<SubtreeCoverageProjection>,
     path_surface_term_cache: FamilyCache<surface_terms::TermBlock>,
     path_anchor_sketch_cache: FamilyCache<AnchorBlock>,
-    /// Changed files per repository, as the last question found them.
+    /// Live changes and lazily loaded rows from the last observed workspace state.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
-    /// Files per repository, and the list of them that was seen last.
+    /// Sorted candidate lists shared while repository paths remain unchanged.
     listed_files: Arc<Mutex<BTreeMap<String, LastListedFiles>>>,
     /// Graphs for queries that stored relations cannot answer.
     pub(super) hybrid_graphs: Arc<HybridGraphStore>,
@@ -120,12 +116,10 @@ impl ProjectionStoreService {
         trim_projection_cache(&mut cache);
     }
 
-    /// Drops the cached projections of a repository when its rows were built from other SCIP files.
-    ///
-    /// Another process, such as `frigg index`, can rebuild the rows of a snapshot under the same id,
-    /// and the cache keys only name the snapshot.
+    /// Invalidate on SCIP input changes: another process can rebuild projections without
+    /// changing the manifest snapshot ID.
     pub(crate) fn observe_scip_key(&self, repository_id: &str, scip_key: String) {
-        // Held during the invalidation, so a query that sees the new key never finds old rows.
+        // Hold the key lock through invalidation so observers cannot reuse stale rows.
         let mut observed = self
             .observed_scip_keys
             .lock()
@@ -141,9 +135,9 @@ impl ProjectionStoreService {
         }
     }
 
-    /// Frees everything about a repository that no session uses any more.
+    /// Release candidate lists and projection blocks when the last session detaches.
     pub(crate) fn forget_repository(&self, repository_id: &str) {
-        // Raises the epoch first, so a question that is still loading rows does not cache them.
+        // Advance the epoch first so in-flight loads cannot repopulate the caches.
         self.invalidate_repository(repository_id);
         self.forget_listed_files(repository_id);
         forget_rows(&self.test_subject_cache, repository_id);
@@ -155,12 +149,12 @@ impl ProjectionStoreService {
         forget_rows(&self.path_anchor_sketch_cache, repository_id);
     }
 
-    /// Frees the graphs of a repository whose files changed. They describe the files, not the index.
+    /// Live graphs depend on workspace edits, not just index updates.
     pub(crate) fn forget_graphs(&self, repository_id: &str) {
         self.hybrid_graphs.invalidate_repository(repository_id);
     }
 
-    /// Makes the next question look at the stored rows again.
+    /// Drop live graphs and change overlays, then mark stored families for incremental reload.
     pub(crate) fn invalidate_repository(&self, repository_id: &str) {
         fn expire<T>(cache: &FamilyCache<T>, repository_id: &str) {
             if let Ok(mut cache) = cache.write() {
@@ -231,7 +225,7 @@ fn forget_rows<T>(cache: &FamilyCache<T>, repository_id: &str) {
     }
 }
 
-/// Entries whose rows need no look at the stored ones.
+/// Exclude expired entries retained only for block reuse.
 #[cfg(test)]
 fn current_entries<T>(cache: &FamilyCache<T>) -> usize {
     let cache = cache.read().expect("cache lock");

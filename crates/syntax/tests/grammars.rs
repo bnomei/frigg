@@ -1,4 +1,4 @@
-//! Every grammar crate of the workspace works with the runtime.
+//! Runtime compatibility and language-specific regressions for the workspace grammars.
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
@@ -211,7 +211,7 @@ fn roc_that_roc_accepts_parses_without_errors() {
     }
 }
 
-/// They used to be read as calls of `for!` and `expect!`, and as a string with code in it.
+/// Distinguish `for!` and `expect!` from calls, and pattern captures from interpolation.
 #[test]
 fn roc_reads_effectful_loops_and_tests_and_names_in_string_patterns() {
     let source = "f! = |lines, path| {\n    for! line in lines {\n        g!(line)\n    }\n    \
@@ -356,8 +356,7 @@ fn kotlin_finds_declarations_after_an_open_quote_or_comment() {
     }
 }
 
-/// The compiler of Blood 0.0.25 accepts these, and upstream's grammar does not read them, or reads
-/// something else.
+/// Blood 0.0.25 accepts these forms, but the upstream grammar rejects or misparses them.
 #[test]
 fn blood_that_upstream_does_not_read() {
     for (source, kind, expected) in [
@@ -488,8 +487,7 @@ fn typescript_that_typescript_accepts_parses_without_errors() {
     }
 }
 
-/// All but the last had a tree without an error that was not the one of TypeScript. The last one looks
-/// like a call with types.
+/// Error-free trees can still bind operands incorrectly or mistake comparisons for generic calls.
 #[test]
 fn typescript_expressions_bind_as_in_typescript() {
     let sources = [

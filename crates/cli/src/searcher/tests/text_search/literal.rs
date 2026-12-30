@@ -1,4 +1,4 @@
-//! Regression tests for literal text search match ordering, path filters, and manifest-scoped candidate limits.
+//! Literal search scope, symlink containment, cache freshness, and exact counts before paging.
 
 use super::*;
 use crate::searcher::{SearchExecutionCoverage, SearchTextExecutionOptions, SearchTextRowMode};

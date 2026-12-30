@@ -1,4 +1,4 @@
-//! Walks through the code of a file in the order in which it runs, and links its names.
+//! Resolve PHP references in execution order using flow-sensitive types and lexical scopes.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -23,74 +23,66 @@ use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::types::{Scope, Ty, class_name};
 use crate::view::{Choice, Instance, ProjectView};
 
-/// The variables of a function, by their names.
 #[derive(Default)]
 pub(crate) struct Variables {
     numbers: FxHashMap<Box<str>, u32>,
-    /// Whether the variables around are visible too, as in `fn() => $outer`.
+    /// Arrow functions implicitly capture outer variables.
     is_arrow: bool,
 }
 
-/// The ways out of a loop or a `switch`.
+/// Flow snapshots at `break` and `continue` exits.
 #[derive(Default)]
 struct Loop {
     ends: Vec<Flow>,
     repeats: Vec<Flow>,
 }
 
-/// Everything that was assigned since some point.
 #[derive(Default)]
 struct Tried {
     assigned: FxHashMap<Rc<str>, Ty>,
-    /// Whether there was code that is not known.
+    /// Unknown code may also have written untracked variables.
     has_unknown: bool,
 }
 
-/// The function that is being walked through.
 #[derive(Default)]
 pub(crate) struct Frame {
     pub this: Option<Ty>,
-    /// The class that a closure belongs to if it is not the one around.
+    /// Override the lexical class for a rebound closure.
     bound_to: Option<Name>,
     pub bounds: Bounds,
-    /// Type parameters of the function.
     templates: Vec<(Scope, Name)>,
-    /// Whether the function has more of them.
+    /// Additional type parameters exceeded the tracking limit.
     has_more: bool,
     pub variables: Vec<Variables>,
     pub returns: Vec<Ty>,
     pub is_generator: bool,
     loops: Vec<Loop>,
-    /// What was assigned since a `try` or a loop began, for each one around.
+    /// One assignment log per enclosing `try` or loop.
     tries: Vec<Tried>,
-    /// Variables that something else can change, because there is a reference to them.
     pub shared: Shared,
-    /// What a closure has put into the variables that it shares with the code around it.
+    /// Writes through by-reference closure captures.
     pub captured: FxHashMap<Box<str>, Ty>,
-    /// Types of global variables from the comment of the function.
+    /// Function-level `@global` annotations.
     globals: Vec<(Box<str>, Ty)>,
-    /// Types from a comment in front of the statement.
+    /// Statement-local `@var` hints.
     pub hints: Vec<(Box<str>, Ty)>,
 }
 
-/// The class around the code.
 #[derive(Clone)]
 pub(crate) struct Inside<'v> {
     pub class: &'v ClassEntry,
     pub info: ClassInfo,
 }
 
-/// A variable of a function.
 #[derive(Clone, Copy, Default)]
 struct Local {
-    /// Where it is written to for the first time.
+    /// Source byte offset of the earliest write.
     first: Option<u32>,
-    /// The class of what is written there.
+    /// Class inferred at the first write.
     of_type: Option<Key>,
-    /// Whether code that is not known uses it.
+    /// Referenced by code that could not be analyzed.
     is_unclear: bool,
-    /// Whether it is outside of any function. Then another file can put something into it, such as
-    /// one that includes this one or that shows this template.
+    /// Top-level bindings can originate in an including file or a template caller.
     is_global: bool,
 }
 
@@ -103,20 +95,19 @@ pub(crate) struct Body<'v, 'c, 'o> {
     keys: &'v Keys,
     pub out: Out<'c, 'o>,
     locals: Vec<Local>,
-    /// Where variables are, until all of a function is known.
+    /// Deferred until the enclosing function's definitions are known.
     uses: Vec<(Span, u32)>,
-    /// How many declarations are around the code.
     pub nesting: usize,
-    /// Above zero while code is walked through only to learn types.
+    /// Nonzero during inference passes that must not emit links.
     pub dry: usize,
-    /// How many loops are around, with those around the function.
+    /// Loop depth includes loops surrounding the current function.
     loops: usize,
     pub flow: Flow,
     pub frame: Frame,
     pub inside: Option<Inside<'v>>,
 }
 
-/// Links all names of a file. `keys` belong to what is in `lowered`.
+/// Resolve the file using declaration keys in `lowered` order.
 pub(crate) fn resolve_file<'v>(
     view: ProjectView<'v, '_>,
     keys: &'v Keys,
@@ -148,7 +139,7 @@ pub(crate) fn resolve_file<'v>(
     body.open_broken(tree.root_node());
 }
 
-/// Words of the language that are names in code that could not be read.
+/// Keywords that can resemble references during error recovery.
 const RESERVED: [&str; 70] = [
     "abstract",
     "and",
@@ -222,7 +213,7 @@ const RESERVED: [&str; 70] = [
     "yield",
 ];
 
-/// Marks every name in some code as open, but not those that it declares.
+/// Mark references in unparsed code open, excluding known declaration sites.
 pub(crate) fn open_names(
     node: Node<'_>,
     source: &str,
@@ -249,12 +240,12 @@ pub(crate) fn open_names(
             },
             _ => continue,
         };
-        // The name inside of a variable is no other name.
+        // The identifier inside `$name` is not a separate reference.
         last = name.end_byte();
         let text = name.text(source).to_ascii_lowercase();
         let is_keyword = matches!(&*text, "$this" | "class" | "self" | "static" | "parent");
         let before = source.get(..name.start_byte()).unwrap_or("").trim_end();
-        // Members can have any name.
+        // Keywords can also be member names.
         let is_reserved =
             RESERVED.contains(&&*text) && !before.ends_with("->") && !before.ends_with("::");
         if !is_keyword && !is_reserved && !lowered.declares(name.place()) {
@@ -263,7 +254,6 @@ pub(crate) fn open_names(
     }
 }
 
-/// Whether PHP always has a variable with this name outside of functions.
 fn is_of_php(name: &str) -> bool {
     let of_php = ["GLOBALS", "argc", "argv", "http_response_header"];
     let is_super = matches!(
@@ -285,12 +275,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.dry > 0
     }
 
-    /// Whether only types would be learned from now on, but there is nothing left for it.
     pub(crate) fn is_useless(&self) -> bool {
         self.is_dry() && self.view.budget.is_spent()
     }
 
-    /// Leaves out code that is too deep or too much. Everything about it is unknown.
+    /// Treat skipped code as an unknown write and return, not as unreachable code.
     pub(crate) fn skip(&mut self, node: Node<'_>) {
         self.forget_variables();
         self.flow.is_dead = false;
@@ -308,7 +297,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         );
     }
 
-    /// Code that is not known uses the variables in it.
     fn lose_variables(&mut self, node: Node<'_>) {
         let parts = node.descendants();
         for part in parts.filter(|part| part.k() == Kind::VariableName) {
@@ -319,8 +307,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Marks the names as open that are in code which could not be read. Only what the file itself
-    /// is made of was looked at, if all of it is such code.
+    /// Process each outermost error span once to avoid relinking nested errors.
     fn open_broken(&mut self, root: Node<'_>) {
         if !root.has_error() {
             return;
@@ -336,8 +323,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Forgets what a statement says if some of it could not be read. Blocks inside of it have
-    /// statements of their own.
+    /// Invalidate flow for malformed statements. Nested blocks handle their own errors.
     fn leave_broken(&mut self, statement: Node<'_>) {
         let mut is_broken = false;
         let mut waiting = vec![statement];
@@ -360,7 +346,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Forgets everything but what `$this` is, because something can have changed any variable.
+    /// Invalidate possible writes without losing the current `$this` binding.
     pub(crate) fn forget_variables(&mut self) {
         if let Some(tried) = self.frame.tries.last_mut() {
             tried.has_unknown = true;
@@ -373,7 +359,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if let Some(this) = this {
             self.flow.set("this", this, self.view.budget);
         }
-        // Comments tell what is in global variables, whoever has put it there.
+        // Retain explicit `@global` types even after an unknown write.
         let globals = self.frame.globals.iter();
         for (name, ty) in globals.take_while(|_| self.view.budget.spend(VARIABLE)) {
             if self.frame.shared.contains(name) {
@@ -394,14 +380,12 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// The name means nothing that the project declares.
     pub(crate) fn link_outside(&mut self, place: Span) {
         if !self.is_dry() {
             self.out.outside(place);
         }
     }
 
-    /// Links a name to the declaration that it means, given with who declares it.
     pub(crate) fn link_choice(&mut self, place: Span, choice: Choice<(Key, Origin)>) {
         match choice {
             Choice::One((key, Origin::Project)) => self.link(place, key),
@@ -443,8 +427,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Says what the variables of a function are, now that all of it is known. `start` is how many
-    /// uses there were before it.
+    /// Resolve uses from `start` once all writes in the function are known.
     fn link_variables(&mut self, start: usize) {
         for (place, number) in self.uses.drain(start..) {
             let local = self.locals[number as usize];
@@ -452,7 +435,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             let is_from_elsewhere =
                 local.is_global && local.first.is_none_or(|first| place.start < first);
             if local.is_unclear || is_from_elsewhere {
-                // What a template is given has a name there, and no declaration.
+                // Template inputs need no local declaration.
                 match self.out.is_template() && !local.is_unclear {
                     true => self.out.outside(place),
                     false => self.out.open(place),
@@ -476,7 +459,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Links a variable. `node` starts with `$`, or it is a name in a text.
+    /// Accept both `$`-prefixed variable nodes and bare names inside strings.
     pub(crate) fn link_variable(&mut self, place: Span, name: &str, is_written: bool) {
         if self.is_dry() || name == "this" {
             return;
@@ -489,7 +472,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.uses.push((place, number));
     }
 
-    /// The number of a variable if the function around has one with this name.
     fn known_number(&self, name: &str) -> Option<u32> {
         for scope in self.frame.variables.iter().rev() {
             let known = scope.numbers.get(name).copied();
@@ -501,7 +483,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     }
 
     fn number(&mut self, name: &str, is_written: bool) -> u32 {
-        // What an arrow function writes to is a variable of its own.
+        // Arrow functions capture reads by value; writes target their own locals.
         let scope = self.frame.variables.last();
         let own = scope.filter(|scope| is_written && scope.is_arrow);
         let known = match own {
@@ -526,13 +508,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         number
     }
 
-    /// Whether code that is not known can have changed a variable.
     pub(crate) fn is_unclear(&self, name: &str) -> bool {
         let number = self.known_number(name);
         number.is_some_and(|number| self.locals[number as usize].is_unclear)
     }
 
-    /// Links a variable where a value is put into it.
     pub(crate) fn define_variable(&mut self, place: Span, name: &str, ty: &Ty) {
         self.link_variable(place, name, true);
         if let Some((last, number)) = self.uses.last().copied().filter(|_| !self.is_dry())
@@ -543,7 +523,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Whether the function around has used this variable before.
     pub(crate) fn has_variable(&self, name: &str) -> bool {
         let scopes = &self.frame.variables;
         scopes
@@ -551,7 +530,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             .is_some_and(|scope| scope.numbers.contains_key(name))
     }
 
-    /// Whether the function around has written to this variable before.
     pub(crate) fn is_written(&self, name: &str) -> bool {
         let scope = self.frame.variables.last();
         let number = scope.and_then(|scope| scope.numbers.get(name));
@@ -571,13 +549,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         context
     }
 
-    /// The name of the class around, for what is private.
     pub(crate) fn from(&self) -> Option<Name> {
         let around = self.inside.as_ref().map(|inside| inside.info.around.name);
         self.frame.bound_to.or(around)
     }
 
-    /// The object that the code of a class works on.
     fn own_instance(inside: &Inside<'v>) -> Instance<'v> {
         let templates = inside.class.header.templates.iter();
         Instance {
@@ -598,7 +574,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         Some(Ty::Class((inside.info.around.name, arguments)))
     }
 
-    /// Links what a comment mentions, and returns what it says.
     fn read_comment(&mut self, at: Range<usize>, scope: Scope) -> Doc<'c> {
         let source = self.source;
         let comment = source.get(at.clone()).unwrap_or("");
@@ -621,7 +596,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         doc
     }
 
-    /// Walks through statements, and gives each the comment in front of it.
     pub(crate) fn statements(&mut self, node: Node<'_>) {
         let mut comment = None;
         for child in node.children() {
@@ -661,7 +635,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Replaces `static` and `self` by the class around.
     pub(crate) fn with_own_types(&self, ty: &Ty) -> Ty {
         let own = self.own_type();
         let this = self.frame.this.clone().or_else(|| own.clone());
@@ -828,7 +801,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                     if let Some(node) = part.field("name")
                         && let Some(name) = variable(node, self.source)
                     {
-                        // Later calls find what an earlier one has left there.
+                        // Static locals retain writes across calls.
                         let ty = self.write(node, name, Ty::Unknown);
                         self.share(name, &ty);
                     }
@@ -842,7 +815,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Uses the imports that apply to a statement.
     fn enter_imports(&mut self, node: Node<'_>) {
         if let Some(imports) = self.lowered.imports_at(node)
             && !Rc::ptr_eq(imports, &self.imports)
@@ -878,7 +850,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Walks into a condition, and returns what is known when it does not hold.
+    /// Keep the true branch in the current flow and return the false branch.
     fn enter_condition(&mut self, condition: Option<Node<'_>>) -> Flow {
         let Some(condition) = condition else {
             // `for (;;)` ends only with `break`.
@@ -895,7 +867,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Adds everything that `continue` brings here.
     fn continue_here(&mut self) {
         let repeats = match self.frame.loops.last_mut() {
             Some(around) => std::mem::take(&mut around.repeats),
@@ -906,8 +877,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Walks through a loop. What one round leaves is there in the next one, so the types are
-    /// learned first.
+    /// Infer loop-carried types before emitting links for the body.
     fn repeat(&mut self, round: &mut dyn FnMut(&mut Self)) {
         let mut run = |this: &mut Self, start: Flow| {
             this.frame.loops.push(Loop::default());
@@ -927,7 +897,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             std::mem::take(&mut this.flow)
         };
         let mut head = self.flow.clone();
-        // Loops inside of loops multiply the work with each level.
+        // Nested learning passes multiply the cost at each level.
         let is_deep = self.dry.max(self.loops) >= 3 || head.is_dead;
         let mut is_settled = false;
         for _ in 0..if is_deep { 0 } else { 3 } {
@@ -941,7 +911,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             }
         }
         if !is_settled {
-            // Another round could change anything that the loop assigns.
+            // Without convergence, widen every loop assignment to unknown.
             self.frame.tries.push(Tried::default());
             learn(self, head.clone());
             let tried = self.leave_tried();
@@ -964,10 +934,9 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Returns what was assigned since the last `Tried` was added.
     fn leave_tried(&mut self) -> Tried {
         let mut tried = self.frame.tries.pop().unwrap_or_default();
-        // Those around get all of it too, and whoever asks for it goes through it once more.
+        // Charge for propagation to enclosing scopes and the caller's second pass.
         if !self.view.budget.spend(tried.assigned.len() * VARIABLE * 8) {
             tried = Tried {
                 has_unknown: true,
@@ -1087,7 +1056,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if tried.has_unknown {
             self.forget_variables();
         }
-        // Something can go wrong after any of the assignments.
+        // Exceptions can expose any intermediate assignment to a catch block.
         let mut failed = std::mem::take(&mut self.flow);
         for (name, ty) in tried.assigned {
             let ty = match failed.get(&name).cloned() {
@@ -1121,8 +1090,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// `finally` runs before `break` and `continue` leave a `try`. `left` says how many of them there
-    /// were for each loop around before that.
+    /// Apply `finally` to exits recorded since entering `try`. `left` holds prior exit counts.
     fn finish_leaving(&mut self, left: &[(usize, usize)], tried: &Tried) {
         let budget = self.view.budget;
         for (around, (ends, repeats)) in self.frame.loops.iter_mut().zip(left) {
@@ -1150,13 +1118,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Remembers what is in a variable or property because of code elsewhere.
     pub(crate) fn notice(&mut self, name: &str, ty: Ty) {
         self.note_assignment(name, &ty);
         self.flow.set(name, ty, self.view.budget);
     }
 
-    /// Links the names in a type, and returns it.
     pub(crate) fn type_node(&mut self, node: Node<'_>) -> Ty {
         if !self.is_dry() {
             let names = node.descendants().filter(|part| {
@@ -1186,7 +1152,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.with_own_types(&ty)
     }
 
-    /// Whatever only a call could settle is unknown.
+    /// Discard call-dependent types that cannot be resolved in this frame.
     pub(crate) fn settled(&self, ty: &Ty) -> Ty {
         let bounds = &self.frame.bounds;
         ty.map(&mut |part| match part {
@@ -1249,7 +1215,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     fn function(&mut self, node: Node<'_>) {
         let number = self.lowered.functions.get(&node.id());
         if let Some(name) = node.field("name").filter(|_| number.is_none()) {
-            // It is too long, or there was no more time for it.
+            // Lowering can omit a declaration on name length or budget limits.
             self.link_open(name.place());
         }
         let function = number.and_then(|number| self.lowered.code.functions.get(*number as usize));
@@ -1257,7 +1223,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.function_body(node, types.unwrap_or_default(), Vec::new());
     }
 
-    /// Walks through a function with these types for its parameters.
     fn function_body(&mut self, node: Node<'_>, types: Vec<Ty>, bounds: Bounds) {
         self.attributes(node);
         self.frame.bounds = bounds;
@@ -1283,7 +1248,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.block(node.field("body"));
     }
 
-    /// Declares the parameters of a function. Types that are missing are unknown.
     pub(crate) fn parameters(&mut self, node: Node<'_>, types: Vec<Ty>) {
         let mut types = types.into_iter();
         let mut comment = None;
@@ -1319,7 +1283,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                     if node.k() == Kind::PropertyPromotion
                         && let Some(hooks) = node.part(Kind::PropertyHookList)
                     {
-                        // Their parameters can have hooks as well.
+                        // Property hooks can themselves contain parameters with hooks.
                         let walked = self.view.budget.deeper(|| self.hooks(hooks, &ty));
                         if walked.is_none() {
                             self.skip(hooks);
@@ -1481,14 +1445,13 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             types
         });
         if node.part(Kind::StaticModifier).is_some() {
-            // `static` still stands for the class.
+            // `static` remains class-relative.
             self.flow.set("this", Ty::Unknown, self.view.budget);
         }
         let bounds = std::mem::take(&mut self.frame.bounds);
         self.function_body(node, types.unwrap_or_default(), bounds);
     }
 
-    /// The code of `get` and `set` for a property.
     fn hooks(&mut self, node: Node<'_>, ty: &Ty) {
         for hook in node
             .children()
@@ -1538,7 +1501,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                             self.type_node(part);
                             continue;
                         }
-                        // The second name of a method declares nothing that has a place.
+                        // A trait alias has no separate method body to define.
                         _ => continue,
                     };
                     let wanted = Wanted::new(Space::Method, method.text(source), None);
@@ -1557,7 +1520,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Walks through a closure. `expected` has the types that its parameters get from a call.
+    /// `expected` supplies callback parameter types inferred at the call site.
     pub(crate) fn closure(&mut self, node: Node<'_>, expected: &[Ty], this: Option<Ty>) -> Ty {
         let is_arrow = node.k() == Kind::ArrowFunction;
         let outer = self.flow.clone();
@@ -1592,7 +1555,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 }
                 let mut ty = outer.get(name).cloned().unwrap_or(Ty::Unknown);
                 if is_shared {
-                    // The closure runs at any time later.
+                    // A deferred invocation can observe later writes.
                     ty = Ty::Unknown;
                     shared.add_outside(name, &ty);
                     captured.insert(name.into(), Ty::Never);
@@ -1655,13 +1618,13 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.frame.this = old_this;
         self.frame.bound_to = old_bound_to;
         self.flow = outer;
-        // What the closure puts into variables that it shares can be there from now on.
+        // By-reference captures can expose closure writes to the outer scope.
         for (name, ty) in captured {
             self.share(&name, &ty);
             let known = self.flow.get(&name).cloned();
             self.put(&name, known.unwrap_or(Ty::Scalar).or(ty));
         }
-        // The code can be more exact than the declaration.
+        // A closure body can refine a native `array` return to known keys and values.
         let result = match declared {
             Some(declared) if result.is_unknown() || !matches!(declared, Ty::Array(_)) => declared,
             _ => result,
@@ -1683,7 +1646,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             let native = native.map(|ty| self.with_own_types(&ty));
             let expected = expected.get(number).filter(|ty| !ty.is_unknown());
             match (&native, expected) {
-                // The type parameter of a class around says less than the code.
+                // Preserve the native object constraint alongside an outer type parameter.
                 (Some(native), Some(expected @ Ty::Parameter(_))) if has_object(native) => {
                     Ty::intersection([native.clone(), expected.clone()])
                 }
@@ -1697,8 +1660,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     }
 }
 
-/// Whether something stands for itself. In code that could not be read, other parts are left over
-/// from something larger.
+/// Recover standalone statements, not fragments of malformed expressions.
 fn is_statement(kind: Kind) -> bool {
     is_declaration(kind)
         || matches!(

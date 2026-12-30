@@ -1,7 +1,4 @@
-//! Shared HTTP transport, retry backoff, and diagnostic redaction for embedding providers.
-//!
-//! Wraps reqwest calls with bounded retries and redacts secrets from failure diagnostics so
-//! OpenAI and Google providers report comparable transport errors.
+//! Shared HTTP transport, retry classification and diagnostic redaction for embedding providers.
 
 use std::time::Duration;
 
@@ -10,12 +7,9 @@ use reqwest::{Client, ClientBuilder, Method};
 
 use super::*;
 
-/// Starts an HTTP client whose TLS uses `ring`.
-///
-/// reqwest is compiled without a default crypto provider and panics when a client is built before
-/// one is installed, so every client in the process has to start here.
+/// Installs `ring` unless a process-wide TLS provider already exists.
+/// This build of reqwest panics on client construction without a provider.
 pub fn http_client_builder() -> ClientBuilder {
-    // Fails only when a provider is already installed, which is the state this needs.
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
 }
@@ -56,7 +50,7 @@ pub(super) struct HttpRequestDiagnostics {
 }
 
 impl HttpRequestDiagnostics {
-    /// Captures batch size, body hash, and raw inputs for redacted failure diagnostics.
+    /// Retains raw inputs for redaction only; `Display` omits them.
     pub(super) fn from_request(
         provider: EmbeddingProviderKind,
         request: &EmbeddingRequest,
@@ -221,7 +215,6 @@ pub(super) trait HttpExecutor: Send + Sync {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpTransportError>;
 }
 
-/// Production [`HttpExecutor`] backed by a shared reqwest client.
 #[derive(Clone)]
 pub(super) struct ReqwestHttpExecutor {
     client: Client,
@@ -272,7 +265,6 @@ pub(super) trait BackoffSleeper: Send + Sync {
     async fn sleep(&self, duration: Duration);
 }
 
-/// Production sleeper using `tokio::time::sleep`.
 #[derive(Clone, Default)]
 pub(super) struct TokioSleeper;
 
@@ -292,7 +284,6 @@ fn map_reqwest_error(error: reqwest::Error) -> HttpTransportError {
     }
 }
 
-/// Classifies HTTP status codes shared by OpenAI/Google providers for retry decisions.
 pub(super) fn status_retryability(status_code: u16) -> Retryability {
     if matches!(status_code, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504) {
         Retryability::Retryable
@@ -301,7 +292,6 @@ pub(super) fn status_retryability(status_code: u16) -> Retryability {
     }
 }
 
-/// Builds usage metadata when either token count is present; otherwise returns `None`.
 pub(super) fn usage_from_counts(
     prompt_tokens: Option<u64>,
     total_tokens: Option<u64>,

@@ -1,12 +1,12 @@
-//! Writes `src/library.roc`: what the types that come with Roc declare, without code and comments.
+//! Extracts built-in type declarations and method signatures from Roc's `Builtin.roc`.
 //!
 //! ```text
 //! cargo run -p frigg-scip-roc --example library -- <roc>/src/build/roc/Builtin.roc \
 //!     > crates/frigg-scip-roc/src/library.roc
 //! ```
 //!
-//! The file of the compiler has one type with all others in it. Here they are at the top, and a
-//! type that every file can use gets another name there if it is in one of them.
+//! Unwraps the compiler's `Builtin` type and adds top-level aliases for nested types
+//! available without an import.
 
 use std::collections::BTreeMap;
 
@@ -15,11 +15,11 @@ use frigg_syntax::{Node, Parser};
 struct Writer<'a> {
     text: &'a str,
     out: String,
-    /// Where each type is, as `Num.U8`. The one that is in the fewest others counts.
+    /// Shallowest qualified path per type name, e.g. `Num.U8`.
     places: BTreeMap<&'a str, String>,
 }
 
-/// The types that a file can use without an import.
+/// Types in scope without an import.
 const AUTOMATIC: &[&str] = &[
     "Bool",
     "Box",
@@ -62,7 +62,6 @@ const AUTOMATIC: &[&str] = &[
     "Utf8Problem",
 ];
 
-/// The code of a node on one line, without comments.
 fn flat(node: Node<'_>, text: &str) -> String {
     let mut out = String::new();
     let mut at = node.start_byte();

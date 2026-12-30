@@ -1,8 +1,6 @@
-//! Types, and the definitions that a name can lead to, as numbers.
-//!
-//! A type is a set of possibilities. Equal types have equal numbers, so they are cheap to copy and
-//! compare. All threads share them. Their numbers depend on the order in which threads get here, so
-//! nothing that is written or decided may depend on a number. The hash of a type does not.
+//! Shared interning for Python type unions, argument lists and definition sets. IDs depend
+//! on thread scheduling and are valid only within one run. Use stable hashes for ordering,
+//! persistence and cross-run comparisons.
 
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,17 +11,16 @@ use smallvec::SmallVec;
 
 use crate::names::Mixer;
 
-/// How many possibilities a type can have. One with more is [`Ty::MANY`].
+/// Wider unions collapse to [`Ty::MANY`].
 pub(crate) const MAX_ATOMS: usize = 24;
 
-/// How deep types can be nested. What is deeper is unknown.
+/// Deeper type components lose precision.
 const MAX_DEPTH: u8 = 5;
 
-/// How many parts a possibility can have with everything in it. Whoever walks through a type visits
-/// at most [`MAX_ATOMS`] times as many.
+/// Maximum expanded size per alternative; a type can contain [`MAX_ATOMS`] alternatives.
 const MAX_SIZE: u32 = 200;
 
-/// How many definitions one name can lead to. One with more is open.
+/// Larger target sets remain open.
 const MAX_SOURCES: usize = 8;
 
 /// A module, class, function or lambda of the project or the standard library.
@@ -36,30 +33,29 @@ pub(crate) struct VariableId {
     pub number: u32,
 }
 
-/// A file, or a directory without an `__init__.py`.
+/// Source file or namespace package without `__init__.py`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct ModuleId(pub u32);
 
-/// The number of a [`TyData`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Ty(u32);
 
-/// The number of a list of types.
+/// Interned ordered type sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct List(u32);
 
-/// The number of a set of definitions.
+/// Interned definition set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Sources(u32);
 
 impl Ty {
-    /// The type without possibilities. It also stands for what is not known yet.
+    /// Empty union, also the starting point for unresolved inference.
     pub(crate) const NEVER: Self = Self(0);
     pub(crate) const UNKNOWN: Self = Self(1);
     pub(crate) const OUTSIDE: Self = Self(2);
     pub(crate) const NONE: Self = Self(3);
-    /// Unknown because there are too many possibilities. Others do not change that. If they did, the
-    /// count would start again, and types in circles would never come to an end.
+    /// Absorbing overflow state. Resetting the count on joins could prevent cyclic types
+    /// from ever stabilizing.
     pub(crate) const MANY: Self = Self(4);
 
     pub(crate) fn is_unknown(self) -> bool {
@@ -73,12 +69,12 @@ impl List {
 
 impl Sources {
     pub(crate) const EMPTY: Self = Self(0);
-    /// Something in the project that nobody knows.
+    /// Unknown project definition.
     pub(crate) const OPEN: Self = Self(1);
     pub(crate) const ABSENT: Self = Self(2);
 }
 
-/// Whether something is meant as a value, as an instance of a type, or as a class.
+/// Interpretation of a substituted type variable or receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Form {
     /// The type variable itself.
@@ -87,7 +83,7 @@ pub(crate) enum Form {
     Class,
 }
 
-/// Names of `typing` that change what is in the brackets after them.
+/// Special forms in `typing` that change subscription semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Special {
     Any,
@@ -96,7 +92,7 @@ pub(crate) enum Special {
     Callable,
     Literal,
     Annotated,
-    /// `ClassVar`, `Final`, `Required` and others that mean what is in their brackets.
+    /// Wrappers such as `ClassVar`, `Final` and `Required` preserve the inner type.
     Transparent,
     Never,
     Own,
@@ -104,58 +100,54 @@ pub(crate) enum Special {
     Concatenate,
 }
 
-/// One possibility of a type.
+/// One alternative in a type union.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Atom {
     Unknown,
-    /// Something from outside of the repository. None of its attributes is in the project.
+    /// External value without project attributes.
     Outside,
     None,
     Instance(ScopeId, List),
     Class(ScopeId, List),
     Tuple(List),
-    /// A function, and the object that it was taken from.
+    /// Function and bound receiver type.
     Function(ScopeId, Ty),
     Property(ScopeId),
-    /// Something that can be called: the result, and then the parameters as far as they are known.
+    /// Return type first, then known parameter types.
     Callable(List),
     Module(ModuleId),
-    /// The attributes that a class has from its bases, for this object.
+    /// `super()` lookup starts after this class in the receiver's MRO.
     Super(ScopeId, Ty),
-    /// What a call gives for a parameter without a type.
+    /// Call-site substitution for an unannotated parameter.
     Argument(ScopeId, u32),
     /// A type variable with its bound.
     Variable(VariableId, Form, Ty),
-    /// The type of `self` in a class, as an instance or as a class.
+    /// `self` as an instance or class.
     Own(ScopeId, Form),
     Special(Special),
-    /// The value of an annotation that stands for a type.
+    /// Annotation value representing a type.
     Form(Ty),
 }
 
-/// Something that a name can lead to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Scope(ScopeId),
     Variable(VariableId),
     Module(ModuleId),
-    /// Something in the project that nobody knows. A name that can lead there is open, whatever
-    /// else it can mean.
+    /// An unknown project target makes the entire set open.
     Open,
-    /// Not all code on the way binds the name, or `del` took it away. It can mean what it means
-    /// elsewhere as well.
+    /// A conditional binding or `del` permits fallback to another scope.
     Absent,
 }
 
 pub(crate) struct TyData {
     pub hash: u64,
-    /// Sorted by their hashes.
+    /// Stable hash order, independent of interning order.
     pub atoms: Box<[Atom]>,
     shape: Shape,
 }
 
-/// How large a type is, and whether something in it depends on the object or the arguments of a
-/// call.
+/// Cached traversal bounds and dependence on receiver or call arguments.
 #[derive(Debug, Clone, Copy, Default)]
 struct Shape {
     depth: u8,
@@ -172,7 +164,6 @@ impl Shape {
         }
     }
 
-    /// One level around this one.
     fn within(self) -> Self {
         Self {
             depth: self.depth + 1,
@@ -188,7 +179,7 @@ struct Listed<T> {
     shape: Shape,
 }
 
-/// Grows without moving anything, so readers need no lock.
+/// Append-only chunks keep published values at stable addresses for lock-free reads.
 struct Arena<T> {
     chunks: [OnceLock<Box<[OnceLock<T>]>>; 27],
     length: AtomicU32,
@@ -204,7 +195,7 @@ impl<T> Arena<T> {
         }
     }
 
-    /// Every chunk has twice the size of the one before it.
+    /// Chunk capacity doubles at each boundary.
     fn place(number: u32) -> (usize, usize) {
         let number = u64::from(number) + u64::from(Self::FIRST);
         let chunk = 63 - number.leading_zeros() - Self::FIRST.trailing_zeros();
@@ -227,10 +218,9 @@ impl<T> Arena<T> {
     }
 }
 
-/// Values with numbers, where equal values have the same one.
 struct Interner<T> {
     arena: Arena<T>,
-    /// Numbers by the hash of the value.
+    /// Sharded by the high six bits of the stable hash.
     numbers: Box<[Mutex<FxHashMap<u64, u32>>]>,
 }
 
@@ -264,16 +254,15 @@ impl<T> Interner<T> {
     }
 }
 
-/// All types of a run.
 pub(crate) struct Types {
     types: Interner<TyData>,
     lists: Interner<Listed<Ty>>,
     sources: Interner<Listed<Target>>,
     unknown: TyData,
-    /// Hashes that say which scopes and modules are the same as in another run.
+    /// Stable identities for references across runs.
     scopes: Vec<u64>,
     modules: Vec<u64>,
-    /// The first of the variables of every scope in the next list, and the end.
+    /// Scope offsets into `variables`, followed by the end sentinel.
     first_variables: Vec<u32>,
     variables: Vec<u64>,
 }
@@ -285,7 +274,7 @@ impl Types {
         first_variables: Vec<u32>,
         variables: Vec<u64>,
     ) -> Self {
-        // No other type has this hash.
+        // Hash 5 is reserved for the overflow type.
         let unknown = || TyData {
             hash: 5,
             atoms: Box::new([Atom::Unknown]),
@@ -301,7 +290,7 @@ impl Types {
             first_variables,
             variables,
         };
-        // The constants above are the first ones.
+        // Insertion order must match the reserved Ty, List and Sources IDs.
         types.of(&[]);
         types.of(&[Atom::Unknown]);
         types.of(&[Atom::Outside]);
@@ -322,7 +311,6 @@ impl Types {
         &self.data(ty).atoms
     }
 
-    /// Whether a value of this type can be something from outside.
     pub(crate) fn is_from_outside(&self, ty: Ty) -> bool {
         self.atoms(ty).contains(&Atom::Outside)
     }
@@ -361,7 +349,7 @@ impl Types {
         self.scopes.get(scope.0 as usize).copied().unwrap_or(0)
     }
 
-    /// Variables get new numbers with every edit, but they keep their names.
+    /// Public variables retain identity by name even when edits renumber their slots.
     pub(crate) fn variable_hash(&self, variable: VariableId) -> u64 {
         let scope = variable.scope.0 as usize;
         if let [first, end, ..] = self.first_variables.get(scope..).unwrap_or(&[])
@@ -370,7 +358,7 @@ impl Types {
         {
             return *hash;
         }
-        // Nobody else sees this one, so its number is as good as its name.
+        // A private slot needs no identity outside its scope.
         let mut mixer = Mixer::new(self.scope_hash(variable.scope));
         mixer.number(u64::from(variable.number));
         mixer.finish()
@@ -407,8 +395,7 @@ impl Types {
         }
     }
 
-    /// The atom, or less about its innermost parts if it is too large. So a type that contains
-    /// itself, such as that of `def f(): return [f()]`, stays the same after some rounds.
+    /// Truncate innermost components first so recursively nested results converge.
     fn limited(&self, atom: Atom) -> Atom {
         let mut depth = MAX_DEPTH;
         let mut out = atom;
@@ -425,7 +412,6 @@ impl Types {
         }
     }
 
-    /// The atom without what is deeper in it than this.
     fn cut_atom(&self, atom: Atom, depth: u8) -> Atom {
         let is_end = depth == 0;
         let list = |list| {
@@ -494,7 +480,6 @@ impl Types {
         mixer.finish()
     }
 
-    /// The type with exactly these possibilities.
     pub(crate) fn of(&self, atoms: &[Atom]) -> Ty {
         let limited = atoms.iter().map(|atom| self.limited(*atom));
         let mut sorted = limited
@@ -562,7 +547,6 @@ impl Types {
             .map_or(List::EMPTY, List)
     }
 
-    /// What a [`Atom::Callable`] returns.
     pub(crate) fn returned(&self, callable: List) -> Ty {
         let first = self.parts(callable).first();
         first.copied().unwrap_or(Ty::UNKNOWN)
@@ -581,7 +565,7 @@ impl Types {
         mixer.finish()
     }
 
-    /// The set of these definitions, or [`Sources::OPEN`] if one of them is open or they are too many.
+    /// An open target or too many definitions makes the entire set [`Sources::OPEN`].
     pub(crate) fn sources(&self, targets: &[Target]) -> Sources {
         let sorted = targets
             .iter()
@@ -611,7 +595,7 @@ impl Types {
             .map_or(Sources::OPEN, Sources)
     }
 
-    /// The definitions alone, and whether there can be none.
+    /// Removes `Target::Absent` and reports whether any path lacked a binding.
     pub(crate) fn present(&self, sources: Sources) -> (Sources, bool) {
         let targets = self.targets(sources);
         if !targets.contains(&Target::Absent) {

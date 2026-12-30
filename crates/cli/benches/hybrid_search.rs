@@ -1,4 +1,4 @@
-//! Criterion benchmarks for hybrid search latency across exact-symbol and natural-language queries.
+//! Exact-symbol and natural-language hybrid search latency with semantic recall disabled.
 
 #[path = "common/mod.rs"]
 mod support;

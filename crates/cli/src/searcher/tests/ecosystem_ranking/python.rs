@@ -1,4 +1,4 @@
-//! Regression tests for Python ecosystem layouts (FastAPI, scripts, pyproject) in hybrid witness ranking.
+//! Lexical-only Python ranking for runtime and test queries, including ripgrep execution.
 
 use super::*;
 

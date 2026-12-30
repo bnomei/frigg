@@ -1,7 +1,5 @@
-//! Lua language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! Lua function symbols and call detection. Colon declarations define methods;
+//! dotted declarations define functions.
 
 use std::ops::Range;
 use std::path::Path;
@@ -18,7 +16,6 @@ pub(crate) fn is_lua_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("lua"))
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     (kind == "function_declaration").then_some(function_symbol)
 }
@@ -38,17 +35,16 @@ fn function_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)>
     }
 }
 
-/// Whether the line calls the name in this range of it. A call does not need parentheses: `f "x"`,
-/// `f {}` and `f [[x]]` are calls too.
+/// Checks a byte range for a call, including `f "x"`, `f {}` and `f [[x]]` without parentheses.
 pub(crate) fn is_called(line: &str, name: Range<usize>) -> bool {
     let (Some(before), Some(mut after)) = (line.get(..name.start), line.get(name.end..)) else {
         return false;
     };
-    // A type in an annotation, with a remark behind it.
+    // Parenthesized text after a type annotation is not an argument list.
     if before.trim_start().starts_with("--") {
         return false;
     }
-    // `a["name"]()` calls it, but `require "name"` does not.
+    // `a["name"]()` calls the indexed function; `require "name"` passes a string.
     if let Some(quote @ ('"' | '\'')) = before.chars().next_back() {
         let bracket = after.strip_prefix(quote).map(str::trim_start);
         let Some(rest) = bracket.and_then(|bracket| bracket.strip_prefix(']')) else {
@@ -60,7 +56,7 @@ pub(crate) fn is_called(line: &str, name: Range<usize>) -> bool {
     let has_argument = after.starts_with(['(', '{', '"', '\''])
         || after.starts_with("[[")
         || after.starts_with("[=");
-    // `function a.name(` declares it. A name can be as long as the line, so this comes last.
+    // Reject `function a.name(` only after checking for arguments: the name can span the line.
     let is_part_of_name = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':');
     let statement = || before.trim_end_matches(is_part_of_name).trim_end();
     has_argument && !statement().ends_with("function")
@@ -70,7 +66,7 @@ pub(crate) fn is_called(line: &str, name: Range<usize>) -> bool {
 mod tests {
     use super::is_called;
 
-    /// The name stands between `<` and `>`.
+    /// Angle brackets mark the candidate name.
     #[test]
     fn a_call_needs_no_parentheses() {
         let is_called = |text: &str| {

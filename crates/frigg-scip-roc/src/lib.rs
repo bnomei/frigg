@@ -1,14 +1,8 @@
-//! Finds what the names in the Roc files of a repository refer to.
+//! Resolves Roc references for SCIP navigation.
 //!
-//! 1. [`lower`] writes down what a file declares as [`Facts`]: its header and imports, and the
-//!    types and values at the top of the file and in its types, as the code writes them.
-//! 2. [`modules`] finds out which file each `import` means, and [`project`] what the names of types
-//!    and values mean at some place. [`library`](mod@library) has what comes with Roc.
-//! 3. [`read`] goes through a file, and [`code`] through the code of its values. What
-//!    `value.name()` means depends on the type of the value, which [`solve`] finds out as the
-//!    compiler does: by comparing types with how they are used.
-//!
-//! A method, a field or a tag is linked only if the type that it belongs to is known.
+//! [`lower`] extracts declarations, [`modules`] resolves imports and [`project`] indexes
+//! definitions across files. [`read`] and [`code`] collect type constraints for [`solve`].
+//! An unknown receiver can still resolve a method if there is only one possible target.
 
 mod code;
 mod facts;
@@ -122,7 +116,6 @@ fn range((start, end): At) -> Range<usize> {
     start as usize..end as usize
 }
 
-/// Writes down what is known about a file.
 fn write(root: Node<'_>, mut reader: Reader<'_, '_, '_>, out: &mut Writer<'_, Roc>) {
     let target = |id: Id| match id {
         Id::Key(key) => Some(Target::Symbol(key)),
@@ -177,7 +170,7 @@ fn write(root: Node<'_>, mut reader: Reader<'_, '_, '_>, out: &mut Writer<'_, Ro
     cut.sort_unstable();
     let mut cut = cut.into_iter().peekable();
     let mut cut_end = 0;
-    // What a function declares is not known in the project.
+    // Project lookup excludes function-local declarations.
     let local = defined.iter().filter_map(|defined| {
         let sort = match (defined.id, defined.kind) {
             (Id::Key(_) | Id::Outside | Id::Site(_), _) => return None,
@@ -209,8 +202,7 @@ fn write(root: Node<'_>, mut reader: Reader<'_, '_, '_>, out: &mut Writer<'_, Ro
     });
 }
 
-/// Goes through all names in the order of the text, and says what kind of thing each could mean.
-/// None is known about those in code that the parser could not read.
+/// Visits names in source order. Parse errors leave the name's kind unknown.
 fn names(root: Node<'_>, reader: &Reader<'_, '_, '_>, each: &mut dyn FnMut(At, Option<Sort>)) {
     let mut end = 0;
     let mut broken = 0;

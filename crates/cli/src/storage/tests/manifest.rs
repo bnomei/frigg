@@ -83,7 +83,6 @@ fn manifest_upsert_replaces_existing_snapshot_rows() -> FriggResult<()> {
     Ok(())
 }
 
-/// An index run compares the files on disk with the stored ones, so a wrong list would hide edits.
 #[test]
 fn a_damaged_file_list_counts_as_missing_until_it_is_stored_again() -> FriggResult<()> {
     let db_path = temp_db_path("manifest-damaged-list");
@@ -125,7 +124,7 @@ fn a_damaged_file_list_counts_as_missing_until_it_is_stored_again() -> FriggResu
     let first_block = |change: &str| format!("{change} WHERE id = {}", block(0));
     for damage in [
         first_block("DELETE FROM row_block"),
-        // These are files too, only other ones.
+        // Valid JSON can still violate the stored digest.
         first_block("UPDATE row_block SET rows = replace(rows, ',1,', ',7,')"),
         first_block(&format!(
             "UPDATE row_block SET rows = (SELECT rows FROM row_block WHERE id = {})",
@@ -141,7 +140,7 @@ fn a_damaged_file_list_counts_as_missing_until_it_is_stored_again() -> FriggResu
         let changed = conn.execute(&damage, []);
         assert!(changed.is_ok_and(|rows| rows > 0), "{damage}");
         assert_eq!(load()?, (None, None), "{damage}");
-        // An index run also deletes old snapshots, and the blocks that nobody lists.
+        // Exercise unreferenced-block cleanup while the list is damaged.
         storage.upsert_manifest("repo-1", "snapshot-000", &[])?;
         storage.delete_snapshot("snapshot-000")?;
         store()?;
@@ -152,7 +151,6 @@ fn a_damaged_file_list_counts_as_missing_until_it_is_stored_again() -> FriggResu
     Ok(())
 }
 
-/// Without rows a search builds them from the files. With wrong ones its answer would be wrong.
 #[test]
 fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> FriggResult<()> {
     let db_path = temp_db_path("projection-damaged-rows");
@@ -231,7 +229,7 @@ fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> Fri
             true,
         ),
         (format!("DELETE FROM row_block WHERE id = {block}"), true),
-        // The next index run after an edit notices these, because it compares every text it stores.
+        // Content corruption alone is invisible to the head-only freshness check.
         (text("replace(rows, ',18]', ',19]')"), false),
         (text("CAST(x'5bff' AS TEXT)"), false),
     ] {
@@ -984,7 +982,7 @@ fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggRes
     assert_eq!(load("snapshot-001")?, first);
     assert_eq!(load("snapshot-002")?, second);
 
-    // Whoever holds the rows of one snapshot reads only the changed block of the next one.
+    // With the first snapshot cached, only the changed block needs decoding.
     let decoded_blocks = AtomicUsize::new(0);
     let load_after = |earlier: &ProjectionRows<_>, snapshot_id: &str| {
         let decode = |block: &[u8]| {
@@ -1063,7 +1061,7 @@ fn parse_results_can_be_read_while_an_index_run_stores_the_rest() -> FriggResult
     let old_rows = [("a.rs", "old"), ("b.rs", "old"), ("removed.rs", "old")];
     let after_first_batch = [("a.rs", "new"), ("b.rs", "old"), ("removed.rs", "old")];
     let batches = ["a.rs", "b.rs"].into_iter().map(|path| {
-        // The run asks for a batch once the one before it is stored.
+        // A separate reader must see the previous commit before the iterator yields again.
         match path {
             "a.rs" => expect_rows("before the first batch", &old_rows),
             _ => expect_rows("after the first batch", &after_first_batch),

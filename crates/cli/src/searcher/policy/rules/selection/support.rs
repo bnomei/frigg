@@ -1,6 +1,4 @@
-//! Shared selection helpers for class novelty bonuses and repeat penalties.
-//!
-//! Shared novelty bonus and repeat-penalty helpers reused across selection rule families.
+//! Source-class weights for novelty bonuses and repeat penalties.
 
 use crate::searcher::surfaces::HybridSourceClass;
 

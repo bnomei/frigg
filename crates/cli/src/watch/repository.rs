@@ -1,5 +1,4 @@
-//! Repository-scoped watch helpers: root identity, path filtering, and startup freshness probes
-//! that decide whether the supervisor should queue an initial index after a lease is acquired.
+//! Watch root identity, event filtering, and selection of the initial refresh for a lease.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -18,8 +17,7 @@ use crate::workspace_ignores::{
     WorkspaceIgnoreMatcher, build_root_ignore_matcher, is_ignore_rule_file,
 };
 
-/// Creation time of a directory, where the file system knows it. A directory that was deleted and
-/// created again has the old path, but a watcher of the old one does not see it.
+/// Directory creation time, when available. Replacing a root at the same path invalidates its watch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectoryIdentity(Option<SystemTime>);
 
@@ -29,10 +27,9 @@ impl DirectoryIdentity {
         metadata.is_dir().then(|| Self(metadata.created().ok()))
     }
 
-    /// The identity to remember for a repository that is opened. In a container, the first change
-    /// to a directory of the image gives it a new creation time, and Frigg makes that change when
-    /// it creates `.frigg`. Setting the permissions it already has is such a change too. Creating
-    /// `.frigg` this early instead would make calls fail that find no database in it.
+    /// Reapplying permissions triggers container overlay copy-up before recording creation time.
+    /// Otherwise creating `.frigg` can look like root replacement. Creating it early would expose
+    /// a storage directory without a database.
     pub(crate) fn of_opened(root: &Path) -> Option<Self> {
         let is_indexed = resolve_provenance_db_path(root).is_ok_and(|database| database.is_file());
         if !is_indexed && let Ok(metadata) = std::fs::metadata(root) {
@@ -44,9 +41,9 @@ impl DirectoryIdentity {
 
 #[derive(Debug, Clone)]
 pub(super) struct WatchedRepository {
-    /// Names the root inside this process. Every lease, queue and task is keyed by it.
+    /// Process-local key for leases, queues and tasks.
     pub repository_id: String,
-    /// Names the rows inside `db_path`. Other repositories can have the same one.
+    /// Repository partition key, unique only within `db_path`.
     pub storage_repository_id: String,
     pub root: PathBuf,
     pub directory: Option<DirectoryIdentity>,

@@ -1,4 +1,4 @@
-//! JSON as `tsconfig.json` has it: with comments, and with commas behind the last element.
+//! JSON parser for project manifests and `tsconfig.json`, allowing comments and trailing commas.
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Json {
@@ -7,15 +7,14 @@ pub(crate) enum Json {
     Number,
     Text(String),
     List(Vec<Json>),
-    /// In the order of the text. If a key is there twice, the last one counts.
+    /// Source order; lookup uses the last occurrence of a duplicate key.
     Object(Vec<(String, Json)>),
 }
 
-/// How deep values can be nested. Manifests need less than ten.
 const MAX_DEPTH: usize = 40;
 
 impl Json {
-    /// Reads a text and says whether it is damaged. Damage ends the object or list that it is in.
+    /// Return the parsed prefix and a damage flag. Errors truncate the enclosing list or object.
     pub(crate) fn parse(text: &str) -> (Self, bool) {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut reader = Reader {
@@ -41,7 +40,7 @@ impl Json {
         }
     }
 
-    /// An object with nothing but these keys.
+    /// Restrict objects to the requested keys; leave other values unchanged.
     pub(crate) fn only(self, keys: &[&str]) -> Self {
         let Self::Object(mut entries) = self else {
             return self;
@@ -74,7 +73,7 @@ impl Json {
         }
     }
 
-    /// The texts in a list, or a single text.
+    /// Accept either a single string or a list of strings.
     pub(crate) fn texts(&self) -> Vec<&str> {
         match self {
             Self::Text(text) => vec![text],
@@ -162,7 +161,7 @@ impl Reader<'_> {
         }
     }
 
-    /// Everything up to the end of an object or list, or up to the first damage.
+    /// Retain the complete entries before the first malformed one.
     fn all<T>(&mut self, end: u8, mut read: impl FnMut(&mut Self) -> Option<T>) -> Vec<T> {
         let mut all = Vec::new();
         while !self.take(end) {
@@ -202,7 +201,7 @@ impl Reader<'_> {
                 'u' => {
                     let digits = self.text.get(self.at..self.at + 4)?;
                     self.at += 4;
-                    // Halves of pairs do not occur in paths and names.
+                    // Replace each surrogate separately; pairs are not decoded.
                     char::from_u32(u32::from_str_radix(digits, 16).ok()?).unwrap_or('\u{fffd}')
                 }
                 other => other,

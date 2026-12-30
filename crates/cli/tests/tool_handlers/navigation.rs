@@ -1,4 +1,4 @@
-//! Integration tests for navigation MCP handlers (go-to-definition, implementations, and call hierarchy).
+//! Definition, call, and impact resolution with complete, partial, or missing precise indexes.
 
 use super::*;
 use frigg::mcp::types::{
@@ -1527,8 +1527,8 @@ async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file(
     let workspace_root = temp_workspace_root("go-to-definition-scip-local");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
-    // Three files have a `local 0`, and two of them use the same name for it, which is also the
-    // name of `local 7` in `owner.rs`. No file describes the `local 1` in `clock.rs`.
+    // SCIP local IDs and display names collide across files. `clock.rs` also references
+    // `local 1` without a symbol record.
     let files = [
         (
             "clock.rs",
@@ -1641,9 +1641,8 @@ async fn navigation_keeps_references_and_calls_of_scip_local_symbols_in_their_ow
     let workspace_root = temp_workspace_root("navigation-scip-local");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
-    // `left.rs` and `right.rs` call their inner function `step`, which is `local 0` in both. The
-    // parameter `e` is not called, although `once(` ends with its name. `lib.rs` has a module and a
-    // variable named `right`, a field and a parameter named `width`, and another parameter `e`.
+    // Both `step` functions are `local 0`. `right` and `width` each name a local and a
+    // nonlocal symbol, and the suffix of `once(` must not count as a call to `e`.
     let files = [
         (
             "left.rs",
@@ -1753,7 +1752,7 @@ async fn navigation_keeps_references_and_calls_of_scip_local_symbols_in_their_ow
         );
     }
 
-    // A name without a file means the field, or the variables of all files if nothing else has it.
+    // Without a path, the field wins for `width`; `e` has only locals, so both files contribute.
     for (name, expected) in [
         ("width", vec![("src/lib.rs", 7, 5)]),
         (
@@ -1842,7 +1841,7 @@ async fn navigation_keeps_references_and_calls_of_scip_local_symbols_in_their_ow
     cleanup_workspace_root(&workspace_root);
 }
 
-/// The answer is about the name at the place, and claims nothing if the index does not know it.
+/// Position-based lookup requires an indexed occurrence matching the source at that position.
 #[tokio::test]
 async fn navigation_at_a_place_answers_for_the_name_that_is_there() {
     let source = "\
@@ -1854,10 +1853,9 @@ pub fn area(area: &Square, side1: &Circle) -> u32 {
 }
 pub fn edge(tile: &Tile) -> u32 { tile.size }
 ";
-    // `size` has two owners, a parameter has the name of its function, `Tile` is another name for
-    // `Square`, and the last line reads a field that the index does not know. A module is defined by
-    // its whole file, one symbol has no name of its own, and scip-go names a package after its
-    // directory. scip-typescript puts a number after some names, here after `tile`.
+    // The module range spans both `size` fields, but `tile.size` has no field occurrence.
+    // `Tile` aliases `Square`. The index also models a missing display name, a scip-go
+    // directory-based package name, and a scip-typescript numeric suffix (`tile0`).
     let index = r#"{
           "documents": [
             {
@@ -1908,9 +1906,9 @@ pub fn edge(tile: &Tile) -> u32 { tile.size }
         (source, (5, 6), vec![(4, 13), (5, 5)]),
         (source, (7, 20), vec![(2, 12), (3, 9), (4, 20), (7, 20)]),
         (source, (7, 41), vec![]),
-        // The index is about another state of the file, and `area` is where `size` was.
+        // After the line shift the indexed `size` position falls inside `area`.
         (&moved, (5, 10), vec![]),
-        // The same name still counts, but not another one.
+        // An unchanged `size` occurrence survives an unrelated edit; aliases need more evidence.
         (&other_owner, (5, 10), vec![(2, 25), (5, 10)]),
         (&other_owner, (7, 20), vec![]),
         (&other_number, (7, 20), vec![]),
@@ -4987,7 +4985,7 @@ async fn navigation_go_to_definition_path_line_without_symbol_sets_location_warn
             "non-empty path+line defs should include suggested_next replan: {response:?}"
         );
     }
-    // Do not invent DisambiguationRequired solely for density; leave real multi-candidate shape alone.
+    // A dense result alone does not imply ambiguity.
     if let Some(selection) = response.target_selection.as_ref()
         && selection.status == NavigationTargetSelectionStatus::DisambiguationRequired
     {
@@ -5110,7 +5108,7 @@ async fn impact_bundle_composes_symbol_refs_and_callers() {
         response.summary.top_paths
     );
 
-    // composition: symbols + (refs or mode/recovery note) + (callers or provisional note).
+    // Empty reference and caller sections need a mode or recovery hint explaining the gap.
     let refs_ok = !response.references.is_empty()
         || matches!(
             response.references_mode,
@@ -5153,7 +5151,6 @@ async fn impact_bundle_composes_symbol_refs_and_callers() {
         response.recovery.suggested_next
     );
 
-    // Prefer real refs/callers when the fixture supports SCIP/heuristic resolution.
     if !response.references.is_empty() {
         assert!(
             response
@@ -5499,7 +5496,7 @@ async fn impact_bundle_opted_in_test_mentions_keeps_an_honest_zero_section() {
     cleanup_workspace_root(&workspace_root);
 }
 
-/// Rows of such a file have no match id. The same happens if a file disappears during the call.
+/// Over-budget files can contribute impact rows but not handles or proof targets for `read_match`.
 #[tokio::test]
 async fn impact_bundle_answers_about_a_file_that_read_match_cannot_read() {
     let workspace_root = temp_workspace_root("impact-bundle-unreadable");
@@ -5870,17 +5867,16 @@ async fn impact_bundle_looks_everywhere_when_runtime_code_has_no_such_symbol() {
     assert!(found.target_selection.is_some());
     assert!(!found.references.is_empty());
 
-    // Runtime code still comes first.
     let runtime = impact("run", None).await;
     assert_eq!(runtime.path_class, "runtime");
     assert!(paths(&runtime).iter().all(|path| path == "src/lib.rs"));
 
-    // Who asks for runtime code gets nothing else.
+    // Only the implicit runtime scope may widen on a miss.
     let strict = impact("open_store", Some(SearchSymbolPathClass::Runtime)).await;
     assert!(strict.symbols.is_empty());
     assert_eq!(strict.path_class, "runtime");
 
-    // A name that is only similar selects nothing, but the answer lists what is similar.
+    // Similar names are recovery candidates, not selected targets.
     let similar = impact("open_sto", None).await;
     assert_eq!(paths(&similar), ["pkg/store.rs"]);
     assert!(similar.target_selection.is_none());
@@ -6052,7 +6048,7 @@ fn impact_section_result_owns_rows_completeness_and_execution_truth() {
 #[tokio::test]
 async fn goose_navigation_follows_imports_scopes_and_overloads() {
     let workspace_root = temp_workspace_root("navigation-goose-programs");
-    // `goose run` accepts all three programs, and `goose lsp` gives the references expected here.
+    // Expected references follow `goose lsp` for three independent programs.
     for (path, source) in [
         (
             "shop/cart.goose",
@@ -6168,8 +6164,7 @@ async fn goose_navigation_follows_imports_scopes_and_overloads() {
     const CART_TEST: &str = "tests/cart_test.goose";
     const LINE_TEST: &str = "tests/line_test.goose";
     for ((path, line, column), expected) in [
-        // Three functions have the name `cart::total`. A loop variable, a slice, and a function as
-        // an argument or in a block tell which one is called.
+        // Distinguish the `cart::total` overloads by receiver type and callback argument or block.
         (
             (CART, 4, 4),
             vec![
@@ -6181,18 +6176,18 @@ async fn goose_navigation_follows_imports_scopes_and_overloads() {
         ),
         ((CART, 5, 4), vec![(CART, 10, 46), (MAIN, 10, 44)]),
         ((CART, 10, 4), vec![(MAIN, 12, 20), (MAIN, 13, 20)]),
-        // The local `total` in line 13 is none of them.
+        // Neither the imported overloads nor the local variable refer to `main.goose`'s function.
         ((MAIN, 4, 4), vec![(MAIN, 10, 30)]),
         // Both enums have a variant `Open`.
         ((CART, 3, 15), vec![(CART, 11, 70), (MAIN, 9, 45)]),
         ((MAIN, 3, 13), vec![(MAIN, 6, 47), (MAIN, 15, 24)]),
-        // Every program has its own `check`, and one of them is inside `main`.
+        // The nested `check` in `main` is distinct from each test program's `check`.
         ((MAIN, 11, 8), vec![(MAIN, 12, 5), (MAIN, 14, 5)]),
         (
             (CART_TEST, 3, 4),
             vec![(CART_TEST, 6, 5), (CART_TEST, 7, 5)],
         ),
-        // `cart` is the directory that the import above it names.
+        // `import cart.tax` resolves through the earlier `cart` import from `../shop`.
         (("shop/tax.goose", 1, 4), vec![(CART_TEST, 7, 11)]),
         ((LINE_TEST, 1, 4), vec![(LINE_TEST, 2, 13)]),
     ] {
@@ -6316,7 +6311,7 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
     let server = server_for_workspace_root(&workspace_root).await;
     let repository_id = Some("repo-001".to_owned());
 
-    // The type of a method can be declared in another file of its namespace.
+    // `Line` and its `discount` method share a namespace but live in different files.
     let found = server
         .search_symbol(Parameters(SearchSymbolParams {
             query: "Line.discount".to_owned(),
@@ -6352,8 +6347,7 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
         )]
     );
 
-    // `Line` and `Basket` both have `new` and `discount`. The path in front of the call or the type
-    // written for the value decides which one is meant.
+    // A qualified path or declared receiver type distinguishes `Line` from `Basket`.
     for (line, column, expected) in [
         (3, 55, ("shop/cart.blood", 6)),
         (7, 34, ("shop/stores.blood", 6)),
@@ -6382,8 +6376,8 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
             "Basket.new",
             vec![("shop/stores.blood", 7), ("shop/stores.blood", 13)],
         ),
-        // In line 15 `l` is a loop variable without a written type, and in line 20 the value comes
-        // from another package, so both stay possible.
+        // Without a precise index, both methods are candidates for the untyped loop variable
+        // on line 15 and the external return value on line 20.
         (
             "Line.discount",
             vec![
@@ -6445,8 +6439,8 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
         assert_eq!(found, [expected], "implementations of {symbol}");
     }
 
-    // The index that Frigg generates knows the type of `l`. It leaves the name in line 20 open, so
-    // the answers are partial.
+    // The generated Blood index resolves the loop variable but not the external return value,
+    // so references to both `discount` methods remain partial.
     fs::remove_file(workspace_root.join(".frigg/precise.json"))
         .expect("the server should start without the Blood index");
     let begun = server
@@ -6480,7 +6474,6 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
         (partial, vec![15, 16, 18])
     );
     assert_eq!(references("Basket.double").await, (precise, vec![]));
-    // `Basket.discount` has no caller besides these, although `Line.discount` has others.
     let callers = server
         .incoming_calls(Parameters(IncomingCallsParams {
             symbol: Some("Basket.double".to_owned()),
@@ -6492,7 +6485,7 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
         .expect("incoming_calls should use the generated index")
         .0;
     assert_eq!(callers.matches.len(), 0);
-    // The index has no entry for the local `own`. The call on the line before must not stand in.
+    // The unindexed local `own` must not resolve to the preceding line's method call.
     let local = server
         .go_to_definition(Parameters(GoToDefinitionParams {
             repository_id: repository_id.clone(),
@@ -6507,7 +6500,7 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
         assert!(local.0.matches.iter().all(|matched| matched.line != 11));
     }
 
-    // After an edit the index has the wrong lines. Frigg does without it until a new one is there.
+    // Shift all source lines to expose stale positions while the index regenerates.
     let stores = src_root.join("stores.blood");
     let source = fs::read_to_string(&stores).expect("failed to read fixture source");
     fs::write(&stores, format!("// moved\n{source}")).expect("failed to edit fixture source");

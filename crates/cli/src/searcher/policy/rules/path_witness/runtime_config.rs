@@ -1,7 +1,4 @@
-//! Path-witness recall rules for runtime-config, Python, and Rust workspace artifacts.
-//!
-//! Recall rules for Python, Rust workspace, and generic runtime-config artifacts under config
-//! intent.
+//! Runtime-config recall for package and build files, Rust and Python workspaces, and TS indexes.
 
 use super::*;
 

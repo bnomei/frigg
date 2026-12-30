@@ -1,4 +1,4 @@
-//! What a file sees of the project.
+//! Per-file dependency tracking and shared answer fingerprints.
 
 use std::cell::RefCell;
 
@@ -8,23 +8,20 @@ use crate::asked::{Asked, Known, Packed};
 use crate::stored::hash_bytes;
 use crate::{Budget, Language, Out, Written};
 
-/// How many bytes an answer can have when it is written out. In memory it can share its parts, so
-/// that a short type such as `Pair(Pair(Pair(A)))` can have billions of them. The largest answer in
-/// repositories in Lua, Nim, PHP, Python and Roc has half a megabyte.
+/// Shared subtrees can expand exponentially when serialized.
 const MAX_ANSWER: usize = 16 << 20;
 
-/// The project as all files see it.
 pub(crate) struct Ground<'p, L: Language> {
     pub language: &'p L,
     pub project: &'p L::Project,
     pub asked: Asked,
 }
 
-/// The number of a question and its answer.
+/// Run-local question ID and cached result, including misses.
 type Answered<'p, L> = (u32, Option<<L as Language>::Answer<'p>>);
 
-/// What a file sees of the project. It notes every question, so that the file is resolved again
-/// when an answer changes.
+/// The only source of cross-file facts during resolution. Each lookup records a
+/// dependency so a changed answer invalidates the document.
 pub struct View<'p, L: Language> {
     ground: &'p Ground<'p, L>,
     budget: &'p Budget,
@@ -32,10 +29,8 @@ pub struct View<'p, L: Language> {
 }
 
 impl<'p, L: Language> Ground<'p, L> {
-    /// Answers a question. Returns `None` if the budget does not last.
-    ///
-    /// What an answer costs is part of its print. So a file that keeps its document would also have
-    /// had the budget to make it again.
+    /// Include work in the fingerprint: reusing a document must fit the same budget
+    /// as resolving it again. Outer `None` signals exhaustion, inner `None` a miss.
     fn answer(
         &self,
         question: &L::Question,
@@ -55,7 +50,7 @@ impl<'p, L: Language> Ground<'p, L> {
         let known = match known {
             Some(known) => known,
             None => {
-                // Rounded, so that a little more work does not look like another answer.
+                // Small cost changes within a bucket need not invalidate documents.
                 let work = (before - budget.left() + 1).next_power_of_two();
                 let limit = (budget.left() as usize).saturating_mul(16);
                 let mut out = Out::new(limit.min(MAX_ANSWER));
@@ -69,12 +64,11 @@ impl<'p, L: Language> Ground<'p, L> {
                 self.asked.add(packed, hash_bytes(&bytes), cost)
             }
         };
-        // The cost can come from an earlier run, whose state could say anything.
+        // Untrusted stored costs cannot discount actual work.
         budget.charge(before, known.cost.max(before - budget.left()));
         (!budget.is_spent()).then_some((known, answer))
     }
 
-    /// What the answer to a question looks like now.
     pub(crate) fn print(&self, question: &L::Question, budget: &Budget) -> Option<Known> {
         let packed = Packed::new(question);
         self.asked.get(&packed).or_else(|| {
@@ -93,10 +87,8 @@ impl<'p, L: Language> View<'p, L> {
         }
     }
 
-    /// Asks something about the project.
-    ///
-    /// `None` says that the project has nothing like that, or that the budget is spent. The latter
-    /// needs no care, because [`Writer`](crate::Writer) leaves all names open from then on.
+    /// Caches a lookup for this file. `None` means absent or out of budget;
+    /// [`crate::Writer`] leaves subsequent references open on exhaustion.
     pub fn ask(&self, question: L::Question) -> Option<L::Answer<'p>> {
         if !self.budget.spend(1) {
             return None;
@@ -112,12 +104,11 @@ impl<'p, L: Language> View<'p, L> {
         answer
     }
 
-    /// What the file can still do.
+    /// Shared allowance for file resolution and project lookups.
     pub fn budget(&self) -> &'p Budget {
         self.budget
     }
 
-    /// The numbers of all questions of the file.
     pub(crate) fn into_asked(self) -> Vec<u32> {
         let answers = self.answers.into_inner();
         answers.into_values().map(|(number, _)| number).collect()
@@ -130,7 +121,7 @@ pub(crate) mod tests {
     use crate::check::{Texts, run};
     use crate::{Definition, Role, Source, SymbolKind, Symbols, Target, Writer};
 
-    /// Does as much as the text says.
+    /// Source text controls fact size; questions control answer cost and size.
     pub(crate) struct Greedy;
 
     crate::stored! {
@@ -216,7 +207,6 @@ pub(crate) mod tests {
         assert_eq!(inside, Some(around));
     }
 
-    /// The state of an earlier run could say that an answer costs nothing.
     #[test]
     fn work_counts_whatever_the_state_says() {
         with_view(10_000, |ground, view| {

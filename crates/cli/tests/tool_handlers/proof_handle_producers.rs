@@ -1,7 +1,5 @@
-//! Revision-proof coverage for public result-handle producers.
-//!
-//! The source mutation follows handle issuance and precedes any watch/index invalidation, so
-//! this is deterministic proof validation rather than an event-delivery test.
+//! Editing source after handle issuance but before watch or index invalidation isolates
+//! revision-proof checks from event delivery.
 
 use super::*;
 use frigg::mcp::types::{SearchBatchParams, SearchBatchProbe, SearchBatchProbeKind, TargetRef};
@@ -70,8 +68,7 @@ fn assert_stale_proof_anchor(error: &rmcp::ErrorData, pair: &IssuedPair) {
     assert!(data["correction_hint"].is_string());
     assert!(data["related_tools"].is_array());
     assert_eq!(data["retryable"], false);
-    // Typed recovery fields are emitted by the common recovery serialization contract even
-    // when a stale proof has no safe replay action. They must remain explicitly empty.
+    // Without a safe replay action, recovery arrays must be empty rather than absent.
     assert_eq!(data["next_actions"], serde_json::json!([]));
     assert_eq!(data["suggested_next"], serde_json::json!([]));
     let allowed = [

@@ -1,7 +1,4 @@
-//! Google Gemini embeddings HTTP provider with batch request mapping.
-//!
-//! Maps document and query purposes to Gemini task types, batches inputs within provider limits,
-//! and normalizes vector dimensions for storage and semantic-channel scoring.
+//! Gemini batch embeddings. Each input carries the retrieval task and requested output size.
 
 use std::sync::Arc;
 
@@ -90,7 +87,7 @@ struct GoogleErrorPayload {
     status: Option<String>,
 }
 
-/// Google embeddings client implementing the shared [`EmbeddingProvider`] contract.
+/// Gemini client for document and query embeddings.
 pub struct GoogleEmbeddingProvider {
     http: Arc<dyn HttpExecutor>,
     sleeper: Arc<dyn BackoffSleeper>,
@@ -104,7 +101,6 @@ impl GoogleEmbeddingProvider {
         Self::with_config(api_key, GoogleEmbeddingProviderConfig::default())
     }
 
-    /// Builds a Gemini embeddings client with a custom endpoint/timeout/retry policy.
     pub fn with_config(api_key: impl Into<String>, config: GoogleEmbeddingProviderConfig) -> Self {
         Self::with_runtime(
             api_key.into(),

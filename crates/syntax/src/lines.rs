@@ -1,6 +1,6 @@
-//! Where the lines of a file start.
+//! Maps source byte offsets to line and column positions.
 
-/// A row and a column. The column counts bytes.
+/// Zero-based row and byte column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Point {
     pub row: usize,

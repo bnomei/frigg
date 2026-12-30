@@ -1,4 +1,4 @@
-//! What attributes, calls and operators give for the types that they are used on.
+//! Python type inference for attribute lookup, generic calls, operators and narrowing.
 
 use smallvec::SmallVec;
 
@@ -10,11 +10,9 @@ use crate::types::{
 };
 use crate::view::{Member, View};
 
-/// How many arguments of a call are compared with parameters. Of one with more, nobody knows which
-/// overload it means and what its result depends on.
+/// Skip argument matching when either side of a call exceeds this arity.
 const MAX_ARGUMENTS: usize = 64;
 
-/// An argument with its type.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Given {
     pub kind: ArgumentKind,
@@ -22,7 +20,7 @@ pub(crate) struct Given {
     pub ty: Ty,
 }
 
-/// Whether an overload can be what a call means.
+/// Ordered overload compatibility, preserving ambiguous structural matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Fit {
     No,
@@ -40,12 +38,12 @@ impl Given {
     }
 }
 
-/// What a name leads to.
+/// Attribute or parameter lookup with possibly incomplete definition sources.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Found {
     pub ty: Ty,
     pub sources: Sources,
-    /// There can be something else in the project that it means.
+    /// Other project definitions may also match.
     pub is_open: bool,
 }
 
@@ -66,7 +64,7 @@ impl Found {
         is_open: false,
     };
 
-    /// What is known of the possibilities, if that is all of them.
+    /// Partial candidates cannot stand in for an exhaustive source set.
     pub(crate) fn all_sources(self) -> Sources {
         match self.is_open {
             true => Sources::OPEN,
@@ -75,12 +73,12 @@ impl Found {
     }
 }
 
-/// What stands for the generic parts of a type.
+/// Substitutions for type variables, function arguments and the receiver.
 #[derive(Default)]
 struct Replacements {
     variables: SmallVec<[(VariableId, Ty); 4]>,
     arguments: SmallVec<[(ScopeId, u32, Ty); 4]>,
-    /// The object that a method was taken from.
+    /// Bound method receiver.
     own: Option<Ty>,
 }
 
@@ -88,7 +86,7 @@ pub(crate) struct Infer<'v, 'p> {
     pub view: &'v View<'p>,
 }
 
-/// The class of the instances in a type.
+/// Convert instance alternatives to classes, excluding `None`.
 pub(crate) fn class_form(types: &Types, ty: Ty) -> Ty {
     let atoms = types.atoms(ty).iter().filter_map(|atom| {
         Some(match *atom {
@@ -106,7 +104,6 @@ pub(crate) fn class_form(types: &Types, ty: Ty) -> Ty {
 }
 
 impl<'v, 'p> Infer<'v, 'p> {
-    /// Counts work. Nothing is known any more when there was too much of it.
     pub(crate) fn spend(&self, steps: usize) -> bool {
         self.view.spend(steps)
     }
@@ -123,7 +120,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         &self.view.project.known
     }
 
-    /// Joins what `each` says about the possibilities of a type.
+    /// Distribute an operation over a union and join the results.
     fn over(&self, ty: Ty, each: impl Fn(Atom) -> Ty) -> Ty {
         let atoms = self.types().atoms(ty);
         if !self.spend(atoms.len()) {
@@ -133,7 +130,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         results.fold(Ty::NEVER, |out, ty| self.join(out, ty))
     }
 
-    /// Joins two types. Large ones take longer.
     pub(crate) fn join(&self, one: Ty, other: Ty) -> Ty {
         let count = |ty| self.types().atoms(ty).len();
         _ = one == other || self.spend(count(one) + count(other));
@@ -145,14 +141,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.types().one(Atom::Instance(class, arguments))
     }
 
-    /// The type arguments of a class for its own code.
+    /// Unsubstituted type parameters visible inside the class.
     fn own_arguments(&self, class: ScopeId) -> List {
         let info = self.view.class(class);
         let first = info.and_then(|info| info.order.first());
         first.map_or(List::EMPTY, |(_, arguments)| *arguments)
     }
-
-    // Attributes.
 
     pub(crate) fn attribute(&self, object: Ty, name: Name) -> Found {
         let atoms = self.types().atoms(object);
@@ -162,11 +156,11 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut out = Found::NOTHING;
         let mut is_missing = false;
         for atom in atoms {
-            // Descriptors and calls lead back here.
+            // Descriptor and call inference can recurse into attribute lookup.
             let Some(found) = self.view.deeper(|| self.attribute_of(*atom, name)) else {
                 return Found::OPEN;
             };
-            // The code means one of the others if a class is known not to have it.
+            // Skip closed alternatives missing the attribute if another supplies it.
             if found.is_open && self.is_closed(*atom) {
                 is_missing = true;
                 if self.makes_attributes(*atom) {
@@ -184,7 +178,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Whether a method can answer for attributes that the class does not have.
+    /// `__getattr__` can synthesize undeclared attributes.
     fn makes_attributes(&self, atom: Atom) -> bool {
         let class = match atom {
             Atom::Instance(class, _) | Atom::Own(class, Form::Instance) => class,
@@ -194,13 +188,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         method.is_some()
     }
 
-    /// Whether this is an object or a class of which all bases are known.
     fn is_closed(&self, atom: Atom) -> bool {
         match atom {
             Atom::Instance(class, _) | Atom::Class(class, _) | Atom::Own(class, _) => {
                 self.view.class(class).is_some_and(|info| !info.is_open())
             }
-            // The bound of a bound is not worth looking at.
+            // Follow only one level of type variable bounds.
             Atom::Variable(_, _, bound) => self
                 .types()
                 .atoms(bound)
@@ -217,7 +210,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             Atom::Unknown | Atom::Argument(..) | Atom::Callable(_) => Found::OPEN,
             Atom::Outside | Atom::Special(_) | Atom::Property(_) | Atom::Form(_) => Found::OUTSIDE,
             Atom::Variable(_, Form::Value, _) => Found::OUTSIDE,
-            // Code only gets here when it is something else.
+            // Successful access excludes the `None` alternative.
             Atom::None => Found::NOTHING,
             Atom::Instance(class, arguments) => self.of_instance(class, arguments, own, name),
             Atom::Own(class, Form::Instance) => {
@@ -242,7 +235,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                     Form::Class => class_form(self.types(), bound),
                     _ => bound,
                 };
-                // A bound can only have other type variables a few levels deep.
+                // Type depth bounds recursion through nested type variables.
                 self.attribute(bound, name)
             }
             Atom::Super(class, object) => {
@@ -253,7 +246,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                         });
                         let arguments = self.own_arguments(class);
                         let found = self.bind(class, arguments, member, object, !is_class);
-                        // The classes below have no say in this.
+                        // A `super()` call bypasses subclass overrides.
                         let ty = self.over(found.ty, |atom| match atom {
                             Atom::Function(function, other) if other == object => {
                                 self.types().one(Atom::Function(function, own))
@@ -262,7 +255,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                         });
                         Found { ty, ..found }
                     }
-                    // Another class can stand in between when this one is a base.
+                    // Multiple inheritance may insert another class into the lookup order.
                     None => Found::OPEN,
                 }
             }
@@ -274,8 +267,8 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Adds what `self.name` holds in the classes below that of the code. Methods are left to
-    /// [`Self::overridden`], because the code means the one that it sees.
+    /// Include subclass values for `self` attributes. Methods retain their visible
+    /// definition until [`Self::overridden`] handles dispatch at the call site.
     fn or_below(&self, class: ScopeId, name: Name, own: Ty, found: Found) -> Found {
         let is_method = |atom: &Atom| matches!(atom, Atom::Function(..));
         if self.types().atoms(found.ty).iter().any(is_method) {
@@ -297,7 +290,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// What `self.name(...)` gives if a class below that of the code has a method of its own.
+    /// Possible return types from subclass overrides of a `self` call.
     fn overridden(&self, function: ScopeId, object: Ty, given: &[Given]) -> Ty {
         let [Atom::Own(class, _)] = self.types().atoms(object) else {
             return Ty::NEVER;
@@ -358,7 +351,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut own_found = None;
         if let Some(member) = self.view.member(class, name, false) {
             let info = self.view.class(class);
-            // The members of an enum are its instances.
             if member.is_assigned
                 && !member.is_declared
                 && !member.is_own
@@ -393,7 +385,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         own_found.unwrap_or(Found::OPEN)
     }
 
-    /// Takes an attribute of a class from an object with this class, or from the class itself.
+    /// Bind methods and descriptors for instance or class access.
     fn bind(
         &self,
         class: ScopeId,
@@ -409,7 +401,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 let flags = self.view.flags(function);
                 let is_own = matches!(self.types().atoms(object), [Atom::Own(..)]);
                 let object = if flags.has(Flags::STATIC) {
-                    // The method does not get it, but a class below can have another one.
+                    // Static methods get no receiver. Retain `self` only for override lookup.
                     if is_own { object } else { Ty::NEVER }
                 } else if flags.has(Flags::CLASS_METHOD) {
                     match is_instance {
@@ -427,7 +419,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 true => self.result(function, object, &[]),
                 false => Ty::OUTSIDE,
             },
-            // Descriptors, unless they are only in the object.
+            // Descriptor lookup applies to class attributes, not instance writes.
             Atom::Instance(inner, _) if !member.is_own => {
                 let own = self.types().one(atom);
                 match self.view.member(inner, self.known().get, false) {
@@ -436,7 +428,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                         self.call_method(own, self.known().get, &nobody)
                             .unwrap_or(Ty::UNKNOWN)
                     }
-                    // Models and forms replace the descriptions of their fields.
+                    // A metaclass can replace field declarations on model and form classes.
                     None if !member.is_declared
                         && !self.project().is_standard(inner)
                         && is_magic() =>
@@ -459,7 +451,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Type arguments for the parameters of a class above another one.
+    /// Map base class parameters into the receiver's context.
     fn class_replacements(
         &self,
         class: ScopeId,
@@ -501,7 +493,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Puts what is known in the place of the generic parts of a type. The others are unknown.
+    /// Substitute generic components, widening unresolved ones to unknown.
     fn replace(&self, ty: Ty, map: &Replacements) -> Ty {
         let types = self.types();
         if !types.is_generic(ty) {
@@ -559,7 +551,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         out
     }
 
-    /// The object of a method as an instance or as a class.
     fn own_form(&self, own: Ty, form: Form) -> Ty {
         let types = self.types();
         self.over(own, |atom| {
@@ -577,7 +568,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Whether assigning an attribute does not simply replace what it holds.
+    /// Properties and data descriptors can intercept attribute writes.
     pub(crate) fn is_computed(&self, object: Ty, name: Name) -> bool {
         let is_computed = |atom: &Atom| match *atom {
             Atom::Property(_) => true,
@@ -600,8 +591,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    // Calls.
-
     pub(crate) fn call_method(&self, object: Ty, name: Name, given: &[Given]) -> Option<Ty> {
         let found = self.attribute(object, name);
         if found.sources == Sources::EMPTY && found.ty != Ty::NEVER {
@@ -610,7 +599,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         (found.ty != Ty::NEVER).then(|| self.call(found.ty, given))
     }
 
-    /// Whether a call can assign to an attribute with this name in code that is known.
     pub(crate) fn can_change(&self, callee: Ty, name: Name) -> bool {
         let atoms = self.types().atoms(callee);
         self.spend(atoms.len())
@@ -645,7 +633,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             })
     }
 
-    /// Whether a call can run code of the project that nobody knows.
+    /// Unresolved callees may run arbitrary project code.
     pub(crate) fn is_unclear_call(&self, callee: Ty) -> bool {
         self.types().atoms(callee).iter().any(|atom| {
             matches!(
@@ -662,7 +650,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Leaves out the overloads that a call cannot mean.
+    /// Filter overloads per definition, retaining all candidates if none fit.
     pub(crate) fn fitting(&self, callee: Ty, given: &[Given]) -> Ty {
         let atoms = self.types().atoms(callee).iter();
         let overloads = atoms.filter_map(|atom| match *atom {
@@ -675,7 +663,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         if overloads.len() < 2 || !self.spend(overloads.len() * overloads.len()) {
             return callee;
         }
-        // The type of an argument can still come.
+        // Delay selection until inference supplies all argument types.
         if !self.view.is_resolving() && given.iter().any(|given| given.ty == Ty::NEVER) {
             return Ty::NEVER;
         }
@@ -690,7 +678,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 _ => None,
             };
             let is_out = own.is_some_and(|(function, head, fit)| {
-                // Scopes have the order of the code, and the first overload that fits counts.
+                // Scope IDs preserve source order. Only a definite earlier match wins.
                 let mut same = fits.iter().filter(|(_, other, _)| other == head);
                 match fit {
                     Fit::No => same.any(|(.., fit)| *fit != Fit::No),
@@ -742,7 +730,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         out
     }
 
-    /// Whether a value can be given where something is wanted.
     fn fit(&self, given: Ty, wanted: Ty) -> Fit {
         let types = self.types();
         let (given, wanted) = (types.atoms(given), types.atoms(wanted));
@@ -769,7 +756,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             Atom::Tuple(_) => Some(known.tuple),
             _ => None,
         };
-        // Others also take what only looks like them.
+        // Structural compatibility prevents rejection by class identity alone.
         let is_strict = |class: ScopeId| match self.project().is_standard(class) {
             true => [
                 known.int,
@@ -789,7 +776,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         match (class_of(given), class_of(wanted)) {
             (_, Some(class)) if class == known.object => Fit::Yes,
             (Some(own), Some(class)) if self.is_subclass(own, class) => {
-                // Types do not tell which value a `Literal` wants.
+                // A nominal match cannot distinguish `Literal` values.
                 let is_enum = self.view.class(own).is_none_or(|info| info.is_enum);
                 let is_plain = matches!(wanted, Atom::Instance(_, List::EMPTY));
                 match self.project().is_standard(own) || is_enum || !is_plain {
@@ -835,7 +822,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 if class == known.type_ && given.len() == 1 {
                     return class_form(types, first);
                 }
-                // `type(name, bases, names)` and `Enum(name, members)` make a class.
+                // Dynamic `type` and `Enum` factories return classes.
                 let is_enum = || {
                     let info = self.view.class(class).filter(|info| info.is_enum);
                     info.is_some() && self.project().is_standard(class)
@@ -879,7 +866,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Whether a metaclass of the project decides what a call of a class returns.
+    /// A project metaclass can override constructor dispatch.
     fn is_replaced_call(&self, class: ScopeId) -> bool {
         let metaclass = self.view.class(class).and_then(|info| info.metaclass);
         let call = metaclass.and_then(|class| self.view.member(class, self.known().call, false));
@@ -897,7 +884,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let (Some(new), Some(info)) = (new, self.view.class(class)) else {
             return own;
         };
-        // `__new__` can return something else.
+        // `__new__` may return an unrelated type.
         let types = self.types();
         let mut all = SmallVec::<[Given; 4]>::new();
         all.push(Given::plain(types.one(Atom::Class(class, arguments))));
@@ -926,7 +913,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         if info.parameters.is_empty() || arguments != List::EMPTY {
             return instance(arguments);
         }
-        // The arguments of `__init__` tell the type arguments.
+        // Infer missing class arguments from the constructor signature.
         let Some(member) = self.view.member(class, known.init, false) else {
             return instance(arguments);
         };
@@ -957,9 +944,9 @@ impl<'v, 'p> Infer<'v, 'p> {
         instance(types.list(&found))
     }
 
-    /// What a function returns to a caller that gives these arguments.
+    /// Specialize the return type for the call and wrap async results.
     pub(crate) fn result(&self, function: ScopeId, object: Ty, given: &[Given]) -> Ty {
-        // An argument can be a function whose own result is needed.
+        // Higher-order arguments can recurse into result inference.
         let result = self.view.deeper(|| self.result_of(function, object, given));
         result.unwrap_or(Ty::UNKNOWN)
     }
@@ -978,7 +965,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         ty
     }
 
-    /// What stands for the generic parts of the types of a function in a call.
     fn replacements(&self, function: ScopeId, object: Ty, given: &[Given]) -> Replacements {
         let types = self.types();
         let known = self.known();
@@ -1015,7 +1001,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
         let is_method = owner.is_some() && !flags.has(Flags::STATIC) && object != Ty::NEVER;
         let above = Replacements::default();
-        // `self` can have a type of its own, as in `def __enter__(self: T) -> T`.
+        // An explicit receiver annotation can bind a type variable used in the result.
         if is_method
             && let Some(info) = self.view.parameters(function).next()
             && info.parameter.has_type
@@ -1027,7 +1013,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         map
     }
 
-    /// The types that a call gives to the parameters of a function among its arguments.
+    /// Expected callback type from the matching parameter after substitution.
     pub(crate) fn expected(&self, callee: Ty, given: &[Given], argument: Ty) -> Ty {
         let types = self.types();
         self.over(callee, |atom| {
@@ -1058,8 +1044,8 @@ impl<'v, 'p> Infer<'v, 'p> {
         given.len().max(count) > MAX_ARGUMENTS
     }
 
-    /// Finds out what the type variables of the parameters of a function stand for. `above` is
-    /// applied to the types of the parameters first. Returns false if an argument has no parameter.
+    /// Apply inherited substitutions before inferring call-site bindings.
+    /// Return `false` for an argument with no matching parameter.
     fn match_arguments(
         &self,
         function: ScopeId,
@@ -1115,7 +1101,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                         }
                     }
                 }
-                // Nobody knows how many there are.
+                // Unpacking obscures the remaining argument positions.
                 ArgumentKind::Star | ArgumentKind::DoubleStar => break,
             };
             let info = &parameters[number];
@@ -1132,7 +1118,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             }
             self.unify(ty, argument.ty, map, 0);
         }
-        // What nobody gave has its default, which is already among the possibilities.
+        // Defaults already contribute to the type. Unpacking obscures which arguments are omitted.
         let is_star =
             |given: &Given| matches!(given.kind, ArgumentKind::Star | ArgumentKind::DoubleStar);
         if given.iter().any(is_star) {
@@ -1150,12 +1136,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         all_have_place
     }
 
-    /// Like `replace`, but type variables without a type stay what they are.
+    /// Partial substitution preserves unbound type variables for later inference.
     fn replace_known(&self, ty: Ty, map: &Replacements) -> Ty {
         self.project().replace_variables(ty, &map.variables)
     }
 
-    /// Notes what type variables have to be so that an argument fits to a parameter.
+    /// Infer type variable bindings by matching parameter and argument structure.
     fn unify(&self, parameter: Ty, argument: Ty, map: &mut Replacements, depth: u32) {
         let types = self.types();
         let arguments = types.atoms(argument);
@@ -1169,7 +1155,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         for wanted in parameters {
             match *wanted {
                 Atom::Variable(variable, form, _) if form != Form::Value => {
-                    // `Optional[T]` takes `None` by itself.
+                    // `None` matches `Optional[T]` without constraining `T`.
                     let has_none = parameters.contains(&Atom::None);
                     let mut ty = self.over(argument, |atom| match atom {
                         Atom::None if has_none => Ty::NEVER,
@@ -1223,7 +1209,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// The type arguments that an object has when it is seen as an instance of a class.
+    /// Project a receiver's type arguments onto a requested base class.
     fn arguments_as(&self, atom: Atom, class: ScopeId) -> Option<SmallVec<[Ty; 4]>> {
         let types = self.types();
         let known = self.known();
@@ -1244,7 +1230,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
         let info = self.view.class(own)?;
         if info.order.iter().all(|(other, _)| *other != class) {
-            // Anything with `__iter__` can be iterated.
+            // Iteration can be structural without an explicit `Iterable` base.
             return (class == known.iterable || class == known.iterator)
                 .then(|| SmallVec::from_iter([self.iterate(types.one(atom), false)]));
         }
@@ -1257,20 +1243,19 @@ impl<'v, 'p> Infer<'v, 'p> {
         Some(parts.collect())
     }
 
-    /// What the names of keyword arguments in a call can be about. Each one counts if those before it
-    /// say nothing.
+    /// Keyword lookup order: direct callee, known forwarding targets, then possible
+    /// unknown targets. Stop at the first binding or open result.
     pub(crate) fn keyword_owners(&self, callee: Ty, given: &[Given]) -> SmallVec<[Ty; 3]> {
         let types = self.types();
         let known = self.known();
         let mut out = SmallVec::from_iter([callee]);
-        // These pass on what they get.
         let first = given.first().map_or(Ty::UNKNOWN, |given| given.ty);
         match *types.atoms(callee) {
             [Atom::Class(class, _)] if class == known.partial => out.push(first),
             [Atom::Function(function, _)] if function == known.replace => {
                 out.push(class_form(types, first));
             }
-            // `_replace`
+            // NamedTuple._replace forwards field names to the constructor.
             [Atom::Function(function, object)]
                 if self.project().parent(function) == Some(known.named_tuple) =>
             {
@@ -1278,9 +1263,8 @@ impl<'v, 'p> Infer<'v, 'p> {
             }
             _ => {}
         }
-        // A function of the project without the parameter is not what the code means, but another one
-        // that replaces it. Something from outside can also call what it gets. And who keeps names,
-        // as in `dict(size=1)`, can pass them on.
+        // Keep unmatched keywords open for substituted callables, callbacks and
+        // mappings that can forward names.
         let is_ours = |own: ScopeId| !self.project().is_standard(own);
         let is_vague = |atom: &Atom| match *atom {
             Atom::Class(class, _) => {
@@ -1300,7 +1284,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             Atom::Own(_, Form::Instance) => true,
             _ => false,
         };
-        // `option(cls=Color, shade=1)` makes a `Color`, whatever that is.
+        // A `cls` argument may receive the other keywords even when its type is unknown.
         let can_be_called = |given: &Given, atom: &Atom| match *atom {
             Atom::Function(own, _) | Atom::Class(own, _) => is_ours(own),
             Atom::Unknown | Atom::Argument(..) => given.name == known.cls,
@@ -1317,18 +1301,16 @@ impl<'v, 'p> Infer<'v, 'p> {
         out
     }
 
-    /// Where the name of a keyword argument leads.
     pub(crate) fn keyword(&self, owners: &[Ty], name: Name) -> Found {
         let found = owners.iter().map(|ty| self.named_parameter(*ty, name));
         let mut found = found.filter(|found| found.is_open || found.sources != Sources::EMPTY);
         found.next().unwrap_or(Found::NOTHING)
     }
 
-    /// The parameter with a name in each of the possibilities.
     fn named_parameter(&self, callee: Ty, name: Name) -> Found {
         let mut out = Found::NOTHING;
         for atom in self.types().atoms(callee) {
-            // `__init__` can be anything, also something with an `__init__`.
+            // Constructor lookup can recurse through another callable object.
             let found = self.view.deeper(|| self.keyword_of(*atom, name));
             let found = found.unwrap_or(Found::OPEN);
             out.sources = self.types().join_sources(out.sources, found.sources);
@@ -1337,7 +1319,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         out
     }
 
-    /// The functions among these possibilities as methods of an object.
     fn of_object(&self, ty: Ty, object: Ty) -> Ty {
         self.over(ty, |atom| match atom {
             Atom::Function(function, _) => self.types().one(Atom::Function(function, object)),
@@ -1345,7 +1326,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// The method that `super()` leads to in another one, if that is known.
+    /// Resolve a forwarded method after its defining class in the receiver's MRO.
     fn next_method(&self, function: ScopeId, object: Ty) -> Option<Ty> {
         let own = self.project().parent(function)?;
         let class = match *self.types().atoms(object) {
@@ -1384,7 +1365,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                             return found;
                         }
                     }
-                    // `**others` can lead to another function, or the code looks for the name in it.
+                    // `**kwargs` can forward the keyword or consume it by name.
                     let is_ours = !self.project().is_standard(function);
                     let mut all = self.project().scope(function).parameters.iter();
                     return Found {
@@ -1417,7 +1398,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 if is_standard {
                     return Found::NOTHING;
                 }
-                // Without its own `__init__` a class with annotations often gets one.
+                // Annotated fields can supply a generated constructor.
                 match self.view.member(class, name, false) {
                     Some(member) if member.is_declared && !member.is_own => Found {
                         ty: Ty::NEVER,
@@ -1449,13 +1430,11 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    // The protocols of the language.
-
     pub(crate) fn join_all(&self, types: &[Ty]) -> Ty {
         if !self.spend(types.len()) {
             return Ty::UNKNOWN;
         }
-        // Most long lists have only few types in them.
+        // Deduplicate repeated element types before applying the union limit.
         let mut different = SmallVec::<[Ty; 8]>::from_slice(types);
         different.sort_unstable_by_key(|ty| self.types().hash(*ty));
         different.dedup();
@@ -1477,7 +1456,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.types().of(&atoms)
     }
 
-    /// A list or dictionary that other code puts something into.
+    /// Widen container type arguments after possible mutation.
     pub(crate) fn grown(&self, ty: Ty) -> Ty {
         let known = self.known();
         self.over(ty, |atom| match atom {
@@ -1490,7 +1469,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// The elements of something in a loop.
     pub(crate) fn iterate(&self, ty: Ty, is_async: bool) -> Ty {
         let known = self.known();
         self.over(ty, |atom| {
@@ -1547,7 +1525,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// What `yield from` gives to the function around it: the elements and the result.
+    /// `yield from` propagates yielded elements and evaluates to the delegated return value.
     pub(crate) fn delegate(&self, ty: Ty) -> (Ty, Ty) {
         let result = self.over(ty, |atom| match atom {
             Atom::Instance(class, list) if class == self.known().generator => {
@@ -1616,7 +1594,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 Special::Union => self.join_all(arguments),
                 Special::Annotated | Special::Transparent => first,
                 Special::Callable => {
-                    // The result comes last, after the parameters.
+                    // `Callable` syntax puts the result last; interned signatures put it first.
                     let mut parts = instances();
                     parts.rotate_right(1);
                     let callable = types.one(Atom::Callable(types.list(&parts)));
@@ -1629,16 +1607,15 @@ impl<'v, 'p> Infer<'v, 'p> {
                 }
                 _ => Ty::UNKNOWN,
             },
-            // `Mapped[Project]` has something of the project in it.
+            // External generic types can still expose project type arguments.
             Atom::Outside => match arguments.iter().any(|ty| self.has_ours(*ty)) {
                 true => Ty::UNKNOWN,
                 false => Ty::OUTSIDE,
             },
             Atom::None => Ty::NEVER,
             Atom::Unknown | Atom::Argument(..) => Ty::UNKNOWN,
-            // An alias with type variables.
             Atom::Form(_) | Atom::Variable(_, Form::Value, _) => types.one(atom),
-            // A part of a list is a list.
+            // Assume slicing preserves the builtin container type.
             Atom::Instance(own, _) if is_slice && self.project().is_standard(own) => {
                 types.one(atom)
             }
@@ -1663,7 +1640,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         matches!(self.types().atoms(ty), [Atom::Special(Special::Never)])
     }
 
-    /// `value[1]`
+    /// Constant integer indices preserve tuple positions, including negative offsets.
     pub(crate) fn element(&self, base: Ty, number: i32, class: Option<ScopeId>) -> Ty {
         let int = self.instance(self.known().int, &[]);
         self.over(base, |atom| match atom {
@@ -1679,7 +1656,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// The type that an annotation stands for. `class` is the one around it.
+    /// Interpret an annotation in its enclosing class context.
     pub(crate) fn instantiate(&self, ty: Ty, class: Option<ScopeId>) -> Ty {
         let types = self.types();
         self.over(ty, |atom| {
@@ -1708,7 +1685,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// `left + right`, or what `left += right` leaves in `left`.
+    /// Binary operator dispatch, including in-place and reflected methods.
     pub(crate) fn binary(&self, operator: u32, left: Ty, right: Ty, is_update: bool) -> Ty {
         let Some((_, names)) = OPERATORS.get(operator as usize) else {
             return Ty::UNKNOWN;
@@ -1748,7 +1725,6 @@ impl<'v, 'p> Infer<'v, 'p> {
                 return Ty::UNKNOWN;
             }
             if atom == Atom::Outside {
-                // `path / "name"`
                 return match self.is_foreign(right) {
                     true => Ty::OUTSIDE,
                     false => Ty::UNKNOWN,
@@ -1756,7 +1732,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             }
             let left_first = || self.call_method(own, name, &[Given::plain(right)]);
             let right_first = || self.call_method(right, reverse, &[Given::plain(own)]);
-            // Python itself does not know what to do with a class of the project.
+            // Prefer a project overload to a builtin that may return `NotImplemented`.
             let found = match self.is_foreign(own) && !self.is_foreign(right) {
                 true => right_first().or_else(left_first),
                 false => left_first().or_else(right_first),
@@ -1765,8 +1741,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Whether the right side is asked before the left one, because its class is below that of the
-    /// left side and has a method of its own for this.
+    /// A subclass on the right takes precedence if it overrides the reflected operator.
     fn answers_first(&self, right: Ty, left: Ty, reverse: Name) -> bool {
         let class_of = |atom: &Atom| match *atom {
             Atom::Instance(class, _) | Atom::Own(class, Form::Instance) => Some(class),
@@ -1784,7 +1759,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Whether something has nothing to do with the project.
     fn is_foreign(&self, ty: Ty) -> bool {
         self.types().atoms(ty).iter().all(|atom| match atom {
             Atom::Instance(class, List::EMPTY) => self.project().is_standard(*class),
@@ -1793,7 +1767,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Whether there is something of the project in a type.
+    /// Include nested type arguments and assume project content on budget exhaustion.
     fn has_ours(&self, ty: Ty) -> bool {
         if !self.spend(self.types().atoms(ty).len()) {
             return true;
@@ -1813,7 +1787,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// What is left of a value when it counts as true or as false.
+    /// Narrow by truthiness for short-circuit expressions.
     pub(crate) fn with_truth(&self, ty: Ty, truth: bool) -> Ty {
         let known = self.known();
         self.over(ty, |atom| {
@@ -1843,7 +1817,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         class == base || self.view.class(class).is_some_and(is_above)
     }
 
-    /// The classes that `isinstance` compares with.
+    /// Flatten tuple alternatives in `isinstance` tests.
     fn tested_classes(&self, tested: Ty, out: &mut SmallVec<[Atom; 4]>, depth: u32) {
         for atom in self.types().atoms(tested) {
             match *atom {
@@ -1863,10 +1837,9 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// What a value can be after a test for its class.
     pub(crate) fn narrow(&self, ty: Ty, tested: Ty, holds: bool) -> Ty {
         let types = self.types();
-        // Without a type, the test tells it. But in the rounds the type can still come.
+        // During inference, wait for both operands before narrowing.
         if !self.view.is_resolving() && (ty == Ty::NEVER || tested == Ty::NEVER) {
             return Ty::NEVER;
         }
@@ -1885,7 +1858,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             let own = class_of(atom);
             for tested in &classes {
                 let Atom::Class(class, arguments) = *tested else {
-                    // A class from outside is one of the bases that nobody knows, if any.
+                    // An unknown base could be the tested external class.
                     let is_open = |class| self.view.class(class).is_none_or(ClassInfo::is_open);
                     if holds {
                         out.push(match (tested, own) {
@@ -1922,21 +1895,19 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
         let narrowed = types.of(&out);
         match (narrowed, holds) {
-            // The type was wrong or has more bases than one, so the test knows better.
+            // A positive runtime test can expose missing multiple-inheritance relationships.
             (Ty::NEVER, true) => self.instantiate(types.of(&classes), None),
             (Ty::NEVER, false) => ty,
             _ => narrowed,
         }
     }
 
-    /// The exceptions that a handler can get.
     pub(crate) fn caught(&self, ty: Ty) -> Ty {
         let mut classes = SmallVec::new();
         self.tested_classes(ty, &mut classes, 0);
         self.instantiate(self.types().of(&classes), None)
     }
 
-    /// The parts of a value that is taken apart into `count` targets.
     pub(crate) fn unpack(&self, ty: Ty, count: usize, star: Option<usize>) -> Vec<Ty> {
         let types = self.types();
         let mut out = vec![Ty::NEVER; count];
@@ -1957,7 +1928,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         for atom in atoms {
             let parts = parts_of(atom);
             if !fits(parts) {
-                // The code tells how long the tuple is.
+                // Unpacking supplies the expected tuple length.
                 if any_fits && matches!(atom, Atom::Tuple(_)) {
                     continue;
                 }
@@ -1984,7 +1955,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         out
     }
 
-    /// Calls a decorator. The function stays what it is if the result says less about it.
+    /// Preserve the original definition if decoration loses type information.
     pub(crate) fn decorate(&self, decorator: Ty, value: Ty) -> Ty {
         let types = self.types();
         let result = self.over(decorator, |atom| match atom {
@@ -2002,7 +1973,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut atoms = types.atoms(result).iter();
         let is_useful = result != Ty::NEVER
             && atoms.all(|atom| match atom {
-                // A wrapper only counts if it is known what it returns.
+                // Ignore unannotated wrappers with unknown results.
                 Atom::Function(function, _) => {
                     let own = || types.atoms(self.view.result(*function));
                     !is_wrapper(*function) || !own().is_empty() && !own().contains(&Atom::Unknown)

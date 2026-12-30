@@ -1,7 +1,4 @@
-//! `RepositorySummary` assembly for list and workspace tools.
-//!
-//! Assembles `RepositorySummary` rows for workspace list tools from manifest, index, and
-//! precise-generation status.
+//! Combines storage, index, and precise generation status into MCP repository summaries.
 
 use super::*;
 

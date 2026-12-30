@@ -1,4 +1,4 @@
-//! Names of templates and components, in templates and in PHP code.
+//! Resolve Blade and Livewire component tags, directive arguments and Laravel view calls.
 
 use frigg_scip::{Key, Name, Writer};
 use frigg_syntax::Node;
@@ -13,11 +13,9 @@ use crate::templates::{SetupKind, values};
 use crate::types::{Ty, class_name};
 use crate::view::{Choice, ProjectView};
 
-/// What it takes to look for a component, in steps of the budget.
 const COMPONENT: usize = 64;
 
 impl<'v> ProjectView<'v, '_> {
-    /// Finds a template by its name.
     fn template(&self, name: &str) -> Choice<Key> {
         // `/` is the same as `.`, but not in a namespace.
         let start = name.find("::").map_or(0, |at| at + 2);
@@ -33,7 +31,7 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    /// What some code says about a name.
+    /// Look up a registration visible from this template or PHP file.
     pub(crate) fn setup(&self, kind: SetupKind, name: &str) -> Choice<&'v str> {
         let question = Question::Setup {
             kind,
@@ -47,7 +45,7 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    /// Finds a class of the project by its full name.
+    /// Only an unambiguous project class can define a component.
     fn class_of_component(&self, name: &str) -> Choice<Key> {
         match self.class(class_name(name.trim_start_matches('\\'))) {
             Choice::One(class) if class.origin != Origin::Project => Choice::Nothing,
@@ -56,8 +54,7 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    /// Finds the class for `nav.main-menu` in a namespace: `Nav\MainMenu`, or one in a namespace
-    /// with this name that `ends` or the name itself says.
+    /// Try `nav.main-menu` as `Nav\MainMenu`, then as a namespace containing a component.
     fn component_in(&self, namespace: &str, name: &str, ends: &[&str]) -> Choice<Key> {
         let path = name.replace('.', "\\").replace(['-', '_'], "");
         let last = path.rsplit('\\').next().unwrap_or(&path);
@@ -73,8 +70,7 @@ impl<'v> ProjectView<'v, '_> {
         Choice::Nothing
     }
 
-    /// Finds the class for `<livewire:name>`, in the order in which Livewire does. It is only
-    /// settled if one class fits.
+    /// Prefer explicit Livewire registrations; require a unique namespace match otherwise.
     fn livewire(&self, name: &str) -> Choice<Key> {
         if !self.budget.spend(COMPONENT + name.len()) {
             return Choice::Unclear;
@@ -88,7 +84,7 @@ impl<'v> ProjectView<'v, '_> {
             Choice::One(namespace) => vec![namespace.to_owned()],
             Choice::Unclear => return Choice::Unclear,
             Choice::Nothing => match self.setup(SetupKind::Classes, "") {
-                // Before its third version, Livewire had them next to the controllers.
+                // Livewire 2 used `Http\Livewire`; version 3 defaults to `Livewire`.
                 Choice::One(own) => ["Livewire", "Http\\Livewire"]
                     .map(|end| format!("{own}{end}"))
                     .into(),
@@ -106,7 +102,7 @@ impl<'v> ProjectView<'v, '_> {
         found
     }
 
-    /// Finds the class or the template for `<x-name>`, in the order in which Laravel does.
+    /// Resolve `<x-name>` in Laravel class and template precedence order.
     fn component(&self, tag: &str) -> Choice<Key> {
         match self.setup(SetupKind::Component, tag) {
             Choice::One(name) => {
@@ -126,7 +122,7 @@ impl<'v> ProjectView<'v, '_> {
         let last = name.rsplit('.').next().unwrap_or(name);
         match self.setup(SetupKind::Classes, prefix) {
             Choice::One(namespace) => {
-                // Without a prefix, it is the namespace of the whole application.
+                // The empty prefix uses the application namespace.
                 let namespace = match prefix.is_empty() {
                     true => &format!("{namespace}View\\Components"),
                     false => namespace.trim_matches('\\'),
@@ -158,7 +154,7 @@ impl<'v> ProjectView<'v, '_> {
                 }
             }
         }
-        // The first directory that has any of them counts, and code decides which one is the first.
+        // Registration order is dynamic. Require all matching directories to agree.
         let mut found = Choice::Nothing;
         for end in ends {
             match (self.template(&format!("<{prefix}>::{name}{end}")), &found) {
@@ -172,7 +168,6 @@ impl<'v> ProjectView<'v, '_> {
     }
 }
 
-/// Links the names in the tags of components.
 pub(crate) fn link_components(
     view: ProjectView<'_, '_>,
     source: &str,
@@ -195,7 +190,7 @@ pub(crate) fn link_components(
     }
 }
 
-/// Methods of the factory for views, with the position of the name.
+/// Argument positions of view names in factory calls.
 fn position_in_factory(method: &str) -> Option<usize> {
     match method {
         "make" | "first" | "exists" | "composer" | "creator" | "rendereach" => Some(0),
@@ -205,7 +200,7 @@ fn position_in_factory(method: &str) -> Option<usize> {
 }
 
 impl Body<'_, '_, '_> {
-    /// Walks through a call that stands for a directive. Returns false if it does not.
+    /// Return false for ordinary calls so they still undergo PHP resolution.
     pub(crate) fn directive(&mut self, function: &str, arguments: Option<Node<'_>>) -> bool {
         let Some(kind) = function.strip_prefix(DIRECTIVE) else {
             return false;
@@ -271,7 +266,7 @@ impl Body<'_, '_, '_> {
                 self.expr(*name);
                 continue;
             }
-            // The tag can give it any value, and a comment can say which.
+            // A caller can override the default; include any type from `@var`.
             let known = self.flow.get(&text).cloned().unwrap_or(Ty::Unknown);
             let ty = known.or(ty).limited();
             self.define_variable(literal_place(*name), &text, &ty);
@@ -300,8 +295,7 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Links the names of templates that a value can be. If nothing says that it is one, it is only
-    /// linked if there is such a template.
+    /// Leave missing view names open only in positions known to expect a view.
     fn link_views(&mut self, value: Option<Node<'_>>, is_view: bool) {
         if self.is_dry() {
             return;
@@ -311,7 +305,7 @@ impl Body<'_, '_, '_> {
             let field = |name: &str| value.field(name);
             match value.k() {
                 Kind::String | Kind::Encapsed => {
-                    // `*` stands for several, and `raw|text` is no name.
+                    // Exclude wildcard patterns and format selectors such as `raw|text`.
                     let name = literal(value, self.source);
                     let Some(name) = name.filter(|name| !name.contains(['*', '|'])) else {
                         continue;
@@ -323,7 +317,7 @@ impl Body<'_, '_, '_> {
                     }
                 }
                 Kind::Parenthesized | Kind::ArrayCreation => rest.extend(value.parts()),
-                // A key says how the template is used.
+                // Only array values name views; keys describe their use.
                 Kind::ArrayElement => rest.extend(value.parts().pop()),
                 Kind::Conditional => {
                     rest.extend(field("body").into_iter().chain(field("alternative")))
@@ -340,15 +334,13 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Links the name of a template in `view('name')`.
     pub(crate) fn view_function(&mut self, function: &str, arguments: Option<Node<'_>>) {
         if function == "view" {
             self.link_views(values(arguments).next(), true);
         }
     }
 
-    /// Links the name of a template in `->view('name')` or `view()->make('name')`. `is_own` says
-    /// that the project declares the method.
+    /// Distinguish view factory calls from project methods with the same name.
     pub(crate) fn view_method(&mut self, node: Node<'_>, method: &str, is_own: bool) {
         if self.is_dry() || method.len() > 12 {
             return;
@@ -378,7 +370,6 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Links the name of a template in `View::make('name')` or `Route::view('/', 'name')`.
     pub(crate) fn view_facade(&mut self, class: &Ty, method: &str, arguments: Option<Node<'_>>) {
         let Ty::Class((class, _)) = class else { return };
         if self.is_dry() || method.len() > 12 {
@@ -394,7 +385,7 @@ impl Body<'_, '_, '_> {
             "view" if is("Response") => Some(0),
             "send" | "plain" if is("Mail") => Some(0),
             "include" | "aliasinclude" if is("Blade") => Some(0),
-            // The class of a component can come second. Then this is only a name for it.
+            // When the second argument is a class, the first is its alias, not a view.
             "component" if is("Blade") => values(arguments)
                 .nth(1)
                 .is_none_or(|name| {
@@ -408,7 +399,6 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Links the names of templates in `new Content(view: 'name')`.
     pub(crate) fn view_content(&mut self, class: &Ty, arguments: Option<Node<'_>>) {
         let content = class_name("Illuminate\\Mail\\Mailables\\Content");
         if !matches!(class, Ty::Class((class, _)) if *class == content) || self.is_dry() {

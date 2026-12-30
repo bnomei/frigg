@@ -1,7 +1,4 @@
-//! CLI storage commands for init and prune.
-//!
-//! `init` may also run synchronous precise-artifact generation when configured SCIP generators
-//! are needed but their workspace artifacts are still missing.
+//! Storage initialization, snapshot pruning, and recovery hints for CLI failures.
 
 use std::error::Error;
 use std::io;
@@ -116,7 +113,7 @@ pub(crate) fn run_storage_init_command(config: &FriggConfig) -> Result<(), Box<d
     run_storage_init_command_with_output(config, &CliOutput::normal())
 }
 
-/// Bootstraps storage tables for every workspace root and may run synchronous precise generation.
+/// Initialize storage and run configured SCIP generators without building the search index.
 pub(crate) fn run_storage_init_command_with_output(
     config: &FriggConfig,
     output: &CliOutput,

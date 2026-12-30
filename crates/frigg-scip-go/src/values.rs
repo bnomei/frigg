@@ -1,4 +1,4 @@
-//! What expressions stand for, and the types of values.
+//! Resolves Go expressions in type and value contexts, including calls and composite literals.
 
 use smallvec::SmallVec;
 
@@ -11,13 +11,13 @@ use crate::types::{Form, Owner, Ty, Tys};
 pub(crate) type Types = SmallVec<[Ty; 6]>;
 
 impl<'a> Resolver<'a, '_> {
-    /// The type that an expression stands for.
+    /// Resolves an expression in type position.
     pub(crate) fn ty(&mut self, expr: &'a Expr) -> Ty {
         let value = self.expr(expr);
         self.as_type(value)
     }
 
-    /// The type of the value that an expression has.
+    /// Resolves a value expression to its runtime type.
     pub(crate) fn value(&mut self, expr: &'a Expr) -> Ty {
         let value = self.expr(expr);
         self.as_value(value)
@@ -27,7 +27,7 @@ impl<'a> Resolver<'a, '_> {
         match value.kind {
             ValueKind::Type if value.generic.is_none() => value.ty,
             ValueKind::Foreign => value.ty,
-            // From a package of which nobody knows what its names are.
+            // An unknown external package member may be a type.
             ValueKind::Value if value.ty == Ty::OUTSIDE => Ty::OUTSIDE,
             _ => Ty::UNKNOWN,
         }
@@ -41,7 +41,7 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// Something from outside that has to do with this type.
+    /// An external result remains unknown if it could contain project types.
     pub(crate) fn outside(&self, ty: Ty) -> Ty {
         match self.types.has_own(ty) {
             true => Ty::UNKNOWN,
@@ -53,7 +53,7 @@ impl<'a> Resolver<'a, '_> {
         self.part(expr, expr.after.len())
     }
 
-    /// Looks at an expression without what comes after so many of its parts.
+    /// Resolves the operand and the first `count` operations in its chain.
     pub(crate) fn part(&mut self, expr: &'a Expr, count: usize) -> Value {
         self.nested(Value::UNKNOWN, |this| {
             let after = &expr.after[..count];
@@ -211,7 +211,6 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// What `value.name` is.
     fn select(&mut self, value: Value, ident: Ident) -> Value {
         if ident.name.is_blank() {
             return Value::UNKNOWN;
@@ -298,7 +297,7 @@ impl<'a> Resolver<'a, '_> {
         Value::of(parts.map_or(Ty::UNKNOWN, |(_, element)| element))
     }
 
-    /// Puts types in for the first type parameters.
+    /// Explicit type arguments bind a prefix of the parameters.
     fn with_arguments(&mut self, value: Value, owner: Owner, given: &[Ty]) -> Value {
         let params = self.owner(owner).params;
         let count = self.types.list(params).len();
@@ -316,7 +315,7 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// The types of arguments. Those of a single call can be its results.
+    /// A sole multi-result call supplies the entire argument list.
     fn arguments(&mut self, arguments: &'a [Expr]) -> Types {
         let mut types = Types::new();
         for argument in arguments {
@@ -343,7 +342,7 @@ impl<'a> Resolver<'a, '_> {
                 Value::UNKNOWN
             }
             ValueKind::Foreign => {
-                // It can be generic, and then its result has something to do with the arguments.
+                // A generic external function may return a project type from its arguments.
                 let types = self.arguments(arguments);
                 let is_own = types.iter().any(|ty| self.types.has_own(*ty));
                 Value::of(match is_own {
@@ -391,7 +390,7 @@ impl<'a> Resolver<'a, '_> {
             if word == Word::Make {
                 return Value::of(self.as_type(value));
             }
-            // Since Go 1.26 it also takes a value.
+            // Go 1.26 permits a value argument to `new`.
             let ty = match value.kind {
                 ValueKind::Value if value.ty != Ty::OUTSIDE => self.as_value(value).of_variable(),
                 _ => self.as_type(value),
@@ -416,7 +415,6 @@ impl<'a> Resolver<'a, '_> {
         })
     }
 
-    /// Looks at the elements of a literal with this type.
     fn elements(&mut self, elements: &'a [Element], ty: Ty) {
         let core = self.core(ty);
         for Element { key, value } in elements {
@@ -430,7 +428,7 @@ impl<'a> Resolver<'a, '_> {
                         let info = self.struct_info(number);
                         let target = match info.with_name(name.name)[..] {
                             [at] => info.package.target(info.fields[at].target),
-                            // Since Go 1.27 it can be a field of an embedded struct.
+                            // Go 1.27 permits promoted fields in struct literal keys.
                             _ => match self.member(core, name.name) {
                                 Found::Member {
                                     target,
@@ -449,8 +447,7 @@ impl<'a> Resolver<'a, '_> {
                 Form::Slice(element) | Form::Array(element, _) => types.1 = element,
                 Form::Map(key, value) => types = (key, value),
                 _ => {
-                    // Go has no literals of any other known type. So a file that cannot be read can
-                    // declare another one with this name.
+                    // An invalid literal type may mask a declaration in an unreadable file.
                     let ty = if core.is_vague() { core } else { Ty::UNKNOWN };
                     types = (ty, ty);
                     if let Some(name) = key.as_ref().and_then(Expr::as_ident)
@@ -468,8 +465,7 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// Links a name in front of `:` when nobody knows whether it is a field or the key of a map.
-    /// Returns `false` if it can only be a key.
+    /// Resolves a possible struct field before `:`. Returns false for a definite map key.
     fn is_unclear_key(&mut self, ident: Ident, ty: Ty) -> bool {
         if ty == Ty::OUTSIDE && !ident.name.is_exported() {
             return false;
@@ -498,7 +494,7 @@ impl<'a> Resolver<'a, '_> {
         self.nested((), |this| this.elements(elements, ty));
     }
 
-    /// The types of several values that a single expression has.
+    /// Expands tuple results and optional comma-ok values to the assignment arity.
     pub(crate) fn several(&mut self, expr: &'a Expr, count: usize) -> Vec<Ty> {
         let ty = self.value(expr);
         if !self.spend(count) {
@@ -520,7 +516,6 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// The types of the variables in front of `:= range`.
     pub(crate) fn range_types(&mut self, over: Ty) -> (Ty, Ty) {
         let core = self.core(over);
         if core.is_integer() {
@@ -548,7 +543,6 @@ impl<'a> Resolver<'a, '_> {
     }
 }
 
-/// The type of what an operator makes of two values.
 fn binary(operator: Binary, left: Ty, right: Ty) -> Ty {
     match operator {
         Binary::Compare => Ty::UNTYPED_BOOL,
@@ -558,7 +552,7 @@ fn binary(operator: Binary, left: Ty, right: Ty) -> Ty {
             (true, true) => left.max(right),
             (true, false) => right,
             (false, true) => left,
-            // Both are the same, but maybe only one is known.
+            // The operands agree in valid code; either type may be unknown.
             (false, false) if left.is_vague() => right,
             _ => left,
         },

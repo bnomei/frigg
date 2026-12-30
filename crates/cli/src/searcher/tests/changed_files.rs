@@ -1,3 +1,4 @@
+//! Live edits, removals, and branch switches: compare hybrid ranking and relations with reindexing.
 use super::*;
 use crate::indexer::{IndexMode, index_repository_with_runtime_config};
 use crate::searcher::projection_service::{ChangedFiles, ProjectionStoreService};
@@ -51,7 +52,7 @@ pub(super) fn index(root: &Path, mode: IndexMode) -> FriggResult<()> {
     Ok(())
 }
 
-/// Every row of the answers, with its scores.
+/// Include scores so a ranking change cannot hide behind identical paths.
 fn answers(searcher: &TextSearcher) -> FriggResult<Vec<String>> {
     let mut rows = Vec::new();
     for question in QUESTIONS {
@@ -163,7 +164,7 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
         prepare_workspace(&root, FILES)?;
         index(&root, IndexMode::Full)?;
         let config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
-        // It still knows the files from before the change.
+        // Warm the cache before editing the workspace.
         let searcher = TextSearcher::new(config.clone());
         answers(&searcher)?;
         change(&root)?;
@@ -253,7 +254,7 @@ fn the_first_relations_of_a_repository_are_those_of_the_finished_index() -> Frig
     Ok(())
 }
 
-/// What relates the files of the only repository, in the order that ranking reads it.
+/// Preserve relation order as seen by the ranker.
 fn relations(searcher: &TextSearcher) -> FriggResult<Vec<String>> {
     let every_file = SearchTextQuery {
         query: String::new(),
@@ -290,7 +291,7 @@ fn relations(searcher: &TextSearcher) -> FriggResult<Vec<String>> {
 fn embeddings_answer_for_the_text_that_an_edit_left_in_place() -> FriggResult<()> {
     const PASSAGE: &str = "fn again() {}\n";
     let root = temp_workspace_root("changed-files-embeddings");
-    // The passage of `moved.rs` is the one in line 5.
+    // The embedding for `moved.rs` belongs to the second occurrence.
     let twice = format!("{PASSAGE}\n\n\n{PASSAGE}");
     let files = [
         ("src/deleted.rs", PASSAGE, 1),
@@ -380,7 +381,7 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
     prepare_workspace(&root, FILES)?;
     index(&root, IndexMode::Full)?;
     let service = ProjectionStoreService::new();
-    // A searcher per request, as in the server.
+    // Only the projection store survives across requests.
     let ask = || -> FriggResult<(Arc<ChangedFiles>, String)> {
         let searcher = TextSearcher::with_runtime_projection_store_service(
             FriggConfig::from_workspace_roots(vec![root.clone()])?,
@@ -403,7 +404,7 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
             .join("\n");
         Ok((repository.changed_files, excerpts))
     };
-    // Both edits have the same length and date, so only their content tells them apart.
+    // Equal sizes and mtimes force content-based invalidation.
     let edited_at = SystemTime::now() + Duration::from_secs(60);
     let edit = |name: &str| {
         let path = root.join("src/Handlers/OrderHandler.php");
@@ -473,8 +474,7 @@ fn a_file_edited_after_switching_back_defines_the_name_in_its_live_text() -> Fri
         .expect("the repository is listed")
         .changed_files;
 
-    // Between finding the changed files and reading their rows, replace one without changing
-    // either its size or its modification time.
+    // Simulate a same-size, same-mtime edit between change detection and lazy loading.
     let edited = root.join(&paths[0]);
     let modified = fs::metadata(&edited)?.modified()?;
     fs::write(&edited, "fn edited() {}\n")?;

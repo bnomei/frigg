@@ -1,7 +1,4 @@
-//! `document_symbols` outline extraction for a single supported source file.
-//!
-//! Builds a single-file outline from cached symbol corpora for supported extensions; rejects
-//! unsupported paths before parsing.
+//! `document_symbols` parses a live source file and binds outline pages to its content hash.
 
 use super::*;
 use crate::mcp::server_cache::ContinuationBinding;
@@ -10,9 +7,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 
-/// Levels of nested symbols in an outline. Deeper symbols are listed on the last level, and their
-/// `container` still names the symbol around them. A level takes two levels of the JSON answer,
-/// of which serde_json reads at most 128, and thousands of levels would overflow the stack here.
+/// Each nesting level costs two JSON levels. Flatten deeper symbols to stay within serde_json's
+/// recursion limit while preserving their actual parent in `container`.
 const MAX_OUTLINE_DEPTH: usize = 50;
 
 const DEFAULT_DOCUMENT_SYMBOLS_LIMIT: usize = 200;
@@ -270,10 +266,7 @@ impl FriggMcpServer {
             && (parent.start_byte < child.start_byte || child.end_byte < parent.end_byte)
     }
 
-    /// The rows of one page of the outline, and the number of rows on all pages.
-    ///
-    /// Only the page gets rows. A generated file can have hundreds of thousands of symbols, and each
-    /// row has its own copy of the path.
+    /// Counts the whole outline but allocates rows and path copies only for the requested page.
     fn document_symbol_page(
         symbols: &[SymbolDefinition],
         repository_id: &str,

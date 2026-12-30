@@ -1,7 +1,4 @@
-//! Baseline runtime-witness selection multipliers for runtime class and overlap tiers.
-//!
-//! Baseline multipliers keyed on runtime class and path overlap before support and locality
-//! refinements.
+//! Baseline runtime-witness scores for first-in-class coverage, identifier anchors, and path overlap.
 
 use super::super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::super::facts::SelectionFacts;

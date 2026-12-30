@@ -1,7 +1,5 @@
-//! Optional ripgrep accelerator for the lexical channel.
-//!
-//! Batches candidate paths into bounded `rg --json` invocations when the configured lexical
-//! backend allows it, falling back to the native scan engine for scrubbed markdown content.
+//! Optional ripgrep accelerator for lexical search. Bounded `rg --json` batches use the
+//! searcher's candidate paths; scrubbed Markdown requires the native scanner.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;

@@ -1,7 +1,5 @@
-//! What parsing the files of a repository adds to its projections.
-//!
-//! One pass reads every file and builds the rows that follow from it alone. PHP and Blade files also
-//! relate to each other through symbols, which are resolved once all of them are read.
+//! AST-backed retrieval projections. Build file-local terms and anchors from one read,
+//! then resolve cross-file PHP and Blade symbol relations after collecting declarations.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -30,41 +28,38 @@ use super::file_rows::{FileRows, build_file_rows};
 use super::normalize::MAX_ANCHOR_SKETCHES_PER_PATH;
 use super::{RETRIEVAL_PROJECTION_INPUT_MODE_AST, Sources};
 
-/// Files that one thread reads before the pool takes other work.
+/// Work granularity for interleaving parses with other requests.
 const FILES_PER_PIECE: usize = 8;
 
-/// Pieces per thread that are in the pool at a time. Other requests wait for these, and with fewer
-/// a thread could run out of work before the next piece arrives.
+/// Bound queued work per worker without starving the pool between submissions.
 const PIECES_PER_THREAD: usize = 4;
 
-/// Parsed files that are stored together.
+/// Batch size for persisting fresh parse results.
 const FILES_PER_BATCH: usize = 256;
 
-/// A PHP or Blade file, with what links it to other files.
+/// PHP or Blade source facts needed for cross-file symbol resolution.
 pub(crate) struct LinkedSource {
     path: String,
     symbols: Vec<SymbolDefinition>,
     evidence: SourceEvidence,
 }
 
-/// What an index run knows about the files before it reads them.
+/// Manifest hashes and reusable parse results available before reading source files.
 #[derive(Default)]
 pub(crate) struct KnownFiles<'a> {
-    /// Hash of the content of each file in the file list.
     pub(crate) hashes: HashMap<&'a str, &'a str>,
-    /// Stored parse results. Each one is used only for the text that it came from.
+    /// Reuse only for identical source bytes.
     pub(crate) facts: HashMap<String, SourceFactsRecord>,
 }
 
-/// What reading files yields.
+/// Projection rows, link inputs, and paths that changed during indexing.
 pub(crate) struct ReadSources {
     pub(super) rows: Vec<FileRows>,
     pub(super) linked: Vec<LinkedSource>,
-    /// Files that no longer had the text of the file list.
+    /// Content no longer matches the manifest hash.
     pub(super) outdated_paths: Vec<String>,
 }
 
-/// Whether a file can have relations that follow from its symbols.
 pub(crate) fn has_symbol_relations(path: &str) -> bool {
     matches!(
         SymbolLanguage::from_path(Path::new(path)),
@@ -72,8 +67,7 @@ pub(crate) fn has_symbol_relations(path: &str) -> bool {
     )
 }
 
-/// Reads `paths` and builds their rows from the text that it parses, so both are always of the same
-/// version of a file. The facts of the files that it parsed go to `on_parsed` in batches.
+/// Parse and project the same bytes even during edits. Stream fresh facts to `on_parsed` in batches.
 pub(super) fn read_sources(
     workspace_root: &Path,
     paths: &[String],
@@ -156,11 +150,8 @@ pub(crate) fn stored_links(
         .collect()
 }
 
-/// Does `work` for each path and returns the first part of the results in their order. The second
-/// parts go to `on_done` as soon as they are there.
-///
-/// Keeps only a few pieces of work in the thread pool, so that other requests get their turn after
-/// them. It waits for them, so it must not run on a thread of the pool.
+/// Return primary results in path order and stream secondary results in completion order.
+/// The coordinator blocks on bounded batches and must run outside the worker pool.
 fn in_pieces<T: Send, D: Send>(
     paths: &[String],
     work: impl Fn(&String) -> (T, Option<D>) + Sync,
@@ -177,7 +168,7 @@ fn in_pieces<T: Send, D: Send>(
             let (piece, paths) = pieces.next()?;
             let done = done.clone();
             scope.spawn(move |_| {
-                // The loop below waits for every piece, so it must also hear of one that panics.
+                // Every scheduled piece must signal completion, even on panic.
                 let results = catch_unwind(AssertUnwindSafe(|| {
                     paths.iter().map(work).collect::<Vec<_>>()
                 }));
@@ -230,7 +221,7 @@ fn parse_facts(workspace_root: &Path, path: &str, source: &str) -> Option<Source
     let absolute_path = workspace_root.join(path);
     let language = SymbolLanguage::from_path(&absolute_path)?;
     let facts = SourceFacts::extract(language, &absolute_path, identity_path(path), source);
-    // Stored as well, so the next run does not try again.
+    // Cache empty facts too, avoiding repeated parse attempts on unchanged input.
     Some(facts.unwrap_or(SourceFacts {
         symbols: Vec::new(),
         evidence: None,
@@ -257,8 +248,7 @@ fn name_hash(parts: &[&str]) -> u32 {
     })
 }
 
-/// Files find the symbols of others by full name. Blade files refer only to PHP namespaces, and the full
-/// name of a namespace is its name.
+/// Cross-file references use fully qualified names. Blade references PHP namespaces directly.
 fn link_names(facts: &SourceFacts) -> LinkNames {
     let mut names = LinkNames::default();
     match &facts.evidence {
@@ -289,8 +279,8 @@ fn link_names(facts: &SourceFacts) -> LinkNames {
     names
 }
 
-/// The names and references of a file. Its relations and those of other files to it follow from
-/// nothing else, so they stay when an edit keeps these.
+/// Symbol relation identity excludes line numbers so edits preserving names and references
+/// do not invalidate incoming or outgoing links.
 #[derive(PartialEq, Eq)]
 struct Links<'a> {
     /// Kind, name and canonical name of the symbols, in their order in the file.
@@ -340,18 +330,16 @@ impl<'a> Links<'a> {
     }
 }
 
-/// PHP and Blade files with other names or references than before.
+/// PHP and Blade relation invalidations from changed names or references.
 #[derive(Default)]
 pub(crate) struct ChangedLinks {
     pub(crate) files: BTreeSet<String>,
-    /// Names that a file declares now and did not before, or the other way around.
+    /// Added or removed declaration names can invalidate references from other files.
     pub(crate) declared: HashSet<u32>,
 }
 
-/// Finds the files among `paths` that had other names or references before they were read.
-///
-/// `earlier_facts` has the facts of those that are not new. Files that were not read are gone. Returns
-/// `None` if this build cannot read the earlier facts of a file.
+/// Compare live links with earlier facts for existing files, treating missing files as removals.
+/// Return `None` if prior facts cannot be loaded for the comparison.
 pub(crate) fn changed_links(
     workspace_root: &Path,
     paths: &[String],
@@ -395,16 +383,15 @@ pub(crate) fn changed_links(
     Some(changed)
 }
 
-/// Adds the relations from `sources` that follow from the symbols of PHP and Blade files.
-///
-/// `linked` has these files and all that declare a name they refer to.
+/// Resolve PHP and Blade relations from `sources`. `linked` must also include all files
+/// declaring names referenced by those sources.
 pub(super) fn push_symbol_relations(
     mut linked: Vec<LinkedSource>,
     sources: Sources<'_>,
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
 ) {
-    // The first of several symbols with the same name wins, so the files need a fixed order.
+    // Resolve duplicate names deterministically: the first declaration in path order wins.
     linked.sort_by(|left, right| left.path.cmp(&right.path));
     let witness_by_path = path_witness
         .iter()
@@ -494,7 +481,7 @@ pub(super) fn apply_symbol_terms(
     strongest_symbol_anchors(symbols, witness, &projection.path)
 }
 
-/// Each different term of a symbol weighs 2, and its kind 1 more.
+/// Count each distinct symbol term once, with separate evidence for the symbol kind.
 fn add_symbol_terms(
     symbols: &[SymbolDefinition],
     witness: &StoredPathWitnessProjection,
@@ -504,7 +491,7 @@ fn add_symbol_terms(
         .into_iter()
         .collect::<Vec<_>>();
     terms.reserve(symbols.len());
-    // Most terms of a symbol are the few that all symbols of its kind have.
+    // Aggregate common kind terms before allocating owned strings.
     let mut kind_term_weights = Vec::<(&str, usize)>::new();
     let mut kind_terms = Vec::new();
     for symbol in symbols {

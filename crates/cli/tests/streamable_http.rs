@@ -1,8 +1,5 @@
-//! Real-process regression coverage for stateful Streamable HTTP session loss and recovery hints.
-//!
-//! Exercises process replacement, explicit termination, session isolation, and real idle expiry
-//! while preserving rmcp's 404 body and requiring clients to perform a fresh initialization. No
-//! external services or semantic models are needed.
+//! Stateful Streamable HTTP recovery after process replacement, termination, and idle expiry.
+//! A lost session must preserve rmcp's 404 body and direct the client to initialize again.
 
 use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, Stdio};
@@ -257,12 +254,11 @@ async fn termination_preserves_other_sessions_and_auth_protocol_boundaries() {
     );
     server.assert_tools_work(&other).await;
 
-    // rmcp 2 took this for a failed `initialize` and answered 422. rmcp 3 asks for the session ID,
-    // for which the MCP specification names 400.
+    // An omitted session ID is a bad request, not a lost session eligible for a recovery hint.
     let no_session = server.post(None, tools_list()).await;
     assert_eq!(no_session.status(), StatusCode::BAD_REQUEST);
     assert!(!no_session.headers().contains_key(RECOVERY));
-    // Protocol 2026-07-28 has no sessions, and its requests need the token all the same.
+    // Sessionless requests still require bearer authentication.
     for (method, token, status) in [
         ("server/discover", TOKEN, StatusCode::OK),
         ("tools/list", TOKEN, StatusCode::OK),

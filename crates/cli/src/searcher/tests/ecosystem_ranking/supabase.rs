@@ -1,4 +1,4 @@
-//! Regression tests for Supabase monorepo hybrid ranking across edge functions, migrations, and client SDK witnesses.
+//! Supabase Studio UI, test, and runtime witnesses must outrank docs, templates, and metadata.
 
 use super::*;
 

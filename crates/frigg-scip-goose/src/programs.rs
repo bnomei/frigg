@@ -1,39 +1,36 @@
-//! Which files form a program.
+//! Reconstructs Goose programs from entry points and transitive imports.
 //!
-//! An import only loads a file. Everything that a program declares is visible in all of its files,
-//! so a file also sees what another file imports. Programs are not listed anywhere: any file can be
-//! compiled, and a repository often has hundreds of tests that declare the same names. A name is
-//! certain if it means the same in every program that has the file.
+//! Visibility is program-wide, not file-local. Shared files need the set of programs that
+//! include them so unrelated declarations in other programs cannot affect their links.
 
 use frigg_scip::{Budget, Source};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{Facts, ImportedFrom, ItemKind};
 
-/// The number of a file, with those of the library first.
+/// Bundled library files occupy the first IDs.
 pub type FileNumber = u32;
 
-/// The program that has all files of the library and nothing else. Library files only see each
-/// other.
+/// Synthetic program isolating library declarations from their callers.
 pub const LIBRARY: u32 = 0;
 
 /// Packages that the compiler knows without a declaration.
 const KNOWN_PACKAGES: &[&str] = &["audio", "gfx", "physics", "ui"];
 
-/// If more files than this could be the one that an import means, nothing is known about it.
+/// Imports with more candidate files remain unresolved.
 const MAX_CHOICES: usize = 4;
 
-/// Stands for the directory of the library that comes with this crate. No file can be there.
+/// Reserved path prefix for bundled sources.
 const IN_LIBRARY: &str = "<library>/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Imported {
     File(FileNumber),
-    /// Something of a package that is not in the repository.
+    /// External package dependency.
     Outside,
-    /// A file that the repository should have. A build could make it, or it has another name now.
+    /// Expected repository file absent from the index.
     Missing,
-    /// The programs of the file disagree, or it could be another one of the repository.
+    /// Multiple possible repository targets or disagreement between programs.
     Unclear,
 }
 
@@ -41,62 +38,53 @@ pub struct Programs {
     library_files: usize,
     /// The file with the entry point, by program.
     pub roots: Vec<FileNumber>,
-    /// All different sets of programs, in ascending order.
+    /// Interned membership sets with sorted program IDs.
     sets: Vec<Vec<u32>>,
-    /// By file.
+    /// Program set ID by file.
     set: Vec<u32>,
-    /// By set: whether a program has files of which nothing is known, and whether they can be from
-    /// this repository.
+    /// Aggregated uncertainty for each interned set.
     unknown: Vec<Unknown>,
-    /// What the imports of every file lead to.
     pub imports: Vec<Vec<Imported>>,
-    /// The files of the library that programs use, which can be one of the repository.
+    /// Standard library file IDs, including a local copy if present.
     library: Vec<FileNumber>,
 }
 
-/// What nobody knows about a program.
+/// Sources of uncertainty shared by files with identical program membership.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unknown {
-    /// Code of packages is a part of it. By convention, they declare everything in namespaces of
-    /// their own.
+    /// External packages conventionally declare names in their own namespaces.
     pub outside: bool,
-    /// Files of it are missing. What they declare is hardly ever something that the program has
-    /// anyway.
+    /// An expected source file is missing.
     pub missing: bool,
-    /// Code of the repository can be a part of it.
+    /// An unresolved import or unread file may introduce repository declarations.
     pub inside: bool,
-    /// A file of it is broken where it declares something.
+    /// A parse error may conceal declarations.
     pub is_damaged: bool,
-    /// It has no entry point, so it is a part of others that can load more files. A file that also
-    /// is in a whole program makes sense without those, so this does not count for it.
+    /// No complete program includes this file, so its caller may load additional files.
     pub is_part: bool,
 }
 
 impl Unknown {
-    /// Whether what the repository has elsewhere can be a part of the program. The path of an import
-    /// can be out of date.
+    /// A partial program or stale import path can admit other repository files.
     pub fn can_have_others(self) -> bool {
         self.is_part || self.outside || self.missing
     }
 }
 
-/// A directory and the name of each package, for imports that a file of a program makes.
+/// Import search context shared by files in a program or package.
 #[derive(PartialEq, Eq, Hash, Clone)]
 struct Surroundings {
-    /// The directory of the program or package.
     directory: String,
-    /// Whether the root file has an entry point. Only then are these all the packages.
+    /// Only an entry point supplies a complete package list.
     is_program: bool,
     packages: Vec<(String, Option<String>)>,
 }
 
-/// What an import leads to.
 #[derive(Clone)]
 enum Edge {
-    /// Also where the imported file looks for its own ones.
+    /// Target and search context for its transitive imports.
     One(Imported, u32),
-    /// The program is compiled in a way that only its build knows, such as from a copy, and these
-    /// are the files that the import can mean.
+    /// Plausible targets when the import root is uncertain.
     Several(Vec<(FileNumber, u32)>),
 }
 
@@ -104,9 +92,8 @@ struct Finder<'a> {
     sources: &'a [Source<Facts>],
     library_files: usize,
     by_path: FxHashMap<&'a str, FileNumber>,
-    /// Files by the last part of their path.
     by_name: FxHashMap<&'a str, Vec<FileNumber>>,
-    /// The directory of a standard library in the repository, which is a compiler's then.
+    /// A unique local copy of the standard library overrides the bundled copy.
     own_library: Option<String>,
     budget: &'a Budget,
     surroundings: Vec<Surroundings>,
@@ -192,10 +179,8 @@ impl<'a> Finder<'a> {
             .copied()
     }
 
-    /// Where the imports of a program start, which is the directory of its root file.
-    ///
-    /// If something is not there, the program is compiled in some other way, for example from a
-    /// copy. Then it is the next directory around the file that has the most of it.
+    /// Chooses the directory resolving the most program-relative imports, breaking ties
+    /// in favor of the nearest ancestor of the root file, including its own directory.
     fn start(&mut self, root: FileNumber, is_program: bool) -> u32 {
         let path = self.sources[root as usize].path.as_str();
         let own = directory(path);
@@ -214,8 +199,7 @@ impl<'a> Finder<'a> {
             let package = path.split('/').next().unwrap_or(path);
             packages.iter().any(|(name, _)| name == package) || self.library_file(path).is_some()
         };
-        // If the root file has no import that starts there, it is the first of the files beside it
-        // that has one, or the files beside those.
+        // Follow relative imports breadth-first until a file constrains the import root.
         let mut wanted = Vec::new();
         let mut files = vec![root];
         let mut seen = FxHashSet::from_iter([root]);
@@ -268,7 +252,7 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// A module of the standard library, in the repository or as this crate has it.
+    /// Prefer the repository's standard library over the bundled copy.
     fn library_file(&self, path: &str) -> Option<FileNumber> {
         if let Some(directory) = &self.own_library {
             return self.file(directory, path);
@@ -304,7 +288,6 @@ impl<'a> Finder<'a> {
 
     fn edge(&mut self, file: FileNumber, from: u32, path: &str, kind: &ImportedFrom) -> Edge {
         let edge = |to| Edge::One(to, from);
-        // Paths and lists of packages are put together for every import.
         let path_bytes = path.len() + self.sources[file as usize].path.len();
         let packages = self.surroundings[from as usize].packages.len();
         if !self.budget.spend(path_bytes / 16 + packages + 4) {
@@ -313,7 +296,7 @@ impl<'a> Finder<'a> {
         let importer = directory(&self.sources[file as usize].path);
         let surroundings = self.surroundings[from as usize].clone();
         let package = path.split('/').next().unwrap_or(path);
-        // In the package itself, its name is that of a directory or file like any other.
+        // Inside a package its own name is an ordinary path segment.
         let is_outside =
             |directory: &Option<String>| directory.as_ref() != Some(&surroundings.directory);
         let mut declared = surroundings.packages.iter();
@@ -334,7 +317,7 @@ impl<'a> Finder<'a> {
                 };
             }
             (_, Some((_, directory))) => directory.clone(),
-            // Only the root file has to declare packages, but a library alone says it too.
+            // Package declarations are required only at the root of a complete program.
             (ImportedFrom::Source(source), None) => {
                 let is_path = source.starts_with(['.', '/']);
                 is_path.then(|| joined(importer, source)).flatten()
@@ -390,7 +373,6 @@ impl<'a> Finder<'a> {
         Edge::One(to, from_directory)
     }
 
-    /// Whether the repository has anything in a directory.
     fn has_files(&self, directory: &str) -> bool {
         let files = &self.sources[self.library_files..];
         let first = files.partition_point(|file| file.path.as_str() < directory);
@@ -399,8 +381,7 @@ impl<'a> Finder<'a> {
             .is_some_and(|file| file.path.starts_with(directory))
     }
 
-    /// The files that an import can mean if there is none where it should be, and the directories
-    /// where its path starts.
+    /// Suffix matches and their import roots, including one extra to detect overflow.
     fn elsewhere(&self, path: &str) -> Vec<(FileNumber, &'a str)> {
         let name = format!("{}.goose", &path[directory(path).len()..]);
         let files = self
@@ -420,7 +401,7 @@ impl<'a> Finder<'a> {
 }
 
 impl Edge {
-    /// An import whose file is not where it should be, but which can mean one of others.
+    /// Only complete programs can disambiguate imports by path suffix.
     fn one_of(others: Vec<(FileNumber, u32)>, is_program: bool, from: u32) -> Self {
         match *others {
             [] => Self::One(Imported::Missing, from),
@@ -430,7 +411,6 @@ impl Edge {
         }
     }
 
-    /// Where the import leads in one of the ways to compile the program.
     fn choose(&self, way: usize) -> (Imported, u32) {
         match self {
             Self::One(to, from) => (*to, *from),
@@ -467,8 +447,7 @@ impl Programs {
         by_file[..library_files].fill(vec![LIBRARY]);
         let mut add = |finder: &mut Finder<'_>, by_file: &mut [Vec<u32>], root, is_program| {
             let start = finder.start(root, is_program);
-            // If an import can mean several files, each of them makes another program. What all of
-            // these agree on is certain.
+            // Resolve alternatives as separate programs so only shared targets survive.
             let (mut way, mut ways) = (0, 1);
             while way < ways {
                 programs.roots.push(root);
@@ -491,7 +470,7 @@ impl Programs {
                 add(&mut finder, &mut by_file, file, true);
             }
         }
-        // Others are compiled as a part of a program that is not here, such as a library.
+        // Files unreachable from `main` may be fragments of an external program.
         let alone = project
             .clone()
             .filter(|file| by_file[*file as usize].is_empty());
@@ -517,8 +496,7 @@ impl Programs {
         programs
     }
 
-    /// Goes through the files of the last program. Also returns how many ways there are to compile
-    /// it.
+    /// Follows one import alternative and reports how many alternatives the edges expose.
     fn follow(
         &mut self,
         finder: &mut Finder<'_>,
@@ -532,7 +510,7 @@ impl Programs {
         let mut pending = vec![root];
         by_file[root.0 as usize].push(program);
         while let Some((file, from)) = pending.pop() {
-            // Four bytes are kept, and as many again in the sets.
+            // Charge both the per-file membership and its copy in the interned set.
             if !finder.budget.spend(2) {
                 break;
             }
@@ -593,12 +571,11 @@ impl Programs {
         }
     }
 
-    /// The programs that have a file.
     pub fn of(&self, file: FileNumber) -> &[u32] {
         &self.sets[self.set[file as usize] as usize]
     }
 
-    /// Whether a package can load a file although the repository does not say so.
+    /// Packages may implicitly load standard library files.
     pub fn is_in_library(&self, file: FileNumber) -> bool {
         self.library.binary_search(&file).is_ok()
     }
@@ -607,8 +584,7 @@ impl Programs {
         self.set[one as usize] == self.set[other as usize]
     }
 
-    /// What is not known about the programs that have a file. Files of the library do not know the
-    /// programs that load them.
+    /// Library resolution is independent of importing programs.
     pub fn unknown(&self, file: FileNumber) -> Unknown {
         if (file as usize) < self.library_files {
             return Unknown::default();

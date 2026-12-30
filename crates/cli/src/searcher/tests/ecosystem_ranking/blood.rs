@@ -1,10 +1,9 @@
-//! Regression tests for Blood hybrid ranking that finds `main.blood` and `*_tests.blood` among prose and scripts.
+//! Blood entrypoint and test recognition in a flat CLI package.
 
 use super::*;
 use crate::searcher::policy::PostSelectionTrace;
 
-/// The layout of a small Blood command line program: a flat package next to guides and Python
-/// scripts that repeat the words of the question more often than the source does.
+/// Guides and Python scripts deliberately repeat more query terms than the Blood sources.
 const CLI_FILES: &[(&str, &str)] = &[
     (
         "main.blood",
@@ -104,8 +103,7 @@ fn hybrid_ranking_blood_test_queries_count_tests_files_as_tests() -> FriggResult
         "Which files decode the charset, and which tests cover it?",
     )?;
     assert_eq!(paths[..2], ["charset.blood", "charset_tests.blood"]);
-    // When `charset_tests.blood` is not known to be a test, `post_selection.runtime_companion_tests`
-    // looks for one and puts the unrelated Python test in place of a selected file.
+    // The selected `*_tests.blood` must satisfy the companion rule without a Python fallback.
     assert!(
         trace.events.is_empty() && !paths.contains(&"tests/crawl_hostile.py".to_owned()),
         "the selected Blood test should satisfy the companion-test rule: {paths:?} trace={trace:?}"

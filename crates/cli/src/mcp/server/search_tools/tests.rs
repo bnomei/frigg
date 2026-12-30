@@ -1,4 +1,4 @@
-//! Regression tests for hybrid search warning metadata and lexical-only fallback response shaping.
+//! Search metadata, context-efficiency accounting, and hybrid fallback behavior.
 
 use super::*;
 use crate::mcp::types::ResponseFreshnessBasisMetadata;

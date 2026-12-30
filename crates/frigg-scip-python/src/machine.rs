@@ -1,11 +1,8 @@
-//! Runs the programs of [`crate::code`] on types instead of values.
+//! Abstract interpreter for Python scope headers and bodies. Inference rounds run
+//! outlines to update project bindings; file resolution runs full programs to emit links.
 //!
-//! A machine goes through the header or body of one scope and knows at every step what each variable
-//! can hold there. Code outlines run in the rounds of [`crate::project`] and say what the scope hands
-//! out. Whole code runs once more when a file is resolved, and leaves a [`Link`] for every name.
-//!
-//! The steps can come from a damaged state, so nothing here relies on them to fit together. What is
-//! missing on the stack is unknown, and a branch that never started does not end.
+//! Damaged stored programs may contain unbalanced instructions. Missing stack values
+//! are unknown and unmatched control-flow terminators are ignored.
 
 use std::collections::BTreeMap;
 
@@ -23,57 +20,53 @@ use crate::project::{Binding, Exported, File, Project};
 use crate::types::{Atom, Form, List, ScopeId, Sources, Special, Target, Ty, Types, VariableId};
 use crate::view::{Member, View};
 
-/// How often code with loops runs until nothing changes any more.
+/// Cap loop convergence passes per scope program.
 const MAX_PASSES: usize = 5;
 
-/// What a unit hands out for a place in the values of a project.
+/// Contribution to a project binding slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Write {
     pub slot: u32,
     pub binding: Binding,
-    /// An annotation says it.
+    /// Annotation-backed writes take precedence over inferred types.
     pub is_declared: bool,
 }
 
-/// What one run in a round found.
+/// Dependencies and writes from one inference unit.
 #[derive(Debug, Default)]
 pub(crate) struct Output {
-    /// Sorted by slot. A program always writes the same ones.
+    /// Sorted by slot; the set of written slots is fixed across rounds.
     pub writes: Vec<Write>,
     pub reads: Vec<u32>,
     pub steps: u64,
-    /// It took too many steps, so not all of this is known.
+    /// Results are incomplete because the unit exhausted its budget.
     pub is_cut: bool,
 }
 
-/// Where a name in the text leads.
+/// Candidate definitions for a source occurrence.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Link {
     pub at: At,
     pub sources: Sources,
-    /// It can mean something in the project that is not known.
+    /// Additional project targets may exist.
     pub is_open: bool,
-    /// It is the name of an argument.
     pub is_keyword: bool,
-    /// What a variable holds after the assignment here.
+    /// Post-assignment type for a stored name.
     pub ty: Ty,
 }
 
-/// What running the whole code of a header or body says.
 pub(crate) struct Links {
     pub links: Vec<Link>,
-    /// The bases that the header of a class names.
     pub bases: Vec<Ty>,
 }
 
-/// What a variable holds, if it holds anything.
+/// `None` means unbound, distinct from a binding of unknown type.
 type Value = Option<Binding>;
 
-/// The end of a branch.
+/// Branch-local changes retained after rollback.
 struct End {
-    /// The length of the log when it started.
+    /// Rollback log length at branch entry.
     mark: usize,
-    /// What it changed.
     changes: Vec<(u32, Value)>,
     is_dead: bool,
 }
@@ -81,11 +74,10 @@ struct End {
 struct Split {
     start: usize,
     ends: Vec<End>,
-    /// The branch that has not ended yet.
     open: Option<(usize, bool)>,
-    /// For `try`, where its part of the history starts.
+    /// Start of the exception history for `try` blocks.
     history: Option<usize>,
-    /// The jumps out of it to a loop around it.
+    /// Loop jumps crossing this split.
     jumps: Jumps,
 }
 
@@ -94,20 +86,19 @@ struct Loop {
     number: u32,
     is_endless: bool,
     was_dead: bool,
-    /// How many places leave it, only by `break` if it is endless.
+    /// Reachable exits; only `break` exits an endless loop.
     count: usize,
-    /// What the variables hold there that it changes, and in how many of these places it did.
+    /// Joined exit bindings and number of exits that wrote each variable.
     ends: BTreeMap<u32, (Value, usize)>,
 }
 
-/// The code after `finally`.
+/// Saved control flow while evaluating a `finally` block.
 struct Ending {
-    /// The length of the log when it started.
     mark: usize,
-    /// What the code before it changed, if it came to its end.
+    /// Writes on normal completion before `finally`.
     normal: Vec<(u32, Value)>,
     was_dead: bool,
-    /// `break` and `continue` in the code before it, which run it as well.
+    /// Pending loop jumps that must pass through `finally`.
     jumps: Jumps,
 }
 
@@ -130,24 +121,21 @@ pub(crate) struct Machine<'v, 'p, 'c> {
     names: &'c [Name],
     id: ScopeId,
     scope: &'c Scope,
-    /// The class around the code.
     class: Option<ScopeId>,
 
     stack: Vec<Ty>,
     values: Vec<Value>,
-    /// What variables held before each change, to go back to the start of a branch.
+    /// Previous bindings for rollback to branch entry.
     log: Vec<(u32, Value)>,
-    /// What variables got while a `try` is open.
+    /// Intermediate writes visible to exception handlers.
     history: Vec<(u32, Value)>,
     tries: u32,
     frames: Vec<Frame>,
-    /// The places of loops in the frames.
+    /// Indices of enclosing loops in the frame stack.
     loops: Vec<usize>,
-    /// Nothing gets to this place.
     is_dead: bool,
-    /// Types of variables from annotations in the code.
     declared: FxHashMap<u32, Ty>,
-    /// What variables can hold when a loop starts again, by its number.
+    /// Loop-entry bindings keyed by loop and variable.
     heads: BTreeMap<(u32, u32), Value>,
     next_heads: BTreeMap<(u32, u32), Value>,
 
@@ -157,7 +145,7 @@ pub(crate) struct Machine<'v, 'p, 'c> {
     decorated: Ty,
     bases: Vec<Ty>,
     metaclass: Ty,
-    /// The class or function that is about to be bound to a variable of another scope.
+    /// Pending definition to bind in the parent scope.
     defined: Option<ScopeId>,
     writes: BTreeMap<u32, Write>,
     links: Vec<Link>,
@@ -170,7 +158,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         Self::for_code(view, file, (&file.code, &file.names), id, scope)
     }
 
-    /// A machine for a scope in the whole code of a file.
     pub(crate) fn for_code(
         view: &'v View<'p>,
         file: &'p File,
@@ -220,7 +207,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The links of the names in the header or body.
     pub(crate) fn links(mut self, is_header: bool) -> Links {
         self.go(is_header);
         Links {
@@ -236,7 +222,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             false => &self.scope.body,
         };
         for pass in 1..=MAX_PASSES {
-            // Setting everything up takes time as well.
+            // Charge scope setup on every loop pass.
             let size = 8 * self.scope.parameters.len() + self.scope.variables.len() / 4;
             _ = self.infer.spend(size);
             self.start(is_header);
@@ -251,7 +237,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             }
             let mut next = std::mem::take(&mut self.next_heads);
             if pass + 1 == MAX_PASSES {
-                // This has no end.
+                // Widen unstable loop heads before the final pass.
                 for binding in next.values_mut().flatten() {
                     binding.ty = self.join(binding.ty, Ty::UNKNOWN);
                 }
@@ -261,7 +247,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.finish(is_header);
     }
 
-    /// Everything as it is before the first step.
     fn start(&mut self, is_header: bool) {
         self.stack.clear();
         self.values.clear();
@@ -324,13 +309,13 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// Others only see what the variables of a module or class hold at the end of its code.
+    /// Only final module and class bindings are visible outside the scope.
     fn keep_last(&mut self) {
         if self.is_dead || self.is_exhausted() {
             return;
         }
         for variable in 0..self.values.len() as u32 {
-            // Without a value, `del` took it away.
+            // `del` leaves the binding absent.
             let deleted = Binding {
                 ty: Ty::NEVER,
                 sources: Sources::ABSENT,
@@ -345,7 +330,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// What the body of a function returns.
     fn result(&mut self) -> Ty {
         let flags = self.scope.flags;
         if flags.has(Flags::ABSTRACT) || self.is_exhausted() {
@@ -371,14 +355,12 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         if !self.is_dead {
             returns = self.join(returns, Ty::NONE);
         }
-        // A subclass knows better.
+        // An empty abstract method does not constrain subclass return types.
         if self.is_abstract && matches!(returns, Ty::NEVER | Ty::NONE) {
             return Ty::UNKNOWN;
         }
         returns
     }
-
-    // Short names.
 
     fn project(&self) -> &'p Project {
         self.infer.view.project
@@ -403,7 +385,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             .unwrap_or(Name::none())
     }
 
-    /// A scope of this file.
     fn scope_id(&self, number: u32) -> Option<ScopeId> {
         let count = self.file.code.scopes.len() as u32;
         (number < count).then(|| ScopeId(self.file.first + number))
@@ -428,18 +409,15 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         !self.infer.spend(0)
     }
 
-    // Variables.
-
     fn is_named(&self, variable: u32) -> bool {
         let variable = self.scope.variables.get(variable as usize);
         variable.is_some_and(|variable| variable.kind != VariableKind::Hidden)
     }
 
-    /// What a variable holds after two ways to the same place.
     fn join_values(&self, variable: u32, one: Value, other: Value) -> Value {
         match (one, other) {
             (Some(one), Some(other)) => Some(self.join_bindings(one, other)),
-            // What is known about an attribute has to hold on all ways.
+            // Attribute facts must hold on every incoming path.
             _ if !self.is_named(variable) => None,
             (Some(only), None) | (None, Some(only)) => Some(match self.scope.kind {
                 ScopeKind::Module | ScopeKind::Class => Binding {
@@ -476,7 +454,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.values.get(variable as usize).copied().flatten()
     }
 
-    /// The variables that changed since a place in the log.
     fn changes(&self, mark: usize) -> Vec<(u32, Value)> {
         let log = self.log.get(mark..).unwrap_or(&[]);
         if !self.infer.spend(log.len()) {
@@ -502,7 +479,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// Adds possibilities to variables. The list is sorted by variable.
+    /// Input must be sorted by variable for grouped joins.
     fn join_all_into(&mut self, all: &[(u32, Value)]) {
         for group in all.chunk_by(|one, other| one.0 == other.0) {
             let variable = group[0].0;
@@ -513,8 +490,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             self.set(variable, value);
         }
     }
-
-    // Branches.
 
     fn then(&mut self) {
         let (mark, is_dead) = (self.log.len(), self.is_dead);
@@ -542,7 +517,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// Goes on with what variables can hold after an exception anywhere in a `try`.
+    /// An exception can observe any intermediate binding in the `try` block.
     fn except(&mut self) {
         let Some(Frame::Split(Split {
             history: Some(start),
@@ -565,7 +540,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// Goes on with what variables can hold wherever the code before `finally` ends.
+    /// `finally` runs on normal and exceptional exits, including loop jumps.
     fn finally(&mut self) {
         let Some(Frame::Split(split)) = self.frames.last() else {
             return;
@@ -581,7 +556,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         if !self.infer.spend(all.len() + normal.len()) {
             return;
         }
-        // The oldest value of each variable is the one from before.
+        // Reverse insertion retains the pre-try value for each variable.
         let old = self.log.get(mark..).unwrap_or(&[]).iter().rev().copied();
         all.extend(old.collect::<FxHashMap<_, _>>());
         all.sort_by_key(|(variable, _)| *variable);
@@ -598,7 +573,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.is_dead = was_dead;
     }
 
-    /// What the code after `finally` did not change is as it was before.
+    /// Replay pending jumps and restore normal-path values not overwritten by `finally`.
     fn end_finally(&mut self) {
         let Some(Frame::Finally(_)) = self.frames.last() else {
             return;
@@ -638,7 +613,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         {
             return;
         }
-        // The log has what happened next to the branches.
+        // Branch-local writes were rolled back; the log retains intervening writes.
         let between = self.log.split_off(start);
         let mut is_alive = falls_through && !self.is_dead;
         let is_dead = !is_alive && ends.iter().all(|end| end.is_dead);
@@ -646,7 +621,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let ends = ends.into_iter().filter(|end| is_dead || !end.is_dead);
         let ends = ends.collect::<Vec<_>>();
 
-        // Changes with their place in the log, and those in branches with the number of the branch.
+        // Index intervening writes by log position and branch-local writes by branch.
         let between = between.into_iter().zip(start..);
         let mut old = between
             .map(|((variable, value), place)| (variable, place, value))
@@ -686,7 +661,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             for (.., value) in own_new {
                 add(*value);
             }
-            // Branches that did not change the variable have what it held when they started.
+            // Unmodified paths contribute the binding at branch entry.
             let (mut first, mut first_new) = (0, 0);
             let periods = own_old.iter().map(|(_, place, value)| (*place, *value));
             for (last, value) in periods.chain([(usize::MAX, now)]) {
@@ -702,8 +677,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
         self.is_dead = is_dead;
     }
-
-    // Loops.
 
     fn start_loop(&mut self, number: u32, is_endless: bool) {
         let known = self.heads.range((number, 0)..=(number, u32::MAX));
@@ -723,7 +696,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }));
     }
 
-    /// Notes what variables hold where a loop ends or starts again.
+    /// Accumulate loop exits and back edges separately.
     fn leave(&mut self, starts_again: bool) {
         let place = self.loops.last().copied();
         let frame = place.and_then(|place| self.frames.get_mut(place));
@@ -761,7 +734,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         if let Some(Frame::Loop(around)) = self.frames.get_mut(place) {
             around.ends = ends;
         }
-        // The code after `finally` runs on the way there.
+        // Loop jumps must execute intervening `finally` blocks.
         for frame in self.frames.iter_mut().skip(place + 1) {
             let jumps = match frame {
                 Frame::Split(split) => &mut split.jumps,
@@ -785,7 +758,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.go_back(around.start);
         self.is_dead = around.was_dead || around.is_endless && around.count == 0;
         for (variable, (value, count)) in around.ends {
-            // Where nothing changed it, it has what it held at the start.
+            // Include the entry value for zero iterations or exits without a write.
             let is_same_everywhere = around.is_endless && count == around.count;
             let value = match is_same_everywhere {
                 true => value,
@@ -794,8 +767,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             self.set(variable, value);
         }
     }
-
-    // The stack.
 
     fn push(&mut self, ty: Ty) {
         self.stack.push(ty);
@@ -810,8 +781,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.stack.drain(start..).collect()
     }
 
-    // Links and values.
-
     fn link(&mut self, at: At, sources: Sources, is_open: bool) {
         if !at.is_none() {
             self.links.push(Link {
@@ -824,7 +793,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The link of a name that gets this value.
     fn link_stored(&mut self, at: At, Binding { ty, sources }: Binding) {
         self.link(at, sources, sources == Sources::EMPTY);
         if let Some(link) = self.links.last_mut().filter(|link| link.at == at) {
@@ -832,7 +800,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The link of a name with this value.
     fn link_binding(&mut self, at: At, binding: Binding) {
         let is_open = !at.is_none()
             && (self.is_lost(binding) || self.types().atoms(binding.ty).contains(&Atom::Unknown));
@@ -846,23 +813,21 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.link(at, found.all_sources(), is_open);
     }
 
-    /// Whether an object from outside can have this attribute from the project.
+    /// An external object may expose project-defined attributes.
     fn is_given(&self, name: u32, sources: Sources) -> bool {
         let text = || self.code.names.get(name as usize);
         sources == Sources::EMPTY
             && (self.code.set_names.binary_search(&name).is_ok()
-                // In `click`, `context.obj` is what the program puts there.
+                // Click exposes application data through `context.obj`.
                 || self.name(name) == self.infer.known().obj
                 || text().is_some_and(|name| self.infer.view.is_about_project(name)))
     }
 
-    /// Whether nothing tells where a value comes from.
     fn is_lost(&self, Binding { ty, sources }: Binding) -> bool {
         let mut targets = self.types().targets(sources).iter();
         targets.all(|target| *target == Target::Absent) && !self.types().is_from_outside(ty)
     }
 
-    /// The link of the name of an argument.
     fn link_keyword(&mut self, at: At, found: Found) {
         self.link(at, found.all_sources(), found.is_open);
         if let Some(link) = self.links.last_mut().filter(|link| link.at == at) {
@@ -898,7 +863,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.writes.insert(slot, write);
     }
 
-    /// The place for a variable of this scope that others can see.
     fn shared_slot(&self, variable: u32) -> Option<u32> {
         let own = self.scope.variables.get(variable as usize)?;
         let is_public = own.is_shared
@@ -907,7 +871,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.project().slot(self.id, variable).filter(|_| is_public)
     }
 
-    /// The type for a variable after a value was assigned that has an annotation as well.
+    /// Prefer an assigned project type when it narrows the annotation.
     fn assigned(&self, declared: Ty, value: Ty) -> Ty {
         if declared.is_unknown() || matches!(declared, Ty::OUTSIDE | Ty::NEVER) {
             return value;
@@ -926,7 +890,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let atoms = self.types().atoms(value);
         let is_narrower = value != Ty::NEVER
             && atoms.iter().all(|atom| {
-                // The annotation tells more about the arguments of generic classes.
+                // Preserve generic arguments supplied only by the annotation.
                 let has_arguments = |class| match *atom {
                     Atom::Instance(_, List::EMPTY) => {
                         let info = self.infer.view.class(class);
@@ -945,7 +909,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         if is_narrower { value } else { declared }
     }
 
-    /// Some values know the name that they are assigned to.
+    /// Type variables and typing intrinsics derive their identities from the target.
     fn named_value(&self, id: VariableId, name: Name, ty: Ty) -> Ty {
         let known = self.infer.known();
         match self.types().atoms(ty) {
@@ -957,13 +921,12 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             [Atom::Instance(class, _)] if *class == known.special => {
                 special(name).map_or(Ty::UNKNOWN, |special| self.one(Atom::Special(special)))
             }
-            // `...` in the place of a value.
+            // A stub ellipsis supplies no runtime value type.
             [Atom::Special(Special::Never)] => Ty::UNKNOWN,
             _ => ty,
         }
     }
 
-    /// The definition that an assignment to a variable makes.
     fn own_sources(&self, id: VariableId, scope: &Scope) -> Sources {
         let variable = scope.variables.get(id.number as usize);
         match variable.is_some_and(|variable| variable.is_assigned && variable.name != NONE) {
@@ -972,8 +935,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The classes and functions with the name of a variable, for assignments to that name in
-    /// places where none of them is bound.
+    /// Fallback definitions for assignments without a bound class or function on this path.
     fn definitions(&self, variable: u32) -> Sources {
         let Some(name) = self.scope.variables.get(variable as usize) else {
             return Sources::EMPTY;
@@ -1005,7 +967,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let ty = self.named_value(id, name, value);
         let mut sources = self.own_sources(id, self.scope);
         if sources == Sources::EMPTY {
-            // `f = decorated(f)` is still `f`.
+            // Applying a decorator by assignment preserves the original definition.
             sources = match self.held(variable) {
                 Some(old) => self.types().present(old.sources).0,
                 None => self.definitions(variable),
@@ -1020,7 +982,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.set(variable, Some(Binding { ty, sources }));
     }
 
-    /// Binds what an import or a definition gives.
     fn bind(&mut self, variable: u32, binding: Binding) {
         self.write(self.shared_slot(variable), binding, false);
         self.set(variable, Some(binding));
@@ -1051,7 +1012,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.link_stored(at, Binding { ty, sources });
     }
 
-    /// Binds an attribute of `self`. Returns what is known about it then.
     fn store_self(&mut self, variable: u32, at: At, value: Ty, is_declared: bool) -> Ty {
         let Some(class) = self.class else {
             return value;
@@ -1082,7 +1042,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The type of an attribute of `self`, which can be a property.
     fn own_attribute(&self, id: VariableId) -> Ty {
         let variable = self
             .project()
@@ -1095,8 +1054,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.infer.attribute(own, name).ty
     }
 
-    // Names.
-
     fn local(&mut self, variable: u32, at: At) -> Ty {
         let (id, name) = self.own_variable(variable);
         let own = Binding {
@@ -1106,10 +1063,10 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let binding = match self.held_or_elsewhere(variable) {
             _ if self.is_exhausted() => own,
             Some(binding) => binding,
-            // Nothing bound it on the way here. Functions do not look any further.
+            // Unbound function locals still shadow outer names.
             None => match self.scope.kind {
                 ScopeKind::Function | ScopeKind::Lambda => own,
-                // Code in a string can use a name before it is bound.
+                // String annotations can refer to later bindings.
                 _ => self
                     .elsewhere(name)
                     .unwrap_or_else(|| self.infer.view.variable(id)),
@@ -1119,21 +1076,20 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         binding.ty
     }
 
-    /// The value of a variable of this scope here, if anything has bound it.
     fn held_or_elsewhere(&self, variable: u32) -> Value {
         let binding = self.held(variable)?;
         let (id, name) = self.own_variable(variable);
         let known = self.scope.variables.get(variable as usize);
         let is_rebound = known.is_some_and(|variable| variable.is_rebound);
         let binding = match is_rebound && self.scope.kind != ScopeKind::Class {
-            // Any call can run the code that binds it.
+            // A call may have rebound a shared variable.
             true => self.join_bindings(binding, self.infer.view.variable(id)),
             false => binding,
         };
         Some(self.or_elsewhere(binding, || self.elsewhere(name)))
     }
 
-    /// What a variable holds, or what its name means elsewhere if it can be without a value.
+    /// Consult an outer binding only on paths where the local binding is absent.
     fn or_elsewhere(&self, held: Binding, other: impl FnOnce() -> Option<Binding>) -> Binding {
         let (sources, can_be_absent) = self.types().present(held.sources);
         let held = Binding { sources, ..held };
@@ -1143,7 +1099,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// What a name means that the code around it has not bound yet.
     fn elsewhere(&self, name: Name) -> Option<Binding> {
         let module = ScopeId(self.file.first);
         if self.id != module
@@ -1163,8 +1118,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.infer.view.global(module, name)
     }
 
-    /// The value of a variable of a scope around this one, or what its name means elsewhere.
-    /// `is_early` asks for what it held where this scope is defined, if that is noted.
+    /// Prefer a recorded definition-time capture when `is_early` is set.
     fn outer_value(&self, scope: u32, variable: u32, is_early: bool) -> Binding {
         let Some(id) = self.scope_id(scope).filter(|_| !self.is_exhausted()) else {
             return Binding::UNKNOWN;
@@ -1192,7 +1146,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         (early != Binding::NOTHING).then_some(early)
     }
 
-    /// Notes what a scope that is defined here sees early.
+    /// Snapshot definition-time bindings for a nested scope.
     fn write_early(&mut self, id: ScopeId) {
         let project = self.project();
         let own = self.id.0 - self.file.first;
@@ -1208,7 +1162,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// What a scope that is defined here sees early in a variable of this one.
     fn held_early(&self, variable: u32) -> Binding {
         let held = self.held_or_elsewhere(variable);
         let held = held.or_else(|| match self.scope.kind {
@@ -1247,8 +1200,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    // Imports.
-
     fn module(&self, module: Resolved) -> Binding {
         match module {
             Resolved::Module(module) => self.project().module_binding(module),
@@ -1280,7 +1231,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 };
                 let project = self.project();
                 let inner = match binding {
-                    // `from . import name` in the package itself binds its own module.
+                    // Resolve `from . import name` inside the package to its own submodule.
                     Binding::NOTHING if module == project.module_of_scope(self.id) => {
                         project.modules.submodule(module, self.name(name.0))
                     }
@@ -1295,7 +1246,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.bind(variable, binding);
     }
 
-    /// `from module import *` replaces what the module has bound before.
+    /// A star import can shadow earlier module bindings.
     fn star(&mut self, import: u32) {
         let parts = self.file.imports.get(import as usize);
         let from = parts.and_then(|parts| parts.last()).copied();
@@ -1320,7 +1271,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             };
             let binding = match found {
                 Exported::Found(binding) => binding,
-                // The module does not always have it.
+                // Preserve the previous binding when the export is conditional.
                 Exported::Maybe(binding) if self.join_bindings(held, binding) == held => continue,
                 Exported::Maybe(_) | Exported::Open => self.join_bindings(held, Binding::UNKNOWN),
                 Exported::Outside | Exported::Nothing => continue,
@@ -1358,7 +1309,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let mut ty = self.infer.view.definition_value(id);
         let is_function = scope.kind == ScopeKind::Function;
         if is_function && head != id && !scope.flags.has(Flags::ACCESSOR) {
-            // All overloads count, and what implements them does not.
+            // Overload signatures supersede the implementation for call inference.
             let before = self.held(variable).map_or(Ty::NEVER, |known| known.ty);
             ty = match scope.flags.has(Flags::OVERLOAD) {
                 true => self.join(before, ty),
@@ -1372,8 +1323,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let sources = self.types().sources(&[Target::Scope(head)]);
         self.bind(variable, Binding { ty, sources });
     }
-
-    // Expressions.
 
     fn call(&mut self, first: u32, count: u32, place: Option<Place>) -> Ty {
         let count = count as usize;
@@ -1409,8 +1358,8 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.infer.call(callee, &given)
     }
 
-    /// What is known about attributes is not certain any more if the called code can assign to them.
-    /// Code that nobody knows can do that for all objects that it gets.
+    /// Invalidate attributes the callee can write. Unknown callees may modify any
+    /// attribute on the objects passed to them.
     fn forget_changed(&mut self, callee: Ty, places: &[Place]) {
         let chains = &self.scope.chains;
         if chains.is_empty() || !self.infer.spend(1 + chains.len() / 8) {
@@ -1426,7 +1375,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The parameters of a lambda have the types that are expected where it is written.
+    /// Infer lambda parameters from the expected callable type at the use site.
     fn tell_lambda(&self, value: Ty, expected: impl FnOnce(&Infer<'v, 'p>) -> Ty) {
         let project = self.project();
         let [Atom::Function(lambda, _)] = self.types().atoms(value) else {
@@ -1440,7 +1389,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             Atom::Callable(list) => Some(self.types().parts(*list)),
             _ => None,
         });
-        // Of several, the code can mean each.
+        // Join corresponding positions across candidate signatures.
         let list = lists.map(<[Ty]>::to_vec).reduce(|mut one, other| {
             one.truncate(other.len());
             let pairs = one.iter_mut().zip(other);
@@ -1469,7 +1418,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// `TypeVar("T", bound=Base)`
     fn type_variable(&self, given: &[Given]) -> Ty {
         let known = self.infer.known();
         let mut bound = Ty::NEVER;
@@ -1491,7 +1439,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         let Some(class) = self.class else {
             return Ty::UNKNOWN;
         };
-        // The method can be around the function that this is in.
+        // A nested function can refer to the enclosing method's receiver.
         let mut method = self.id;
         while let Some(parent) = project.parent(method)
             && parent != class
@@ -1536,7 +1484,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// The type of the elements of a list. Of an empty one nobody knows.
     fn element(&self, parts: &[Ty]) -> Ty {
         match parts {
             [] => Ty::UNKNOWN,
@@ -1544,7 +1491,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// `a and b` and `a or b`.
+    /// Short-circuit operators return an operand, not necessarily a boolean.
     fn either(&mut self, count: u32, is_and: bool) -> Ty {
         let parts = self.pop_many(count as usize);
         let Some((last, others)) = parts.split_last() else {
@@ -1557,7 +1504,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         out
     }
 
-    /// The result of `-x` and of comparisons, which most classes leave alone.
+    /// Project classes may override unary and comparison results.
     fn unless_special(&self, ty: Ty, result: Ty) -> Ty {
         let is_plain = self.types().atoms(ty).iter().all(|atom| match atom {
             Atom::Instance(class, _) => self.project().is_standard(*class),
@@ -1586,8 +1533,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.set(variable, Some(Binding { ty, sources }));
     }
 
-    /// An object can have other names, so what is known about an attribute with this name is not
-    /// certain any more after an assignment to one.
+    /// Invalidate same-name attributes on potential aliases of the receiver.
     fn forget_others(&mut self, name: Name, assigned: Option<u32>) {
         let chains = &self.scope.chains;
         if chains.is_empty() || !self.infer.spend(1 + chains.len() / 8) {
@@ -1603,7 +1549,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    /// Notes what an attribute holds after an assignment, if that is known.
     fn set_chain(&mut self, chain: Option<u32>, ty: Option<Ty>) {
         if let Some(chain) = chain {
             let sources = Sources::EMPTY;
@@ -1614,7 +1559,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
     fn step(&mut self, op: Op) {
         match op {
             Op::Const(value) => self.push(self.project().constant(value)),
-            // These are replaced before the code gets here.
+            // Unresolved name instructions should not survive lowering.
             Op::Name { .. } => self.push(Ty::UNKNOWN),
             Op::NarrowName { .. } => {
                 self.pop_many(2);
@@ -1987,7 +1932,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
     }
 }
 
-/// What the names mean that `typing.pyi` declares as `_Special`.
+/// Intrinsic forms represented by `_Special` in `typing.pyi`.
 fn special(name: Name) -> Option<Special> {
     const NAMES: &[(&str, Special)] = &[
         ("Any", Special::Any),
@@ -2015,7 +1960,6 @@ fn special(name: Name) -> Option<Special> {
 }
 
 impl<'p> Infer<'_, 'p> {
-    /// What a parameter holds when a function starts.
     pub(crate) fn parameter(&self, function: ScopeId, number: u32) -> Binding {
         let project = self.view.project;
         let types = self.types();
@@ -2063,8 +2007,7 @@ impl<'p> Infer<'_, 'p> {
         })
     }
 
-    /// The attribute of a base that a method binds with `self.name = value`, if it is not one of
-    /// the class itself.
+    /// Resolve a `self` assignment to an inherited declaration or property.
     pub(crate) fn inherited(&self, id: VariableId) -> Option<Member> {
         let project = self.view.project;
         let variable = project.scope(id.scope).variables.get(id.number as usize)?;
@@ -2076,7 +2019,6 @@ impl<'p> Infer<'_, 'p> {
         (member.variable != id).then_some(member)
     }
 
-    /// The value of a variable of a scope around the code.
     pub(crate) fn outer(&self, id: VariableId) -> Binding {
         let scope = self.view.project.scope(id.scope);
         let known = self.view.variable(id);
@@ -2084,7 +2026,7 @@ impl<'p> Infer<'_, 'p> {
             return known;
         };
         let own = self.parameter(id.scope, id.number);
-        // The function can also assign something else to it.
+        // Untyped parameters can also carry values assigned inside the function.
         match parameter.has_type {
             true => own,
             false => Binding {

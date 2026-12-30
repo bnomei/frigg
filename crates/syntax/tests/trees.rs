@@ -1,4 +1,4 @@
-//! What a caller sees of a tree.
+//! Public tree traversal, field lookup and parser recovery limits.
 #![allow(clippy::unwrap_used)]
 
 mod json;
@@ -54,8 +54,8 @@ fn fields_name_children_through_hidden_nodes() {
     assert_eq!(kinds(pair.children_by_field_name("value")), ["number"]);
 }
 
-/// The places where [`Node::child_by_field_name`] finds something else than the field names of the
-/// children say. A query for nodes without a field agrees with it.
+/// Negated field queries follow [`Node::child_by_field_name`] even when direct children
+/// report different field names.
 #[test]
 fn a_field_leads_to_the_node_of_c() {
     let field = |language: LanguageFn, source: &str, kind: &str, field: &str| {
@@ -100,8 +100,7 @@ fn a_field_leads_to_the_node_of_c() {
     );
 }
 
-/// The parser makes a long list from hidden nodes, one in the other. The time must not grow with the
-/// square of the length, or this takes minutes.
+/// Walking the hidden ancestor chain for every list element would make traversal quadratic.
 #[test]
 fn long_lists_take_no_longer_per_element() {
     let count = 50_000;
@@ -137,8 +136,7 @@ fn long_lists_take_no_longer_per_element() {
     }
 }
 
-/// Python's scanner needs the indentation after a run of comments before each of them. If it read the
-/// rest of the run each time, the parser would give up on this file.
+/// Python must reuse the indentation after the comment run to stay within the work budget.
 #[test]
 fn a_long_run_of_comments_has_a_tree() {
     let count = 40_000;
@@ -153,8 +151,7 @@ fn a_long_run_of_comments_has_a_tree() {
     assert_eq!(body.end_byte(), source.trim_end().len());
 }
 
-/// After an error, Lua's scanner looks for the end of a comment at every token. If it read the rest of
-/// the file each time, the parser would give up on this file.
+/// Repeated searches for a missing comment terminator would exhaust Lua's recovery budget.
 #[test]
 fn a_long_type_in_lua_has_a_tree() {
     let count = 12_000;
@@ -167,8 +164,7 @@ fn a_long_type_in_lua_has_a_tree() {
     assert_eq!(names, 2 * (count + 1));
 }
 
-/// Two versions of the stack read these comments and merge after them, comment by comment. The parser
-/// must not use a stack frame for each.
+/// Merging stack versions must not recurse once per comment.
 #[test]
 fn versions_can_merge_below_many_comments() {
     let count = 50_000;
@@ -211,10 +207,8 @@ fn a_parser_forgets_the_last_file() {
     assert_eq!(first.root_node().end_byte(), long.len());
 }
 
-/// Frigg uses a parser again after a panic.
 #[test]
 fn a_parser_forgets_a_file_that_it_did_not_finish() {
-    /// Rust's scanner, but it panics at an `X`.
     struct Panics(Box<dyn ExternalScanner>);
 
     impl ExternalScanner for Panics {
@@ -251,8 +245,7 @@ fn a_parser_forgets_a_file_that_it_did_not_finish() {
     assert!(!tree.root_node().has_error());
 }
 
-/// Frigg parses and searches on threads with the usual 2 MiB of stack, also in debug builds. Its
-/// queries have at most 4,096 characters.
+/// Frigg's 4,096-character queries must fit a 2 MiB thread stack even in debug builds.
 #[test]
 fn deep_nesting_does_not_overflow_the_stack() {
     let nested = |open: &str, count: usize, inner: &str, close: &str| {

@@ -1,7 +1,4 @@
-//! Parse trees of the TypeScript and TSX grammars, with node kinds as numbers.
-//!
-//! The grammars name their nodes with strings. Looking a string up for every node is slow, so the
-//! kinds that matter here get an enum value once.
+//! TypeScript and TSX parsing, depth-limited recovery and fallback name scanning.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -198,7 +195,7 @@ node_kinds! {
     Yield = "yield_expression",
 }
 
-/// Which of the two grammars reads a file. They differ in `<T>x`, which is an element in TSX.
+/// Select TS or TSX parsing: `<T>x` starts a JSX element in TSX, not a type assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dialect {
     TypeScript,
@@ -214,7 +211,7 @@ impl Dialect {
         }
     }
 
-    /// The kinds by the number that a node has for its kind.
+    /// Map grammar-specific node IDs to common kinds once per dialect.
     pub(crate) fn kinds(self) -> &'static [Kind] {
         static KINDS: [OnceLock<Vec<Kind>>; 2] = [OnceLock::new(), OnceLock::new()];
         KINDS[self as usize].get_or_init(|| {
@@ -224,7 +221,7 @@ impl Dialect {
             };
             let symbols = tables.symbol_names.iter().zip(&tables.symbol_metadata);
             let kinds = symbols.map(|(name, metadata)| {
-                // `this`, `import` and others are named nodes and also tokens.
+                // `this` and `import` occur as both named nodes and anonymous tokens.
                 if metadata.named {
                     kind_from_name(name)
                 } else {
@@ -236,21 +233,19 @@ impl Dialect {
     }
 }
 
-/// How deep a tree can be. Everything here walks trees with recursion, and the code decides how
-/// deep they are.
+/// Bound recursive lowering independently of source nesting depth.
 pub(crate) const MAX_DEPTH: usize = 256;
 
-/// A file without the parts that nobody can read.
+/// Parse tree with the source ranges omitted during recovery.
 pub(crate) struct Parsed {
-    /// It has no errors.
     pub tree: Tree,
-    /// What is nested too deeply.
+    /// Original byte ranges replaced at the recursion limit.
     pub deep: Vec<Range<usize>>,
-    /// Broken code.
+    /// Ranges omitted during syntax error recovery.
     pub gaps: Gaps,
 }
 
-/// Parses a file. `None` if nothing in it can be read.
+/// Recover around syntax errors and deep subtrees. Return `None` if recovery fails.
 pub(crate) fn parse(dialect: Dialect, text: &str) -> Option<Parsed> {
     let mut tree = parse_all(dialect, text)?;
     let mut text = Cow::Borrowed(text);
@@ -278,8 +273,7 @@ pub(crate) fn parse(dialect: Dialect, text: &str) -> Option<Parsed> {
     }
     let mut left = text.as_bytes().to_vec();
     for (place, is_statement) in &deep {
-        // `0` is an expression, a type, and with a semicolon a statement. The places of everything
-        // else stay the same.
+        // `0` works as a type or expression, `0;` as a statement. Padding preserves byte offsets.
         left[place.clone()].fill(b' ');
         if *is_statement {
             left[place.end - 1] = b';';
@@ -292,7 +286,7 @@ pub(crate) fn parse(dialect: Dialect, text: &str) -> Option<Parsed> {
     is_done.then_some(Parsed { tree, deep, gaps })
 }
 
-/// Whether a node can be exchanged for a number: a statement, an expression or a type.
+/// Can `0` or `0;` stand in for this node in its parent?
 fn is_replaceable(kind: Kind, around: Kind) -> bool {
     match kind {
         // The body of a function cannot be left out.
@@ -377,7 +371,6 @@ fn is_replaceable(kind: Kind, around: Kind) -> bool {
     }
 }
 
-/// Whether a node that can be exchanged is a statement.
 fn is_statement(kind: Kind) -> bool {
     matches!(
         kind,
@@ -406,11 +399,9 @@ fn is_statement(kind: Kind) -> bool {
     )
 }
 
-/// Finds what is around the greatest depth that is allowed and has parts of its own, and whether
-/// that is a statement. `None` if there is nothing that could be left out.
-///
-/// `a + b + c` and `A | B | C` are nested to the left. These are read without recursion, so they
-/// count as one level.
+/// Find replaceable ranges at the recursion limit and mark statements that need `;`.
+/// Return `None` if no safe replacement exists. Left chains such as `a + b + c`
+/// and `A | B | C` count as one level because lowering visits them iteratively.
 fn find_deep(dialect: Dialect, tree: &Tree) -> Option<Vec<(Range<usize>, bool)>> {
     let kinds = dialect.kinds();
     let kind_of = |node: Node<'_>| {
@@ -424,7 +415,7 @@ fn find_deep(dialect: Dialect, tree: &Tree) -> Option<Vec<(Range<usize>, bool)>>
         )
     };
     let mut deep = Vec::<(Range<usize>, bool)>::new();
-    // The last one of these is what is left out.
+    // Fall back to the nearest replaceable ancestor when the deep node cannot stand alone.
     let mut replaceable = Vec::<(usize, Range<usize>, bool)>::new();
     let mut around = vec![(tree.root_node().children(), 1, Kind::Other, 0)];
     while let Some((children, depth, kind, start)) = around.last_mut() {
@@ -473,7 +464,7 @@ pub(crate) fn is_word_part(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | 0x80..)
 }
 
-/// The end of a comment, if one begins here.
+/// End offset if a comment starts at `at`.
 pub(crate) fn skip_comment(bytes: &[u8], at: usize, end: usize) -> Option<usize> {
     let is_line = match bytes.get(at..at + 2)? {
         b"//" => true,
@@ -493,7 +484,7 @@ pub(crate) fn skip_comment(bytes: &[u8], at: usize, end: usize) -> Option<usize>
     Some(end)
 }
 
-/// The end of a string in quotes, if one begins here. It ends with the line at the latest.
+/// End of a quoted string, stopping at the line boundary if unterminated.
 pub(crate) fn skip_string(bytes: &[u8], at: usize, end: usize) -> Option<usize> {
     let quote = *bytes.get(at)?;
     if !matches!(quote, b'"' | b'\'') {
@@ -509,10 +500,8 @@ pub(crate) fn skip_string(bytes: &[u8], at: usize, end: usize) -> Option<usize> 
     Some(at.min(end))
 }
 
-/// Everything in a part of the text that could be a name. It is used where there is no tree.
-///
-/// Texts are left out, except in a line in which one does not end: nobody knows where it begins.
-/// One with `${` in it is a part of a longer text with values.
+/// Scan for possible names without a syntax tree. Rescan unmatched quotes and `${`
+/// substitutions as plain text; retain quoted keys and module specifiers.
 pub(crate) fn words(text: &str, part: Range<usize>) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let next_byte = |at: usize| {
@@ -523,7 +512,7 @@ pub(crate) fn words(text: &str, part: Range<usize>) -> Vec<Range<usize>> {
     let mut last = 0;
     let mut last_word = "";
     let mut at = part.start;
-    // The first quote in a line, how many words are before it, and where quotes count again.
+    // Save a restart point at the first quote in case the line has an unmatched delimiter.
     let mut first = None;
     let mut plain_end = 0;
     let mut is_line_start = true;
@@ -541,7 +530,7 @@ pub(crate) fn words(text: &str, part: Range<usize>) -> Vec<Range<usize>> {
             at += 1;
             continue;
         }
-        // Texts and numbers can name properties, as in `{ "a": 1, 2: 3 }`.
+        // Property keys can be strings or numbers: `{ "a": 1, 2: 3 }`.
         let can_be_key = std::mem::replace(&mut is_line_start, false)
             || matches!(last, b'{' | b',' | b';' | b'}');
         let is_key = |end: usize| {
@@ -600,8 +589,7 @@ pub(crate) fn words(text: &str, part: Range<usize>) -> Vec<Range<usize>> {
     words
 }
 
-/// Whether a word between two signs can be a name. Most keywords can be names of members, and
-/// some can be names of everything.
+/// Filter keywords by position; most are valid property names.
 fn is_name(word: &str, before: u8, after: u8) -> bool {
     let is_member = before == b'.' || (matches!(before, b'{' | b',') && after == b':');
     match word {
@@ -610,7 +598,7 @@ fn is_name(word: &str, before: u8, after: u8) -> bool {
             let goes_on = is_word_part(after) || matches!(after, b'{' | b'[' | b'*' | b'"' | b'\'');
             is_member || !goes_on
         }
-        // Mostly types, but no keywords for values.
+        // Type keywords can still be value bindings.
         "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol"
         | "unknown" => {
             let is_value = matches!(after, b'.' | b'(' | b':' | b'=' | b'?') && before != b':';
@@ -636,7 +624,6 @@ pub(crate) fn parse_all(dialect: Dialect, text: &str) -> Option<Tree> {
     PARSERS.with_borrow_mut(|parsers| parsers[dialect as usize].parse(text))
 }
 
-/// Text of a node.
 pub(crate) fn text_of<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     source.get(node.byte_range()).unwrap_or("")
 }

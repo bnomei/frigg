@@ -1,6 +1,5 @@
-//! Public query and result types for Frigg's retrieval layer. These records keep the searcher
-//! boundary explicit so MCP handlers, playbooks, and tests can all talk about the same execution
-//! semantics.
+//! Lexical and hybrid search contracts: candidate scope, row counts, channel health, and
+//! ranked evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -22,8 +21,7 @@ use super::policy::PostSelectionTrace;
 use super::projection_service::ChangedFiles;
 
 #[derive(Debug, Clone)]
-/// Input for direct lexical search when callers want raw text recall without the hybrid ranking
-/// stack.
+/// Literal or regex search without hybrid ranking.
 pub struct SearchTextQuery {
     /// Literal or regex pattern text, depending on the search entry point invoked.
     pub query: String,
@@ -33,11 +31,7 @@ pub struct SearchTextQuery {
     pub limit: usize,
 }
 
-/// Path and row-shaping policy applied by the lexical engine before it counts or retains rows.
-///
-/// The MCP layer deliberately compiles globs before constructing this value. Keeping the compiled
-/// predicate at the searcher boundary ensures manifest, walk, native, ripgrep, and mixed paths
-/// all operate over the same candidate set.
+/// Precompiled path globs and row-shaping policy shared by native and ripgrep scans.
 #[derive(Debug, Clone, Default)]
 pub struct SearchTextExecutionOptions {
     /// Optional include glob compiled as a repository-relative path regex.
@@ -49,8 +43,8 @@ pub struct SearchTextExecutionOptions {
 }
 
 impl SearchTextExecutionOptions {
-    /// Returns true only when a repository-relative candidate path satisfies the full path
-    /// predicate. `path_regex` remains on [`SearchTextQuery`] for existing callers.
+    /// Applies both globs to a repository-relative path. Callers check
+    /// [`SearchTextQuery::path_regex`] separately.
     pub(crate) fn allows_path(&self, path: &str) -> bool {
         self.include_glob
             .as_ref()
@@ -62,7 +56,7 @@ impl SearchTextExecutionOptions {
     }
 }
 
-/// The unit produced from eligible lexical occurrences before a requested page bound is applied.
+/// Row granularity applied before pagination.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SearchTextRowMode {
     /// One row per matching occurrence.
@@ -139,15 +133,13 @@ impl SearchExecutionDiagnostics {
     }
 }
 
-/// The matches of one file. Its repository and path are the key in
-/// [`SearchExecutionOutput::file_matches`].
+/// Full occurrence count and bounded row window for one repository path.
 #[derive(Debug, Clone, Default)]
 pub(super) struct FileMatchSummary {
     pub count: usize,
     pub retained: Vec<FileMatch>,
 }
 
-/// One match of a file.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct FileMatch {
     pub line: usize,
@@ -171,8 +163,7 @@ impl FileMatch {
 }
 
 #[derive(Debug, Clone, Default)]
-/// Output of a lexical-only search pass, including diagnostics that explain degraded or partial
-/// coverage.
+/// Bounded lexical matches and diagnostics for gaps in coverage.
 pub struct SearchExecutionOutput {
     /// Number of matches before caller-side truncation.
     pub total_matches: usize,
@@ -188,18 +179,13 @@ pub struct SearchExecutionOutput {
     pub lexical_backend_note: Option<String>,
 }
 
-/// Exhaustive lexical execution after candidate filtering and row shaping.
-///
-/// This is intentionally separate from [`SearchExecutionOutput`], whose compatibility callers
-/// only consume bounded occurrence rows. New exact public surfaces use this record so page
-/// limits cannot alter their cardinality truth.
+/// Lexical page with exact totals computed before pagination. Incomplete coverage suppresses
+/// both totals rather than reporting partial counts as exact.
 #[derive(Debug, Clone, Default)]
 pub struct ExactSearchExecutionOutput {
-    /// Exact eligible occurrence count before row shaping or page retention. Absent when a
-    /// diagnostic can hide qualifying occurrences.
+    /// Eligible occurrences before row shaping.
     pub total_matches: Option<usize>,
-    /// Exact selected row-unit count before page retention. Absent when a diagnostic can hide
-    /// qualifying rows.
+    /// Rows after applying [`SearchTextRowMode`].
     pub total_rows: Option<usize>,
     /// Deterministically ordered page rows in the selected row unit.
     pub matches: Vec<TextMatch>,
@@ -230,7 +216,7 @@ pub enum SearchLexicalBackend {
     Native,
     /// External `rg` accelerator over non-scrubbed candidates.
     Ripgrep,
-    /// Ripgrep for most candidates with native fallback for scrubbed markdown content.
+    /// Ripgrep plus native scanning, e.g. for scrubbed Markdown or invalid UTF-8.
     Mixed,
 }
 
@@ -245,7 +231,7 @@ impl SearchLexicalBackend {
     }
 }
 
-/// Files in the order of their paths. The list of an unchanged index is shared by all questions.
+/// Shared candidate list, sorted by path before query-specific supplements are appended.
 pub(crate) type SearchCandidateFiles = Arc<Vec<Arc<SearchCandidateFile>>>;
 
 /// One filesystem candidate admitted into lexical or hybrid scan scope.
@@ -276,7 +262,7 @@ pub(crate) struct RepositoryCandidateUniverse {
     pub(crate) candidates: SearchCandidateFiles,
 }
 
-/// The two names of a searched repository.
+/// Maps a search-scoped repository ID to its database-local ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SearchRepositoryId {
     /// Names the repository in results and caches. Unique within one search.
@@ -285,7 +271,7 @@ pub(crate) struct SearchRepositoryId {
     pub(crate) storage_repository_id: String,
 }
 
-/// Nanoseconds since the process first asked.
+/// Monotonic nanoseconds relative to the first process-local call to [`Moment::now`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Moment(pub(crate) u64);
 
@@ -300,7 +286,7 @@ impl Moment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SearchCandidateUniverse {
     pub(crate) repositories: Vec<RepositoryCandidateUniverse>,
-    /// When the search began to look at the files.
+    /// Earliest listing time accepted for file-piece freshness checks.
     pub(crate) listed_at: Moment,
     pub(crate) diagnostics: SearchExecutionDiagnostics,
 }
@@ -321,7 +307,7 @@ pub(crate) struct ManifestCandidateFilesBuild {
     pub(crate) snapshot_id: String,
     pub(crate) changed_files: Arc<ChangedFiles>,
     pub(crate) candidates: SearchCandidateFiles,
-    /// The list that the candidates come from, unless the request has noted the state of each file.
+    /// Shared listing pending root-containment checks unless the request confirmed file state.
     pub(super) unconfirmed: Option<Arc<ListedFiles>>,
     pub(crate) candidate_intake_elapsed_us: u64,
     pub(crate) freshness_validation_elapsed_us: u64,
@@ -337,7 +323,7 @@ pub type HybridChannelHit = EvidenceHit;
 pub struct HybridChannelWeights {
     /// Weight applied to lexical and path-witness family scores.
     pub lexical: f32,
-    /// Weight applied to graph-precise expansion hits.
+    /// Weight applied to graph expansion hits.
     pub graph: f32,
     /// Weight applied to semantic vector retrieval hits.
     pub semantic: f32,
@@ -354,7 +340,7 @@ impl Default for HybridChannelWeights {
 }
 
 impl HybridChannelWeights {
-    /// Rejects negative weights and the all-zero configuration that would leave fusion with no channel signal.
+    /// Rejects negative weights and the all-zero configuration.
     pub fn validate(self) -> FriggResult<Self> {
         if self.lexical < 0.0 || self.graph < 0.0 || self.semantic < 0.0 {
             return Err(FriggError::InvalidInput(
@@ -372,8 +358,7 @@ impl HybridChannelWeights {
 }
 
 #[derive(Debug, Clone)]
-/// Input for Frigg's multi-signal retrieval path that can combine lexical, graph, and semantic
-/// evidence behind one call.
+/// Query and fusion weights for lexical, path-witness, graph, and semantic retrieval.
 pub struct SearchHybridQuery {
     /// Natural-language or keyword query text driving all retrieval channels.
     pub query: String,
@@ -389,12 +374,11 @@ pub struct SearchHybridQuery {
 pub type HybridSemanticStatus = ChannelHealthStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Execution-side explanation of how the hybrid search actually ran, including whether semantic
-/// recall participated or the query fell back to a narrower mode.
+/// Semantic participation and lexical backend diagnostics for a hybrid search.
 pub struct HybridExecutionNote {
     /// Whether the caller or runtime asked for semantic retrieval.
     pub semantic_requested: bool,
-    /// Whether semantic retrieval produced at least one fused match.
+    /// Whether any final document also had a semantic hit.
     pub semantic_enabled: bool,
     /// Semantic channel health after embedding and vector lookup.
     pub semantic_status: HybridSemanticStatus,
@@ -402,11 +386,11 @@ pub struct HybridExecutionNote {
     pub semantic_reason: Option<String>,
     /// Semantic candidates considered before relative score retention.
     pub semantic_candidate_count: usize,
-    /// Semantic hits retained for ranker fusion.
+    /// Semantic hit count reported by the channel, in documents rather than chunks.
     pub semantic_hit_count: usize,
-    /// Semantic hits that survived into the final diversified match list.
+    /// Distinct repository paths shared by semantic hits and final matches.
     pub semantic_match_count: usize,
-    /// True when semantic recall did not contribute usable pre-fusion hits.
+    /// True for non-OK semantic health or zero reported semantic hits.
     pub lexical_only_mode: bool,
     /// Lexical backend used while seeding hybrid channels.
     pub lexical_backend: Option<SearchLexicalBackend>,
@@ -432,14 +416,13 @@ impl Default for HybridExecutionNote {
 }
 
 #[derive(Debug, Clone, Default)]
-/// Top-level result of a hybrid retrieval run, pairing final matches with diagnostics, channel
-/// health, and execution attribution.
+/// Diversified hybrid matches with channel health, diagnostics, and stage attribution.
 pub struct SearchHybridExecutionOutput {
     /// Final diversified matches delivered to callers.
     pub matches: Vec<HybridRankedEvidence>,
-    /// Whether the search found files that `matches` lacks, so that a higher limit shows more.
+    /// A skipped name, full lexical window, or unlisted channel hit may indicate more files.
     pub(crate) omits_files: bool,
-    /// What the index knows about the paths of the searched files.
+    /// Indexed path classifications used for ranking and guardrails.
     pub(crate) path_facts: StoredPathFacts,
     /// Pre-diversification ranked anchors retained for inspection and tooling.
     pub ranked_anchors: Vec<HybridRankedEvidence>,
@@ -458,8 +441,7 @@ pub struct SearchHybridExecutionOutput {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-/// A ranked anchor after Frigg has merged evidence from multiple retrieval channels around one
-/// repository location.
+/// Ranked anchor with per-channel scores and provenance for the represented evidence.
 pub struct HybridRankedEvidence {
     /// Repository and path identity for the matched document.
     pub document: HybridDocumentRef,
@@ -473,7 +455,7 @@ pub struct HybridRankedEvidence {
     pub lexical_score: f32,
     /// Path-surface witness channel contribution.
     pub witness_score: f32,
-    /// Graph-precise expansion contribution.
+    /// Graph expansion contribution.
     pub graph_score: f32,
     /// Semantic vector retrieval contribution.
     pub semantic_score: f32,

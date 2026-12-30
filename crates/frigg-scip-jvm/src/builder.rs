@@ -1,4 +1,4 @@
-//! Fills an [`Ast`]. The readers of both languages use it.
+//! Shared AST construction, scope tracking and error recovery for Java and Kotlin.
 
 use frigg_scip::{Budget, Name};
 
@@ -8,25 +8,24 @@ use crate::ast::{
     Member, MemberIndex, Owner, Span, TypeId, TypeRef,
 };
 
-/// The steps that a declaration costs. Those of real code have so much text that a file has ten
-/// times more.
+/// Budget charge per declaration.
 pub(crate) const DECLARATION: usize = 500;
 
-/// What was around before [`Builder::enter`].
+/// Scope saved by [`Builder::enter`].
 #[derive(Debug)]
 pub(crate) struct Around {
     owner: Owner,
     previous: Option<ClassIndex>,
 }
 
-/// The loops and other statements around some code that a `break` can leave.
+/// Enclosing statements that can be targets of `break`.
 #[derive(Debug, Default)]
 pub(crate) struct Breaks<'s>(Vec<Breakable<'s>>);
 
 #[derive(Debug)]
 struct Breakable<'s> {
     label: Option<&'s str>,
-    /// Whether it needs no label.
+    /// Eligible target for an unlabeled `break`.
     is_near: bool,
     is_left: bool,
 }
@@ -40,7 +39,7 @@ impl<'s> Breaks<'s> {
         });
     }
 
-    /// Returns whether a `break` leaves the last one.
+    /// Pop the innermost statement and report whether a `break` targets it.
     pub(crate) fn leave(&mut self) -> bool {
         self.0.pop().is_some_and(|last| last.is_left)
     }
@@ -74,9 +73,9 @@ pub(crate) struct Builder<'b> {
     pub owner: Owner,
     /// The last local class whose name is known here.
     pub previous: Option<ClassIndex>,
-    /// The member whose code this is in. Of members inside of others it is the outermost one.
+    /// Outermost member body containing the current code.
     pub(crate) code_of: Option<MemberIndex>,
-    /// How often something could not be read.
+    /// Parse error count, independent of the number of affected declarations.
     pub(crate) breaks: u32,
 }
 
@@ -99,33 +98,30 @@ impl<'b> Builder<'b> {
         }
     }
 
-    /// Notes that the file is not read if a path has too many names.
     pub(crate) fn check_path(&mut self, count: usize) {
         self.ast.is_cut |= count > MAX_PATH;
     }
 
-    /// The same for lists of values, bounds and supertypes.
+    /// Value parameters, bounds and supertypes share a limit.
     pub(crate) fn check_list(&mut self, count: usize) {
         self.ast.is_cut |= count > MAX_PARAMETERS;
     }
 
-    /// The same for type parameters.
     pub(crate) fn check_parameters(&mut self, count: usize) {
         self.ast.is_cut |= count > MAX_TYPE_PARAMETERS;
     }
 
-    /// Counts memory that stays in use. It costs more than work, because a budget that is enough
-    /// for the work would be far too much memory. A spent budget is noticed at the end.
+    /// Charge retained memory against the work budget. Exhaustion is checked after parsing.
     pub(crate) fn hold<T>(&self) {
         let _ = self.budget.spend(size_of::<T>() / 2);
     }
 
-    /// A declaration has an entry in the project, a symbol and more.
+    /// Include the project entry and symbol in the declaration charge.
     fn hold_declaration(&self) {
         let _ = self.budget.spend(DECLARATION);
     }
 
-    /// Notes that something could not be read here. What that makes unknown depends on where it is.
+    /// Invalidate the enclosing body, class or file according to the error's scope.
     pub(crate) fn broken(&mut self) {
         self.breaks += 1;
         let mut owner = self.owner;
@@ -143,14 +139,14 @@ impl<'b> Builder<'b> {
         }
     }
 
-    /// Goes into the code of a member. [`Self::leave_code`] gets the result back.
+    /// Preserve the outermost member for error recovery. Pass the result to [`Self::leave_code`].
     pub(crate) fn enter_code(&mut self, member: MemberIndex) -> Option<MemberIndex> {
         let around = self.code_of;
         self.code_of = around.or(Some(member));
         around
     }
 
-    /// `span` is all of the code.
+    /// `span` must cover the entire member body.
     pub(crate) fn leave_code(
         &mut self,
         member: MemberIndex,
@@ -179,7 +175,6 @@ impl<'b> Builder<'b> {
         }
     }
 
-    /// Where expressions and types go now.
     pub(crate) fn code(&mut self) -> &mut Code {
         match self.is_fact {
             true => &mut self.ast.facts.code,
@@ -201,7 +196,7 @@ impl<'b> Builder<'b> {
         TypeId(code.types.len() as u32 - 1)
     }
 
-    /// Adds a class to what is around it. What it declares is added after [`Self::enter`].
+    /// Register the class before entering its scope to add nested declarations.
     pub(crate) fn class(&mut self, class: Class) -> ClassIndex {
         self.hold_declaration();
         let index = ClassIndex(self.ast.facts.classes.len() as u32);
@@ -216,7 +211,6 @@ impl<'b> Builder<'b> {
         index
     }
 
-    /// Adds a member to the class around it, or a function to the code around it.
     pub(crate) fn member(&mut self, member: Member) -> MemberIndex {
         self.hold_declaration();
         let index = MemberIndex(self.ast.facts.members.len() as u32);
@@ -269,7 +263,7 @@ impl<'b> Builder<'b> {
         });
     }
 
-    /// Goes into a class or member. [`Self::leave`] gets the result back.
+    /// Save the enclosing scope for [`Self::leave`].
     pub(crate) fn enter(&mut self, owner: Owner) -> Around {
         let around = Around {
             owner: self.owner,

@@ -1,9 +1,4 @@
-//! Clap-derived CLI surface: global runtime flags and utility or serve subcommands.
-//!
-//! Defines the `Cli` parser, subcommand enums, and flag defaults that `cli_dispatch` and HTTP
-//! runtime wiring deserialize before startup gates and MCP serve begin. Portable cache commands
-//! deliberately expose only an optional archive path so release and orb automation stay
-//! deterministic.
+//! Clap definitions for the public CLI and the separate hidden hook parser.
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -471,42 +466,31 @@ pub(crate) enum AdoptClient {
 }
 
 impl AdoptClient {
-    /// Files this client needs Frigg to manage.
     pub(crate) fn targets(self) -> &'static [AdoptTarget] {
         match self {
-            // No mcp-project or hook: the plugin installed below already provides both, and
-            // adding them again registers a second server and a second nudge.
+            // The Claude plugin already registers the MCP server and PreToolUse hook.
             Self::Claude => &[AdoptTarget::ClaudeMd],
-            // No mcp-project: Codex registers MCP servers through its own CLI
-            // (`codex mcp add frigg --url …`), not a project `.mcp.json`.
+            // Codex registers MCP servers through its CLI, not a project `.mcp.json`.
             Self::Codex => &[AdoptTarget::AgentsMd],
             Self::Amp => &[AdoptTarget::AgentsMd],
             Self::Cursor => &[AdoptTarget::Cursor, AdoptTarget::McpCursor],
-            // No mcp-project: Copilot reads MCP config from its editor's own location, not
-            // `.mcp.json`. Instructions are the part Frigg can manage as a project file.
+            // Copilot reads its editor's MCP config, not `.mcp.json`.
             Self::Copilot => &[AdoptTarget::Copilot],
         }
     }
 
-    /// Skill directory this client should receive a copy of the bundled skill in, if any.
     pub(crate) fn skill_provider(self) -> Option<SkillProvider> {
         match self {
             Self::Claude => Some(SkillProvider::Claude),
             Self::Codex => Some(SkillProvider::Codex),
             Self::Amp => Some(SkillProvider::Amp),
-            // Both have skill directories Frigg already knows how to target, so they get the same
-            // routing skill as the rest. The copy stays best-effort: nothing happens unless the
-            // host's skills directory is already there.
             Self::Cursor => Some(SkillProvider::Cursor),
             Self::Copilot => Some(SkillProvider::Copilot),
         }
     }
 }
 
-/// Merge `--client` selections into the explicit `--target` / `--skill-provider` lists.
-///
-/// Additive and order-preserving: an explicitly named target or provider is kept, and a client
-/// only contributes what is not already present. Passing both is therefore never a conflict.
+/// Append missing client targets and skill providers after explicit selections, in client order.
 pub(crate) fn expand_adopt_clients(
     clients: &[AdoptClient],
     mut targets: Vec<AdoptTarget>,
@@ -738,8 +722,6 @@ mod tests {
         }
     }
 
-    /// `--client claude` must not pull in mcp-project or hook: the plugin it installs already
-    /// provides both, and adding them registers a second server and a second nudge.
     #[test]
     fn adopt_client_claude_expands_to_doc_plus_plugin_only() {
         assert_eq!(AdoptClient::Claude.targets(), &[AdoptTarget::ClaudeMd]);
@@ -755,7 +737,6 @@ mod tests {
         }
     }
 
-    /// Every client must name at least one managed file or a skill copy, or it does nothing.
     #[test]
     fn every_adopt_client_does_something() {
         for client in [
@@ -772,7 +753,6 @@ mod tests {
         }
     }
 
-    /// The merge is additive: explicit choices survive and a client only adds what is missing.
     #[test]
     fn expand_adopt_clients_is_additive_and_deduplicates() {
         let (targets, providers) = expand_adopt_clients(
@@ -789,7 +769,6 @@ mod tests {
         assert_eq!(providers, vec![SkillProvider::Amp, SkillProvider::Claude]);
     }
 
-    /// Naming a client whose target you also passed explicitly must not plan that file twice.
     #[test]
     fn expand_adopt_clients_does_not_duplicate_an_explicit_target() {
         let (targets, providers) = expand_adopt_clients(
@@ -811,7 +790,6 @@ mod tests {
         assert_eq!(providers, vec![SkillProvider::Codex]);
     }
 
-    /// Frigg only claims a project MCP file for hosts documented to read one.
     #[test]
     fn only_documented_hosts_get_the_project_mcp_target() {
         for client in [AdoptClient::Codex, AdoptClient::Copilot] {

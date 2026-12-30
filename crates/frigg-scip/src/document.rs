@@ -1,4 +1,4 @@
-//! What is said about a file: SCIP symbols, where they are, and what they are.
+//! Per-file SCIP documents and bounded emission of definitions and references.
 
 use std::fmt;
 use std::ops::Range;
@@ -8,19 +8,17 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::symbols::{Key, Symbols, file_symbol, outside_symbol, symbol_in_package};
 use crate::{Budget, Language, Name, Role, open_symbol};
 
-/// One file. Symbols are numbers in `symbols`.
+/// One indexed file. All symbol numbers index this document's `symbols` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
     pub path: String,
     pub symbols: Vec<String>,
-    /// Sorted by place. The first one defines the file itself, or its module, at its start. A
-    /// [`Role::Consumer`] has none like that.
+    /// Sorted by place. Non-consumers start with a file or module definition at `0..0`.
     pub occurrences: Vec<Occurrence>,
-    /// Everything that the file declares.
     pub declarations: Vec<Declaration>,
 }
 
-/// Lines and columns count from zero, and columns count bytes. The end is not included.
+/// Half-open span with zero-based lines and UTF-8 byte columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     pub start_line: u32,
@@ -29,6 +27,7 @@ pub struct Place {
     pub end_column: u32,
 }
 
+/// One definition or reference. A single span may have multiple meanings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Occurrence {
     pub place: Place,
@@ -36,6 +35,7 @@ pub struct Occurrence {
     pub is_definition: bool,
 }
 
+/// Definition metadata with relationships expressed as document-local symbol numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     pub symbol: u32,
@@ -47,7 +47,7 @@ pub struct Declaration {
     pub of_type: Option<u32>,
 }
 
-/// Has the names of the SCIP schema, except for `Impl`.
+/// SCIP declaration kinds plus `Impl` for members defined separately from their type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolKind {
     File,
@@ -61,9 +61,8 @@ pub enum SymbolKind {
     Union,
     Enum,
     EnumMember,
-    /// A single thing with members, such as `object` in Kotlin.
+    /// Singleton with members, such as Kotlin's `object`.
     Object,
-    /// Members for a type that is declared elsewhere.
     Impl,
     Field,
     Property,
@@ -71,9 +70,9 @@ pub enum SymbolKind {
     Setter,
     Function,
     Constructor,
-    /// A function that is called on a value.
+    /// Requires a receiver.
     Method,
-    /// A function of a type that is not.
+    /// Associated function without a receiver.
     StaticMethod,
     Macro,
     Constant,
@@ -85,25 +84,24 @@ pub enum SymbolKind {
     TypeParameter,
 }
 
-/// An open place, and the only symbol of the project that has its name.
+/// An open reference and the sole same-named project candidate for [`Language::can_guess`].
 #[derive(Debug, Clone, Copy)]
 pub struct Guess<'g> {
-    /// The symbol as documents have it. Its end says what it is, see [`Suffix`](crate::Suffix).
+    /// Candidate SCIP symbol, including its [`crate::Suffix`].
     pub symbol: &'g str,
     pub name: &'g str,
-    /// The line of the place: what comes first, the place itself, and the rest.
+    /// `before`, `written` and `after` split the source line at the reference.
     pub before: &'g str,
     pub written: &'g str,
     pub after: &'g str,
 }
 
-/// What a name refers to.
+/// Resolver identity before conversion to a document-local symbol number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
-    /// Something that other files can refer to.
+    /// Stable across files.
     Symbol(Key),
-    /// Something that only this file knows, such as a variable of a function. The file numbers
-    /// them.
+    /// Number assigned by the resolver, unique only within this file.
     Local(u32),
 }
 
@@ -113,15 +111,15 @@ impl From<Key> for Target {
     }
 }
 
-/// What there is to say about something where it is declared.
+/// Borrowed metadata for [`Writer::define`], with relationships keyed by the project.
 #[derive(Debug, Clone, Copy)]
 pub struct Definition<'a> {
-    /// As the code writes it.
+    /// Original source spelling.
     pub name: &'a str,
     pub kind: SymbolKind,
-    /// What it extends, implements or overrides, as far as the project declares it.
+    /// Known base types, interfaces or overridden members.
     pub implements: &'a [Key],
-    /// The type of a value, or the type that an impl is for, if the project declares it.
+    /// Value type or target type of an impl.
     pub of_type: Option<Key>,
 }
 
@@ -136,34 +134,26 @@ impl<'a> Definition<'a> {
     }
 }
 
-/// Collects what is said about a file, in any order. Places are byte offsets in the text.
+/// Collects occurrences in any order using half-open byte ranges into the source text.
 ///
-/// Every name in the file is one of three: it [refers](Self::refer) to something in the project,
-/// it means something from [outside](Self::outside), or it is [open](Self::open).
-///
-/// When the budget of the file is spent, nothing that was found out since can be relied on. Then
-/// every further name is written as open, whatever is said about it.
-///
-/// The size of a document has a limit too, after which nothing is added. So write the definitions
-/// before the rest.
+/// Exhausted project or file budgets force subsequent references open and suppress
+/// definition relationships. Emit definitions first: the document size limit drops
+/// subsequent output regardless of budget.
 pub struct Writer<'a, L> {
     language: &'a L,
     symbols: &'a Symbols,
     budget: &'a Budget,
-    /// False if the project is not known completely. Then no link is certain.
+    /// False on project budget exhaustion.
     can_link: bool,
     role: Role,
     text: &'a str,
-    /// Where lines start.
     lines: Vec<u32>,
     out: Document,
     numbers: FxHashMap<Target, u32>,
-    /// The symbols of names that are open or from outside.
     open: FxHashMap<&'a str, u32>,
     outside: FxHashMap<&'a str, u32>,
-    /// The symbols of packages that are outside, and of names in them.
+    /// External package and optional member, distinct from unqualified outside names.
     packages: FxHashMap<(Name, Option<Name>), u32>,
-    /// How many bytes the document can still get.
     left: usize,
 }
 
@@ -199,7 +189,7 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// Something is declared here. A module that is the file itself is at `0..0`.
+    /// Defines a target. Use `0..0` for a module representing the file itself.
     pub fn define(&mut self, at: Range<usize>, target: impl Into<Target>, what: Definition<'_>) {
         let Some(symbol) = self.symbol(target.into()) else {
             return;
@@ -224,7 +214,7 @@ impl<'a, L: Language> Writer<'a, L> {
         self.out.declarations.push(declaration);
     }
 
-    /// The name here refers to something in the project.
+    /// Links a certain reference to a project, library or local target.
     pub fn refer(&mut self, at: Range<usize>, target: impl Into<Target>) {
         if !self.is_certain() {
             return self.open(at);
@@ -234,11 +224,10 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// The name here cannot mean anything that the project declares, not even a local variable.
-    /// Frigg tells the user so, instead of looking for the name.
+    /// Rules out every project declaration, including locals, without identifying a target.
     ///
-    /// Something else that is said about the same place counts instead. In `{ length }`, the key can
-    /// be from outside while the value is a variable.
+    /// Other meanings at the same span take precedence, e.g. a local value paired
+    /// with an external key in `{ length }`.
     pub fn outside(&mut self, at: Range<usize>) {
         if !self.is_certain() {
             return self.open(at);
@@ -256,9 +245,9 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// Like [`Self::outside`], if it is known what the name here means: a package that is not in the
-    /// project, or what it declares with this name. Frigg lists all such places together. For what the
-    /// [library](Language::library) declares there is [`Symbols::outside_package`].
+    /// Groups uses of a known external package (`None`) or member (`Some`). Unlike
+    /// [`Self::outside`], this survives other meanings at the same span. For bundled
+    /// declarations use [`Symbols::outside_package`].
     pub fn outside_in(&mut self, at: Range<usize>, package: &str, name: Option<&str>) {
         if !self.is_certain() {
             return self.open(at);
@@ -274,7 +263,7 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// The name here could mean something in the project, but it is not certain what.
+    /// Records a possible project reference without choosing a target.
     pub fn open(&mut self, at: Range<usize>) {
         let Some(name) = self.text.get(at.clone()) else {
             return;
@@ -289,8 +278,7 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// The place could mean something with this name, which the text writes in another way, such as
-    /// `<user-card>` for `UserCard`.
+    /// Records an open reference under another spelling, e.g. `UserCard` for `<user-card>`.
     pub fn open_as(&mut self, at: Range<usize>, name: &str) {
         let known = self.open.get(name).copied();
         let symbol = known.or_else(|| self.push(open_symbol(self.language, name)));
@@ -304,7 +292,7 @@ impl<'a, L: Language> Writer<'a, L> {
     }
 
     fn take(&mut self, bytes: usize) -> bool {
-        // Nothing that comes later can be added, even if it is smaller.
+        // Once full, reject even smaller entries.
         self.left = self.left.saturating_sub(bytes);
         self.left > 0
     }
@@ -360,7 +348,7 @@ impl<'a, L: Language> Writer<'a, L> {
         (line as u32, at - self.lines[line])
     }
 
-    /// Drops the mark of names from outside at places that also have another meaning.
+    /// Requires adjacent equal spans. Only unqualified outside markers are redundant.
     fn drop_outside(&mut self) {
         if self.outside.is_empty() {
             return;
@@ -424,8 +412,7 @@ impl<'a, L: Language> Writer<'a, L> {
     }
 }
 
-/// One line for every occurrence, for tests and for looking at an index. Lines and columns count
-/// from one, as editors do.
+/// Diagnostic listing with one-based lines and byte columns, unlike [`Place`].
 impl fmt::Display for Document {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let symbol = |number: u32| self.symbols[number as usize].as_str();

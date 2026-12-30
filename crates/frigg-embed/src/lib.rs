@@ -1,8 +1,5 @@
-//! Embeds text with all-MiniLM-L6-v2 on the CPU.
-//!
-//! This crate implements that one model. It reads the weights from the published `model.onnx`, and
-//! computes the same vectors as an ONNX runtime except for rounding. The vector of a text does not
-//! depend on the other texts of its batch or on the number of threads.
+//! CPU inference for all-MiniLM-L6-v2 only. Results are independent of batch composition
+//! and thread count, but may differ from an ONNX runtime in rounding.
 
 mod encoder;
 mod kernels;
@@ -17,7 +14,7 @@ use encoder::Encoder;
 use kernels::Kernels;
 use onnx::WeightFile;
 
-/// The loaded model.
+/// MiniLM weights packed for the host CPU.
 pub struct Model {
     encoder: Arc<Encoder>,
 }
@@ -31,7 +28,8 @@ impl Model {
         Ok(Self { encoder })
     }
 
-    /// One vector of length 1 for each text, given as ids of the model's vocabulary.
+    /// Returns one unit vector per text, in input order. Each text must contain
+    /// 1 to 512 valid vocabulary IDs.
     pub fn embed(&self, texts: &[Vec<u32>]) -> Vec<Vec<f32>> {
         self.encoder.encode(texts)
     }

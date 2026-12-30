@@ -1,24 +1,19 @@
-//! What a Go file says, without the parts that no name depends on.
-//!
-//! Types are expressions here, because `a[b]`, `*a` and `a.b` can be either, and only the
-//! declarations of the names tell.
-//!
-//! The declarations of a file are kept for later runs. They have no places and no bodies of
-//! functions then, because no other file can notice those.
+//! Go syntax retained for name resolution. Types share expression nodes because declarations
+//! disambiguate indexing, instantiation, dereferencing and qualified names. Stored declarations
+//! omit source offsets and function bodies, which cannot affect other files.
 
 use frigg_scip::stored;
 
 use crate::names::Name;
 
 stored! {
-    /// A name in the file.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Ident {
         pub(crate) name: Name,
         pub(crate) at: u32,
     }
 
-    /// A name that something is declared under.
+    /// Declaration identifier with spelling retained for symbol generation.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Named {
         pub(crate) ident: Ident,
@@ -49,14 +44,12 @@ stored! {
         Add,
         Subtract,
         Multiply,
-        /// `|`, also between the types of a constraint.
+        /// Bitwise OR or a union of constraint terms.
         Union,
         Other,
     }
 
-    /// An operand and what follows it: `a.b(c) + d` is `a` with a selector, a call and a sum.
-    ///
-    /// Such a chain can be long, so it must not be nested.
+    /// Flat operation chains prevent long selector and call sequences from consuming stack depth.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Expr {
         pub(crate) first: First,
@@ -65,17 +58,17 @@ stored! {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum First {
-        /// Something that is no Go, or that is nested too deeply.
+        /// Invalid syntax or exhausted nesting budget.
         Unknown,
         Ident(Ident),
-        /// `u64::MAX` for numbers that are not written in a simple way.
+        /// `u64::MAX` for integers not evaluated by the parser.
         Int(u64),
         Literal(Literal),
         Star(Box<Expr>),
         Unary { operator: Unary, inner: Box<Expr> },
         Paren(Box<Expr>),
         Function(Box<Function>),
-        /// The elements of a literal inside of another one that has the type.
+        /// Nested literal with an implicit element type.
         Elements(Vec<Element>),
 
         /// Without a length for `[...]T`.
@@ -91,12 +84,12 @@ stored! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum After {
         Selector(Ident),
-        /// A selector inside of a bracket without an end. It can belong to the bracket.
+        /// A missing delimiter may change the selector's receiver.
         Unsettled(Ident),
-        /// `a[b]`, or a generic type or function with its arguments.
+        /// Indexing and generic instantiation share this syntax.
         Index(Vec<Expr>),
         Slice(Vec<Expr>),
-        /// `f(a, b...)` hands over the slice `b` as all other arguments.
+        /// A spread call passes the final slice as the variadic argument list.
         Call { arguments: Vec<Expr>, is_spread: bool },
         /// Without a type for `x.(type)`.
         Assert(Option<Expr>),
@@ -116,8 +109,7 @@ stored! {
         pub(crate) body: Option<Block>,
     }
 
-    /// Parameters, results or type parameters that share a type. One without a name has a missing
-    /// one.
+    /// Parameters or results grouped by type. Unnamed entries retain a placeholder identifier.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Params {
         pub(crate) names: Vec<Ident>,
@@ -134,30 +126,28 @@ stored! {
     /// Fields that share a type.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Fields {
-        /// For an embedded field the last part of its type.
+        /// Embedded field names come from the unqualified type name.
         pub(crate) names: Vec<Named>,
         pub(crate) ty: Expr,
         pub(crate) is_embedded: bool,
-        /// Whether a text comes after them. It belongs to the struct type.
+        /// Tags affect struct identity, but their contents are not stored.
         pub(crate) has_tag: bool,
     }
 
-    /// `struct { … }`
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Struct {
         pub(crate) fields: Vec<Fields>,
-        /// Whether everything in it could be read. Otherwise it can have other fields, too.
+        /// False if parsing could have missed fields.
         pub(crate) is_whole: bool,
-        /// The number among the literals of the declaration that other files can see.
+        /// Index among the declaration's externally visible type literals.
         pub(crate) literal: Option<u32>,
     }
 
-    /// `interface { … }`
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Interface {
         pub(crate) methods: Vec<Method>,
         pub(crate) elements: Vec<Expr>,
-        /// Whether everything in it could be read.
+        /// False if parsing could have missed methods or constraints.
         pub(crate) is_whole: bool,
         pub(crate) literal: Option<u32>,
     }
@@ -172,12 +162,12 @@ stored! {
     pub enum Stmt {
         Expr(Expr),
         Send { channel: Expr, value: Expr },
-        /// Without a value if somebody has not finished it. Then it can also be a definition.
+        /// An empty right side may indicate an unfinished short declaration.
         Assign { left: Vec<Expr>, right: Vec<Expr> },
         Define { left: Vec<Expr>, right: Vec<Expr> },
         Decl(Box<Decl>),
         Return(Vec<Expr>),
-        /// The statement with the label comes next.
+        /// The labeled statement follows as a separate node.
         Label(Ident),
         Jump(Ident),
         Block(Block),
@@ -187,13 +177,12 @@ stored! {
         Select(Vec<Clause>),
         For(Box<For>),
         Range(Box<Range>),
-        /// Names that can be declared from here on, because what declares them is not finished.
+        /// Possible bindings introduced by an incomplete statement.
         Unclear(Vec<Name>),
-        /// Names that statements before this one declare, but maybe in another block.
+        /// Earlier bindings whose block boundaries are uncertain.
         Lost(Vec<Name>),
     }
 
-    /// A row of `if … else if … else …`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct If {
         pub(crate) arms: Vec<Arm>,
@@ -241,7 +230,7 @@ stored! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Block {
         pub(crate) stmts: Vec<Stmt>,
-        /// Names in text that could not be read. They can be declarations.
+        /// Potential declarations in skipped text.
         pub(crate) skipped: Vec<Name>,
     }
 
@@ -263,7 +252,7 @@ stored! {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum DeclData {
-        // What only some have is in a box. A project keeps the declarations of all files.
+        // Box optional function data to limit the size of every stored declaration.
         Function {
             receiver: Option<Box<Receiver>>,
             type_params: Vec<Params>,
@@ -276,23 +265,22 @@ stored! {
             ty: Option<Expr>,
             values: Vec<Expr>,
             iota: u32,
-            /// Whether it has the type and values of one before it.
+            /// Reuses the preceding constant's type and initializer.
             repeats: bool,
         },
     }
 
-    /// One declaration, which can declare several names.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Decl {
         pub(crate) names: Vec<Named>,
         pub(crate) data: DeclData,
-        /// Whether other files see so much of it that not every one of its names can have all.
+        /// Exceeds the shared declaration budget for per-name inference.
         pub(crate) is_long: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ImportKind {
-        /// Under the name that the package gives itself.
+        /// Uses the declared package name, not the final path component.
         Plain,
         Named(Ident),
         /// `import . "path"`
@@ -304,22 +292,21 @@ stored! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Import {
         pub(crate) path: Box<str>,
-        /// Where the path starts, after the quote.
+        /// Byte offset inside the opening quote.
         pub(crate) at: u32,
         pub(crate) kind: ImportKind,
     }
 
-    /// A whole file.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct File {
         pub(crate) package: Option<Named>,
-        /// The build constraint in the comments before the package, as it is written.
+        /// Header constraint before applying filename tags.
         pub(crate) constraint: Box<str>,
         pub(crate) imports: Vec<Import>,
         pub(crate) decls: Vec<Decl>,
-        /// Whether everything outside of functions could be read. Otherwise it can declare more.
+        /// False if a top-level parse error could hide declarations.
         pub(crate) is_whole: bool,
-        /// How many names it declares, with fields and methods.
+        /// Includes fields and methods in the declaration budget.
         pub(crate) names: u32,
     }
 }
@@ -334,7 +321,6 @@ impl Ident {
 }
 
 impl Stmt {
-    /// Whether there are other statements in it that do not belong to a value.
     pub(crate) fn has_block(&self) -> bool {
         !matches!(
             self,
@@ -348,7 +334,6 @@ impl Stmt {
 }
 
 impl Expr {
-    /// The name, if the expression is nothing else.
     pub(crate) fn as_ident(&self) -> Option<Ident> {
         match (&self.first, &self.after[..]) {
             (First::Ident(ident), []) => Some(*ident),
@@ -356,7 +341,6 @@ impl Expr {
         }
     }
 
-    /// The expression without parentheses around it.
     pub(crate) fn inner(&self) -> &Self {
         let mut expr = self;
         while let (First::Paren(inner), []) = (&expr.first, &expr.after[..]) {
@@ -375,12 +359,10 @@ impl From<First> for Expr {
     }
 }
 
-/// How many names there are.
 pub(crate) fn count(params: &[Params]) -> usize {
     params.iter().map(|params| params.names.len()).sum()
 }
 
-/// All names with their types.
 pub(crate) fn each(params: &[Params]) -> impl Iterator<Item = (Ident, &Expr)> {
     params
         .iter()

@@ -1,7 +1,4 @@
-//! Parse trees of the PHP grammar, with node kinds and fields as numbers.
-//!
-//! The grammar names its nodes with strings. Looking a string up for every node is slow, so the
-//! kinds that matter here get an enum value once.
+//! Adapt PHP parse trees to the resolver's node kinds, mapping grammar symbols once by ID.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -9,7 +6,6 @@ use std::sync::OnceLock;
 use frigg_grammar_php::LANGUAGE;
 use frigg_syntax::{Node, Parser, Tree};
 
-/// A range of bytes in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Span {
     pub start: u32,
@@ -167,14 +163,13 @@ node_kinds! {
     Yield = "yield_expression",
 }
 
-/// The kinds by the number that a node has for its kind.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
         let tables = LANGUAGE.tables();
         let symbols = tables.symbol_names.iter().zip(&tables.symbol_metadata);
         let kinds = symbols.map(|(name, metadata)| {
-            // The keyword `static` has the name of a kind too, but keywords are not named.
+            // The unnamed `static` keyword shares a label with a named grammar symbol.
             if metadata.named {
                 kind_from_name(name)
             } else {
@@ -185,7 +180,6 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Whether something declares a class or a function with a name.
 pub(crate) fn is_declaration(kind: Kind) -> bool {
     matches!(
         kind,
@@ -197,7 +191,6 @@ pub(crate) fn is_declaration(kind: Kind) -> bool {
     )
 }
 
-/// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Sized {
     fn k(self) -> Kind;
     fn field(self, field: &str) -> Option<Node<'t>>;
@@ -251,7 +244,7 @@ impl<'t> NodeExt<'t> for Node<'t> {
     }
 }
 
-/// Parses a file. Returns `None` if that takes too much time or memory.
+/// Return `None` if the parser gives up rather than exposing an incomplete parse as a tree.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
     thread_local! {
         static PARSER: RefCell<Parser> = RefCell::new(Parser::new(LANGUAGE.into()));

@@ -1,41 +1,37 @@
-//! What an expression can be: tables, functions and a few things outside of the repository.
+//! Compact Lua value identities and bounded candidate sets for fixed-point evaluation.
 
 use crate::facts::{ExprId, FunctionId, LocalId, Name, TableId, TypeId};
 
-/// One thing that a variable can hold. The upper four bits say what it is, and most kinds have the
-/// number of a file and a number within it.
+/// Packed identity: four kind bits, normally followed by a file ID and a file-local ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Val(u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// The table that a constructor makes.
     Table(u32, TableId),
-    /// What a variable holds when nothing says where it comes from. A parameter always stands for
-    /// what the caller gives.
+    /// Symbolic local, replaced by the caller's value for a parameter.
     Local(u32, LocalId),
-    /// A new table that a call returns.
+    /// Fresh table identified by its call site.
     Made(u32, ExprId),
     Function(u32, FunctionId),
     /// A list, a function or a table that an annotation describes.
     Type(u32, TypeId),
     Class(Name),
-    /// The table with the global variables that a file sets.
+    /// Per-file table of global assignments.
     Globals(u32),
-    /// What a global variable holds that the repository does not set, as this file sees it.
+    /// File-local identity for a global without a project assignment.
     Global(u32, Name),
-    /// What a field holds when nothing says where it comes from.
+    /// Synthetic identity for a field of unknown origin.
     Nested,
     Text,
     /// A table or function of the standard library.
     Library(u32),
-    /// Something from outside of the repository.
     External,
 }
 
 const FILE_BITS: u32 = 28;
 
-/// How often a field without a known value can be inside of another one.
+/// Maximum depth of synthetic field identities.
 const MAX_NESTED: u64 = 4;
 
 impl Val {
@@ -82,7 +78,8 @@ impl Val {
         Self::new(10, 0, id)
     }
 
-    /// The value of a field, or `None` if it is too far inside of others.
+    /// Hashes the table and field name into a synthetic identity with explicit depth.
+    /// Returns `None` at the nesting limit.
     pub(crate) fn nested(table: Self, name: Name) -> Option<Self> {
         let depth = match table.kind() {
             Kind::Nested => (table.0 >> 56 & 0xf) + 1,
@@ -113,7 +110,7 @@ impl Val {
         }
     }
 
-    /// The file that the value comes from, if it is only one.
+    /// Origin file, if encoded directly in the value.
     pub(crate) fn home(self) -> Option<u32> {
         match self.kind() {
             Kind::Table(file, _)
@@ -126,7 +123,6 @@ impl Val {
         }
     }
 
-    /// Whether it has fields that the repository can set.
     pub(crate) fn has_fields(self) -> bool {
         !matches!(
             self.kind(),
@@ -141,21 +137,20 @@ impl<const MAX: usize> Default for ValList<MAX> {
     }
 }
 
-/// Everything that an expression can be. `nil`, numbers and the like are left out.
+/// Candidate expression values, excluding fieldless scalars such as numbers and `nil`.
 pub(crate) type Vals = ValList<4>;
 
-/// The tables where another one finds the fields that it does not have. Here every value counts,
-/// so there can be more of them.
+/// Field lookup can traverse more parent tables than an expression can retain as values.
 pub(crate) type Parents = ValList<12>;
 
-/// Up to `MAX` values.
+/// Sorted set of at most `MAX` distinct candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ValList<const MAX: usize> {
     values: [Val; MAX],
     length: u8,
-    /// It can also be something that is not in the list.
+    /// Unlisted alternatives remain possible.
     pub is_open: bool,
-    /// It can also be something else that has the same purpose, as in `given or { .. }`.
+    /// A fallback value also describes the expected shape, as in `given or { .. }`.
     pub has_default: bool,
 }
 
@@ -172,14 +167,14 @@ impl<const MAX: usize> ValList<MAX> {
         ..Self::NOTHING
     };
 
-    /// Too many values to know any. The length stays larger than the list, so that nothing is added
-    /// afterwards.
+    /// Overflow discards all candidates. A sentinel length prevents later additions
+    /// from turning an incomplete subset into an apparently definitive result.
     const FULL: Self = Self {
         length: MAX as u8 + 1,
         ..Self::UNKNOWN
     };
 
-    /// Whether there can be others, without the values.
+    /// Preserves uncertainty and overflow while discarding concrete candidates.
     pub(crate) fn emptied<const OTHER: usize>(self) -> ValList<OTHER> {
         match self.is_full() {
             true => ValList::FULL,
@@ -197,7 +192,6 @@ impl<const MAX: usize> ValList<MAX> {
         out
     }
 
-    /// Adds a value. If there are too many, none of them is known.
     pub(crate) fn add(&mut self, value: Val) {
         let length = usize::from(self.length);
         if self.is_full() || self.values[..length].contains(&value) {
@@ -207,14 +201,14 @@ impl<const MAX: usize> ValList<MAX> {
             *self = Self::FULL;
             return;
         }
-        // Sorted, so that the same values are the same list.
+        // Canonical order makes equality independent of insertion order.
         let place = self.values[..length].partition_point(|known| *known < value);
         self.values.copy_within(place..length, place + 1);
         self.values[place] = value;
         self.length += 1;
     }
 
-    /// Whether there are too many values to know any.
+    /// True after overflow, not merely when the last slot is occupied.
     pub(crate) fn is_full(&self) -> bool {
         usize::from(self.length) > MAX
     }
@@ -242,7 +236,7 @@ impl<const MAX: usize> ValList<MAX> {
         self.list().is_empty()
     }
 
-    /// The value, if it is the only one.
+    /// A single listed value is not definitive if unlisted alternatives remain possible.
     pub(crate) fn single(&self) -> Option<Val> {
         match self.list() {
             [value] if !self.is_open => Some(*value),

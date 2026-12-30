@@ -1,4 +1,4 @@
-//! What the names in a function mean at a place.
+//! Lexical bindings, shadowing and recovery from ambiguous declarations in Go functions.
 
 use rustc_hash::FxHashMap;
 
@@ -15,7 +15,7 @@ pub(crate) enum Entity {
         ty: Ty,
         generic: Option<Owner>,
     },
-    /// The name is in text that could not be read, and that can declare it.
+    /// Skipped text may declare this name.
     Unclear,
 }
 
@@ -24,9 +24,9 @@ struct Binding {
     name: Name,
     entity: Entity,
     level: u32,
-    /// What the name meant before.
+    /// Binding restored on block exit.
     before: Option<u32>,
-    /// Whether the same block has declared it before.
+    /// Distinguishes a definite duplicate from a possible declaration in skipped text.
     is_repeated: bool,
 }
 
@@ -52,7 +52,7 @@ impl Scope {
         self.level = self.level.saturating_sub(1);
     }
 
-    /// Declares a name in the current block. If it does so twice, nobody knows what the name means.
+    /// Duplicate declarations in the same block leave the binding ambiguous.
     pub(crate) fn declare(&mut self, name: Name, entity: Entity) {
         if name.is_blank() {
             return;
@@ -72,7 +72,7 @@ impl Scope {
         });
     }
 
-    /// Leaves open what a name means from here on, whether the block has declared it or not.
+    /// Masks even a known binding when error recovery loses its scope boundary.
     pub(crate) fn lose(&mut self, name: Name) {
         let before = self.current.insert(name, self.bindings.len() as u32);
         self.bindings.push(Binding {
@@ -84,7 +84,7 @@ impl Scope {
         });
     }
 
-    /// Tells the type of an alias that was just declared.
+    /// Completes an alias after resolving its right side in the new scope.
     pub(crate) fn settle(&mut self, name: Name, right: Ty) {
         if let Some(number) = self.current.get(&name)
             && let Entity::Type { ty, .. } = &mut self.bindings[*number as usize].entity
@@ -98,18 +98,15 @@ impl Scope {
         Some(self.bindings[*number as usize].entity)
     }
 
-    /// What a name means that is declared directly in the current block.
     fn here(&self, name: Name) -> Option<Entity> {
         let binding = &self.bindings[*self.current.get(&name)? as usize];
         (binding.level == self.level).then_some(binding.entity)
     }
 
-    /// Whether the current block declares a variable under a name.
     pub(crate) fn has_here(&self, name: Name) -> bool {
         matches!(self.here(name), Some(Entity::Value { .. }))
     }
 
-    /// Whether text of the current block that could not be read can declare a name.
     pub(crate) fn is_unclear_here(&self, name: Name) -> bool {
         matches!(self.here(name), Some(Entity::Unclear))
     }

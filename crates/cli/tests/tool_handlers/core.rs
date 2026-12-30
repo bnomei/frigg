@@ -1,4 +1,4 @@
-//! Integration tests for core MCP handlers (`read_file`, `read_match`, `explore`, and hybrid/text search tools).
+//! MCP file access, text and hybrid ranking, and `explore` result contracts.
 
 use super::*;
 use frigg::mcp::types::{ExploreResponse, ReadFileResponse, ReadMatchResponse};
@@ -1474,7 +1474,7 @@ async fn core_search_hybrid_defaults_to_compact_with_handles() {
         .expect("compact search_hybrid should succeed")
         .0;
 
-    // Compact must not dump readiness metadata; mode cliff lives only in ranking_note.
+    // Compact responses signal lexical-only ranking in `ranking_note`, not readiness metadata.
     assert!(
         response.metadata.is_none(),
         "compact search_hybrid without context_efficiency should omit metadata when semantic is off"
@@ -1988,13 +1988,13 @@ async fn core_search_hybrid_puts_exact_hits_first_only_for_code_shaped_queries()
             .matches
     };
 
-    // The document mentions the symbol twice and ranks higher, but the question names the symbol.
+    // An exact symbol query promotes the definition over a higher-scoring document.
     let code = ask("capture_screen").await;
     assert_eq!(code[0].path, "src/ui/screen.rs");
     assert_eq!(code[1].path, "docs/capture_screen.md");
     assert!(code[1].blended_score > code[0].blended_score);
 
-    // The licence name in the notice looks like a symbol, but the question does not ask for it.
+    // A symbol-like license name in NOTICE must not reorder results for a prose query.
     let sentence = ask("Which files define the platform host bridge?").await;
     assert_eq!(sentence[0].path, "src/platform/host.rs");
     assert!(sentence.iter().any(|matched| matched.path == "NOTICE.md"));
@@ -2003,7 +2003,7 @@ async fn core_search_hybrid_puts_exact_hits_first_only_for_code_shaped_queries()
     cleanup_workspace_root(&workspace_root);
 }
 
-/// Files with a name from the question are ranked, and the others only fill the rows after them.
+/// Files without the requested identifier fill remaining rows after identifier matches.
 #[tokio::test]
 async fn core_search_hybrid_says_when_it_leaves_out_files_without_the_name() {
     let workspace_root = temp_workspace_root("search-hybrid-left-out-files");
@@ -2018,7 +2018,7 @@ async fn core_search_hybrid_says_when_it_leaves_out_files_without_the_name() {
 
     let server = server_for_workspace_root(&workspace_root).await;
     let few_matches = [(3, 3, true), (6, 6, false), (20, 6, false)];
-    // With a short limit the text search stops in the first note and does not get to the others.
+    // Repeated hits in one note can exhaust the text budget before reaching the other files.
     let many_matches = [(3, 2, true), (20, 2, true), (200, 6, false)];
     let cases = few_matches.map(|case| (1, case));
     let cases = cases
@@ -2478,8 +2478,7 @@ async fn extended_explore_probe_zoom_and_refine_are_deterministic() {
             .await
             .expect("explore probe should be deterministic"),
     );
-    // Continuations are opaque session allocations, so deterministic result content excludes
-    // their token identity.
+    // Each call allocates its own opaque continuation token.
     let mut comparable_first = first.clone();
     comparable_first.completeness.continuation = None;
     let mut comparable_second = second;

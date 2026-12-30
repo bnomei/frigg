@@ -1,7 +1,7 @@
 //! The external scanner of the Goose grammar, translated from the `scanner.c` named in `UPSTREAM`.
 //!
-//! It reads block comments, which nest. It also reads `from` right after `return`: a keyword in
-//! `return from f`, where a name follows, and else the name of a variable.
+//! Handles nested block comments and disambiguates the `from` keyword from a variable
+//! immediately after `return`.
 
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
@@ -18,7 +18,6 @@ pub(crate) fn create() -> Box<dyn ExternalScanner> {
 impl ExternalScanner for Scanner {
     fn scan(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> bool {
         let valid = |token: u16| valid_symbols[usize::from(token)];
-        // `from` is a keyword right after `return` only. The grammar's own tokens cover the others.
         if !valid(BLOCK_COMMENT) && !valid(RETURN_FROM) {
             return false;
         }
@@ -56,7 +55,6 @@ fn eat(lexer: &mut Lexer<'_>, byte: u8) -> bool {
     found
 }
 
-/// The next character when it is ASCII.
 fn ascii(lexer: &Lexer<'_>) -> Option<u8> {
     u8::try_from(lexer.lookahead()).ok().filter(u8::is_ascii)
 }
@@ -98,14 +96,14 @@ fn name_follows(lexer: &mut Lexer<'_>) -> bool {
         return false;
     }
     let is_as = eat(lexer, b'a') && eat(lexer, b's') && !is_name_character(lexer);
-    // C reads to the end of the name, and the two are compared by where they stop.
+    // Match the C scanner's final lookahead position, even after ruling out `as`.
     while is_name_character(lexer) {
         lexer.advance(false);
     }
     !is_as
 }
 
-/// A comment without an end goes on to the end of the file.
+/// Accept unterminated comments through EOF.
 fn block_comment(lexer: &mut Lexer<'_>) -> Option<u16> {
     if !eat(lexer, b'/') || !eat(lexer, b'*') {
         return None;

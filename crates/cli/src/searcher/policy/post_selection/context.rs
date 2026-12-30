@@ -145,7 +145,7 @@ impl<'a> PostSelectionContext<'a> {
             .get(path, self.intent, &self.selection_query_context)
     }
 
-    /// The selection rules of this question, picked with the facts of the first candidate that asks.
+    /// Only query facts affect rule pruning, so the first candidate can initialize the cache.
     pub(super) fn selection_rules(&self, facts: &SelectionFacts) -> &SelectionRules {
         self.selection_rules
             .get_or_init(|| SelectionRules::for_question(facts))

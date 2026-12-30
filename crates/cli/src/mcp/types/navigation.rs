@@ -1,4 +1,4 @@
-//! Navigation MCP wire types: references, definitions, declarations, implementations, and call hierarchy.
+//! MCP wire types for symbol navigation, structural search, and impact bundles with row proofs.
 
 use super::{MetadataObject, ResponseMode, ResultCompleteness, TargetRef};
 use crate::domain::model::{GeneratedStructuralFollowUp, ReferenceMatch};
@@ -400,7 +400,7 @@ pub enum NavigationEdgeTrust {
     Verified,
 }
 
-/// Always-on compact honesty copy for `outgoing_calls` (EXP-nav-outgoing-honesty B).
+/// Verification guidance for provisional outgoing call edges.
 pub const OUTGOING_CALLS_TRUST_NOTE: &str = "Callee edges are provisional; confirm with read_file, find_references, or search_structural before asserting blast radius.";
 
 /// Response from `outgoing_calls`.
@@ -431,7 +431,7 @@ pub struct OutgoingCallsResponse {
 }
 
 impl OutgoingCallsResponse {
-    /// Default provisional honesty applied to every outgoing_calls response path.
+    /// Marks callee edges as provisional even if the caller was resolved precisely.
     pub fn with_provisional_honesty(mut self) -> Self {
         self.trust = NavigationEdgeTrust::Provisional;
         self.trust_note = OUTGOING_CALLS_TRUST_NOTE.to_owned();
@@ -726,7 +726,7 @@ impl ImpactSectionRows {
         }
     }
 
-    /// Every returned row that carries a spec-011 result target is proofable.
+    /// A proof requires a result target whose match ID agrees with the row.
     fn bound_row_targets(&self) -> Vec<ImpactProofRowTarget> {
         let collect = |rows: Vec<(&Option<String>, &Option<TargetRef>)>| {
             rows.into_iter()
@@ -826,10 +826,8 @@ impl ImpactSectionResult {
                 if self.trust.is_none() || self.completeness.is_none() {
                     return false;
                 }
-                // A row whose file could not be read again has no match id, and a section with only such
-                // rows has no handle. Every other row needs a proof, and each proof needs the handle.
-                // Without a session, rows about the same place have the same match id, such as two
-                // calls from one function.
+                // Count one proof per bound row: sessionless rows at the same location can
+                // share a match ID. Rows that could not be reread have no binding.
                 let bound_targets = self.rows.bound_row_targets();
                 bound_targets.len() == self.proof_targets.len()
                     && bound_targets.iter().all(|target| {
@@ -932,7 +930,7 @@ impl ImpactProofRowTarget {
         )
     }
 
-    /// Convert this proof-only identity back to the shared spec-011 target type.
+    /// Preserves the result handle, match ID, and scope for a follow-up request.
     pub fn as_target_ref(&self) -> TargetRef {
         TargetRef::ResultMatch {
             result_handle: self.result_handle.clone(),
@@ -1095,7 +1093,7 @@ pub struct ImpactBundleResponse {
 }
 
 impl ImpactBundleResponse {
-    /// Build the always-on summary from current list sections (global top_paths cap 8).
+    /// Counts rows per section and ranks up to eight path-role pairs across sections.
     #[allow(clippy::too_many_arguments)]
     pub fn compute_summary(
         symbols: &[crate::domain::model::SymbolMatch],
@@ -1175,8 +1173,8 @@ impl ImpactBundleResponse {
         self
     }
 
-    /// Preserve section truth in the bundle-level envelope. The aggregate's unit is the number
-    /// of included sections rather than a misleading sum of heterogeneous row units.
+    /// Counts included sections, not their heterogeneous rows. Any incomplete or truncated
+    /// section makes the bundle incomplete.
     pub fn aggregate_completeness(sections: &[&ResultCompleteness]) -> ResultCompleteness {
         let returned = sections.len();
         let truncated = sections.iter().any(|section| section.truncated);

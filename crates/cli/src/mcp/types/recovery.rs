@@ -1,8 +1,5 @@
-//! Shared recovery composer types for empty and failed search/navigation/read paths.
-//!
-//! Recovery fields are designed for compact mode (top-level, optional, skip-when-empty) so agents
-//! get actionable next steps without requesting `response_mode=full`. Builders cover the common
-//! situations including structured zero-hit diagnostics.
+//! Zero-hit diagnostics and recovery actions for MCP search, navigation, and reads.
+//! Compact responses retain the diagnosis even when no exact retry is available.
 
 use super::{
     FindReferencesParams, GoToDefinitionParams, IncomingCallsParams, ListFilesParams, NextAction,
@@ -11,8 +8,7 @@ use super::{
     WorkspaceDirtyScope, WorkspaceFreshnessSummary, WorkspaceParams, WorkspacePostEditStrategy,
 };
 
-/// Canonical producer builder. Compatibility suggestions are generated only by the response
-/// owner through `RecoveryFields::set_next_actions`.
+/// Builds an independent action. The response derives legacy suggestions after normalization.
 pub(crate) fn canonical_next_action(
     id: impl Into<String>,
     role: NextActionRole,
@@ -99,17 +95,17 @@ pub struct SuggestedNext {
     pub reason: Option<String>,
 }
 
-/// Compact hybrid match fields used to pick exact-pivot tokens (avoids types/search cycle).
+/// Hybrid evidence used to choose identifiers for exact searches.
 #[derive(Debug, Clone, Copy)]
 pub struct HybridPivotMatchSource<'a> {
     pub path: &'a str,
     pub excerpt: &'a str,
-    /// Prefer this row when collecting tokens (exact/strong lexical rank reasons).
+    /// Boosts tokens from rows with strong lexical evidence.
     pub prefers_exact: bool,
 }
 
 impl SuggestedNext {
-    /// Builds a minimal suggested-next row for `tool`.
+    /// Starts a legacy suggestion with no arguments.
     pub fn tool(tool: impl Into<String>) -> Self {
         Self {
             tool: tool.into(),
@@ -117,70 +113,58 @@ impl SuggestedNext {
         }
     }
 
-    /// Sets the suggested query / pivot token for the next tool call.
     pub fn with_query(mut self, query: impl Into<String>) -> Self {
         self.query = Some(query.into());
         self
     }
 
-    /// Echoes literal vs regex pattern mode when retrying text search.
     pub fn with_pattern_type(mut self, pattern_type: impl Into<String>) -> Self {
         self.pattern_type = Some(pattern_type.into());
         self
     }
 
-    /// Suggests a path-regex scope for the follow-up tool call.
     pub fn with_path_regex(mut self, path_regex: impl Into<String>) -> Self {
         self.path_regex = Some(path_regex.into());
         self
     }
 
-    /// Suggests an include glob for the follow-up tool call.
     pub fn with_glob(mut self, glob: impl Into<String>) -> Self {
         self.glob = Some(glob.into());
         self
     }
 
-    /// Suggests a path-class filter (`runtime` / `project` / `support` / `any`).
     pub fn with_path_class(mut self, path_class: impl Into<String>) -> Self {
         self.path_class = Some(path_class.into());
         self
     }
 
-    /// Suggests a symbol name for navigation or symbol-search recovery.
     pub fn with_symbol(mut self, symbol: impl Into<String>) -> Self {
         self.symbol = Some(symbol.into());
         self
     }
 
-    /// Pins the recovery suggestion to one repository id.
     pub fn with_repository_id(mut self, repository_id: impl Into<String>) -> Self {
         self.repository_id = Some(repository_id.into());
         self
     }
 
-    /// Suggests a repository-relative path for read/outline follow-ups.
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
         self
     }
 
-    /// Attaches a session proof handle when the next action is `read_match` or similar.
     pub fn with_result_handle(mut self, result_handle: impl Into<String>) -> Self {
         self.result_handle = Some(result_handle.into());
         self
     }
 
-    /// Human-readable reason agents can surface when choosing this next action.
     pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
         self
     }
 }
 
-/// Private builder input that is converted to a typed canonical action before serialization.
-/// It deliberately mirrors only the known recovery inputs; compatibility rows are generated
-/// later by [`RecoveryFields::set_next_actions`].
+/// Partial recovery inputs, never serialized as executable actions.
 #[derive(Default)]
 struct CanonicalActionDraft {
     tool: String,
@@ -281,7 +265,7 @@ impl ZeroHitScope {
             && self.excluded_by_policy.is_empty()
     }
 
-    /// Records non-empty path-regex scope applied when the tool returned zero hits.
+    /// Ignores an empty filter rather than replacing an existing scope.
     pub fn with_path_regex(mut self, path_regex: impl Into<String>) -> Self {
         let value = path_regex.into();
         if !value.is_empty() {
@@ -290,7 +274,7 @@ impl ZeroHitScope {
         self
     }
 
-    /// Records non-empty include glob scope applied to the zero-hit request.
+    /// Ignores an empty glob.
     pub fn with_glob(mut self, glob: impl Into<String>) -> Self {
         let value = glob.into();
         if !value.is_empty() {
@@ -299,7 +283,7 @@ impl ZeroHitScope {
         self
     }
 
-    /// Records non-empty path-class filter applied to the zero-hit request.
+    /// Ignores an empty path class.
     pub fn with_path_class(mut self, path_class: impl Into<String>) -> Self {
         let value = path_class.into();
         if !value.is_empty() {
@@ -308,7 +292,7 @@ impl ZeroHitScope {
         self
     }
 
-    /// Records non-empty repository scope applied to the zero-hit request.
+    /// Ignores an empty repository ID.
     pub fn with_repository_id(mut self, repository_id: impl Into<String>) -> Self {
         let value = repository_id.into();
         if !value.is_empty() {
@@ -317,7 +301,7 @@ impl ZeroHitScope {
         self
     }
 
-    /// Paths omitted by policy (ignore rules / support class) that agents may broaden into.
+    /// Replaces the policy exclusions, dropping empty entries.
     pub fn with_excluded_by_policy(mut self, excluded: impl IntoIterator<Item = String>) -> Self {
         self.excluded_by_policy = excluded.into_iter().filter(|v| !v.is_empty()).collect();
         self
@@ -371,31 +355,28 @@ impl ZeroHitDiagnostics {
     }
 }
 
-/// Inputs for composing a structured zero-hit recovery payload.
+/// Tool-specific evidence for classifying an empty result.
 #[derive(Debug, Clone, Default)]
 pub struct ZeroHitInput<'a> {
-    /// Tool that returned zero hits (`search_text`, `search_symbol`, …).
     pub tool: &'a str,
-    /// Original query / symbol when available.
+    /// Original search query or navigation symbol.
     pub query: Option<&'a str>,
-    /// When `Some(true)`, the request used literal matching (default for search_text).
+    /// The requested pattern mode; absent means literal.
     pub pattern_type_is_literal: Option<bool>,
-    /// Optional applied scope echo.
     pub scope: Option<ZeroHitScope>,
-    /// Optional index freshness block.
     pub index: Option<ZeroHitIndex>,
-    /// Force a specific reason when the caller already classified the zero.
+    /// A tool's diagnosis takes precedence over workspace freshness.
     pub reason_override: Option<ZeroHitReason>,
 }
 
 const PRECISE_DATA_MESSAGE: &str = "Frigg is still writing the precise navigation data for this code. This answer is heuristic and \
      can lack results, also when it is empty.";
-/// Goes with every answer and error that lacks precise data that is still being written.
+/// Retry guidance while precise navigation data is being written.
 pub(crate) const PRECISE_DATA_HINT: &str =
     "Repeat the same call in a moment. It will be precise then and can find more.";
 const INDEX_MESSAGE: &str = "Frigg is still writing the index of this repository. This answer can lack results, also when \
      it is empty.";
-/// Goes with every answer and error that lacks symbols that an index run is still to store.
+/// Retry guidance while the symbol index is being written.
 pub(crate) const INDEX_HINT: &str = "Repeat the same call in a moment. It can find more then. `search_text` already searches all files.";
 const NOT_INDEXED_MESSAGE: &str =
     "This repository has no index. This answer can lack results, also when it is empty.";
@@ -447,8 +428,7 @@ impl RecoveryFields {
             && self.index.as_ref().is_none_or(ZeroHitIndex::is_empty)
     }
 
-    /// Says that precise data is being written, and that the same call will find more shortly. For
-    /// answers that had to do without that data.
+    /// Warns that precise data is pending. Only empty results get a zero-hit reason.
     pub fn announce_precise_data(&mut self, is_empty: bool) {
         if is_empty {
             self.error_code = Some("PRECISE_GRAPH_UNAVAILABLE".to_owned());
@@ -462,8 +442,7 @@ impl RecoveryFields {
         self.message.as_deref() == Some(PRECISE_DATA_MESSAGE)
     }
 
-    /// Says that the index is being written, and that the same call can find more shortly. For
-    /// answers from an incomplete symbol corpus.
+    /// Warns about partial symbol coverage without treating nonempty results as misses.
     pub fn announce_index(&mut self, is_empty: bool) {
         if is_empty {
             self.error_code = Some("INDEX_NOT_READY".to_owned());
@@ -477,8 +456,7 @@ impl RecoveryFields {
         self.message.as_deref() == Some(INDEX_MESSAGE)
     }
 
-    /// Says that the repository at `root` has no index, and which call writes one. Frigg does not
-    /// write into a repository before somebody opens it.
+    /// Replaces generic workspace actions with a request to index the unindexed root.
     pub fn announce_missing_index(&mut self, root: &str, is_empty: bool) {
         if is_empty {
             self.error_code = Some("INDEX_NOT_READY".to_owned());
@@ -524,7 +502,7 @@ impl RecoveryFields {
         self
     }
 
-    /// Attach optional scope + index diagnostics without clobbering recovery text.
+    /// Attaches scope and index diagnostics without replacing the diagnosis.
     pub fn with_diagnostics(mut self, diagnostics: ZeroHitDiagnostics) -> Self {
         if let Some(scope) = diagnostics.scope.filter(|scope| !scope.is_empty()) {
             self.scope = Some(scope);
@@ -596,9 +574,7 @@ impl RecoveryFields {
         self
     }
 
-    /// Returns `true` when a literal `search_text` query looks like the agent meant regex.
-    ///
-    /// Heuristic aligned with the production skill: `|`, `.*`, `^`, `$`, or character classes.
+    /// Detects regex-like syntax in a literal query without validating it as a regex.
     pub fn query_looks_like_regex(query: &str) -> bool {
         let q = query.trim();
         if q.is_empty() {
@@ -622,11 +598,8 @@ impl RecoveryFields {
         false
     }
 
-    /// Recovery for a `search_text` zero-hit given the requested pattern mode.
-    ///
-    /// `pattern_type_is_literal` should reflect the caller-requested mode (default literal),
-    /// not an internal rewrite from `ignore_case` / `word` flags. Every search zero is
-    /// actionable: regex trap, scoped miss, or complete indexed miss.
+    /// Diagnoses a text miss using the requested pattern mode, before any rewrite for
+    /// `ignore_case` or `word`.
     pub fn for_search_text_zero_hit(query: &str, pattern_type_is_literal: bool) -> Self {
         Self::for_zero_hit(ZeroHitInput {
             tool: "search_text",
@@ -638,10 +611,7 @@ impl RecoveryFields {
         })
     }
 
-    /// Structured zero-hit recovery for search and navigation empty results.
-    ///
-    /// Always returns non-empty `message`, `correction_hint`, `suggested_next`, and a
-    /// `zero_hit_reason` so agents can re-plan without shell confirmation.
+    /// Classifies an empty result and retains nonempty scope and index diagnostics.
     pub fn for_zero_hit(input: ZeroHitInput<'_>) -> Self {
         let query = input.query.map(str::trim).filter(|value| !value.is_empty());
         let scope = input.scope.filter(|scope| !scope.is_empty());
@@ -652,10 +622,7 @@ impl RecoveryFields {
             input.tool.trim()
         };
 
-        // An explicit classification from the calling tool is more specific than the
-        // workspace-wide readiness diagnostic. For example, navigation that did run but
-        // lacks SCIP data must explain that graph limitation even when the workspace also
-        // needs an index refresh.
+        // A workspace refresh must not mask a tool-specific failure such as missing SCIP data.
         if let Some(reason) = input.reason_override {
             return Self::for_zero_hit_reason(tool, query, reason, scope, index);
         }
@@ -675,8 +642,8 @@ impl RecoveryFields {
                     return Self::stale_dirty_paths(&freshness.changed_paths_since_snapshot)
                         .attach_scope_index(scope, index);
                 }
-                // Without an index, tools that read the files miss nothing. The others say what they
-                // lack with `announce_missing_index`.
+                // A missing index alone does not invalidate live file searches. Index-dependent
+                // tools report that gap through `announce_missing_index`.
                 WorkspacePostEditStrategy::RunCliIndex
                 | WorkspacePostEditStrategy::UseSnapshot
                 | WorkspacePostEditStrategy::WaitForRefresh
@@ -1120,7 +1087,7 @@ impl RecoveryFields {
         }
     }
 
-    /// Multi-hypothesis task should prefer batch or parallel exact probes.
+    /// Suggests independent exact searches for up to six candidate queries.
     pub fn multi_hypothesis(probes: &[&str]) -> Self {
         let suggested_next = if probes.is_empty() {
             vec![
@@ -1163,7 +1130,7 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions(suggested_next))
     }
 
-    /// All `search_batch` probes returned zero hits after the batch already ran.
+    /// Uses the strongest probe diagnosis when every search in a batch misses.
     pub fn batch_all_zero(
         strongest_reason: Option<ZeroHitReason>,
         suggestions: Vec<SuggestedNext>,
@@ -1206,8 +1173,7 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions(suggested_next))
     }
 
-    /// Merge already-canonical child recovery actions for an all-zero batch. The response owns
-    /// new local ids and stages, so child ids/dependencies cannot leak across probe summaries.
+    /// Gives merged actions batch-local IDs and stages, discarding probe-local dependencies.
     pub fn batch_all_zero_actions(
         strongest_reason: Option<ZeroHitReason>,
         actions: impl IntoIterator<Item = NextAction>,
@@ -1229,7 +1195,7 @@ impl RecoveryFields {
         recovery
     }
 
-    /// After a symbol hit, impact tools are the natural next step.
+    /// Suggests checking references and callers of a resolved symbol.
     pub fn impact_after_symbol(symbol: &str) -> Self {
         let symbol = symbol.trim();
         let suggested_next = vec![
@@ -1263,11 +1229,8 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions(suggested_next))
     }
 
-    /// Hybrid discovery should pivot to exact tools rather than proof-from-rank-1.
-    ///
-    /// Prefer code-like tokens from top match paths/excerpts (and a code-shaped full
-    /// query) so `suggested_next` stays short and tool-shaped. Does not surface
-    /// semantic readiness; keeps the public tool surface (`query` / `path`) clear.
+    /// Suggests exact searches or a file read to verify ranked hybrid candidates.
+    /// Only code-shaped identifiers qualify for symbol search.
     pub fn hybrid_discovery_exact_pivot(
         query: &str,
         pivot_path: Option<&str>,
@@ -1468,9 +1431,7 @@ impl RecoveryFields {
             index: None,
             ..Self::default()
         };
-        // A symbol/location is unknown, so do not fabricate a query-bearing retry. `workspace`
-        // has no required target fields and lets callers inspect the active repositories before
-        // supplying an exact definition anchor.
+        // `workspace` needs no target, unlike a definition retry.
         recovery.set_next_actions([canonical_next_action(
             "definition-workspace",
             NextActionRole::Diagnose,
@@ -1481,8 +1442,8 @@ impl RecoveryFields {
         recovery
     }
 
-    /// The repository does not declare what a name means at a place, though it can have another symbol
-    /// with this name. If that is all there was to find out, there is nothing to do next.
+    /// A local namesake cannot resolve an external declaration. Suggest a text search
+    /// for possible uses only when the result is incomplete.
     pub fn outside_repository(name: &str, is_complete: bool) -> Self {
         let recovery = Self {
             error_code: Some("OUTSIDE_REPOSITORY".to_owned()),
@@ -1518,8 +1479,7 @@ impl RecoveryFields {
             .with_reason("find where the repository writes this name")]))
     }
 
-    /// Nobody knows what a name means at a place, and there is no symbol to guess from. A field, a
-    /// parameter or a variable can still have this name.
+    /// Falls back to text when neither the location nor symbol outlines resolve a name.
     pub fn unresolved_name(name: &str) -> Self {
         Self {
             error_code: Some("UNRESOLVED_NAME".to_owned()),
@@ -1539,7 +1499,7 @@ impl RecoveryFields {
             .with_reason("find where the repository writes this name")]))
     }
 
-    /// `Self` stands for a type that nothing declares.
+    /// When `Self` has no declaration of its own, a component type may still have one.
     pub(crate) fn undeclared_type(own_type: &UndeclaredType) -> Self {
         let mut recovery = Self {
             error_code: Some("UNRESOLVED_NAME".to_owned()),
@@ -1638,7 +1598,7 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions(suggested_next))
     }
 
-    /// Stale result_handle / match_id after reindex, or after the session or the server ended.
+    /// Describes an expired result binding without guessing the original request.
     pub fn stale_handle(result_handle: Option<&str>, match_id: Option<&str>) -> Self {
         let handle = result_handle.unwrap_or("<missing>");
         let match_id = match_id.unwrap_or("<missing>");
@@ -1663,9 +1623,7 @@ impl RecoveryFields {
         }
     }
 
-    /// Stale `read_match` recovery can replay only an exact typed producer origin. When no
-    /// origin was supplied, retain descriptive guidance and deliberately emit no executable
-    /// search action because query/path arguments would be guesses.
+    /// Offers a retry only when `read_match` supplied the exact producer request.
     pub fn stale_read_match(
         result_handle: Option<&str>,
         match_id: Option<&str>,
@@ -1730,8 +1688,7 @@ impl RecoveryFields {
         }
     }
 
-    /// A stale proof anchor has the same replay rule as a stale handle: only an exact typed
-    /// producer origin may become executable. Originless proof recovery remains descriptive.
+    /// Only the original producer request can supply a retry for a stale proof.
     pub fn stale_proof_anchor_with_origin(
         origin_tool: &str,
         result_handle: &str,
@@ -1754,7 +1711,7 @@ impl RecoveryFields {
         recovery
     }
 
-    /// match_id from a different result_handle / foreign handle pairing.
+    /// The match ID does not belong to the supplied result handle.
     pub fn mixed_handle(result_handle: Option<&str>, match_id: Option<&str>) -> Self {
         let handle = result_handle.unwrap_or("<missing>");
         let match_id = match_id.unwrap_or("<missing>");
@@ -1775,8 +1732,7 @@ impl RecoveryFields {
         }
     }
 
-    /// Mixed-handle `read_match` recovery follows the same non-guessing origin rule as stale
-    /// handles. The rejected handle/match pair is never copied into the retry action.
+    /// Offers to replay the supplied origin, never the rejected handle and match ID.
     pub fn mixed_read_match(
         result_handle: Option<&str>,
         match_id: Option<&str>,
@@ -1827,8 +1783,7 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Converts transitional recovery drafts into canonical actions before a response is emitted.
-/// Rows that lack a required tool argument are deliberately omitted rather than guessed.
+/// Omits drafts that cannot supply a supported tool's required arguments.
 fn legacy_actions(suggestions: impl IntoIterator<Item = CanonicalActionDraft>) -> Vec<NextAction> {
     suggestions
         .into_iter()
@@ -1849,7 +1804,6 @@ fn legacy_actions(suggestions: impl IntoIterator<Item = CanonicalActionDraft>) -
         .collect()
 }
 
-/// Build a typed action only when the legacy compatibility row carries every required input.
 fn legacy_target(suggestion: &CanonicalActionDraft) -> Option<NextActionTarget> {
     let repository_id = non_empty(suggestion.repository_id.as_deref());
     match suggestion.tool.as_str() {
@@ -1914,7 +1868,7 @@ fn legacy_target(suggestion: &CanonicalActionDraft) -> Option<NextActionTarget> 
     }
 }
 
-/// Best-effort broader path_regex hint for scoped-miss recovery.
+/// Keeps just the first directory of an anchored path filter.
 fn broaden_path_regex_hint(path_regex: &str) -> Option<String> {
     let trimmed = path_regex.trim();
     if trimmed.is_empty() {
@@ -1933,10 +1887,8 @@ fn broaden_path_regex_hint(path_regex: &str) -> Option<String> {
 const HYBRID_PIVOT_MAX_TOKENS: usize = 2;
 const HYBRID_PIVOT_TOP_MATCHES: usize = 3;
 
-/// Collect up to two code-like pivot tokens from hybrid matches and/or a code-shaped query.
-///
-/// Scans the first ranked matches in original order (exact rows get a score boost, but do
-/// not replace the window). Dedupes by max score across sources.
+/// Ranks identifiers from the query and top matches. Case variants share the best score;
+/// exact matches get a boost without widening the candidate window.
 fn hybrid_pivot_candidate_tokens(
     query: &str,
     matches: &[HybridPivotMatchSource<'_>],
@@ -2088,8 +2040,7 @@ fn pivot_token_quality(token: &str) -> i32 {
     score
 }
 
-/// Snake_case, camelCase/PascalCase, or leading-underscore identifiers suitable for
-/// `search_symbol` pivots.
+/// Requires mixed case or an underscore to distinguish symbols from prose.
 fn is_shaped_code_identifier(raw: &str) -> bool {
     let trimmed = raw.trim();
     if !is_ascii_identifier(trimmed) {
@@ -2103,7 +2054,7 @@ fn is_shaped_code_identifier(raw: &str) -> bool {
     has_lower && has_upper
 }
 
-/// Weaker bare lowercase tokens (path stems, long prose words) for optional text pivots only.
+/// Longer plain words can seed text search but not symbol search.
 fn is_weak_text_pivot_token(raw: &str) -> bool {
     let trimmed = raw.trim();
     if !is_ascii_identifier(trimmed) || is_shaped_code_identifier(trimmed) {

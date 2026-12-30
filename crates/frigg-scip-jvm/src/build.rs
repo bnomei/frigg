@@ -1,8 +1,6 @@
-//! Resolves the types in all declarations.
+//! Resolves declaration types on demand, memoizing dependencies across files.
 //!
-//! The types of one declaration can need those of another one, so everything here is found out when
-//! somebody asks for it, and then kept. What asks for itself is not known. The order of the first
-//! questions is that of the files, so the result is always the same.
+//! Recursive requests yield unknown results. Starting in file order keeps resolution deterministic.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -18,12 +16,11 @@ use crate::project::{Above, Answer, Found, Project, Question, Signature, deeper,
 use crate::types::{Args, Ty};
 use crate::view::{Cache, View, World};
 
-/// So many files keep what was found out about them, and so many answers are kept. Most of it is
-/// needed again right away or never, and all of it would take more memory than the project.
+/// Bound temporary per-file caches and lookup results independently of project size.
 const MAX_CACHES: usize = 500;
 const MAX_MEANT: usize = 50_000;
 
-/// More supertypes than this are not looked at. Real classes have up to a hundred.
+/// Bound the number of classes in one hierarchy.
 pub(crate) const MAX_ABOVE: usize = 200;
 
 pub(crate) struct Build<'p> {
@@ -31,11 +28,11 @@ pub(crate) struct Build<'p> {
     pub budget: &'p Budget,
     files: Vec<File<'p>>,
     caches: RefCell<FxHashMap<u32, Rc<Cache>>>,
-    /// What is being found out right now.
+    /// Active declaration keys for cycle detection.
     working: RefCell<FxHashSet<Key>>,
-    /// How often an answer was not complete because of that.
+    /// A change during traversal prevents caching an incomplete hierarchy.
     misses: Cell<u32>,
-    /// Which of several things code means, as far as somebody asked.
+    /// Cached class, function and platform lookups, including negative results.
     meant: RefCell<FxHashMap<Question, Option<Answer<'p>>>>,
 }
 
@@ -44,10 +41,10 @@ struct File<'p> {
     facts: Option<&'p Facts>,
 }
 
-/// What to do next to find everything above a class.
+/// Explicit traversal stack for the supertype graph.
 enum Step {
     Enter(Key, Args),
-    /// All above the ones with these numbers was found.
+    /// Append this group after visiting its supertypes.
     Leave(Range<usize>),
     Unknown,
 }
@@ -87,7 +84,6 @@ impl<'p> Build<'p> {
         }
     }
 
-    /// Finds out everything.
     pub(crate) fn all(&self) {
         let keys = || {
             let files = self.files.iter();
@@ -106,7 +102,7 @@ impl<'p> Build<'p> {
             }
         }
         for class in keys().flat_map(|keys| &keys.classes) {
-            // Those that needed something else that was being found out at first.
+            // Retry hierarchies that depended on unfinished declarations.
             self.above(*class);
             self.function(*class);
         }
@@ -126,7 +122,7 @@ impl<'p> Build<'p> {
         self.misses.set(self.misses.get() + 1);
     }
 
-    /// Finds out something about a declaration, unless that is what somebody does already.
+    /// A recursive request for an active key counts as a miss, not a cached result.
     fn work<T>(&self, key: Key, find: impl FnOnce() -> Option<T>) -> Option<T> {
         if !self.working.borrow_mut().insert(key) {
             self.miss();
@@ -140,7 +136,6 @@ impl<'p> Build<'p> {
         found
     }
 
-    /// Does something with the view of a file.
     fn look<T>(&self, number: u32, find: impl FnOnce(&View<'_, 'p>) -> T) -> Option<T> {
         let file = self.files.get(number as usize)?;
         let mut caches = self.caches.borrow_mut();
@@ -164,7 +159,7 @@ impl<'p> Build<'p> {
                 })
             });
             if let Some(types) = types {
-                // Nobody else can have set it.
+                // The active-key guard prevents recursive initialization.
                 let _ = class.types.set(types);
             }
         }
@@ -184,7 +179,7 @@ impl<'p> Build<'p> {
             ..Above::default()
         };
         let mut seen = FxHashSet::default();
-        // What is not known has no entry, but its place.
+        // Preserve unknown positions to delimit the certain prefix of the hierarchy.
         let mut found = Vec::new();
         let mut done = Vec::new();
         while let Some(next) = stack.pop() {
@@ -200,7 +195,7 @@ impl<'p> Build<'p> {
                     continue;
                 }
             };
-            // An `expect` class and its `actual` ones are one class, and repeat what is above it.
+            // Merge `expect` and `actual` declarations before traversing shared supertypes.
             let start = found.len();
             let mut supers = Vec::new();
             let mut same = vec![class];
@@ -221,7 +216,7 @@ impl<'p> Build<'p> {
                 }
             }
             let mut is_cut = false;
-            // What the platforms add stands between the types of the `expect` class.
+            // Visit platform additions before the common supertypes in the final order.
             for class in same.iter().skip(1).chain(&same[..1]) {
                 self.header(*class);
                 let entry = self.project.classes.get(class)?;
@@ -240,7 +235,7 @@ impl<'p> Build<'p> {
                 }
                 let flags = entry.info.flags;
                 above.is_expected |= flags.has(Flags::EXPECT);
-                // The `expect` class is in a file that cannot be read.
+                // A missing `expect` may be in an unreadable file.
                 let is_lonely =
                     flags.has(Flags::ACTUAL) && !self.project.expected.contains_key(class);
                 if flags.has(Flags::BROKEN) || is_lonely {
@@ -268,10 +263,9 @@ impl<'p> Build<'p> {
                 Step::Enter(class, _) => once.insert(*class),
                 _ => true,
             });
-            // The last one is followed first.
             stack.extend(supers);
         }
-        // In this order every class comes before all those above it.
+        // Reverse postorder places each class before its supertypes.
         for index in done.into_iter().rev() {
             match index {
                 Some(index) => above.classes.push(found[index].clone()),
@@ -301,7 +295,7 @@ impl<'p> Build<'p> {
         Some(above)
     }
 
-    /// Counts the memory for types that are kept. Many can be copies of a large one.
+    /// Charge each retained copy of a type against the memory budget.
     fn keep<'t>(&self, types: impl IntoIterator<Item = &'t Ty>) {
         let size = types.into_iter().map(Ty::size).sum::<u32>();
         let _ = self.budget.spend(size as usize * 32);
@@ -326,7 +320,7 @@ impl<'p> Build<'p> {
         }
     }
 
-    /// Looks for the only method that an interface leaves to others.
+    /// Identify a functional interface by its single abstract method.
     fn function(&self, key: Key) {
         let Some(class) = self.project.classes.get(&key) else {
             return;
@@ -344,7 +338,7 @@ impl<'p> Build<'p> {
         if above.is_cut {
             return None;
         }
-        // Every object has these.
+        // Object methods do not count toward the single abstract method.
         let mut done = FxHashSet::default();
         for (name, count) in [("equals", 1), ("hashCode", 0), ("toString", 0)] {
             done.insert((Name::of(name), count));
@@ -381,7 +375,7 @@ impl<'p> Build<'p> {
         only
     }
 
-    /// Whether a class in front of another one has a body for its method.
+    /// A nearer implementation with matching name and arity supplies a default.
     fn has_default(&self, above: &Above, of: Key, name: Name, count: usize) -> bool {
         let before = above.classes.iter().take_while(|(class, _)| *class != of);
         let mut before = before.map(|(class, _)| *class);
@@ -400,7 +394,6 @@ impl<'p> Build<'p> {
         })
     }
 
-    /// Finds the type of a member that only its code tells.
     fn infer(&self, key: Key) {
         let Some(member) = self.project.members.get(&key) else {
             return;
@@ -413,7 +406,7 @@ impl<'p> Build<'p> {
             return;
         }
         let find = |view: &View<'_, 'p>| {
-            // What a local class declares can depend on variables, which are not known here.
+            // Local classes can depend on variables unavailable during project construction.
             let mut owner = view.facts.members[member.index.at()].owner;
             while let Owner::Class(class) = owner {
                 owner = view.facts.classes[class.at()].owner;
@@ -428,7 +421,7 @@ impl<'p> Build<'p> {
             true => ty,
             false => self.without_anonymous(ty),
         });
-        // If it needs itself, whoever started with it sets it.
+        // Only the outermost request may commit the result of recursive inference.
         if let Some(ty) = ty {
             self.keep([&ty]);
             let _ = member.inferred.set(Box::new(ty));
@@ -437,7 +430,7 @@ impl<'p> Build<'p> {
         }
     }
 
-    /// Others see an anonymous object as what it extends.
+    /// Non-private anonymous objects expose their supertype, not their own members.
     fn without_anonymous(&self, ty: Ty) -> Ty {
         let Ty::Class(key, _) = &ty else {
             return ty;

@@ -1,7 +1,4 @@
-//! Symbol extraction, structural search, heuristic references, and graph registration.
-//!
-//! Coordinates tree-sitter extraction, structural inspection, and heuristic relation resolution
-//! into symbol inventories the graph layer and retrieval projections can consume after indexing.
+//! Symbol extraction, structural search and heuristic navigation over repository sources.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -50,7 +47,7 @@ pub(crate) use spans::{
 };
 pub use syntax::StructuralQuery;
 
-/// Registers extracted symbol definitions into the repository symbol graph.
+/// Registers heuristic nodes by stable id, retaining source paths for navigation.
 pub fn register_symbol_definitions<'a>(
     graph: &mut SymbolGraph,
     repository_id: &str,
@@ -68,7 +65,7 @@ pub fn register_symbol_definitions<'a>(
     }));
 }
 
-/// Ranks how closely a symbol definition matches a navigation query string.
+/// Lower ranks prefer stable id, then exact name, then ASCII case-insensitive name.
 pub fn navigation_symbol_target_rank(symbol: &SymbolDefinition, symbol_query: &str) -> Option<u8> {
     if StableSymbolId::parse(symbol_query) == Some(symbol.stable_id) {
         return Some(0);

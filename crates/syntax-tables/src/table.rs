@@ -236,12 +236,9 @@ impl Record for LargeStateWord {
     }
 }
 
-/// The parse table for large states. C stores `parse_table` as a dense array of
-/// `large_state_count` rows and `symbol_count` columns. Most entries in each row
-/// are zero. Omitting them reduces the table to about a third of its size in C.
-///
-/// Each row uses `words_per_state` instances of [`LargeStateWord`] to mark symbols
-/// with nonzero values. `values` stores those entries row by row in symbol order.
+/// Sparse representation of C's dense `parse_table` for large states. Each row uses
+/// `words_per_state` bitmaps to mark nonzero symbols. A [`LargeStateWord`]'s rank plus
+/// the count of preceding set bits gives the index in `values`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LargeStates {
     pub words: Table<LargeStateWord>,
@@ -333,12 +330,12 @@ impl<T: Record + fmt::Debug> fmt::Debug for Table<T> {
 }
 
 impl<T: Record> Table<T> {
-    /// Creates a table over `records`.
+    /// Borrows encoded records without copying them.
     pub const fn from_records(records: &'static [T::Bytes]) -> Self {
         Self { records }
     }
 
-    /// Creates a table over the complete records in `bytes`.
+    /// Borrows complete records, ignoring any trailing partial record.
     pub fn from_bytes(bytes: &'static [u8]) -> Self {
         Self {
             records: T::records(bytes),
@@ -358,13 +355,11 @@ impl<T: Record> Table<T> {
         self.records
     }
 
-    /// Returns the number of values.
     #[inline(always)]
     pub const fn len(self) -> usize {
         self.records.len()
     }
 
-    /// Returns whether the table is empty.
     #[inline(always)]
     pub const fn is_empty(self) -> bool {
         self.records.is_empty()
@@ -389,13 +384,11 @@ impl<T: Record> Table<T> {
         T::read(unsafe { *self.records.get_unchecked(index) })
     }
 
-    /// Returns the first value.
     #[inline]
     pub fn first(self) -> Option<T> {
         self.records.first().map(|&bytes| T::read(bytes))
     }
 
-    /// Returns the last value.
     #[inline]
     pub fn last(self) -> Option<T> {
         self.records.last().map(|&bytes| T::read(bytes))

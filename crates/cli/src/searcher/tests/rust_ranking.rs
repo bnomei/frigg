@@ -1,4 +1,4 @@
-//! Regression tests for Rust hybrid ranking that rescues Cargo manifests and config witnesses from path-noise queries.
+//! Rust workspace locality, Cargo manifests, and coverage of tests, examples, and benches.
 
 use super::*;
 

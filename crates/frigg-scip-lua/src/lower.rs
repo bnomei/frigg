@@ -1,4 +1,4 @@
-//! Turns the syntax tree of a file into [`Facts`], and finds the variable of every name on the way.
+//! Lowers Lua syntax to file-local [`Facts`] and source spans, resolving lexical bindings.
 
 use frigg_scip::Budget;
 use frigg_syntax::Node;
@@ -12,25 +12,25 @@ use crate::facts::{
 };
 use crate::syntax::{Kind, NodeExt, Span, parse};
 
-/// The most results of a function that are told apart.
+/// Number of independently tracked return positions.
 pub(crate) const MAX_RESULTS: u32 = 8;
 
-/// Longer texts are neither names of fields nor of modules.
+/// Byte limit for string literals used as field or module names.
 const MAX_TEXT: usize = 200;
 
-/// Where the facts of a file come from. Every list is parallel to the one in [`Facts`].
+/// Source spans indexed in parallel with the corresponding [`Facts`] lists.
 #[derive(Debug, Default)]
 pub(crate) struct Places {
-    /// The name in a field or global variable, and the text of a string.
+    /// Field and global names or string content, not the entire expression.
     pub exprs: Vec<Span>,
     pub sets: Vec<Span>,
     pub types: Vec<Span>,
     pub classes: Vec<Span>,
     pub aliases: Vec<Span>,
     pub open: Vec<Span>,
-    /// The places that name a local variable, and whether they declare it.
+    /// Local occurrences with a flag for declarations.
     pub locals: Vec<(Span, LocalId, bool)>,
-    /// Labels and the places that jump to them. The first number tells labels apart.
+    /// Label definitions and jumps share a label ID.
     pub labels: Vec<(Span, u32, bool)>,
 }
 
@@ -43,17 +43,15 @@ enum Binding {
 
 #[derive(Debug, Default)]
 struct Scope {
-    /// The variables that end with the scope.
     names: Vec<Name>,
     labels: FxHashMap<Name, u32>,
 }
 
-/// What a value is for, which gives tables and functions their names.
+/// Assignment context used to name tables and functions.
 #[derive(Clone, Copy)]
 struct Purpose<'n> {
     parent: EntityId,
     name: Name,
-    /// The table that gets the value.
     owner: ExprId,
     notes: Option<&'n Notes>,
 }
@@ -66,23 +64,22 @@ pub(crate) struct Lower<'a> {
     names: FxHashMap<&'a str, Name>,
     bindings: FxHashMap<Name, Vec<Binding>>,
     scopes: Vec<Scope>,
-    /// Where the scopes of the current function start.
+    /// First scope of the current function.
     function_scope: usize,
-    /// Jumps whose label comes later, with the number of the scope.
+    /// Forward jumps with their originating scope index.
     jumps: Vec<(Span, Name, usize)>,
     label_count: u32,
     entities: FxHashMap<(EntityId, Name, EntityKind), u32>,
-    /// Variables with a text that is made from the name by which the file was loaded.
+    /// Locals derived from the module name supplied to `require`.
     own_names: FxHashSet<LocalId>,
     assigned: Vec<(LocalId, ExprId)>,
     returned: Vec<(FunctionId, Returned)>,
     function: FunctionId,
-    /// The entity of the function.
     around: EntityId,
     pub budget: &'a Budget,
 }
 
-/// Reads a file. Returns `None` if there is no syntax tree of it.
+/// Returns paired facts and spans, or `None` if parsing failed.
 pub(crate) fn lower(text: &str, budget: &Budget) -> Option<(Facts, Places)> {
     let tree = parse(text)?;
     let mut lower = Lower {
@@ -112,8 +109,7 @@ pub(crate) fn lower(text: &str, budget: &Budget) -> Option<(Facts, Places)> {
     Some(lower.finish())
 }
 
-/// The modules that the manifest of a package lists, as in
-/// `build = { modules = { ["name"] = "path" } }`.
+/// Extracts LuaRocks mappings such as `build = { modules = { ["name"] = "path" } }`.
 pub(crate) fn read_manifest(text: &str, budget: &Budget) -> Option<Facts> {
     let mut out = Facts::nothing();
     let (facts, _) = lower(text, budget)?;
@@ -146,7 +142,7 @@ pub(crate) fn read_manifest(text: &str, budget: &Budget) -> Option<Facts> {
     Some(out)
 }
 
-/// The search path in the settings of a language server.
+/// Extracts module search roots from LuaLS settings.
 pub(crate) fn read_settings(text: &str) -> Facts {
     let mut out = Facts::nothing();
     let Ok(settings) = serde_json::from_str::<serde_json::Value>(text) else {
@@ -167,7 +163,7 @@ pub(crate) fn read_settings(text: &str) -> Facts {
     out
 }
 
-/// Whether an index is surely a number, as in `list[1]` and `list[#list + 1]`.
+/// Recognize likely numeric indices such as `list[1]` and `list[#list + 1]`.
 fn is_number(index: Option<Node<'_>>) -> bool {
     index.is_some_and(|index| match index.k() {
         Kind::Number | Kind::Unary => true,
@@ -180,7 +176,7 @@ fn is_number(index: Option<Node<'_>>) -> bool {
     })
 }
 
-/// The directory in a part of a search path, such as `src` in `./src/?.lua`.
+/// Extract a relative directory from a simple `?.lua` search pattern.
 fn search_root(path: &str) -> Option<&str> {
     let root = path.trim().strip_suffix("?.lua")?;
     let root = root.trim_start_matches("./").trim_end_matches('/');
@@ -192,7 +188,6 @@ impl<'a> Lower<'a> {
         if let Some(name) = self.names.get(text) {
             return *name;
         }
-        // Every name is a part of the file.
         let start = text.as_ptr() as usize - self.text.as_ptr() as usize;
         let text = &self.text[start..start + text.len()];
         let name = self.facts.names.len() as Name;
@@ -294,7 +289,7 @@ impl<'a> Lower<'a> {
                 bindings.pop();
             }
         }
-        // Jumps out of the scope may find their label in the one around.
+        // Unresolved jumps may target labels in the enclosing scope.
         let level = self.scopes.len();
         let mut index = self.jumps.len();
         while index > 0 && self.jumps[index - 1].2 >= level && self.budget.spend(1) {
@@ -342,7 +337,7 @@ impl<'a> Lower<'a> {
         binding.copied().unwrap_or(Binding::Global)
     }
 
-    /// The variable `_ENV`, if the code declares one. Global names are fields of it then.
+    /// A lexical `_ENV` redirects global names to table fields.
     fn environment(&mut self) -> Option<LocalId> {
         let name = *self.names.get("_ENV")?;
         match self.binding(name) {
@@ -377,7 +372,7 @@ impl<'a> Lower<'a> {
             ty,
         });
         self.places.sets.push(span);
-        // `{ name = name }` and `table.name = name` hand on the variable.
+        // `{ name = name }` and `table.name = name` can export a local by its own name.
         if let Expr::Local(id) = self.facts.exprs[value as usize] {
             let local = &mut self.facts.locals[id as usize];
             if local.name == name && local.kind == LocalKind::Variable {
@@ -388,9 +383,9 @@ impl<'a> Lower<'a> {
 
     // Statements
 
-    /// Reads the statements in a node. The caller opens the scope.
+    /// The caller owns the enclosing scope.
     fn statements(&mut self, node: Node<'_>) {
-        // The end of the last text that the grammar does not know.
+        // End offset of the last unrecognized syntax.
         let mut broken_row = usize::MAX;
         for statement in node.parts() {
             if statement.k() == Kind::Error {
@@ -419,7 +414,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Marks all names in a node as open.
     fn skip(&mut self, node: Node<'_>) {
         for part in node.descendants() {
             if !self.budget.spend(1) {
@@ -433,7 +427,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Leaves out what is nested too deep. It could do anything.
+    /// A depth cutoff invalidates referenced locals and all return positions.
     fn leave_out(&mut self, node: Node<'_>) {
         self.facts.is_cut = true;
         let first = self.places.open.len();
@@ -443,7 +437,7 @@ impl<'a> Lower<'a> {
                 self.assigned.push((local, UNKNOWN));
             }
         }
-        // It could return something, with any number of results.
+        // The skipped code could return any number of values.
         for position in 0..MAX_RESULTS {
             let value = UNKNOWN;
             self.returned
@@ -473,7 +467,7 @@ impl<'a> Lower<'a> {
                 self.body(node);
             }
             Kind::Repeat => {
-                // The condition sees the variables of the body.
+                // A `repeat` body's locals remain visible in its `until` condition.
                 self.open_scope();
                 if let Some(body) = node.child_by_field_name("body") {
                     self.statements(body);
@@ -558,7 +552,7 @@ impl<'a> Lower<'a> {
                     && self.facts.text(name) == "next"
                     && let Some(table) = exprs.get(1)
                 {
-                    // `next, table` is what `pairs(table)` returns.
+                    // Model `next, table` as the default iterator from `pairs(table)`.
                     let arguments = self.value_list(&[*table]);
                     iterator = self.add_expr(Expr::Call(Call {
                         callee: iterator,
@@ -612,7 +606,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The number of a word that may not be in the file.
+    /// Interns a synthetic name that need not occur in the source.
     fn around_name(&mut self, word: &'static str) -> Name {
         if let Some(name) = self.names.get(word) {
             return *name;
@@ -623,7 +617,7 @@ impl<'a> Lower<'a> {
         name
     }
 
-    /// Reads the values of an assignment to `count` targets. `purpose` says what a value is for.
+    /// Matches expressions to assignment targets, expanding the final result list.
     fn values<'n>(
         &mut self,
         node: Node<'_>,
@@ -712,8 +706,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Whether a text is made from `...` outside of all functions, which is the name by which
-    /// `require` loads the file. Looks only at the first parts, which are enough for that.
+    /// A bounded prefix scan recognizes names derived from top-level `...`, the module
+    /// name supplied by `require`.
     fn is_own_name(&self, node: Node<'_>) -> bool {
         node.descendants().take(40).any(|part| match part.k() {
             Kind::Vararg => self.function == 0,
@@ -726,7 +720,6 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// The annotated type of the variable at this position, which gets this value.
     fn variable_type(&mut self, notes: Option<&Notes>, index: usize, value: ExprId) -> TypeId {
         let Some(notes) = notes else {
             return NONE;
@@ -735,7 +728,6 @@ impl<'a> Lower<'a> {
             return *ty;
         }
         match notes.class {
-            // The class is bound to the variable.
             Some(class) if index == 0 => {
                 let is_call = matches!(self.facts.exprs[value as usize], Expr::Call(_));
                 let class = &mut self.facts.classes[class as usize];
@@ -755,7 +747,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// `require "module"`, for an annotation that says so.
+    /// Model `@module` as a synthetic `require` call.
     fn required(&mut self, module: Name) -> ExprId {
         let name = self.around_name("require");
         let callee = self.add_expr(Expr::Global(name));
@@ -845,7 +837,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The table, name and place of a field that an assignment sets.
+    /// Field assignment target: owner expression, name and source span.
     fn target(&mut self, node: Node<'_>) -> Option<(ExprId, Name, Span)> {
         let table = node.child_by_field_name("table");
         match node.k() {
@@ -881,7 +873,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The place of the text in a string, if it could be a name and stands there as it is.
+    /// Only short, unescaped strings have a usable name span.
     fn plain_text(&mut self, node: Node<'_>) -> Option<Span> {
         if node.k() != Kind::String {
             return None;
@@ -892,7 +884,6 @@ impl<'a> Lower<'a> {
         is_plain.then(|| content.place())
     }
 
-    /// A name for what is assigned to a target, such as `a.b`.
     fn path_name(&mut self, node: Node<'_>) -> Name {
         let text = node.text(self.text);
         let is_path = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':');
@@ -932,7 +923,7 @@ impl<'a> Lower<'a> {
         }
         let field = self.name_of(name);
         if node.has_token("local") {
-            // The function can call itself.
+            // Bind before lowering the body to support recursion.
             let local = self.declare(field, name.place(), LocalKind::Variable, NONE);
             let value = self.function(node, false, purpose);
             self.assigned.push((local, value));
@@ -956,7 +947,6 @@ impl<'a> Lower<'a> {
 
     // Expressions
 
-    /// An expression whose value gets no name.
     fn expr(&mut self, node: Node<'_>) -> ExprId {
         let purpose = Purpose {
             parent: self.around,
@@ -993,7 +983,7 @@ impl<'a> Lower<'a> {
                 let inner = node.parts().next();
                 let value = inner.map_or(UNKNOWN, |inner| self.value(inner, purpose));
                 match self.facts.exprs[value as usize] {
-                    // Only the first result.
+                    // Parentheses suppress additional results.
                     Expr::Call(_) => self.add_expr(Expr::Result {
                         call: value,
                         position: 0,
@@ -1054,7 +1044,7 @@ impl<'a> Lower<'a> {
         let mut arguments = Vec::new();
         if let Some(list) = node.child_by_field_name("arguments") {
             for part in list.parts() {
-                // `Base:extend { .. }` names the table like what gets the result.
+                // In `Base:extend { .. }`, the argument table inherits the result's name.
                 let is_named = part.k() == Kind::Table && purpose.name != NONE;
                 let purpose = match is_named {
                     true => Purpose {
@@ -1116,7 +1106,6 @@ impl<'a> Lower<'a> {
             self.facts.tables[id as usize].is_empty = false;
             let notes = self.notes.take(field, self.text);
             let key = field.child_by_field_name("name");
-            // `[key] = value` has the value of a variable as its key.
             let is_name = field
                 .children()
                 .next()
@@ -1162,7 +1151,7 @@ impl<'a> Lower<'a> {
     }
 
     fn binary(&mut self, node: Node<'_>, purpose: Purpose<'_>) -> ExprId {
-        // Long chains nest on one side, so they are read in a loop.
+        // Walk one-sided operator chains iteratively to bound stack use.
         let operator = |node: Node<'_>| {
             let operator = node.child_by_field_name("operator");
             operator.map_or("", |operator| operator.kind())
@@ -1197,7 +1186,7 @@ impl<'a> Lower<'a> {
             }
             operands.reverse();
         }
-        // `require(prefix .. "name")` with a prefix that is the directory of the file.
+        // Preserve the literal suffix for module-relative `require(prefix .. "name")`.
         let is_near = own == ".." && operands.len() == 2 && self.is_own_name(operands[0]);
         let mut result = PLAIN;
         for (index, operand) in operands.into_iter().enumerate() {
@@ -1221,7 +1210,7 @@ impl<'a> Lower<'a> {
         result
     }
 
-    /// A function with its parameters and body. `is_method` adds `self`.
+    /// Method declarations add an implicit `self` parameter.
     fn function(&mut self, node: Node<'_>, is_method: bool, purpose: Purpose<'_>) -> ExprId {
         let entity = self.entity(purpose.parent, purpose.name, EntityKind::Function);
         let id = self.facts.functions.len() as FunctionId;

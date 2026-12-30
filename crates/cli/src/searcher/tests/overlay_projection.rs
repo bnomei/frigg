@@ -1,4 +1,4 @@
-//! Regression tests for path-witness overlay projection seeding, family bits, and test-subject heuristic versioning.
+//! Path-witness frontier ordering and overlay boosts from test subjects, entrypoints, and SCIP.
 
 use super::super::path_witness_search::{
     PathWitnessCandidate, PathWitnessProvenance, path_witness_candidate_order,
@@ -900,8 +900,7 @@ fn hybrid_search_recalls_reverse_subject_runtime_files_for_test_focus_queries() 
 #[test]
 fn hybrid_search_finds_the_same_text_with_and_without_scip_files() -> FriggResult<()> {
     let root = temp_workspace_root("text-with-scip-files");
-    // The paths of `assets.rs` and `colors.rs` have no word of the question, their text does. SCIP
-    // relates `assets.rs` to the entrypoint, and names a variable in the test of `colors.rs` `binary`.
+    // `assets.rs` and `colors.rs` match only by content. SCIP links must not suppress either hit.
     let files = [
         ("build/flow.rs", "// build flow\nfn flow() {}\n"),
         ("src/main.rs", "use crate::assets::Assets;\nfn main() {}\n"),
@@ -1148,7 +1147,7 @@ fn hybrid_search_names_three_related_files_and_prefers_exact_words() -> FriggRes
         .iter()
         .filter(|id| id.starts_with("overlay:path_relation:"))
         .collect::<Vec<_>>();
-    // All five tests lift the file, and only the last one has a word exactly as in the question.
+    // Only the last contributing test has an exact query term.
     assert_eq!(
         relation_ids,
         [
@@ -1206,7 +1205,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
             ),
         ],
     )?;
-    // Trailing blanks make the file 3 MB large. One file may use the whole limit of 8 MB.
+    // A single artifact can consume the shared SCIP byte budget.
     let artifact = root.join(".frigg/scip/fixture.json");
     let mut json = fs::read(&artifact).map_err(FriggError::Io)?;
     json.resize(3 << 20, b' ');
@@ -1214,8 +1213,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
     seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &paths)?;
 
     let stored = projections_of_all_files(&root, &paths.map(str::to_owned))?.path_relations;
-    // Two symbols link two of the files, and still they share one row. `local 0`, a symbol with two
-    // defining files and a Go package link none.
+    // Duplicate links collapse; local symbols, ambiguous definitions, and Go packages add none.
     let scip_rows = stored
         .iter()
         .filter(|row| row.evidence_source == "scip")

@@ -1,4 +1,4 @@
-//! Synthetic fixture board (`surface=synth`) for forced zeros, regex trap, count_only, handles.
+//! Synthetic search cases for zero hits, regex interpretation, counts, handles, and post-edit freshness.
 
 use std::fs;
 use std::sync::Mutex;
@@ -154,7 +154,6 @@ async fn run_zero_hit(report: &Mutex<harness::BenchReport>, fixture: &std::path:
             has,
             format!("synth zero-hit recovery missing: {:?}", response.recovery),
         )?;
-        // Scope echo when path_regex applied.
         if let Some(scope) = &response.recovery.scope {
             require(
                 scope.path_regex.as_deref() == Some("^src/"),
@@ -231,15 +230,11 @@ async fn run_handle_path(report: &Mutex<harness::BenchReport>, fixture: &std::pa
         .record("read_match_handle_synth", Surface::Synth, started, outcome);
 }
 
-/// post-edit gate: real file edit + production dirty signals (same path watch uses).
-///
-/// Watch is not started in bench; after the edit we mark the validated-manifest dirty root and
-/// record path-scoped pending dirty paths the way the watch/hot-reindex queue does, then assert
-/// `workspace` recommends path-scoped live-disk only (never a repo-wide shell license).
+/// Inject watch notifications after an edit to check stale-snapshot guidance without a watcher.
 async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture: &std::path::Path) {
     let started = Instant::now();
     let root = materialize_fixture_workspace(fixture, "synth-post-edit-dirty");
-    // A run that writes precise data takes the recorded paths when it ends.
+    // Disable precise generation so its completion cannot consume the pending dirty paths.
     let config = root.join(".frigg/precise.json");
     fs::create_dir_all(root.join(".frigg")).expect("create .frigg directory");
     fs::write(config, r#"{"precise": {"disabled_generators": ["rust"]}}"#)
@@ -261,17 +256,15 @@ async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture:
             .map(|r| r.repository_id.clone())
             .ok_or_else(|| "missing repository after adopt".to_owned())?;
 
-        // Real on-disk edit (agent post-edit path).
         let edit_path = root.join("src/lib.rs");
         let mut body = fs::read_to_string(&edit_path).map_err(|e| format!("read lib.rs: {e}"))?;
         body.push_str("\n// FUTURA_POST_EDIT_MARKER\n");
         fs::write(&edit_path, &body).map_err(|e| format!("write lib.rs: {e}"))?;
 
-        // Simulate watch/hot-reindex queue notifications after the edit (same APIs production uses).
         server.test_mark_workspace_dirty_root(&root);
         server.test_record_gate_dirty_paths(&repository_id, &[String::from("src/lib.rs")], &[]);
 
-        // Without a path, because a call with one indexes the edit before it answers.
+        // Supplying a path would index the edit before reporting freshness.
         let response = server
             .workspace(Parameters(WorkspaceParams::default()))
             .await
@@ -304,9 +297,7 @@ async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture:
                 response.recommended_action
             ),
         )?;
-        // The compatibility projection retains fully-fresh live capabilities even while the
-        // snapshot-backed search surface is stale. Do not treat this as a repo-wide indexed
-        // search license; `tool_capabilities` carries the authoritative scope per tool.
+        // Only live-source tools remain fresh in the compatibility list while the snapshot is stale.
         if let Some(fresh) = response.fresh_enough_for.as_ref() {
             require(
                 fresh

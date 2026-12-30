@@ -1,4 +1,4 @@
-//! Shared benchmark fixtures: workspace roots, manifest seeding, and MCP attach helpers for criterion suites.
+//! Shared and isolated fixture workspaces, SCIP data, and attached MCP sessions for benchmarks.
 
 #![allow(dead_code, clippy::panic)]
 

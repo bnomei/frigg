@@ -1,9 +1,9 @@
-//! Resolves the TypeScript files that git knows in a directory:
+//! Resolve Git-tracked TypeScript sources with
 //! `links <root> [threads] [state] [links.tsv] [declarations.tsv]`.
 //!
-//! Continues from the state file if there is one, and replaces it. A link is a line of path,
-//! place, `D` or `R`, and symbol. A declaration is a line of path, symbol, kind, name, and what it
-//! implements. Both are written only for files that were resolved now. `-` leaves something out.
+//! Reuses and replaces the state file. Pass `-` to skip a path. Output covers only files
+//! resolved this run. Links give path, range, `D` (definition) or `R` (reference), and symbol.
+//! Declarations give path, symbol, kind, name, implemented symbols separated by `|`, and type.
 
 use std::fmt::Write as _;
 use std::io::Write as _;

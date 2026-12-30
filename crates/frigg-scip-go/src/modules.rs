@@ -1,14 +1,14 @@
-//! Modules and workspaces, and which directory an import path means.
+//! Maps Go import paths to repository directories using module and workspace manifests.
 
 use frigg_scip::stored;
 use rustc_hash::FxHashMap;
 
 use crate::names::Name;
 
-/// Nobody follows longer paths of modules and imports. What they mean is open.
+/// Longer import paths remain open.
 const MAX_PATH: usize = 1_000;
 
-/// No system has directories with longer paths.
+/// Bound on retained replacement directory paths in bytes.
 const MAX_DIR: usize = 4_096;
 
 stored! {
@@ -16,30 +16,27 @@ stored! {
     #[derive(Debug, PartialEq)]
     pub struct Manifest {
         module: Option<Box<str>>,
-        /// Import paths with the directories that replace them. Without one if that is somewhere
-        /// else than in the repository.
+        /// Import paths and replacement directories; `None` denotes a nonlocal target.
         replaced: Vec<(Box<str>, Option<Box<str>>)>,
-        /// Directories that a workspace uses.
+        /// Repository directories listed in workspace `use` directives.
         used: Vec<Box<str>>,
     }
 }
 
-/// Where a module is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
     Dir(Box<str>),
     Outside,
-    /// The manifests name several places.
+    /// Conflicting manifest entries.
     Unclear,
 }
 
-/// The places of modules by their path.
 type Table = FxHashMap<Box<str>, Place>;
 
 #[derive(Debug)]
 pub struct Module {
     pub dir: Box<str>,
-    /// Empty if nobody knows, and then nobody knows what it replaces either.
+    /// Empty for unknown paths; imports and replacements then remain uncertain.
     pub path: Box<str>,
     replaced: Table,
     workspace: Option<usize>,
@@ -50,7 +47,7 @@ struct Workspace {
     dir: Box<str>,
     replaced: Table,
     modules: Table,
-    /// What any of its modules replaces.
+    /// Shared replacements from member modules, including conflicts.
     replaced_in_modules: Table,
 }
 
@@ -59,7 +56,6 @@ pub struct Modules {
     pub all: Vec<Module>,
     by_dir: FxHashMap<Box<str>, usize>,
     workspaces: Vec<Workspace>,
-    /// All modules.
     by_path: Table,
 }
 
@@ -80,7 +76,7 @@ fn replacements(manifest: Option<&Manifest>) -> Table {
     table
 }
 
-/// Joins a relative path to a directory. Returns `None` for what is outside of the repository.
+/// Rejects absolute paths and paths that escape the repository.
 fn join(dir: &str, relative: &str) -> Option<Box<str>> {
     if relative.starts_with('/') {
         return None;
@@ -113,7 +109,7 @@ pub(crate) fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// The directories around a directory, starting with itself.
+/// Ancestors from the directory itself to the repository root.
 fn around(dir: &str) -> impl Iterator<Item = &str> {
     let mut next = Some(dir);
     std::iter::from_fn(move || {
@@ -123,13 +119,12 @@ fn around(dir: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// How many steps it takes to look at every start of a path.
+/// Work allowance for scanning all path prefixes.
 pub(crate) fn steps(path: &str) -> usize {
     let parts = path.bytes().filter(|byte| *byte == b'/').count() + 1;
     parts * (2 + path.len() / 16)
 }
 
-/// The words of a line. Quotes can be around a word.
 fn words(line: &str) -> Vec<&str> {
     let line = line.split("//").next().unwrap_or("");
     let words = line.split_whitespace();
@@ -139,7 +134,7 @@ fn words(line: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Reads a manifest. `spend` counts steps, and tells whether there are more.
+/// Reads module, use and replace directives until the work budget runs out.
 pub(crate) fn manifest(path: &str, text: &str, spend: impl Fn(usize) -> bool) -> Manifest {
     let dir = parent(path);
     let mut manifest = Manifest {
@@ -177,7 +172,7 @@ pub(crate) fn manifest(path: &str, text: &str, spend: impl Fn(usize) -> bool) ->
                     continue;
                 };
                 let Some(old) = old.first() else { continue };
-                // This only chooses a version.
+                // Version-only replacements do not redirect the import path.
                 if old == new {
                     continue;
                 }
@@ -192,7 +187,7 @@ pub(crate) fn manifest(path: &str, text: &str, spend: impl Fn(usize) -> bool) ->
     manifest
 }
 
-/// The parts of a path that end before a `/` or at the end, from the longest on, with the rest.
+/// Splits on component boundaries, longest module prefix first.
 pub(crate) fn prefixes(path: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut end = Some(path.len());
     std::iter::from_fn(move || {
@@ -202,20 +197,18 @@ pub(crate) fn prefixes(path: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// What an import path means.
+/// Repository location or reason an import cannot resolve locally.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
-    /// A directory of the repository.
     Dir(Box<str>),
-    /// A module of the repository should have the package, but does not. It can be generated.
+    /// Missing package in a local module, possibly generated.
     Missing,
     Outside,
-    /// It could be a directory of the repository, but it is not certain which one.
+    /// A local package is possible but not uniquely identifiable.
     Unclear,
 }
 
 impl Module {
-    /// Where one of its directories is in it.
     pub(crate) fn place_of<'d>(&self, dir: &'d str) -> &'d str {
         let rest = dir.strip_prefix(&*self.dir).unwrap_or(dir);
         rest.trim_start_matches('/')
@@ -223,8 +216,7 @@ impl Module {
 }
 
 impl Modules {
-    /// Puts manifests together. One is `None` if nobody knows what it says. `spend` counts steps, and
-    /// tells whether there are more.
+    /// Indexes manifests, retaining `None` entries as unreadable module or workspace boundaries.
     pub(crate) fn new<'a>(
         manifests: impl Iterator<Item = (&'a str, Option<&'a Manifest>)>,
         spend: impl Fn(usize) -> bool,
@@ -256,8 +248,7 @@ impl Modules {
                 });
             }
         }
-        // Go looks for a workspace in the directories around a module. The one that is nearest counts,
-        // so it comes last.
+        // Process outer workspaces first so the nearest ancestor wins.
         let mut used = used.into_iter().enumerate().collect::<Vec<_>>();
         used.sort_by_key(|(number, _)| modules.workspaces[*number].dir.len());
         for (number, used) in used {
@@ -269,7 +260,7 @@ impl Modules {
                 })
             };
             let Some(used) = used else {
-                // It could replace anything.
+                // An unreadable workspace can replace any module below it.
                 let below = modules
                     .all
                     .iter_mut()
@@ -290,7 +281,7 @@ impl Modules {
                     add_place(&mut workspace.modules, &module.path, place);
                 }
                 for (path, place) in &module.replaced {
-                    // Without steps, nothing of the project becomes a link.
+                    // Exhausting the project budget invalidates all project links.
                     if !spend(2 + path.len() / 16) {
                         return modules;
                     }
@@ -302,18 +293,17 @@ impl Modules {
         modules
     }
 
-    /// The module that a directory belongs to.
     pub(crate) fn of_dir(&self, dir: &str) -> Option<usize> {
         around(dir).find_map(|dir| self.by_dir.get(dir)).copied()
     }
 
-    /// Where a directory is in its module, if nobody knows the path of that.
+    /// Module-relative path when the module name is unknown.
     pub(crate) fn in_nameless<'d>(&self, dir: &'d str) -> Option<&'d str> {
         let module = &self.all[self.of_dir(dir)?];
         module.path.is_empty().then(|| module.place_of(dir))
     }
 
-    /// The directory of the standard library, if this is the repository of Go.
+    /// Standard library root when indexing the Go repository itself.
     pub(crate) fn standard_library(&self) -> Option<&str> {
         match self.by_path.get("std")? {
             Place::Dir(dir) => Some(dir),
@@ -321,11 +311,9 @@ impl Modules {
         }
     }
 
-    /// Finds what a file of a module imports. `is_package` tells whether a directory has a package,
-    /// and `spend` counts steps, and tells whether there are more.
-    ///
-    /// When a module requires another one of the repository without a replacement, a build takes a
-    /// released version of it. Here it is the one in the repository.
+    /// Resolves imports against local packages, workspace replacements and vendor copies.
+    /// A matching repository module can stand in for a release the build would download.
+    /// Exhausted lookup budgets leave the import open.
     pub(crate) fn find(
         &self,
         module: Option<usize>,
@@ -336,20 +324,19 @@ impl Modules {
         if path.is_empty() {
             return Location::Outside;
         }
-        // Every table is asked for every start of it.
+        // Charge for all path prefixes in each lookup table.
         if path.len() > MAX_PATH || !spend(5 * steps(path)) {
             return Location::Unclear;
         }
         let Some(own) = module.map(|number| &self.all[number]) else {
             return self.find_without_module(path, is_package);
         };
-        // Nobody knows what it calls itself and what it replaces.
+        // An unknown module path also makes replacement lookup unreliable.
         if own.path.is_empty() {
             return Location::Unclear;
         }
         let workspace = own.workspace.map(|number| &self.workspaces[number]);
-        // Whether the module with this directory has the package. `None` if another module that is
-        // below it should have it.
+        // A nested module can own the directory instead of this module.
         let look = |dir: &str, rest: &str| {
             let package = below(dir, rest);
             if !spend(steps(&package) + steps(dir)) {
@@ -364,7 +351,7 @@ impl Modules {
                 false => Location::Missing,
             })
         };
-        // The same for the module that a table has for the longest start of the path.
+        // Prefer the longest matching module prefix in each table.
         let look_up = |table: &Table| {
             let mut starts = prefixes(path).filter(|_| !table.is_empty());
             let (place, rest) = starts.find_map(|(start, rest)| Some((table.get(start)?, rest)))?;
@@ -387,7 +374,7 @@ impl Modules {
                 None => {}
             }
         }
-        // A replacement decides, also when the package is not there.
+        // A local replacement takes precedence over vendored code when the package exists.
         let replaced = match workspace {
             Some(workspace) => {
                 look_up(&workspace.replaced).or_else(|| look_up(&workspace.replaced_in_modules))
@@ -398,7 +385,7 @@ impl Modules {
             None | Some(Location::Missing | Location::Outside) => {}
             Some(found) => return found,
         }
-        // The modules around it can replace something with this one, and then they decide.
+        // Search ancestor vendor directories before the workspace fallback.
         let around = around(&own.dir);
         for dir in around.chain(workspace.map(|workspace| &*workspace.dir)) {
             if !spend(4 + (dir.len() + path.len()) / 16) {
@@ -416,14 +403,12 @@ impl Modules {
         }
     }
 
-    /// Finds what a file imports that belongs to no module.
     fn find_without_module(&self, path: &str, is_package: impl Fn(&str) -> bool) -> Location {
         let vendor = format!("vendor/{path}");
         if is_package(&vendor) {
             return Location::Dir(vendor.into());
         }
-        // Before there were modules, the directory of the repository had to have the right place.
-        // Nobody knows which one that is.
+        // Without the GOPATH prefix, a matching suffix need not identify the local directory.
         let starts = path.match_indices('/').map(|(at, _)| &path[at + 1..]);
         match std::iter::once(path).chain(starts).any(is_package) {
             true => Location::Unclear,
@@ -432,8 +417,7 @@ impl Modules {
     }
 }
 
-/// Under which names a package from outside of the repository can be used. Its path is all that is
-/// known: `gopkg.in/yaml.v3` is `yaml`, and `github.com/x/go-y/v2` is `y`.
+/// Candidate external package names inferred from versioned or prefixed import paths.
 pub(crate) fn likely_names(path: &str) -> Vec<Name> {
     let is_version = |part: &str| {
         let digits = part.strip_prefix('v').unwrap_or("");
@@ -463,7 +447,7 @@ pub(crate) fn likely_names(path: &str) -> Vec<Name> {
         .iter()
         .find_map(|end| short.strip_suffix(end))
         .unwrap_or(short);
-    // `x/foo-bar` is often `bar` or `foo`.
+    // Either component of a hyphenated path may be the package name.
     let words = last.split(['-', '.']).map(Name::of);
     let mut names = vec![name(last), name(short)];
     names.extend(words);

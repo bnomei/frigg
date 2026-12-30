@@ -1,24 +1,18 @@
-//! Values as bytes: to keep them for the next run, and to tell whether they are still the same.
-//!
-//! The bytes come back from a file that anybody could have written. Reading takes no more time and
-//! memory than there are bytes, and returns `None` for everything that writing does not produce.
+//! Binary encoding for persisted facts, questions and answer fingerprints.
+//! Treat saved bytes as untrusted: bound nesting, check lengths and account for allocations.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// How deep values can contain others. The threads of a run have a stack that is large enough.
+/// Pointer nesting must fit the indexing worker stack.
 const MAX_DEPTH: u32 = 1_000;
 
-/// Mixes values into 64 bits.
-///
-/// Usually an answer is [`Written`], and nobody has to mix it. This is for a language that looks at
-/// the whole project once and then answers with a number for what it found. The results are kept on
-/// disk, so they do not depend on the version of a library.
+/// Stable 64-bit fingerprint for persisted values and precomputed project answers.
+/// The mixing algorithm is part of the state format.
 #[derive(Debug, Clone, Copy)]
 pub struct Mixer(u64);
 
 impl Mixer {
-    /// Another `start` gives other results.
     pub fn new(start: u64) -> Self {
         let mut mixer = Self(0x243f_6a88_85a3_08d3);
         mixer.number(start);
@@ -55,10 +49,7 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     mixer.finish()
 }
 
-/// A name in 64 bits, for comparing it and looking it up.
-///
-/// It is the same in every run and in every file, and nothing has to know the name before. The text
-/// cannot be read from it.
+/// Stable lookup hash across files and runs. Does not retain the source spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name(pub(crate) u64);
 
@@ -68,8 +59,7 @@ impl Name {
     }
 }
 
-/// Collects bytes up to a limit. What comes after it is left out, so that values which contain
-/// others several times cannot grow without end.
+/// Bounded encoder. Shared subtrees serialize by value and can expand exponentially.
 #[derive(Debug)]
 pub struct Out {
     pub(crate) bytes: Vec<u8>,
@@ -100,7 +90,7 @@ impl Out {
         }
     }
 
-    /// The bytes, or `None` if they were too many.
+    /// Reject partial encodings after a size or depth cutoff.
     pub(crate) fn finish(self) -> Option<Vec<u8>> {
         (!self.is_cut).then_some(self.bytes)
     }
@@ -118,7 +108,6 @@ impl Out {
         self.put(number_bytes(value, &mut [0; 10]));
     }
 
-    /// Writes something that can contain itself. Nothing more is looked at after the limit.
     fn inside(&mut self, write: impl FnOnce(&mut Self)) {
         self.is_cut |= self.depth == MAX_DEPTH;
         if !self.is_cut {
@@ -129,12 +118,11 @@ impl Out {
     }
 }
 
-/// Takes values from the front of some bytes.
+/// Sequential decoder for untrusted state, with depth and allocation limits.
 #[derive(Debug, Clone, Copy)]
 pub struct In<'a> {
     pub(crate) bytes: &'a [u8],
     depth: u32,
-    /// How many more bytes of memory the values can take.
     pub(crate) memory: usize,
 }
 
@@ -143,8 +131,7 @@ impl<'a> In<'a> {
         Self::with_memory(bytes, usize::MAX)
     }
 
-    /// Reads only values that take no more memory than this. One byte can stand for a value that
-    /// takes a hundred.
+    /// Decoded values may require much more space than their encodings.
     pub(crate) fn with_memory(bytes: &'a [u8], memory: usize) -> Self {
         Self {
             bytes,
@@ -153,7 +140,7 @@ impl<'a> In<'a> {
         }
     }
 
-    /// Counts the memory of a value, with what the allocator needs for it.
+    /// Charge the value plus estimated allocation overhead.
     fn take<T>(&mut self, allocator: usize) -> Option<()> {
         self.memory = self.memory.checked_sub(size_of::<T>() + allocator)?;
         Some(())
@@ -190,7 +177,6 @@ impl<'a> In<'a> {
         std::str::from_utf8(self.slice()?).ok()
     }
 
-    /// Reads something that can contain itself.
     fn inside<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         self.depth += 1;
         let value = (self.depth <= MAX_DEPTH).then(|| read(self)).flatten();
@@ -198,7 +184,7 @@ impl<'a> In<'a> {
         value
     }
 
-    /// How many values follow. Each of them has at least one byte.
+    /// Assumes each element occupies at least one encoded byte.
     pub(crate) fn count(&mut self) -> Option<usize> {
         let count = usize::try_from(self.number()?).ok()?;
         (count <= self.bytes.len()).then_some(count)
@@ -206,8 +192,7 @@ impl<'a> In<'a> {
 
     fn all<T: Stored>(&mut self) -> Option<Vec<T>> {
         let count = self.count()?;
-        // A damaged count must not take memory for values that are not there. In a value that is
-        // complete, only longer lists take more memory than they need.
+        // A corrupt count must not force a full allocation before decoding.
         let mut values = Vec::with_capacity(count.min(4096));
         for _ in 0..count {
             self.take::<T>(0)?;
@@ -217,24 +202,20 @@ impl<'a> In<'a> {
     }
 }
 
-/// Something that can be compared with what it was in an earlier run.
-///
-/// [`written!`](crate::written) and [`stored!`](crate::stored) implement this for structs and
-/// enums. Do not do it by hand: a part that is left out would keep files as they are although it
-/// changed.
+/// Deterministic encoding for change detection. Use [`written!`](crate::written) or
+/// [`stored!`](crate::stored): omitting a field can leave dependent documents stale.
 pub trait Written {
     fn write(&self, out: &mut Out);
 }
 
-/// Something that the next run can read. [`stored!`](crate::stored) implements it.
+/// Round-trippable state value. [`Self::read`] returns `None` on decoding failure.
 pub trait Stored: Written + Sized {
     fn read(from: &mut In<'_>) -> Option<Self>;
 }
 
-/// Defines structs and enums that can be compared between runs, but not read again. They can
-/// contain references.
+/// Defines write-only types for answer comparison. Fields may borrow project data.
 ///
-/// Fields of structs have names. Variants have nothing, one value, or fields with names.
+/// Use named struct fields and unit, single-value or named-field variants.
 #[macro_export]
 macro_rules! written {
     () => {};
@@ -298,9 +279,9 @@ macro_rules! written {
     };
 }
 
-/// Defines structs and enums that the next run can read again.
+/// Defines persisted types with matching encoders and decoders.
 ///
-/// Fields of structs have names. Variants have nothing, one value, or fields with names.
+/// Use named struct fields and unit, single-value or named-field variants.
 #[macro_export]
 macro_rules! stored {
     () => {};
@@ -504,7 +485,7 @@ impl<T: Stored> Stored for Option<T> {
     }
 }
 
-/// Things that stand for the value in them.
+/// Encode pointees by value. Sharing does not survive a round trip.
 macro_rules! pointers {
     ($($pointer:ident),+) => {
         $(impl<T: Written + ?Sized> Written for $pointer<T> {
@@ -568,10 +549,10 @@ mod tests {
     use super::*;
 
     stored! {
-        /// Uses everything that the macro can do.
+        /// Exercises item attributes on persisted types.
         #[derive(Debug, Clone, PartialEq)]
         struct Item {
-            /// With a comment.
+            /// Exercises field attributes inside `stored!`.
             pub name: Box<str>,
             parts: Vec<Part>,
             range: (u32, i64),
@@ -647,12 +628,12 @@ mod tests {
     fn bytes_cannot_claim_more_than_they_have() {
         let mut claims = Vec::new();
         claims.push(0);
-        // The number of parts.
+        // Oversized part count after an empty name.
         claims.extend([0xff, 0xff, 0xff, 0xff, 0x7f]);
         claims.extend([0; 100]);
         assert_eq!(Item::read(&mut In::new(&claims)), None);
 
-        // One part in another, again and again.
+        // Repeated `Inner` tags followed by `Empty`.
         let nested = |depth: usize| {
             let mut nested = vec![1; depth];
             nested.push(0);

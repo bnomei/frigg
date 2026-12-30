@@ -1,142 +1,74 @@
-//! Finds what the names in the Go files of a repository refer to.
+//! Resolves Go names from repository sources, `go.mod`, `go.work` and bundled standard library
+//! declarations. No Go toolchain, module cache or build step is required.
 //!
-//! [`Go`] tells [`frigg_scip::update`] how Go works. It needs the source text, the `go.mod` files
-//! and the `go.work` files, and nothing else: no Go toolchain, no module cache, and nothing that a
-//! build would generate. What the standard library declares comes with this crate, in `std/std.txt`.
+//! # Build selection
 //!
-//! It has a parser of its own instead of a grammar for Tree-sitter, because half-written code is
-//! only safe to link if it is known which text could not be read, and what it could have declared.
+//! Each file uses one build. The resolver tries default tags on each target, starting with
+//! `linux/amd64`, `darwin/arm64` and `windows/amd64`, then searches for tag overrides. Defaults
+//! include cgo, Go experiments and release tags through the version in `std/std.txt`.
+//! **Links do not record the build.** A portable file normally links to the Linux variant.
 //!
-//! # Which files belong together
+//! Only a unique declaration in the selected build resolves. Declarations exclusive to other
+//! builds leave the name open (unlinked). If no build matches, a single candidate must share the
+//! file's constraint or match the default build. Among multiple candidates only an unconditional
+//! or identically constrained declaration can match, and both constraints must be readable.
 //!
-//! A package can have other files for every system and every set of build tags, and a name can be
-//! declared in several of them. So every file is looked at in one build: the first one that has the
-//! file, from a list that begins with `linux/amd64`, then `darwin/arm64`, then `windows/amd64`. Cgo
-//! is on, and tags such as `integration` are only set if the file needs them. Tags such as `go1.21`
-//! are set up to the version of Go in `std/std.txt`. In that build,
+//! Go ignores filenames starting with `_` or `.`. Only tests see test declarations in their
+//! package, but implementation searches include test methods and interfaces.
 //!
-//! - a name leads to the declaration that the build has, so `open` in a file for every system leads
-//!   to `open_linux.go`, and in `file_windows.go` to `open_windows.go`,
-//! - a name with several declarations in the build stays open,
-//! - a name that only other builds declare stays open, even if there is only one declaration. So
-//!   `openRegistry` in a file for every system does not lead to `registry_windows.go`.
+//! # Imports
 //!
-//! No build has a file that needs a newer version of Go, or one with a constraint that nothing
-//! fulfils. A name in it leads to the only declaration if Linux has that, and to one of several if
-//! it is always there together with the file.
+//! Lookup prefers the importing module, then workspace modules, local replacements (`go.work`
+//! before `go.mod`), the nearest `vendor` copy and finally a matching repository module. This
+//! favors editable source over vendored or released versions. Workspace modules share replacements;
+//! conflicting replacements leave imports open. So do ambiguous package directories, unresolved
+//! module paths and multiple directory matches outside a module.
 //!
-//! **So a link from a file for every system shows what the name means on Linux.** On Windows it can
-//! be another declaration, and nothing says so at the link.
+//! Unknown external types expose no declarations. A selector on an unknown receiver stays open
+//! only if the project declares a field or method of that name. Otherwise it counts as external.
 //!
-//! Tests see what the tests of their own package declare, and other files do not. But what a type
-//! implements includes the interfaces and methods in tests, wherever they are. Files with names that
-//! start with `_` or `.` are left out, as Go does.
+//! # Ambiguity and incomplete source
 //!
-//! # Where an import leads
+//! Duplicate declarations in one block or build, import/package and field/method collisions,
+//! and conflicting type arguments leave dependent names open. Equally near embedded members
+//! conflict. An unknown external embedding at the same or shallower depth can also hide an
+//! exported member, but not a direct declaration or an unexported name.
 //!
-//! The repository can have several modules. An import leads to the first of these that is there:
+//! The parser tracks skipped text and possible declarations to avoid false fallback links:
 //!
-//! 1. the module of the file,
-//! 2. another module of the same workspace,
-//! 3. the directory of a `replace` in the `go.work` file, and then in the `go.mod` file. In a
-//!    workspace, that is the one of any of its modules, and the import stays open if they differ,
-//! 4. the closest `vendor` directory,
-//! 5. another module of the repository with this path, although a build would download a released
-//!    version of it.
+//! - Incomplete structs and interfaces retain direct members only. Incomplete interfaces have
+//!   no known implementations. Top-level errors or conflicting package names also make promoted
+//!   members and dot imports uncertain.
+//! - Missing braces invalidate function scopes. Malformed signatures leave possible parameters
+//!   open in the body, or all names for a function literal. Invalid receivers or type parameter
+//!   lists can invalidate the entire declaration.
+//! - Unclosed delimiters can change a selector's receiver (`f(a.b` versus `f(a).b`) or the type
+//!   of an assignment target. Trailing fragments can invalidate a type or variable's members.
+//! - A bare function or type name, or a variable without type or value, need not be a complete
+//!   declaration. A partial statement can shadow later uses in its block. Missing `case` or `if`
+//!   can change the scope of preceding declarations. Only names present in the text are affected.
 //!
-//! So a `replace` with a directory wins over the copy in `vendor`, because that is the code that
-//! people edit. What is from outside of the repository is marked so. Its types are not known, so a
-//! field or method behind one is only open if something in the repository has a field or method with
-//! that name.
-//!
-//! # What stays open
-//!
-//! A name that could mean several things has no link, and it is marked as open:
-//!
-//! - A name that one build declares twice, also as an import and in the package, as a field and a
-//!   method, or in the same block.
-//! - A field or method that a type gets from two embedded types at the same distance, or that a
-//!   type from outside could have, too, at the same or a shorter distance. Go does not compile a
-//!   use of a name that two have at the same distance, but the code can be unfinished. What a type
-//!   declares itself stays certain, and so do names that are not exported.
-//! - An import of a directory with several packages, and one that the manifests lead to several
-//!   places. The same is true for every import from outside of a module whose `go.mod` cannot be
-//!   read, and for an import by a file without a module that several directories could be.
-//! - A type parameter for which the arguments have different types.
-//! - What is declared for a build constraint that cannot be read, next to others.
-//!
-//! # Code that somebody is writing
-//!
-//! What is missing in a file must not lead to something else that has the name, too. So these stay
-//! open, along with all names in text that cannot be read:
-//!
-//! - Every field and method of a struct or interface that is not finished, except for those that it
-//!   already has itself. Nothing implements such an interface.
-//! - If there is a mistake in a file outside of functions, or files in a directory do not agree on
-//!   the name of the package: what the package would get from somewhere else. That is a field or
-//!   method of an embedded type, and a name of `import .`.
-//! - All names in a function in which a brace is missing. In the same way, a type or variable has no
-//!   known fields and methods if the text after it can still belong to it.
-//! - The names that a signature with a mistake mentions, in the body of the function. For a function
-//!   literal, these are all names in the body.
-//! - A field or method inside of a bracket without an end, because `f(a.b` can become `f(a).b`, and
-//!   for the same reason one of `v` after `v := f(a`.
-//! - A function without `(` after its name, a type with nothing after it, and a variable without
-//!   type and value. They declare nothing yet, because the name can be the start of another one.
-//! - All names in a function or type with a mistake in the brackets of its receiver or its type
-//!   parameters. It declares nothing either, because any of the names can be a type parameter.
-//! - The name in a statement that can become a definition, as in `name` or `for name`, and the same
-//!   name after it in the block.
-//! - The names that a block declares before a clause without `case`, or in a line before something
-//!   that cannot be read, as in `a := b; c {` without `if`.
-//!
-//! That needs the name in the text. After `const` or `x,` with nothing else in the line, another name
-//! means what it would mean without the line.
-//!
-//! # Files that cannot be read
-//!
-//! Such a file can declare anything in its directory. So names stay open there as with a mistake
-//! outside of functions, and also those that nothing else in the package declares. An import of a
-//! directory in which no other file can be read stays open too, even if there is a copy in `vendor`.
-//! Without a `go.mod` file, so does every import that could lead into its module. Names that Go
-//! declares by itself, such as `error`, keep their meaning.
-//!
-//! That is only so for files that are in the list, such as those that are too large. **If a file is left
-//! out of it, nobody knows that something is missing.** What it declares counts as something from outside
-//! then, or a name leads to what it would mean without the file, such as the method of an embedded type.
+//! A listed but unreadable file may declare any name in its directory. Unresolved package names,
+//! dot imports and promoted members stay open; predeclared names retain their meaning. A directory
+//! with no readable files blocks fallback to `vendor`. An unreadable `go.mod` leaves potential
+//! imports of that module open. **Omitted files provide no such protection.** Missing generated
+//! declarations can appear external or allow a different declaration to resolve.
 //!
 //! # Limits
 //!
-//! Every file has a budget of steps for its size, as [`frigg_scip`] describes. Beyond these limits,
-//! names are open:
+//! In addition to the [`frigg_scip`] work budget, files exceeding 1,000,000 tokens or 2,000
+//! nonlocal names plus one per ten bytes (maximum 100,000) count as unreadable. Further limits
+//! leave dependent names open:
 //!
-//! - A file can have 1,000,000 tokens. Outside of functions, it can declare 2,000 names and one more
-//!   for every ten bytes, but not more than 100,000. Otherwise it is a file that cannot be read.
-//! - Code can be nested 150 levels deep. Paths of modules and imports can have 1,000 bytes, and a
-//!   build constraint can have 4,096.
-//! - A field or method can come from one of 200 embedded types, up to 50 levels away.
-//! - A type or function can have 100 type parameters, and what they are has to be settled after 20
-//!   rounds through the constraints.
-//! - It can take 50,000 steps to choose the declaration of a name that a build has.
-//! - If a declaration outside of functions has more than 500 tokens, several names in it cannot get
-//!   their types from it.
+//! - 150 nesting levels, 1,000 bytes per module or import path, 4,096 bytes per build constraint.
+//! - 200 embedded types across at most 50 levels, 100 type parameters and 20 inference rounds.
+//! - 50,000 steps per build-specific lookup and 500 tokens per shared declaration for inference.
 //!
-//! To find out what the methods of a file are for, it also has to look at the types that embed its
-//! own. It can spend only a part of its budget on that, and the limits for embedded types are the
-//! same. A type is listed for up to 200 interfaces, and a method for up to 1,000. If that is not
-//! enough, links to interfaces are missing, and the file counts as unfinished.
-//!
-//! # What is missing or can be wrong
-//!
-//! - A type that embeds one from outside, as in `struct{ *quic.Conn }`, is not listed for the
-//!   interfaces that it implements only with the methods of that.
-//! - A type is only listed for interfaces that its own build has. So a type in a file for every system
-//!   says nothing about an interface that only Windows has.
-//! - An interface lists the interfaces that it embeds, and not others that it has the methods of.
-//! - A link can lead to the variant of a name for builds with cgo, or with the experiments that Go
-//!   1.27 turns on by itself. These are links between systems, as above.
-//! - What only generated files declare is marked as something from outside if they are not in the
-//!   repository.
+//! Implementation searches reserve part of the budget for other work and apply the same limits
+//! to embedding types. Truncation can omit links and marks the file unfinished. The caps are
+//! 200 interfaces per type and 1,000 per method. Results exclude interfaces unavailable in the
+//! type's build and implementations that rely on unknown external methods. Interfaces list only
+//! their embedded interfaces, not every structurally compatible interface.
 
 use std::sync::LazyLock;
 
@@ -160,24 +92,20 @@ mod stmts;
 mod types;
 mod values;
 
-/// Larger files are not read. In real ones of 2 MiB there are up to 450,000 tokens and 17,000 names.
 const MAX_TOKENS: usize = 1_000_000;
 const MAX_NAMES: u32 = 100_000;
 
-/// How much a name counts that others can use. All that is kept for it takes up to a kilobyte, and
-/// it can be two bytes of text. Real files have ten bytes or more for each one.
+/// A two-byte declaration can retain up to a kilobyte of project data.
 const NAME_WORK: usize = 1_000;
 
-/// The language Go, for [`frigg_scip::update`].
+/// Go source and manifest adapter for [`frigg_scip::update`].
 #[derive(Debug, Clone, Copy)]
 pub struct Go;
 
-/// What the standard library declares, after a line with the version of Go that it is from. Each
-/// package comes after a line with its path. `std/generate.go` writes it, and `std/LICENSE` is the
-/// licence of Go.
+/// Go declarations from `std/generate.go` under `std/LICENSE`: release line, then `//path` blocks.
 const STANDARD_LIBRARY: &str = include_str!("../std/std.txt");
 
-/// The `27` of Go 1.27. Newer versions are not known, so nothing is built for them.
+/// Highest supported `go1.N` build tag, as a minor version.
 static RELEASE: LazyLock<u32> = LazyLock::new(|| {
     let line = STANDARD_LIBRARY.lines().next();
     let release = line.and_then(|line| line.strip_prefix("go1.")?.parse().ok());
@@ -203,7 +131,6 @@ impl Language for Go {
     fn role(&self, path: &str) -> Option<Role> {
         match path.rsplit('/').next()? {
             "go.mod" | "go.work" => Some(Role::Manifest),
-            // Go leaves these out.
             name if name.starts_with(['_', '.']) => None,
             name => name.ends_with(".go").then_some(Role::Source),
         }
@@ -213,8 +140,7 @@ impl Language for Go {
         &LIBRARY
     }
 
-    /// scip-go agrees at all 3,111 of these names in frp that it knows and that something there has
-    /// too.
+    /// External-name calibration: scip-go agreed on all 3,111 overlapping names checked in frp.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }

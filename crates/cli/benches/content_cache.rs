@@ -1,4 +1,4 @@
-//! Criterion benchmarks for MCP file-content snapshot and window cache hit rates under repeated reads.
+//! Cold and warm `read_file` window latency and warm `explore` probes.
 
 #[path = "common/mod.rs"]
 mod support;

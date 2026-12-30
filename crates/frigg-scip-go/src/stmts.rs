@@ -1,4 +1,4 @@
-//! Goes through the statements of functions.
+//! Resolves Go statements, block-local declarations, type switches and function-scoped labels.
 
 use std::mem::{replace, take};
 
@@ -13,7 +13,7 @@ use crate::scope::Entity;
 use crate::types::{Form, Ty, Tys};
 
 impl<'a> Resolver<'a, '_> {
-    /// Goes through the body of a function whose parameters are declared in the current scope.
+    /// Parameters must already be bound in the current scope.
     pub(crate) fn function_body(&mut self, body: &'a Block) {
         let labels = take(&mut self.labels);
         let jumps = take(&mut self.jumps);
@@ -39,7 +39,7 @@ impl<'a> Resolver<'a, '_> {
         let mut value = None;
         for stmt in &block.stmts {
             if let Stmt::Decl(decl) = stmt {
-                // A constant can have the type and value of one before it.
+                // A missing const initializer repeats the preceding type and expression list.
                 match &decl.data {
                     DeclData::Const { repeats: true, .. } => {
                         self.repeated_const(decl, value);
@@ -116,20 +116,18 @@ impl<'a> Resolver<'a, '_> {
         });
     }
 
-    /// Somebody can be about to declare a name here. If the block already has it, that does not
-    /// change what it means.
+    /// A partial declaration may shadow an outer binding, but not one in this block.
     fn leave_open(&mut self, name: Name) {
         if !self.env.scope.has_here(name) {
             self.env.scope.declare(name, Entity::Unclear);
         }
     }
 
-    /// Declares what is on the left of `:=`, except for what the block already has.
     fn declare_variables(&mut self, left: &'a [Expr], types: &[Ty]) {
         let idents = left.iter().filter_map(Expr::as_ident);
         let mut idents = idents.filter(|ident| !ident.name.is_blank());
         let count = idents.clone().count();
-        // There has to be a new one. Otherwise the block declares all of them twice.
+        // A short declaration requires at least one new nonblank variable.
         if count > 0 && idents.all(|ident| self.env.scope.has_here(ident.name)) {
             for ident in left.iter().filter_map(Expr::as_ident) {
                 self.env.scope.declare(ident.name, Entity::Unclear);
@@ -139,13 +137,13 @@ impl<'a> Resolver<'a, '_> {
         for (number, expr) in left.iter().enumerate() {
             let Some(ident) = expr.as_ident() else {
                 self.expr(expr);
-                // The `.` can belong to a line before this one that is not finished.
+                // A trailing dot on the previous line may have absorbed this declaration.
                 if let Some(After::Selector(ident)) = expr.after.last() {
                     self.leave_open(ident.name);
                 }
                 continue;
             };
-            // If it is not certain that the block already has it, one alone still has to be new.
+            // A single nonblank name must be new even if skipped text could declare it.
             let scope = &self.env.scope;
             if scope.has_here(ident.name) || count > 1 && scope.is_unclear_here(ident.name) {
                 self.name(ident, false);
@@ -156,7 +154,6 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// The types of values for so many names.
     fn types_of(&mut self, values: &'a [Expr], count: usize) -> Vec<Ty> {
         match values {
             [value] if count > 1 => self.several(value, count),
@@ -170,7 +167,7 @@ impl<'a> Resolver<'a, '_> {
     }
 
     fn if_stmt(&mut self, stmt: &'a If) {
-        // What an `if` declares can also be used in everything after its `else`.
+        // An initializer stays in scope through the entire else chain.
         for arm in &stmt.arms {
             self.env.scope.enter();
             self.optional(arm.init.as_ref());
@@ -208,7 +205,7 @@ impl<'a> Resolver<'a, '_> {
             let mut ty = value;
             for expr in &clause.values {
                 let found = self.expr(expr);
-                // With a single type, the variable has that.
+                // Only a single-type case narrows the switch variable.
                 if clause.values.len() == 1 && self.as_value(found) != Ty::NIL {
                     ty = self.as_type(found);
                 }
@@ -262,11 +259,10 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
-    /// Declares a constant without a value, which has the one of `source`.
     fn repeated_const(&mut self, decl: &'a Decl, source: Option<&'a Decl>) {
         let (mut own, mut types) = (None, Vec::new());
         if let Some(DeclData::Const { ty, values, .. }) = source.map(|source| &source.data) {
-            // The names in it already have their links.
+            // Reusing the initializer must not duplicate its links.
             let is_recording = replace(&mut self.env.is_recording, false);
             match ty {
                 Some(ty) => own = Some(self.ty(ty)),
@@ -315,7 +311,7 @@ impl<'a> Resolver<'a, '_> {
             ty: named,
             generic: owner,
         };
-        // It already has this meaning in its own type.
+        // The declared type is in scope in its own definition.
         self.env.scope.declare(name.ident.name, entity);
 
         self.env.scope.enter();

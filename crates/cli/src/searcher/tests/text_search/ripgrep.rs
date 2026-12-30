@@ -1,4 +1,4 @@
-//! Regression tests for ripgrep backend availability, manifest candidate filtering, and JSON stream parsing.
+//! Ripgrep fallback and parity with native scans for filtering, ordering, and exact counts.
 
 use super::*;
 use crate::searcher::{ExactSearchExecutionOutput, SearchTextExecutionOptions, SearchTextRowMode};
@@ -414,8 +414,8 @@ fn ripgrep_line_with_more_hits_than_the_limit_matches_native_rows_and_counts() -
             ("src/c.rs", &format!("{dense}\n")),
         ],
     )?;
-    // Ripgrep reports files in any order. Here a better file follows b.rs, and c.rs adds no row to
-    // the full match window but still needs its own per-file rows.
+    // Out-of-order hits can displace earlier rows. Even files outside the global window
+    // need a per-file window for exact row shaping.
     let event = |path: &str, line: usize, text: &str| {
         let submatches = text
             .match_indices("needle")

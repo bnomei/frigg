@@ -1,4 +1,4 @@
-//! Splits Kotlin code into tokens, and finds the names in files that cannot be read.
+//! Kotlin tokenization and conservative name recovery for unparseable JVM sources.
 
 use frigg_scip::Name;
 
@@ -13,16 +13,16 @@ pub(crate) enum Token {
     Quoted,
     Number,
     Char,
-    /// Text without code in it.
+    /// String without interpolation.
     Text,
-    /// The start of text with code in it. Names, [`Self::CodeStart`] and [`Self::CodeEnd`] follow.
+    /// Interpolated string followed by names or expressions delimited by code tokens.
     TextStart,
     TextEnd,
     CodeStart,
     CodeEnd,
     /// Punctuation and operators.
     Sign,
-    /// Text or a comment ends here without its last sign.
+    /// Unterminated literal or comment.
     Broken,
 }
 
@@ -97,7 +97,7 @@ pub(crate) fn lex(text: &str) -> Vec<Lexeme> {
         out: Vec::with_capacity(text.len() / 5),
         modes: Vec::new(),
     };
-    // Editors can put a mark in front of the text.
+    // A byte-order mark may precede the shebang.
     let mark = text.len() - text.trim_start_matches('\u{feff}').len();
     lexer.at = match text[mark..].starts_with("#!") {
         true => text.find('\n').unwrap_or(text.len()),
@@ -202,7 +202,6 @@ impl<'s> Lexer<'s> {
             }
             _ => match name_length(self.rest()) {
                 0 => {
-                    // Something that cannot be in code.
                     let char = self.rest().chars().next();
                     self.at += char.map_or(1, char::len_utf8);
                     if !char.is_some_and(char::is_whitespace) {
@@ -288,7 +287,7 @@ impl<'s> Lexer<'s> {
 
     fn end_text(&mut self, start: usize) {
         self.modes.pop();
-        // Most text has no code in it, and then one token is enough.
+        // Collapse non-interpolated strings to a single token.
         match self.out.last_mut() {
             Some(last) if last.token == Token::TextStart => {
                 last.token = Token::Text;
@@ -361,7 +360,7 @@ impl<'s> Lexer<'s> {
     }
 }
 
-/// Words of Kotlin that are names only in some places. Where they are not, nothing says so.
+/// Contextual Kotlin words that can also be identifiers.
 const KOTLIN_WORDS: &[&str] = &[
     "by",
     "catch",
@@ -384,7 +383,7 @@ const KOTLIN_WORDS: &[&str] = &[
     "where",
 ];
 
-/// The same for Java, with its keywords.
+/// Java keywords and contextual words.
 const JAVA_WORDS: &[&str] = &[
     "_",
     "abstract",
@@ -472,7 +471,7 @@ pub(crate) fn kotlin_words(text: &str) -> Vec<Span> {
     words
 }
 
-/// Whether as many blocks end as start. In Java and in Kotlin these signs mean nothing else.
+/// Check brace balance outside comments and literals.
 pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
     let mut open = 0usize;
     tokens.iter().all(|lexeme| {
@@ -486,8 +485,8 @@ pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
     }) && open == 0
 }
 
-/// The parts of the name of the package, or `None` if nobody knows it. Comments in Java cannot
-/// contain others, but where they seem to, only nothing is found.
+/// Recover a package path, or `None` if uncertain. Kotlin comment nesting can hide
+/// a Java package declaration when a comment contains another opening delimiter.
 fn package(text: &str) -> Option<Vec<Word>> {
     let tokens = lex(text);
     let word = |lexeme: &Lexeme| match lexeme.token {
@@ -499,7 +498,7 @@ fn package(text: &str) -> Option<Vec<Word>> {
             || KOTLIN_WORDS.contains(&word)
             || JAVA_WORDS.binary_search(&word).is_ok()
     };
-    // Whether a line can be what is left of the one with the package.
+    // Detect a partially written package declaration.
     let is_like_package = |index: usize| {
         let (mut words, mut dots, mut ends) = (0, 0, 0);
         let rest = tokens[index + 1..].iter();
@@ -517,7 +516,7 @@ fn package(text: &str) -> Option<Vec<Word>> {
         !has_more && (dots > 0 || words == 2 || words == 1 && ends == 1)
     };
     let mut start = None;
-    // Annotations come before everything.
+    // Skip leading annotation arguments before looking for a package.
     let mut depth = 0u32;
     let mut is_odd = false;
     for (index, lexeme) in tokens.iter().enumerate() {
@@ -568,7 +567,7 @@ fn package(text: &str) -> Option<Vec<Word>> {
     (names.len() <= MAX_PATH).then_some(names)
 }
 
-/// Everything that a file could declare for others. Nobody else sees what a script declares.
+/// Candidate names visible to other files, excluding Kotlin script declarations.
 pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     let mut names = Vec::new();
     let is_scala = path.ends_with(".scala");
@@ -584,7 +583,7 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
         names.extend(crate::kotlin::accessor_names(word));
     };
     let is_java = path.ends_with(".java");
-    // With one sign too many, code looks like a comment or text.
+    // An unmatched delimiter can hide declarations inside a comment or literal.
     let mut is_hidden = text.contains("\"\"\"");
     if is_java {
         is_hidden |= !is_java_closed(text);
@@ -641,8 +640,7 @@ fn is_only(between: &str, signs: &[char]) -> bool {
     between.all(|char| signs.contains(&char))
 }
 
-/// The names that a file in Scala seems to declare: those behind a word such as `class` or `def`,
-/// and those in front of a colon. That can be a few too many, as in a comment.
+/// Approximate Scala declarations from keywords and type ascriptions. Comments can also match.
 fn scala_names(text: &str) -> impl Iterator<Item = &str> {
     // The cases of an `enum` have nothing in front of them.
     let has_enum = text.contains("enum ");
@@ -664,8 +662,8 @@ fn scala_names(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The names that a file in Groovy seems to declare: those behind a type or a word such as `def`,
-/// unless they are a type themselves. That can be a few too many, as in `println name`.
+/// Approximate Groovy declarations from types and keywords such as `def`. Expressions
+/// like `println name` may also match.
 fn groovy_names(text: &str) -> impl Iterator<Item = &str> {
     // From the first `enum Name {` on.
     let mut is_in_enum = false;
@@ -736,7 +734,6 @@ fn groovy_names(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The facts of a file that cannot be read.
 pub(crate) fn gap(path: &str, text: &str) -> Facts {
     let text = match path.ends_with(".java") && text.contains("\\u") {
         true => &without_escapes(text),
@@ -852,10 +849,8 @@ pub(crate) enum JavaPart {
     Close,
 }
 
-/// How many blocks there are next to each other. Returns `None` if not as many end as start.
-///
-/// The tree of a file with errors does not tell that. After a text without an end, the parser leaves
-/// out braces until the others fit.
+/// Count top-level Java blocks, returning `None` for unbalanced braces. Check the source
+/// directly because parser recovery can discard braces after an unterminated literal.
 pub(crate) fn count_java_blocks(text: &str) -> Option<usize> {
     let mut open = 0usize;
     let mut count = 0;
@@ -877,8 +872,7 @@ pub(crate) fn is_java_closed(text: &str) -> bool {
     all_java_parts(text, |_, _| ())
 }
 
-/// Goes through the words and literals of a Java file. Returns false if a comment or a text block
-/// has no end.
+/// Scan Java tokens, returning false for an unterminated comment or text block.
 fn all_java_parts(text: &str, mut found: impl FnMut(Span, JavaPart)) -> bool {
     let bytes = text.as_bytes();
     let mut is_closed = true;

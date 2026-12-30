@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Package the Unix release with the executable at the tarball root for both
+# installers. The smoke test requires the .sha256 file from sha256sum or shasum.
 set -euo pipefail
 
 : "${TARGET:?TARGET is required}"

@@ -1,4 +1,4 @@
-//! What a file declares.
+//! Per-file Goose imports, declarations and unresolved types for project-wide lookup.
 
 use std::ops::Range;
 
@@ -11,13 +11,13 @@ use crate::types::{ListKind, Scalar};
 
 stored! {
     pub struct Facts {
-        /// Empty for the names outside of all namespaces.
+        /// Empty for the global namespace.
         pub namespace: Box<str>,
         pub imports: Vec<Import>,
         pub items: Vec<Item>,
-        /// Names in broken code that it could declare.
+        /// Possible declarations recovered from syntax errors.
         pub damaged: Vec<Box<str>>,
-        /// Whether broken code could load other files or name the namespace.
+        /// Syntax errors may hide an import or namespace declaration.
         pub can_have_imports: bool,
         pub can_have_members: bool,
     }
@@ -28,7 +28,6 @@ stored! {
         pub from: ImportedFrom,
     }
 
-    /// Where the compiler looks for an imported file.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum ImportedFrom {
         /// The directory of the importing file, as in `import .a;`.
@@ -40,7 +39,7 @@ stored! {
     }
 
     pub struct Item {
-        /// Only if the declaration writes one, as in `fn image::blur`.
+        /// Explicit namespace override, as in `fn image::blur`.
         pub namespace: Option<Box<str>>,
         pub name: Box<str>,
         pub kind: ItemKind,
@@ -67,26 +66,25 @@ stored! {
     pub struct Function {
         pub type_parameters: Vec<TypeParameter>,
         pub parameters: Vec<Parameter>,
-        /// Empty if the declaration does not say it.
+        /// Empty for implicit results and coroutine declarations.
         pub results: Vec<Written>,
     }
 
     pub struct TypeParameter {
         /// `<i64 N>`
         pub is_integer: bool,
-        /// If it stands for a function: what the function that declares it passes to it. All calls
-        /// for the first parameter, then for the second one, and so on. `None` if nothing calls it
-        /// there, or not always with as many arguments.
+        /// Callback argument types grouped by position across calls in the body.
+        /// Inconsistent arity yields `None`; an unused callback may supply a bound instead.
         pub receives: Option<Vec<Vec<Written>>>,
     }
 
     pub struct Parameter {
-        /// Every type can be given if there is none.
+        /// `None` accepts any type.
         pub ty: Option<Written>,
         pub has_default: bool,
     }
 
-    /// A type as the code writes it.
+    /// Unresolved type with file-local names and call dependencies.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Written {
         Unknown,
@@ -95,7 +93,7 @@ stored! {
         Integer,
         Float,
         Function,
-        /// A type parameter of the item.
+        /// Index into the enclosing item's type parameters.
         Parameter(u32),
         Named { name: Path, is_variable: bool, arguments: Vec<Written> },
         Variant { of: Box<Written>, name: Box<str> },
@@ -104,14 +102,14 @@ stored! {
         Optional(Box<Written>),
         Element(Box<Written>),
         Field { of: Box<Written>, name: Box<str> },
-        /// What a call returns first, or what it passes to its block.
+        /// The first result or an argument passed to a trailing block.
         Call { call: Box<Called>, gives: Gives },
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Called {
         pub function: Path,
-        /// Whether it is `x.f()`, with `x` as the first argument.
+        /// Method syntax `x.f()` supplies `x` as the first argument.
         pub has_receiver: bool,
         pub types: Vec<Written>,
         pub arguments: Vec<Written>,
@@ -121,7 +119,7 @@ stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Gives {
         Result,
-        /// The parameter of the block with this position.
+        /// Zero-based block parameter position.
         Passed(u32),
     }
 
@@ -133,11 +131,10 @@ stored! {
     }
 }
 
-/// Types with more parts are not known, as in [`crate::types`].
+/// Bounds stored type size to match [`crate::types`].
 const MAX_PARTS: usize = 64;
 
-/// How far the type of a value is followed through `let a = b` and the like. This is only for
-/// functions that take functions, where it is hardly ever more than three.
+/// Limits assignment chains followed when inferring callback argument types.
 const MAX_STEPS: u32 = 16;
 
 pub fn declare(source: &str, budget: &Budget) -> Option<Facts> {
@@ -213,7 +210,6 @@ fn import(node: Node<'_>, source: &str) -> Option<Import> {
     })
 }
 
-/// Reads the types in an item.
 struct Reader<'a> {
     source: &'a str,
     budget: &'a Budget,
@@ -222,25 +218,23 @@ struct Reader<'a> {
     type_parameters: Vec<&'a str>,
 }
 
-/// What tells the type of a variable or parameter.
+/// Source of a local's type during callback inference.
 #[derive(Clone, Copy)]
 enum Known<'a> {
     Type(Node<'a>),
     Value(Node<'a>),
     ElementOf(Node<'a>),
-    /// A parameter of the block of a call.
+    /// Trailing block parameter identified by call site and position.
     Passed(Node<'a>, u32),
-    /// Nothing, or several things have the name.
+    /// Missing or ambiguous binding.
     Unclear,
 }
 
-/// The parameters and variables of a function.
 #[derive(Default)]
 struct Variables<'a> {
-    /// Where a name stands for several, only a look at the scopes could tell which one is meant.
+    /// Ambiguous names require full scope resolution.
     known: FxHashMap<&'a str, Known<'a>>,
-    /// Parameters of blocks, which often have the same names. The calls are in the order of the
-    /// text.
+    /// Repeated block parameter names require call sites in source order.
     of_blocks: FxHashMap<&'a str, Vec<(Range<usize>, Known<'a>)>>,
 }
 
@@ -349,7 +343,7 @@ impl<'a> Reader<'a> {
                 .map(|ty| self.written(Some(ty))),
             has_default: parameter.child_by_field_name("default").is_some(),
         });
-        // Calling a coroutine gives something else.
+        // Calling a coroutine does not produce its declared results directly.
         let results = all(node, "result").filter(|_| !is_coroutine);
         Function {
             parameters: parameters.collect(),
@@ -365,8 +359,7 @@ impl<'a> Reader<'a> {
             .map(|parameter| {
                 let bound = parameter.child_by_field_name("bound");
                 let bound = bound.filter(|bound| bound.kind() == "function_type");
-                // The compiler takes the bound for a comment, but it is all there is if the body
-                // does not call the function.
+                // Bounds are advisory. Prefer actual calls in the body when available.
                 let receives = bound.into_iter().flat_map(|bound| {
                     let types = bound
                         .named_children()
@@ -482,7 +475,6 @@ impl<'a> Reader<'a> {
         variables
     }
 
-    /// A call of a function that has a name.
     fn called(&self, call: Node<'_>, variables: &Variables<'_>, steps: u32) -> Option<Called> {
         let mut function = call.child_by_field_name("function")?;
         let mut arguments = Vec::new();
@@ -512,7 +504,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The type of a value, as far as the item tells.
     fn of_value(&self, value: Node<'_>, variables: &Variables<'_>, steps: u32) -> Written {
         if steps == MAX_STEPS || !self.budget.spend(1) {
             return Written::Unknown;
@@ -709,7 +700,7 @@ pub fn scalar(name: &str) -> Option<Scalar> {
     })
 }
 
-/// What is between the brackets of an array type or slice type.
+/// Distinguishes array and slice syntax by bracket contents.
 pub fn list_kind(node: Node<'_>) -> ListKind {
     let has = |kind: &str| node.children().any(|child| child.kind() == kind);
     if node.kind() == "slice_type" {
@@ -738,7 +729,7 @@ impl Written {
         }
     }
 
-    /// The type of a variable that starts with a value of this type.
+    /// Default literal types for variable bindings.
     fn stored(self) -> Self {
         match self {
             Self::Integer => Self::Scalar(Scalar::I64),

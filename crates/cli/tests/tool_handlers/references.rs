@@ -1,4 +1,4 @@
-//! Integration tests for reference MCP handlers (`find_references`, `find_declarations`, and paging limits).
+//! Reference and declaration resolution, including match counts before pagination.
 
 use super::*;
 use frigg::mcp::types::NavigationTargetSelectionStatus;
@@ -727,9 +727,8 @@ async fn find_references_falls_back_to_direct_precise_config_symbol_when_corpus_
 #[tokio::test]
 async fn find_references_lists_php_and_blade_relations_with_and_without_scip_data() {
     let workspace_root = temp_workspace_root("find-references-relations");
-    // The first row of each answer comes from a relation and is the line where its source starts.
-    // The second row is the line that has the name.
-    // Two methods of one file that refer to different classes.
+    // Relation rows point to the source declaration, not the line containing the name.
+    // Two methods in one file distinguish method-level attribution from file-level attribution.
     let sender = "<?php\nnamespace App;\nclass Sender {\n    public function send() {\n        new Mail();\n    }\n    public function pack() {\n        new Envelope();\n    }\n}\n";
     let cases: [(_, _, _, _, _, &[usize]); 5] = [
         (
@@ -764,7 +763,7 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
             "<p></p>\n@include('layout')\n",
             &[1, 2],
         ),
-        // PHP finds a class by any case of its name.
+        // PHP class resolution ignores case, but a literal match does not.
         (
             "Base",
             "app/Base.php",
@@ -782,7 +781,7 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
             fs::write(path, source).expect("failed to seed temporary fixture");
         }
     }
-    // `Contract` in another case does not make the name ambiguous.
+    // A case variant in another namespace must not make `App\Contract` ambiguous.
     fs::write(
         workspace_root.join("app/OtherContract.php"),
         "<?php\nnamespace Other;\ninterface CONTRACT {}\n",

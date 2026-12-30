@@ -1,4 +1,4 @@
-//! Reading the syntax tree.
+//! Goose syntax traversal and conservative name recovery around parse errors.
 
 use frigg_scip::Budget;
 use frigg_syntax::{Node, Parser, Tree};
@@ -26,19 +26,17 @@ pub fn entries<'a>(node: Node<'a>, field: &str) -> impl Iterator<Item = Node<'a>
     list.into_iter().flat_map(|list| list.named_children())
 }
 
-/// What a file declares, also next to code that is broken there.
+/// Top-level declarations recovered across syntax errors.
 pub struct Items<'a> {
     pub all: Vec<Item<'a>>,
-    /// Variables that seem to be in a broken function. They could be outside of all functions, but
-    /// hardly are.
+    /// Variables excluded from global lookup because their scope is ambiguous.
     variables: Vec<Node<'a>>,
 }
 
 #[derive(Clone, Copy)]
 pub struct Item<'a> {
     pub node: Node<'a>,
-    /// Where broken code before it opens a brace. The item could be in a function that starts
-    /// there, or a brace is missing.
+    /// Unmatched opening brace that may place this declaration inside a function.
     pub inside: Option<usize>,
 }
 
@@ -47,7 +45,7 @@ impl<'a> Items<'a> {
         let mut all = Vec::<Item<'a>>::new();
         let mut variables = Vec::new();
         let mut depth = 0_u32;
-        // The first brace that is open, and how many items there were before it.
+        // Byte offset and item count at the outermost unmatched brace.
         let mut open = (0, 0);
         let is_variable = |item: &Item<'_>| item.node.kind() == "variable_declaration";
         for (node, is_broken) in Self::parts(root) {
@@ -58,14 +56,14 @@ impl<'a> Items<'a> {
                     }
                     depth += 1;
                 }
-                // The parser did not see that the variables since the brace are in a function.
+                // Apparent globals within the recovered braces may be local.
                 "}" if is_broken && depth > 0 => {
                     depth -= 1;
                     if depth == 0 {
                         variables.extend(all.extract_if(open.1.., |item| is_variable(item)));
                     }
                 }
-                // Here it did not even see the brace that starts the function.
+                // A stray closing brace may terminate an unrecognized function.
                 "}" if is_broken => {
                     variables.extend(std::iter::from_fn(|| all.pop_if(|item| is_variable(item))));
                 }
@@ -86,7 +84,7 @@ impl<'a> Items<'a> {
         Self { all, variables }
     }
 
-    /// Items of which nobody knows whether they are outside of functions.
+    /// Items that may actually be local to a function.
     fn uncertain(&self) -> impl Iterator<Item = Node<'a>> {
         let inside = self.all.iter().filter(|item| item.inside.is_some());
         inside
@@ -94,8 +92,7 @@ impl<'a> Items<'a> {
             .chain(self.variables.iter().copied())
     }
 
-    /// The parts of the file, and whether they are in broken code. If the parser found no way
-    /// through the file, all of it is one error.
+    /// Flattens top-level errors and extern blocks, preserving error provenance.
     fn parts(root: Node<'a>) -> impl Iterator<Item = (Node<'a>, bool)> {
         root.children().flat_map(move |node| {
             let is_broken = is_broken(node);
@@ -107,8 +104,8 @@ impl<'a> Items<'a> {
     }
 }
 
-/// Whether the parser took the body of an `if`, a `match` or a loop for a part of its head, as in
-/// `for x in list { … } { … }`. The compiler reads no struct literal and no block of a call there.
+/// Detects a body consumed as part of a condition or iterable. Unlike the grammar,
+/// the compiler disallows unbracketed struct literals and call blocks there.
 pub fn is_misread(node: Node<'_>, budget: &Budget) -> bool {
     let head = match node.kind() {
         "for_expression" => "iterable",
@@ -132,7 +129,7 @@ pub fn is_misread(node: Node<'_>, budget: &Budget) -> bool {
     false
 }
 
-/// Words that mean something in one place only, and are names everywhere else.
+/// Contextual keywords that can also be identifiers.
 const HALF_WORDS: &[&str] = &[
     "assert",
     "checkfree",
@@ -159,9 +156,8 @@ const HALF_WORDS: &[&str] = &[
     "yield",
 ];
 
-/// Whether a node is a name. Words such as `trusted` are names if no function comes after them, for
-/// which the parser finds no place at the start of a statement. In broken code it also takes names
-/// for words.
+/// Includes contextual keywords used as identifiers. Recovery may classify `trusted`
+/// as a keyword even without a following function.
 pub fn is_name(node: Node<'_>, source: &str) -> bool {
     let is_no_word = || {
         let text = text(node, source);
@@ -187,24 +183,24 @@ pub fn is_name(node: Node<'_>, source: &str) -> bool {
     }
 }
 
-/// What broken code could declare, although the tree does not say so.
+/// Declarations and imports that parse errors might hide.
 #[derive(Default)]
 pub struct Damage<'t> {
     pub names: Vec<&'t str>,
-    /// Whether it could load files, or put the names of the file into a namespace.
+    /// A missing import or namespace may affect lookup throughout the file.
     pub can_have_imports: bool,
-    /// Whether a type could have more fields or variants.
+    /// Recovery may have skipped fields or variants.
     pub can_have_members: bool,
 }
 
-/// What the next name in broken code is.
+/// Declaration context for the next identifier during token recovery.
 #[derive(Clone, Copy, PartialEq)]
 enum Next {
     Used,
     Declared,
     /// `let a, b`
     AllDeclared,
-    /// Only `fn image::blur` declares another one.
+    /// A namespace qualifier can precede the declared function name.
     AfterDeclared,
 }
 
@@ -224,8 +220,7 @@ impl<'t> Damage<'t> {
             .filter(|item| item.has_error())
         {
             let name = item.child_by_field_name("name");
-            // The name of the item itself is known. But calls do not tell whether they mean a
-            // function if its parameters are not.
+            // A damaged parameter list can change overload selection despite a known name.
             let body = item
                 .child_by_field_name("body")
                 .map_or(usize::MAX, |body| body.start_byte());
@@ -256,7 +251,7 @@ impl<'t> Damage<'t> {
             .iter()
             .map(|item| item.node.byte_range())
             .collect::<FxHashSet<_>>();
-        // One error can open a brace that another one closes.
+        // Unmatched braces can span multiple error nodes.
         let mut tokens = Vec::new();
         for error in errors(root) {
             let mut end = 0;
@@ -274,11 +269,8 @@ impl<'t> Damage<'t> {
         damage
     }
 
-    /// Adds the names after words that declare something. The parser can find something in the broken
-    /// function before it although it is not there.
-    ///
-    /// Outside of all items, this also adds those that could be after such a word if it was not
-    /// broken too.
+    /// Collects possible declarations after keywords. Outside recognized items, even
+    /// the declaration keyword may be missing.
     fn add(&mut self, tokens: &[(&'t str, bool)], is_outside: bool) {
         let mut next = Next::Used;
         let mut depth = 0_u32;
@@ -292,7 +284,7 @@ impl<'t> Damage<'t> {
                 "let" | "var" => Next::AllDeclared,
                 // `rows: const Row[:]` declares nothing.
                 "const" if !is_type => Next::AllDeclared,
-                // Also in `fn ::blur`.
+                // Allow both `fn image::blur` and `fn ::blur`.
                 "::" if matches!(next, Next::Declared | Next::AfterDeclared) => Next::Declared,
                 "," if next == Next::AllDeclared => next,
                 name if *is_name => {
@@ -308,7 +300,7 @@ impl<'t> Damage<'t> {
                 }
                 _ => Next::Used,
             };
-            // `const LIMIT: Size = 1` is wrong, but only `LIMIT` could be declared by it.
+            // In malformed `const LIMIT: Size = 1`, only `LIMIT` is a candidate declaration.
             let ends_names = !text.starts_with(is_word) && !matches!(*text, "::" | ",");
             is_named |= next != Next::Used || ends_names;
             match *text {
@@ -324,8 +316,8 @@ impl<'t> Damage<'t> {
     }
 }
 
-/// Where another function begins in the broken code of an item, but the parser did not see it. It can
-/// take `fn` for a name or for the type of a function, or see a function without a body.
+/// A missed function boundary invalidates local lookup. Recovery may interpret `fn`
+/// as an identifier or function type, or omit the body.
 pub fn lost_function(item: Node<'_>, source: &str) -> Option<usize> {
     let starts = item.descendants().filter_map(|part| match part.kind() {
         "function_declaration" => {
@@ -342,15 +334,15 @@ pub fn lost_function(item: Node<'_>, source: &str) -> Option<usize> {
     starts.min()
 }
 
-/// The variables that broken code in an item could declare, and where. In `( let a = 1`, the parser
-/// can take `let` for a name, and in `let a == b` it leaves out `a`.
+/// Potential shadowing declarations by byte offset. Recovery can parse `let` as a name
+/// in `( let a = 1` or drop `a` from `let a == b`.
 pub fn broken_variables<'t>(item: Node<'_>, source: &'t str) -> FxHashMap<&'t str, Vec<usize>> {
     let mut all = FxHashMap::<_, Vec<_>>::default();
     let mut add = |name, start| all.entry(name).or_default().push(start);
     let mut end = 0;
-    // Whether the last word that declares something is in broken code.
+    // A damaged declaration keyword can invalidate a subsequent intact name.
     let mut word = None;
-    // The names since the last statement, all of which could come before `=>`.
+    // Names before `=>` can bind block parameters.
     let mut before = Vec::new();
     for part in item.descendants() {
         if part.is_error() {
@@ -386,19 +378,18 @@ pub fn broken_variables<'t>(item: Node<'_>, source: &'t str) -> FxHashMap<&'t st
     all
 }
 
-/// The names next to a word or value that the parser left out, and whether that comes before the name.
-/// In `fn draw(row const Row&)`, where a colon is missing, it takes `Row` for the parameter.
+/// Maps names adjacent to gaps to whether the gap precedes the name. A missing colon
+/// in `fn draw(row const Row&)` can make `Row` look like the parameter.
 pub fn names_at_gaps(root: Node<'_>, source: &str) -> FxHashMap<usize, bool> {
     let mut names = FxHashMap::default();
     let mut end = 0;
-    // The last name, and whether something was left out that ends right here.
     let mut last_name = None;
     let mut is_after_gap = false;
     for part in root.descendants() {
         if part.is_error() {
             end = end.max(part.end_byte());
         }
-        // Between two values with nothing in between, the parser puts in a comma.
+        // A synthetic comma separates adjacent values during recovery.
         let is_comma = part.kind() == "," && part.byte_range().is_empty();
         let comma = is_comma.then_some(("", false));
         let Some((text, is_name)) = token(part, source).or(comma) else {
@@ -423,7 +414,7 @@ pub fn names_at_gaps(root: Node<'_>, source: &str) -> FxHashMap<usize, bool> {
     names
 }
 
-/// The broken code outside of all items.
+/// Top-level errors, including a failed root parse.
 pub fn errors(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let alone = root.is_error().then_some(root);
     let more = alone
@@ -432,8 +423,7 @@ pub fn errors(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     alone.into_iter().chain(more.into_iter().flatten())
 }
 
-/// Whether nothing is certain about a node of the file. In `fn run( walk(1)`, the parser takes
-/// `walk` for the name of the function.
+/// A gap before an item name can misidentify it, e.g. `walk` in `fn run( walk(1)`.
 fn is_broken(node: Node<'_>) -> bool {
     node.is_error()
         || is_item(node) && {
@@ -445,7 +435,7 @@ fn is_broken(node: Node<'_>) -> bool {
         }
 }
 
-/// Where the first code starts that the parser left out between the parts of a node.
+/// Byte offset of the first direct error child.
 pub fn first_gap(node: Node<'_>) -> Option<usize> {
     let mut parts = node.children().filter(|_| node.has_error());
     parts
@@ -453,8 +443,7 @@ pub fn first_gap(node: Node<'_>) -> Option<usize> {
         .map(|part| part.start_byte())
 }
 
-/// Whether the parser left out code between the parts of a node. For `p.list { d.name`, without the
-/// brace, it can find `p.name`.
+/// A gap can splice unrelated expressions: `p.list { d.name` may parse as `p.name`.
 pub fn has_gap(node: Node<'_>) -> bool {
     first_gap(node).is_some()
 }
@@ -463,9 +452,8 @@ fn is_word(first: char) -> bool {
     first == '_' || first.is_alphanumeric()
 }
 
-/// The text of a node without others in it, and whether it is a name.
 fn token<'t>(node: Node<'_>, source: &'t str) -> Option<(&'t str, bool)> {
-    // What the parser puts in where it misses something has no text.
+    // Synthetic tokens inserted during recovery have no source text.
     let is_alone = node.children().next().is_none() && !node.byte_range().is_empty();
     is_alone.then(|| (text(node, source), is_name(node, source)))
 }
@@ -476,8 +464,7 @@ fn is_item(node: Node<'_>) -> bool {
         || kind.ends_with("_declaration") && kind != "field_declaration"
 }
 
-/// The nodes that name what an item declares, in the order in which the facts have them: first the
-/// item, and then its members. A function has none of its own here.
+/// Declaration order must match stored facts: item first, then members, excluding locals.
 pub fn declared_names(item: Node<'_>) -> Vec<Node<'_>> {
     let mut names = Vec::new();
     match item.kind() {

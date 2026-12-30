@@ -11,7 +11,7 @@ use crate::languages::{LanguageCapability, supported_language_for_path};
 use super::path_witness_projection::{self, StoredPathFacts, StoredPathWitnessProjection};
 use super::surfaces::is_repo_metadata_path;
 
-/// What a match says about its path.
+/// Path-derived evidence exposed with a hybrid match.
 pub(crate) struct HybridMatchPathFacts {
     pub(crate) path_class: PathClass,
     pub(crate) source_class: SourceClass,
@@ -19,8 +19,7 @@ pub(crate) struct HybridMatchPathFacts {
     pub(crate) is_live_navigation_pivot: bool,
 }
 
-/// Classifies only paths that have no stored projection, because it takes longer than all else that
-/// is done for a match.
+/// Prefer stored classifications; derive path facts live only for missing projections.
 pub(crate) fn hybrid_match_path_facts(
     path: &str,
     stored: &StoredPathFacts,

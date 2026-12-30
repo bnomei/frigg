@@ -1,8 +1,6 @@
 #![allow(clippy::panic)]
 
-//! HTTP clients of MCP `2026-07-28`, whose requests stand alone: open repositories that all of them
-//! share, handles and continuations that work in a later request, and the release of what nobody
-//! uses any more.
+//! Repository sharing, handle lifetimes, and idle cleanup across sessionless MCP 2026-07-28 requests.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +18,6 @@ use serde_json::{Value, json};
 
 const VERSION: &str = "2026-07-28";
 
-/// A directory with repositories that is deleted at the end of the test.
 struct Fixture {
     root: PathBuf,
 }
@@ -36,7 +33,7 @@ impl Fixture {
         }
     }
 
-    /// Creates a repository with one function named like the repository.
+    /// A function named after the repository makes cross-repository hits identifiable.
     fn repository(&self, name: &str) -> PathBuf {
         let root = self.root.join(name);
         std::fs::create_dir_all(root.join(".git")).expect("create repository");
@@ -169,7 +166,6 @@ impl Server {
             .expect("open repository")
     }
 
-    /// Paths of the rows that a search for `query` finds.
     async fn search(&self, arguments: Value) -> Result<Vec<String>, Value> {
         let found = self.call("search_text", arguments).await?;
         let rows = found["matches"].as_array().expect("search returns rows");
@@ -214,7 +210,6 @@ fn message(error: &Value) -> String {
     text(&error["message"])
 }
 
-/// Handle and match id of the first row.
 fn first_match(found: &Value) -> Value {
     json!({
         "result_handle": found["result_handle"],
@@ -303,7 +298,7 @@ async fn a_call_uses_the_only_open_repository_and_never_guesses_among_several() 
     let found = server.search(json!({"query": "pub fn"})).await;
     assert_eq!(found, Ok(vec!["src/lib.rs".to_owned()]));
 
-    // Another client opens a second repository. The first one must say from now on what it means.
+    // Opening a second repository makes unscoped requests ambiguous for all clients.
     let second_id = repository_id(&server.open(&second).await);
     let error = server
         .search(json!({"query": "pub fn"}))
@@ -361,7 +356,7 @@ async fn only_the_first_of_many_open_repositories_are_listed() {
 async fn proposed_calls_work_while_several_repositories_are_open() {
     let fixture = Fixture::new();
     let (first, second) = (fixture.repository("first"), fixture.repository("second"));
-    // A line with two names, for which Frigg proposes to look at the symbols of the file.
+    // Two definitions on one line trigger a document-symbols suggestion.
     write(&first, "src/two.rs", "pub fn one() {} pub fn two() {}\n");
     let server = Server::start(&[]).await;
     let id = repository_id(&server.open(&first).await);
@@ -470,7 +465,7 @@ async fn a_handle_outlives_other_requests_and_never_leads_to_another_result() {
         .await
         .expect("search");
     assert_eq!(library["handle_expires"], "source_change");
-    // A session keeps 64 results. One busy client must not push out those of the others.
+    // Exceed the per-session result limit without evicting another client's handle.
     let mut other = Value::Null;
     for _ in 0..100 {
         other = server
@@ -512,7 +507,7 @@ async fn a_handle_outlives_other_requests_and_never_leads_to_another_result() {
         .await
         .expect("this file has not changed");
 
-    // The next server numbers its results from one as well.
+    // A restarted server can reuse local result numbers, but not handles.
     let restarted = Server::start(&[&root]).await;
     restarted
         .call("search_symbol", json!({"query": "library"}))
@@ -525,7 +520,7 @@ async fn a_handle_outlives_other_requests_and_never_leads_to_another_result() {
     assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 }
 
-/// Match ids say where a row is, so two calls from one function have the same one.
+// Calls from the same function can share a match ID without being the same call site.
 #[tokio::test]
 async fn impact_lists_every_call_of_a_function_that_calls_the_target_twice() {
     let fixture = Fixture::new();
@@ -535,7 +530,7 @@ async fn impact_lists_every_call_of_a_function_that_calls_the_target_twice() {
     let server = Server::start(&[]).await;
     server.open(&root).await;
 
-    // Both calls are known once Frigg has written its own index of the Rust code.
+    // Wait for the Rust index to resolve both call sites.
     let query = json!({"symbol": "target"});
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -631,7 +626,7 @@ async fn a_continuation_returns_the_next_page_until_a_file_changes() {
     }
 }
 
-/// The position in a token decides how many rows this search keeps in memory.
+// Validate scope before using the token's position to size the search result buffer.
 #[tokio::test]
 async fn a_structural_search_refuses_the_token_of_another_one_before_it_starts() {
     let fixture = Fixture::new();
@@ -652,7 +647,7 @@ async fn a_structural_search_refuses_the_token_of_another_one_before_it_starts()
     let next = query("(function_item) @f", token).await.expect("next page");
     assert_ne!(found["matches"][0], next["matches"][0]);
 
-    // A search that has started fails on this node name.
+    // A query error instead of a scope error would mean token validation ran too late.
     let error = query("(no_such_node) @f", token)
         .await
         .expect_err("token belongs to another search");
@@ -673,7 +668,7 @@ async fn an_unused_repository_loses_its_watcher_and_the_next_call_works_again() 
     assert!(server.is_watching());
     server.wait_until_released().await;
 
-    // Nobody reports this edit. The next call must notice it all the same.
+    // The next request must detect edits made while the watcher was inactive.
     write(&root, "src/lib.rs", "pub fn renamed() {}\n");
     let renamed = symbol("renamed").await.expect("search");
     assert_eq!(renamed["matches"][0]["path"], "src/lib.rs", "{renamed}");
@@ -700,7 +695,7 @@ async fn the_handle_of_an_unused_repository_never_leads_to_another_file() {
     write(&root, "src/first.rs", "// same text\n");
     write(&root, "src/second.rs", "// same text\n");
     let server = Server::start(&[&root]).await;
-    // Handles must also end when no watcher does.
+    // Handle expiry must not depend on watcher shutdown.
     server.frigg.set_watch_runtime(None);
     server
         .frigg
@@ -712,7 +707,7 @@ async fn the_handle_of_an_unused_repository_never_leads_to_another_file() {
     };
     let first = search("first").await.expect("search");
     let deadline = Instant::now() + Duration::from_secs(20);
-    // Each try uses the repository.
+    // Space probes beyond the idle timeout because each probe uses the repository.
     while server.call("read_match", first_match(&first)).await.is_ok() {
         assert!(Instant::now() < deadline, "handle did not end");
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -730,7 +725,7 @@ async fn the_handle_of_an_unused_repository_never_leads_to_another_file() {
     assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 }
 
-/// A server that has shown more than 1,024 files looks for deleted ones and forgets them.
+// Cross the 1,024-file threshold for removing deleted files from the handle cache.
 #[tokio::test]
 async fn handles_keep_their_files_after_deleted_ones_are_forgotten() {
     let fixture = Fixture::new();
@@ -816,13 +811,13 @@ async fn a_repository_closes_with_the_last_client_that_opened_it() {
     let first_key = &opened["close_key"];
     let second_key = &server.open(&root).await["close_key"];
     assert_ne!(first_key, second_key);
-    // Asking for the status is no opening.
+    // A status read must not acquire another close key.
     let status = json!({ "repository_id": id });
     let status = server.call("workspace", status).await.expect("status");
     assert_eq!(status["repository"]["repository_id"], id);
     assert!(status.get("close_key").is_none(), "{status}");
 
-    // Only the last of these closes the repository, however often a client uses its key.
+    // Reusing the first key must not release the second client's claim.
     for already_used in [false, true, true] {
         let answer = close(first_key).await.expect("use key");
         assert_eq!(answer["closing"]["state"], "open_for_other_clients");
@@ -844,7 +839,7 @@ async fn a_repository_closes_with_the_last_client_that_opened_it() {
     let named = json!({"query": "library", "repository_id": id});
     let error = server.search(named).await.expect_err("it is closed");
     assert!(message(&error).contains("is not open"), "{error}");
-    // The working directory of this test is a repository, and nobody has asked for it.
+    // Closing the last repository must not implicitly open the test's working directory.
     let error = server
         .search(json!({"query": "library"}))
         .await
@@ -856,7 +851,7 @@ async fn a_repository_closes_with_the_last_client_that_opened_it() {
         .expect_err("handles end with the repository");
     assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 
-    // Old keys do nothing to a new opening.
+    // A reopened repository must reject the effects of previously consumed keys.
     let third_key = &server.open(&root).await["close_key"];
     for old_key in [first_key, second_key] {
         let answer = close(old_key).await.expect("use old key");
@@ -900,7 +895,7 @@ async fn configured_and_deleted_repositories_need_no_key() {
     let error = server.search(named).await.expect_err("it was deleted");
     assert!(message(&error).contains("is not open"), "{error}");
 
-    // The same path holds a new repository now, which the old watcher does not see.
+    // Recreating the same path does not transfer the old watcher to the new repository.
     fixture.repository("worktree");
     server.open(&worktree).await;
     write(&worktree, "src/lib.rs", "pub fn edited() {}\n");
@@ -912,7 +907,7 @@ async fn configured_and_deleted_repositories_need_no_key() {
     }
 }
 
-/// A repository on which [`slow_query`] takes long enough to do something meanwhile.
+/// Long lines keep [`slow_query`] in flight during close and disconnect tests.
 fn slow_repository(fixture: &Fixture) -> PathBuf {
     let root = fixture.repository("slow");
     let line = "abcdefghij klmnopqrst uvwxyz 0123456789 ".repeat(500);
@@ -922,7 +917,7 @@ fn slow_repository(fixture: &Fixture) -> PathBuf {
     root
 }
 
-/// Reads the rest of a long line again for each "a" in it.
+/// The failing uppercase alternative rescans the remaining line at each `a`.
 fn slow_query() -> Value {
     json!({"query": "[a-z0-9 ]*[A-Z]|a", "pattern_type": "regex", "limit": 1})
 }
@@ -1043,7 +1038,7 @@ async fn repositories_of_a_session_are_not_open_for_requests_without_one() {
     let excerpt = &found.expect("only the configured one is open")["matches"][0]["excerpt"];
     assert_eq!(excerpt, "pub fn shared() {}");
 
-    // In a session, a key only closes the repository for that session.
+    // A session's close key cannot close the shared sessionless repository.
     server.open(&own).await;
     let answer = call(json!({ "close_key": opened["close_key"] })).await;
     assert_eq!(answer["closing"]["state"], "closed");

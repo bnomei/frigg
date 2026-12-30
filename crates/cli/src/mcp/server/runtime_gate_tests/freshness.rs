@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for repository freshness scopes that drive response-cache eligibility.
+//! Repository freshness, response-cache eligibility, and results during partial indexing.
 
 use std::time::Instant;
 
@@ -838,8 +838,7 @@ async fn semantic_aware_response_freshness_recomputes_after_refresh_invalidation
         )
         .expect("semantic refresh should persist embeddings");
 
-    // A precise generator reads the sources and can run for minutes. What was validated before it
-    // started stays valid, so requests must not read every file again.
+    // Read-only precise generation alone must not trigger another full manifest validation.
     let collect_symbols = || {
         server
             .collect_repository_symbol_corpus(
@@ -1328,15 +1327,14 @@ async fn failed_index_completion_invalidation_recomputes_response_freshness() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
-/// A repository of 400 files in which an index run has stored the symbols of the first 100. Each
-/// file declares one function `parsed_…`, which the stored rows call `stored_…`, so an answer tells
-/// where its symbols come from.
+/// A partial first index. Distinct `stored_…` and `parsed_…` names reveal whether each result
+/// came from the database or live parsing.
 struct FirstIndex {
     root: PathBuf,
     server: FriggMcpServer,
     repository_id: String,
     task_id: String,
-    /// Path, key and symbols of the files whose turn is still to come.
+    /// Files not yet committed by the simulated writer.
     coming_rows: Vec<(String, String, Vec<u8>)>,
 }
 
@@ -1417,7 +1415,7 @@ impl FirstIndex {
         }
     }
 
-    /// Stores all rows at once, as an index run does with a batch.
+    /// Publishes the remaining batch atomically.
     fn store_coming_rows(&self) {
         let mut storage =
             rusqlite::Connection::open(self.root.join(".frigg/storage.sqlite3")).expect("storage");
@@ -1506,7 +1504,7 @@ async fn answers_during_the_first_index_say_that_results_can_be_missing() {
 
     let asked = Instant::now();
     let (stored, coming) = tokio::join!(index.search("stored_099"), index.search("parsed_100"));
-    // Each of them waits for the run, but not one after the other.
+    // Concurrent searches must not pay consecutive index wait budgets.
     assert!(asked.elapsed() < Duration::from_secs(5));
     assert_eq!(stored.matches.len(), 1);
     assert!(coming.matches.is_empty());
@@ -1524,7 +1522,7 @@ async fn answers_during_the_first_index_say_that_results_can_be_missing() {
         assert!(answer.recovery.message.is_some());
     }
 
-    // It ranks without the rows that the run stores at its end.
+    // Hybrid ranking also lacks the final batch.
     let ranked = index.rank("stored_099").await;
     assert_eq!(
         ranked.completeness.incomplete_reasons,
@@ -1535,7 +1533,7 @@ async fn answers_during_the_first_index_say_that_results_can_be_missing() {
     );
     assert!(ranked.recovery.announces_index());
 
-    // Nobody stores the other symbols any more, so the next question must not get the old answer.
+    // Once the writer fails, searches must parse missing files instead of reusing a partial answer.
     index.end_run(RuntimeTaskStatus::Failed);
     let coming = index.search("parsed_100").await;
     assert_eq!(coming.matches.len(), 1);
@@ -1545,8 +1543,7 @@ async fn answers_during_the_first_index_say_that_results_can_be_missing() {
     assert_eq!(index.total("parsed_").await, Some(300));
 }
 
-/// Embeddings alone keep an index task active for minutes, and without a watcher an edited file stays
-/// unindexed until the next `workspace` call.
+/// Live file versions can support pagination even when the indexed snapshot is not reusable.
 #[tokio::test]
 async fn searches_can_be_continued_during_index_runs_and_after_edits() {
     let index = FirstIndex::start("pages-without-cache");
@@ -1602,8 +1599,7 @@ async fn searches_can_be_continued_during_index_runs_and_after_edits() {
     assert_eq!(paths, files(28..58));
 }
 
-/// Nothing but the first call of the next server can notice that a killed run left an index without
-/// search data, when no watcher runs.
+/// Without a watcher, the first request after restart must detect missing search data.
 #[tokio::test]
 async fn the_first_call_repeats_a_stopped_index_run_and_answers_say_so() {
     let index = FirstIndex::start("stopped-index");
@@ -1630,7 +1626,7 @@ async fn the_first_call_repeats_a_stopped_index_run_and_answers_say_so() {
         status.await.expect("status").0.index_hint.is_some()
     };
 
-    // The new runs cannot store anything while this transaction is open.
+    // Block commits so the restarted index task remains observable.
     let database =
         rusqlite::Connection::open(index.root.join(".frigg/storage.sqlite3")).expect("storage");
     database.execute_batch("BEGIN IMMEDIATE").expect("lock");

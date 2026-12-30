@@ -1,7 +1,4 @@
-//! `inspect_syntax_tree` and `search_structural` Tree-sitter query tools.
-//!
-//! Runs Tree-sitter queries against repository-scoped sources with freshness metadata; structural
-//! hits are not cached as final query answers.
+//! Tree-sitter node inspection and deterministic paging of parallel structural searches.
 
 use super::*;
 use crate::indexer::{
@@ -23,15 +20,14 @@ use std::io::Read;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
-/// What one file adds to the totals of a `search_structural` answer.
+/// Per-file counts and replay evidence, independent of which rows fit on the page.
 struct StructuralFileTotals {
     fingerprint: String,
     counts: StructuralRowCounts,
     blade_evidence: Option<BladeSourceEvidence>,
 }
 
-/// The first rows of an answer, from files that arrive in any order. A broad query matches millions
-/// of nodes, and an answer shows one page of them.
+/// Keeps the ordered prefix needed for a page even when files finish out of order.
 struct StructuralPageRows<'a> {
     wanted: usize,
     kept: usize,
@@ -40,7 +36,7 @@ struct StructuralPageRows<'a> {
 }
 
 impl<'a> StructuralPageRows<'a> {
-    /// How many rows a file has to return. Behind files with enough rows it has none on the page.
+    /// Later files need only counts once earlier files fill the requested prefix.
     fn wanted_from(&self, file: (&'a str, &'a str, usize)) -> usize {
         match self.by_file.last_key_value() {
             Some((&last, _)) if last < file && self.kept >= self.wanted => 0,
@@ -624,7 +620,6 @@ impl FriggMcpServer {
                     by_file: BTreeMap::new(),
                 });
 
-                // Returns nothing for a file that has to be skipped.
                 let search_file = |index: usize| -> Result<Option<StructuralFileTotals>, ErrorData> {
                     let (corpus, source_path, display_path, language) = &files[index];
                     let language = *language;
@@ -721,7 +716,7 @@ impl FriggMcpServer {
                         .add(file, matches);
                     Ok(Some(totals))
                 };
-                // The first failing file decides the answer, so files behind one are left out.
+                // Report the first failure in file order, not worker completion order.
                 let first_failure = AtomicUsize::new(usize::MAX);
                 let totals_by_file = (0..files.len())
                     .into_par_iter()
@@ -730,7 +725,7 @@ impl FriggMcpServer {
                             return Ok(None);
                         }
                         let is_running = || !stop.load(Ordering::Relaxed);
-                        // The rows of a file are not complete if the search had to stop in it.
+                        // Cancellation during a file scan invalidates its totals.
                         let totals = is_running()
                             .then(|| search_file(index))
                             .filter(|_| is_running())

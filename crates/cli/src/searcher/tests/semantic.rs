@@ -1,4 +1,4 @@
-//! Regression tests for hybrid semantic-channel ranking across docs, runtime, test, and contract witness surfaces.
+//! Semantic fallback, embedding snapshots, graph cache invalidation, and deterministic fusion.
 
 use super::*;
 use crate::manifest_validation::with_listed_files;
@@ -1051,11 +1051,11 @@ fn graph_channel_falls_back_to_exact_stem_candidates_when_lexical_paths_have_no_
 fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
     const HANDLER: &str = "<?php\nclass OrderHandler {}\n";
     const LINKED: &str = "<?php\nclass OrderListener extends OrderHandler {}\n";
-    // As long as the linked version, so only the root or the modification time tells them apart.
+    // Equal lengths isolate root and modification time in the graph cache key.
     const UNLINKED: &str = "<?php\nclass OrderListener extends OtherHandler {}\n";
     let service = ProjectionStoreService::new();
     let finds_listener_watched = |root: &Path, language: Option<&str>| -> FriggResult<bool> {
-        // A searcher per request, as in the server. Both repositories get the id `repo-001`.
+        // Separate searchers share a projection store and reuse the same repository ID.
         let searcher = TextSearcher::with_runtime_projection_store_service(
             FriggConfig::from_workspace_roots(vec![root.to_path_buf()])?,
             Arc::new(RwLock::new(ValidatedManifestCandidateCache::default())),

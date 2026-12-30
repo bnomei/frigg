@@ -1,10 +1,6 @@
-//! Search orchestration that turns manifests, projections, lexical scans, graph edges, and
-//! optional embeddings into stable retrieval results. This layer sits between raw repository
-//! artifacts and delivery surfaces such as MCP tools or playbook probes.
-//!
-//! [`TextSearcher`] is the primary entry point. It assembles a candidate universe from manifest
-//! snapshots and filesystem walks, fans out across lexical, path-witness, graph, and semantic
-//! channels, then fuses evidence through the ranker and post-selection policy guardrails.
+//! [`TextSearcher`] provides literal, regex, and hybrid retrieval over configured repositories.
+//! Lexical scans share manifest and live-walk candidates. Hybrid search blends text hits with
+//! path witnesses, graph relations, and optional embeddings before diversification and guardrails.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -166,7 +162,7 @@ fn rank_hybrid_evidence_for_query(
     )
 }
 
-/// The best anchors, and room for the best one of a few more files.
+/// Reserve space for the best anchors of otherwise unrepresented files, preserving rank order.
 fn bounded_ranked_anchor_pool(
     ranked: &[RankedAnchor<'_>],
     limit: usize,
@@ -449,11 +445,8 @@ impl TextSearcher {
         )
     }
 
-    /// Runs literal search with one normalized candidate predicate and row aggregation policy.
-    ///
-    /// Unlike the compatibility API above, this method intentionally collects the complete
-    /// eligible occurrence set before applying row shaping and the requested page limit. It is
-    /// therefore suitable for public exact-count surfaces.
+    /// Filter candidates before scanning and count occurrences before row shaping and paging.
+    /// Totals are absent when diagnostics indicate that eligible matches may be missing.
     pub fn search_literal_with_execution_options_diagnostics(
         &self,
         query: SearchTextQuery,
@@ -869,9 +862,8 @@ fn partition_candidate_universe_for_ripgrep(
     }
 }
 
-/// Ripgrep's default binary handling cannot provide the same per-occurrence JSON stream as the
-/// native scanner. Route non-UTF-8 candidates through native, which intentionally applies
-/// Frigg's established lossy UTF-8 line policy to preserve deterministic rows and counts.
+/// Route invalid UTF-8 through native lossy decoding: ripgrep's binary handling can omit
+/// occurrences from the JSON stream and change exact counts.
 fn candidate_contains_invalid_utf8(root: &Path, path: &Path) -> bool {
     workspace_file::read(root, path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }

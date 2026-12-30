@@ -1,10 +1,10 @@
-//! What depends on what.
+//! Dependency graph for Python inference cycles and transitive attribute writes.
 
-/// Nodes with their edges. All edges of a node are added before those of the next one.
+/// Append each node's edges contiguously before calling `end_node`.
 #[derive(Default)]
 pub(super) struct Graph {
     pub edges: Vec<u32>,
-    /// Where the edges of each node end. They begin after those of the node before.
+    /// Exclusive end offsets into the shared edge array.
     ends: Vec<u32>,
 }
 
@@ -17,12 +17,11 @@ impl Graph {
         self.ends.len()
     }
 
-    /// The steps that one look at everything takes.
+    /// Cost of one full traversal in nodes and edges.
     pub(super) fn size(&self) -> usize {
         self.ends.len() + self.edges.len()
     }
 
-    /// Where the edges of a node start.
     fn start(&self, node: u32) -> u32 {
         node.checked_sub(1)
             .map_or(0, |last| self.ends[last as usize])
@@ -32,19 +31,17 @@ impl Graph {
         &self.edges[self.start(node) as usize..self.ends[node as usize] as usize]
     }
 
-    /// Finds the nodes that lead to each other, and gives every such group to `each` after all that
-    /// it leads to. This is Tarjan's algorithm for strongly connected components, without
-    /// recursion.
+    /// Iterative Tarjan traversal emits strongly connected components after their dependencies.
     pub(super) fn components(&self, mut each: impl FnMut(&[u32])) {
         let count = self.nodes();
-        // When each node was seen first, and the first node of those that it leads back to.
+        // Discovery indices and low links.
         let mut seen = vec![0; count];
         let mut back = vec![0; count];
         let mut next = (0..count as u32)
             .map(|node| self.start(node))
             .collect::<Vec<_>>();
         let mut path = Vec::new();
-        // The nodes that were seen and are in no group yet.
+        // Visited nodes not yet assigned to a component.
         let mut open = Vec::new();
         let mut is_open = vec![false; count];
         let mut time = 0;

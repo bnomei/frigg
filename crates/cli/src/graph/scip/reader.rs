@@ -1,11 +1,5 @@
-//! SCIP reader that decodes one record at a time.
-//!
-//! [`ScipIndexReader`] finds the documents of a payload and reads their bytes in pieces, so a large
-//! file is never in memory as a whole. [`ScipDocumentReader`] walks the occurrences and symbols of
-//! one document and borrows from its bytes. Nothing is collected on the way, so the caller decides
-//! what stays in memory. Fields that Frigg does not use are skipped by length.
-//!
-//! The record types also deserialize from Frigg's JSON input format, which spells the same fields.
+//! SCIP document lookup and record decoding. Protobuf records borrow from a
+//! caller-supplied document buffer. JSON input deserializes into the same record types.
 
 use std::borrow::Cow;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -17,7 +11,6 @@ use thiserror::Error;
 use super::field;
 use super::wire::{Message, Value, WireError};
 
-/// Why documents of an index could not be read.
 #[derive(Debug, Error)]
 pub(crate) enum ScipReadError {
     #[error(transparent)]
@@ -37,8 +30,7 @@ impl<R: Read + Seek> ScipIndexReader<R> {
         Self { payload, size }
     }
 
-    /// Steps over the documents without reading them. Returns their number, and where the first
-    /// `limit` of them lie in the payload.
+    /// Counts all documents without decoding them and retains byte ranges for the first `limit`.
     pub(crate) fn find_documents(
         &mut self,
         limit: usize,
@@ -65,7 +57,7 @@ impl<R: Read + Seek> ScipIndexReader<R> {
         Ok((count, documents))
     }
 
-    /// Reads a part of the payload in place of what `bytes` holds.
+    /// Replaces the buffer contents with the requested range. Short reads are errors.
     pub(crate) fn read(&mut self, part: Range<usize>, bytes: &mut Vec<u8>) -> io::Result<()> {
         bytes.clear();
         bytes.reserve(part.len());
@@ -81,7 +73,7 @@ impl<R: Read + Seek> ScipIndexReader<R> {
     }
 }
 
-/// What the columns of a document count from the start of a line.
+/// Unit of the document's line-relative column offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColumnUnit {
     Byte,
@@ -89,22 +81,21 @@ pub(crate) enum ColumnUnit {
     Char,
 }
 
-/// One document of a SCIP index, not decoded yet.
+/// Independent passes over one borrowed document for metadata, occurrences and symbols.
 #[derive(Clone, Copy)]
 pub(crate) struct ScipDocumentReader<'a> {
     body: Message<'a>,
 }
 
 impl<'a> ScipDocumentReader<'a> {
-    /// Reads the bytes of a document that starts at `offset` in the payload.
+    /// `offset` anchors wire errors to the start of the full payload.
     pub(crate) fn new(bytes: &'a [u8], offset: usize) -> Self {
         Self {
             body: Message::new(bytes, offset),
         }
     }
 
-    /// The document path, and what its columns count. Indexers may write them after the records they
-    /// apply to.
+    /// The path and position encoding can follow the records they describe.
     pub(crate) fn path_and_column_unit(self) -> Result<(&'a str, ColumnUnit), WireError> {
         let mut body = self.body;
         let mut found = ("", ColumnUnit::Byte);
@@ -115,7 +106,7 @@ impl<'a> ScipDocumentReader<'a> {
                     found.1 = match number {
                         2 => ColumnUnit::Utf16,
                         3 => ColumnUnit::Char,
-                        // Frigg reads an index that does not say it like one that counts bytes.
+                        // Missing or unrecognized encodings default to byte offsets.
                         _ => ColumnUnit::Byte,
                     };
                 }
@@ -157,7 +148,7 @@ fn next_message<'a>(
     }
 }
 
-/// A symbol at a place in a document, as the file states it and before validation.
+/// Unvalidated symbol occurrence from protobuf or JSON input.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ScipOccurrenceRecord<'a> {
     #[serde(borrow)]
@@ -204,7 +195,7 @@ impl<'a> ScipOccurrenceRecord<'a> {
     }
 }
 
-/// Range numbers of an occurrence. A valid range has three or four, so only those are kept.
+/// Retains up to four coordinates and the full count so validation can reject excess values.
 #[derive(Debug, Default, Deserialize)]
 #[serde(from = "Vec<u32>")]
 pub(crate) struct ScipRangeRecord {
@@ -234,7 +225,7 @@ impl ScipRangeRecord {
         self.length = self.length.saturating_add(1);
     }
 
-    /// The numbers of a range with at most four of them, or `None` for a longer list.
+    /// Returns `None` rather than truncating an oversized range.
     pub(crate) fn values(&self) -> Option<&[i64]> {
         self.values.get(..self.length)
     }
@@ -250,7 +241,7 @@ impl From<Vec<u32>> for ScipRangeRecord {
     }
 }
 
-/// What a document says about a symbol, before validation.
+/// Unvalidated symbol description and outgoing relationships.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ScipSymbolRecord<'a> {
     #[serde(borrow)]

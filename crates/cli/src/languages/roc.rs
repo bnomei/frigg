@@ -1,7 +1,5 @@
-//! Roc language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! Roc type and value symbols. Standalone annotations cover platform implementations
+//! and compiler-derived functions without duplicating explicit definitions.
 
 use std::path::Path;
 
@@ -17,7 +15,6 @@ pub(crate) fn is_roc_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("roc"))
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "alias_type_def" | "nominal_type_def" | "opaque_type_def" | "where_alias_def" => {
@@ -25,7 +22,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         }
         "value_declaration" => |source, node| {
             let name = value_declaration_name(node, source)?;
-            // `$n = 1` gives a new value to `var $n`.
+            // `$n = 1` reassigns `var $n` rather than declaring a new symbol.
             let kind = roc_value_kind(node, source);
             (!name.starts_with('$')).then_some((kind, name))
         },
@@ -33,10 +30,9 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             let written = node
                 .named_children()
                 .find(|child| child.kind() == "annotation_pre_colon")?;
-            // Names of types get here from code that the grammar cannot read.
+            // Error recovery can put a type name in the value position.
             let name = node_name_text(written, source)
                 .filter(|name| !name.starts_with(|first: char| first.is_uppercase()))?;
-            // The platform implements such a function, or the compiler derives it.
             let kind = match node.kind() == "annotation_type_def" && !is_function_type(node) {
                 true => SymbolKind::Const,
                 false => SymbolKind::Function,
@@ -75,7 +71,6 @@ fn roc_value_kind(node: Node<'_>, source: &str) -> SymbolKind {
     }
 }
 
-/// Whether an annotation, or the type in its `where`, is one of a function.
 fn is_function_type(annotation: Node<'_>) -> bool {
     annotation.named_children().any(|child| match child.kind() {
         "function_type" => true,
@@ -84,8 +79,7 @@ fn is_function_type(annotation: Node<'_>) -> bool {
     })
 }
 
-/// Whether no value follows the annotation of its type. An annotation with something else behind it
-/// on the line was not read to its end.
+/// Rejects partially parsed annotations and those followed by a definition of the same name.
 fn is_without_value(annotation: Node<'_>, source: &str, name: &str) -> bool {
     let rest = source[annotation.end_byte()..].trim_start_matches([' ', '\t', '\r']);
     if !rest.is_empty() && !rest.starts_with(['\n', '#', '}']) {
@@ -109,7 +103,7 @@ fn value_declaration_name(node: Node<'_>, source: &str) -> Option<String> {
         .find(|child| child.kind() == "decl_left")?;
     left.descendants().find_map(|part| match part.kind() {
         "identifier_pattern" => node_name_text(part, source),
-        // `{ name }` declares it, and `{ field: name }` has another pattern behind the colon.
+        // `{ name }` binds the field itself; `{ field: name }` binds the nested pattern.
         "record_field_pattern" => {
             let mut inside = part.named_children();
             let field = inside.next().filter(|_| inside.next().is_none())?;

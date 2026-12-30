@@ -1,15 +1,13 @@
 <?php
-// Writes `php.php`: what PHP itself declares, as its reflection tells it, with the types of
-// `overlay.php` in place of those that PHP cannot write. Run it as `php generate.php > php.php`.
-//
-// Only what Frigg can use is kept: names, parents, which parameters are references or callables,
-// and types that are arrays or objects.
+// Generate built-in declarations from this PHP runtime and its loaded extensions.
+// overlay.php adds types that native reflection cannot express.
+// Usage: php generate.php > php.php
 
 $overlay = [];
 $source = file_get_contents(__DIR__ . '/overlay.php');
 preg_match_all('~(/\*\*(?:(?!\*/).)*\*/)\s*(?:abstract )?(class|interface|function)\s+([\w:]+)~s', $source, $found, PREG_SET_ORDER);
 foreach ($found as [, $comment, $kind, $name]) {
-    // Every tag needs its own line.
+    // The PHPDoc reader expects one tag per line.
     $overlay[strtolower("$kind $name")] = preg_replace('~\s+(?=@)~', "\n* ", $comment);
 }
 $used = [];
@@ -18,7 +16,7 @@ function comment(string $key): string {
     $used[strtolower($key)] = true;
     return isset($overlay[strtolower($key)]) ? $overlay[strtolower($key)] . "\n" : '';
 }
-// PHP has classes for its own tests, and every distribution has other extensions.
+// Restrict reflection to selected extensions, excluding PHP test classes and local additions.
 $extensions = ['Core', 'date', 'hash', 'json', 'pcre', 'random', 'Reflection', 'SPL', 'session', 'standard', 'mysqlnd',
     'libxml', 'openssl', 'zlib', 'PDO', 'bcmath', 'ctype', 'curl', 'dom', 'fileinfo', 'filter', 'ftp', 'gd', 'gettext', 'iconv',
     'intl', 'mbstring', 'pcntl', 'Phar', 'posix', 'readline', 'shmop', 'SimpleXML', 'sockets', 'sodium', 'sysvmsg', 'sysvsem',
@@ -32,7 +30,7 @@ function signature(ReflectionFunctionAbstract $function): string {
     $parameters = [];
     foreach ($function->getParameters() as $parameter) {
         $type = type($parameter->getType());
-        // A type is needed only if it says what a closure gets, or what a reference becomes.
+        // Keep parameter types relevant to callbacks, by-reference writes and containers.
         $keep = $type !== '' && ($parameter->isPassedByReference() || str_contains($type, 'callable') || preg_match('~[A-Z]|array~', $type));
         $parameters[] = ($keep ? "$type " : '')
             . ($parameter->isPassedByReference() ? '&' : '')
@@ -48,7 +46,7 @@ function header_of(ReflectionClass $class): string {
     foreach ($own as $interface) {
         $inherited = array_merge($inherited, (new ReflectionClass($interface))->getInterfaceNames());
     }
-    // A comment can speak only about parents that are written out.
+    // Keep inherited interfaces when the overlay binds their generic arguments.
     $comment = $GLOBALS['overlay'][strtolower(($class->isInterface() ? 'interface ' : 'class ') . $class->getName())] ?? '';
     $own = array_filter($own, fn($name) => !in_array($name, $inherited, true) || str_contains($comment, "$name<"));
     sort($own);
@@ -64,7 +62,7 @@ $functions = get_defined_functions()['internal'];
 sort($functions);
 foreach ($functions as $name) {
     $function = new ReflectionFunction($name);
-    // These two are statements to the parser.
+    // The grammar parses `exit` and `die` as statements, not function names.
     if (!$is_kept($function) || $name === 'exit' || $name === 'die') continue;
     $text = comment("function $name") . "function " . $function->getShortName() . signature($function) . ' {}';
     $spaces[$function->getNamespaceName()][] = $text;

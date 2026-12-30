@@ -1,11 +1,11 @@
-//! The network with made-up weights, against the formulas of the papers in 64 bits.
+//! Compare the encoder with an `f64` reference using deterministic synthetic weights.
 
 use super::*;
 use crate::kernels::tests::plain_gelu;
 
 type Matrix = Vec<Vec<f64>>;
 
-/// Weights that look random. A name always gives the same ones.
+/// Seed by tensor name so both implementations can load weights in any order.
 fn weights(name: &str, shape: &[usize]) -> Vec<f32> {
     let mut state = name.bytes().fold(7_u64, |state, byte| {
         (state ^ u64::from(byte)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -56,7 +56,6 @@ fn add_and_normalize(state: &mut Vec<f64>, other: &[f64], name: &str) {
         .collect();
 }
 
-/// What each query sees of the values, for one head after the other.
 fn attention(queries: &Matrix, keys: &Matrix, values: &Matrix) -> Matrix {
     let of_query = |query: &Vec<f64>| {
         let mut out = vec![0.0; WIDTH];
@@ -121,8 +120,7 @@ fn plain(text: &[u32]) -> Vec<f64> {
     mean.iter().map(|value| value / length).collect()
 }
 
-/// The lengths take both ways through the network, and put several texts into one block and one
-/// text into several.
+/// Mix short and long texts to exercise shared blocks and cross-block attention.
 #[test]
 fn encoder_agrees_with_the_plain_formulas_in_every_batch() {
     let text = |length: u32, seed: u32| -> Vec<u32> {
@@ -146,7 +144,7 @@ fn encoder_agrees_with_the_plain_formulas_in_every_batch() {
                 let difference = (f64::from(*value) - expected).abs();
                 assert!(difference < 2e-6, "{difference} with {} ids", text.len());
             }
-            // Bit for bit: a vector must not depend on what else is embedded with it.
+            // Batch composition must not change even the rounding.
             assert_eq!(&encoder.encode(std::slice::from_ref(text))[0], vector);
         }
     }

@@ -1,7 +1,5 @@
-//! Rows of each projection family for a snapshot.
-//!
-//! They come from the cache or from SQLite. When the snapshot has none, they are built for each
-//! question. Relations that need a parse of all files are left out then.
+//! Load snapshot projection families from cache or SQLite. Query-local reconstruction of
+//! missing rows omits relations that require parsing the entire repository.
 
 use std::sync::Arc;
 

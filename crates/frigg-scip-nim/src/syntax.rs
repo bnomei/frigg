@@ -1,4 +1,4 @@
-//! Parse trees of the Nim grammar, with node kinds as numbers, and how Nim compares names.
+//! Nim syntax tree access and identifier normalization.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -132,7 +132,7 @@ node_kinds! {
     Yield = "yield_statement",
 }
 
-/// The kinds by the number that a node has for its kind.
+/// Indexed by the grammar's numeric node kind.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -146,18 +146,16 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Copy {
     fn k(self) -> Kind;
     fn text(self, source: &str) -> &str;
     /// Named children without comments.
     fn parts(self) -> impl Iterator<Item = Node<'t>>;
-    /// The first child of this kind.
     fn part(self, kind: Kind) -> Option<Node<'t>>;
     fn field(self, name: &str) -> Option<Node<'t>>;
-    /// Whether it is one name, with or without backticks.
+    /// Accepts both bare and backtick-quoted names.
     fn is_name(self) -> bool;
-    /// The place of a name without its backticks.
+    /// Source range excluding backticks.
     fn name_range(self) -> Range<usize>;
 }
 
@@ -212,8 +210,8 @@ pub(crate) fn parse(text: &str) -> Option<Tree> {
     (!tree.parser_gave_up()).then_some(tree)
 }
 
-/// A name as Nim compares it: the case counts only for the first letter, and underscores do not
-/// count at all. The parts of a name in backticks belong together.
+/// Nim ignores underscores and case after the initial letter. Backtick-quoted
+/// components form a single name.
 pub(crate) fn normalized(written: &str) -> Cow<'_, str> {
     let is_plain = |(at, sign): (usize, char)| {
         !matches!(sign, '_' | '`' | ' ') && (at == 0 || !sign.is_ascii_uppercase())

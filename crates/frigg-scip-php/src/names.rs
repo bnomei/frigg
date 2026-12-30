@@ -1,7 +1,5 @@
-//! What names mean in a file: namespaces, imports, and the class around a place.
-//!
-//! PHP settles the full name of a class from the file alone. Functions and constants without a
-//! namespace can also be global ones, which only the project tells.
+//! Resolve PHP namespaces, imports and class-relative type names within a file.
+//! Unqualified functions and constants also need project lookup for global fallback.
 
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
@@ -14,29 +12,26 @@ use crate::facts::constant_name;
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
 
-/// The longest full name that is looked at. Without a limit, a long namespace and many short names
-/// would take more memory than the file has bytes.
+/// Bound per-name expansion when many short names share a long namespace.
 const MAX_NAME: usize = 500;
 
-/// The namespace and the imports for a part of a file.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Imports {
     namespace: Rc<str>,
-    /// Full names by the short ones, which are in lower case.
+    /// Class and function aliases use lowercase lookup keys.
     classes: Imported,
     functions: Imported,
-    /// Constants are not in lower case.
+    /// Constant aliases remain case-sensitive.
     constants: Imported,
 }
 
-/// Full names by short ones. `None` if several are imported with the same short name.
+/// A duplicate short name maps to `None` rather than selecting one import.
 type Imported = FxHashMap<Box<str>, Option<Rc<str>>>;
 
-/// A name of a function or constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GlobalName {
     pub name: Name,
-    /// What it means if nothing has the first name.
+    /// Global candidate used when the namespace has no matching declaration.
     pub fallback: Option<Name>,
 }
 
@@ -47,18 +42,16 @@ pub(crate) enum ImportKind {
     Constant,
 }
 
-/// One name of a `use` statement.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Import {
     pub kind: ImportKind,
     /// `None` if the name is too long.
     pub full: Option<Name>,
-    /// The last part of the name.
+    /// Span of the final name segment, excluding any alias.
     pub place: Span,
     pub alias: Option<Span>,
 }
 
-/// The class around a place.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ClassAround {
     pub name: Name,
@@ -66,21 +59,19 @@ pub(crate) struct ClassAround {
     pub is_trait: bool,
 }
 
-/// Everything that decides what a name in a type means.
 #[derive(Clone)]
 pub(crate) struct Context<'c> {
     pub budget: &'c Budget,
     pub imports: &'c Imports,
     pub class: Option<ClassAround>,
-    /// Type parameters. Later ones hide earlier ones.
+    /// Inner type parameters shadow earlier bindings.
     pub templates: Vec<(Scope, Name)>,
-    /// Types with a name of their own.
+    /// Local PHPDoc type aliases.
     pub aliases: Vec<Name>,
-    /// Whether there are more type parameters and aliases. Then any short name can be one.
+    /// Untracked aliases or type parameters can shadow any short class name.
     pub has_more: bool,
 }
 
-/// Puts a namespace in front of a name.
 fn join(namespace: &str, name: &str) -> Option<String> {
     if namespace.len() + name.len() > MAX_NAME {
         return None;
@@ -91,7 +82,7 @@ fn join(namespace: &str, name: &str) -> Option<String> {
     })
 }
 
-/// A name without the spaces and comments that old versions of PHP allow inside of it.
+/// Older PHP syntax permits whitespace and comments between name segments.
 fn written(node: Node<'_>, source: &str) -> String {
     let text = node.text(source);
     match text.contains(|letter: char| letter.is_ascii_whitespace() || letter == '/') {
@@ -105,7 +96,6 @@ fn written(node: Node<'_>, source: &str) -> String {
     }
 }
 
-/// The part of a name that is written last.
 pub(crate) fn last_part(node: Node<'_>) -> Node<'_> {
     match node.k() {
         Kind::QualifiedName | Kind::RelativeName | Kind::NamespaceName => {
@@ -122,18 +112,17 @@ impl Imports {
         let namespace = namespace.unwrap_or_default();
         let namespace = namespace.trim_matches('\\');
         Self {
-            // A name that is too long for others is too long for this too.
+            // Bound namespace storage at a UTF-8 boundary before qualifying local names.
             namespace: namespace[..namespace.floor_char_boundary(MAX_NAME)].into(),
             ..Self::default()
         }
     }
 
-    /// How many names are imported.
     pub(crate) fn len(&self) -> usize {
         self.classes.len() + self.functions.len() + self.constants.len()
     }
 
-    /// Adds what a `use` statement imports, and hands out every name of it.
+    /// Register all imports in a `use` statement and report individual spans for linking.
     pub(crate) fn add(&mut self, node: Node<'_>, source: &str, mut found: impl FnMut(Import)) {
         let kind_of = |node: Node<'_>| {
             if node.has_token("function") {
@@ -193,12 +182,10 @@ impl Imports {
         }
     }
 
-    /// The full name of something that is declared with this name.
     pub(crate) fn declared(&self, name: &str) -> Option<String> {
         join(&self.namespace, name)
     }
 
-    /// The full name of a class.
     pub(crate) fn full_class(&self, name: &str) -> Option<String> {
         if let Some(full) = name.strip_prefix('\\') {
             return join("", full);
@@ -262,13 +249,11 @@ impl Imports {
     }
 }
 
-/// The rest of a name that starts with `namespace\`.
 fn strip_namespace(name: &str) -> Option<&str> {
     let (first, rest) = name.split_once('\\')?;
     first.eq_ignore_ascii_case("namespace").then_some(rest)
 }
 
-/// Names of types that are no classes.
 pub(crate) fn builtin_type(lower: &str) -> Option<Ty> {
     Some(match lower {
         "int" | "float" | "bool" | "false" | "true" | "null" | "void" => Ty::Scalar,
@@ -281,7 +266,6 @@ pub(crate) fn builtin_type(lower: &str) -> Option<Ty> {
     })
 }
 
-/// Whether a name in the place of a class stands for one that depends on the place.
 pub(crate) fn is_relative_class(name: &str) -> bool {
     ["self", "static", "parent"]
         .iter()
@@ -306,7 +290,6 @@ impl<'c> Context<'c> {
         found.map(|(scope, _)| *scope)
     }
 
-    /// What `self` means.
     pub(crate) fn own_class(&self, parts: Vec<Ty>) -> Ty {
         match self.class {
             Some(class) if class.is_trait => Ty::Own,
@@ -323,7 +306,6 @@ impl<'c> Context<'c> {
         }
     }
 
-    /// The type that a declaration names.
     pub(crate) fn native_type(&self, node: Node<'_>, source: &str) -> Ty {
         let ty = self.budget.deeper(|| self.native_part(node, source));
         ty.unwrap_or_else(Ty::unclear)
@@ -365,7 +347,7 @@ impl<'c> Context<'c> {
                         .unwrap_or(Ty::Unknown),
                 }
             }
-            // `(A&B)|null` has parentheses around a part.
+            // A disjunctive normal form such as `(A&B)|null` groups its intersection.
             _ => {
                 let mut parts = parts();
                 match (parts.next(), parts.next()) {
@@ -377,7 +359,6 @@ impl<'c> Context<'c> {
     }
 }
 
-/// The text of a name node, for [`Imports`].
 pub(crate) fn name_text(node: Node<'_>, source: &str) -> String {
     written(node, source)
 }

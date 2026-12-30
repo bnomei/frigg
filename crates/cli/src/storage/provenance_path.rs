@@ -1,16 +1,12 @@
-//! Workspace-scoped SQLite storage path resolution and boundary checks.
-//!
-//! Resolves workspace-relative provenance DB locations and rejects paths that escape the
-//! workspace boundary before storage open or bootstrap.
+//! Workspace boundary checks for SQLite storage and workspace-relative writes.
 
 use super::*;
 use std::path::Component;
 
 /// Resolves a workspace-relative write path and creates any missing parent directories.
 ///
-/// The returned path is rooted under the canonical workspace root. Existing ancestors are checked
-/// before directory creation so symlinked parent escapes cannot redirect newly-created directories
-/// outside the workspace.
+/// Checks existing ancestors for symlink escapes before creating directories,
+/// then verifies the parent and target against the canonical workspace root.
 pub fn resolve_workspace_relative_write_path(
     workspace_root: &Path,
     relative_path: &Path,

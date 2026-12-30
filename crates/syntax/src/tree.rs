@@ -1,8 +1,5 @@
-//! The syntax tree of a file: a list of the nodes that callers see.
-//!
-//! The nodes are in the order in which a walk enters them, so the first child follows its parent.
-//! Each node knows where its subtree ends, its parent, its field and its supertypes. C keeps the
-//! hidden nodes too, and looks the names, fields and positions up during a walk.
+//! Visible syntax nodes in preorder, with each subtree stored as a contiguous range.
+//! The builder resolves fields and supertypes through hidden nodes before traversal.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -115,13 +112,13 @@ impl Tree {
         self.node(0)
     }
 
-    /// Whether the file took too much memory or time. The tree is then one `ERROR` node.
+    /// Whether a parser limit produced a single `ERROR` node instead of a recovered tree.
     #[must_use]
     pub fn parser_gave_up(&self) -> bool {
         self.parser_gave_up
     }
 
-    /// The node with this [`Node::id`]. The number is smaller to keep than the node.
+    /// Looks up a [`Node::id`] from this tree.
     #[inline]
     #[must_use]
     pub fn node(&self, index: u32) -> Node<'_> {
@@ -129,7 +126,7 @@ impl Tree {
     }
 }
 
-/// A node of a [`Tree`]. It is as cheap to copy as a slice.
+/// A node identified by its tree and preorder index.
 #[derive(Clone, Copy)]
 pub struct Node<'tree> {
     tree: &'tree Tree,
@@ -373,10 +370,7 @@ fn kind_name(language: Language, kind: usize) -> &'static str {
     }
 }
 
-/// What a caller wants to know about each kind of node in a grammar.
-///
-/// It goes through the names once, and then finds the entry of a node by a number. A walk over all
-/// nodes of a file that looks for a few kinds takes a third of the time or less.
+/// Per-grammar lookup table that resolves kind names once and indexes nodes by numeric kind.
 pub struct KindTable<T> {
     language: Language,
     entries: Box<[Option<T>]>,
@@ -460,8 +454,7 @@ struct Frame {
     parent: u32,
     /// The bits of [`Info`] that the children get from hidden nodes: a field and supertypes.
     inherited: u32,
-    // A long list is a chain of hidden nodes, one in the other. So a node takes over what the ones
-    // above it mean for its children, and nobody has to walk up the chain.
+    // Propagate fields down the stack to avoid retracing chains of hidden list nodes.
     /// The fields that this node and all hidden ones above it pass on to the visible parent.
     listed: FieldSet,
     /// The fields that the visible parent passes on to its own parent.

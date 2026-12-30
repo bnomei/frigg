@@ -33,9 +33,8 @@ VOLATILE = {
     "indexed_max_mtime_ns",
     "runtime_cache_contract",
 }
-# Work counters. A faster search may legitimately touch fewer candidates, so these are reported
-# as drift and do not fail a comparison. So are the sizes of SCIP files, because Frigg writes some of
-# them itself and may store the same links in another way.
+# Report work counters, backend selection and SCIP sizes as drift: the same
+# ranked rows can require different work or a different encoding of the links.
 DIAGNOSTIC = {
     "stage_attribution",
     "lexical_backend",
@@ -59,14 +58,14 @@ ROW_IDENTITY = (
     "anchor_capture_name",
 )
 CONCURRENT_SESSIONS = 6
-# What Frigg returns at most when a question names no limit.
+# Implicit result limit for hybrid queries when checking for lost files.
 DEFAULT_LIMIT = 200
-# A large repository gets a new server once the old one holds a quarter of the memory.
+# Restart the large-corpus server above one quarter of physical memory.
 SERVER_LIMIT_KB = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 4096
-# Frigg scans this many nearest chunks, then filters them and sorts by distance and chunk id. Only
-# this first cut depends on the order in which chunks were stored, which edits change.
+# Edits can reorder stored chunks and break ties at the nearest-neighbor cutoff,
+# before Frigg filters and sorts the candidates by distance and chunk ID.
 SEMANTIC_SCAN_LIMIT = 4096
-# Another embedding engine changes the last digits of a score. Such a change counts as drift.
+# Treat small rounding differences between embedding engines as drift.
 SEMANTIC_ROUNDING = 1e-5
 EDITED_SEMANTIC = ("semantic-edited:", "semantic-restored:")
 SEMANTIC = ("--semantic-runtime-enabled", "true", "--semantic-runtime-provider", "local")
@@ -89,6 +88,7 @@ ADDED_SOURCE = {
 
 
 def normalize(value, replacements):
+    """Remove run-specific values while preserving row order and continuation availability."""
     if isinstance(value, dict):
         kept = {}
         for key, item in value.items():
@@ -110,19 +110,21 @@ def normalize(value, replacements):
 
 @contextlib.contextmanager
 def corpus_lock(root: pathlib.Path):
-    """Two recordings of one corpus share `.frigg/`, so they take turns."""
+    """Serialize access to a corpus's shared working tree and `.frigg/` index."""
     with open(root.parent / f".{root.name}.lock", "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
 
 def restore(root: pathlib.Path) -> None:
+    """Discard unstaged edits and nonignored untracked files in a clone, keeping `.frigg/`."""
     git = ["git", "-C", str(root)]
     subprocess.run([*git, "checkout", "-q", "--", "."], check=True)
     subprocess.run([*git, "clean", "-fdq", "-e", ".frigg"], check=True)
 
 
 def full_index(binary, root, env, extra=(), artifacts=()) -> dict:
+    """Recreate `.frigg/` with any SCIP artifacts in place before indexing hybrid relations."""
     shutil.rmtree(root / ".frigg", ignore_errors=True)
     if artifacts:
         (root / ".frigg" / "scip").mkdir(parents=True)
@@ -133,7 +135,11 @@ def full_index(binary, root, env, extra=(), artifacts=()) -> dict:
 
 
 def ask(session, query: dict, replacements, limit: float = 1800) -> tuple[list, float]:
-    """Run one planned query, following continuations, and return its normalized pages."""
+    """Return normalized pages and first-page latency, excluding any producer call.
+
+    Resolve handles in the same session. A producer timeout or empty result
+    replaces the planned query's answer and carries zero latency.
+    """
     arguments = dict(query["args"])
     producer = query.get("target_from") or query.get("match_from")
     if producer:
@@ -174,7 +180,7 @@ def index_answer(result: dict) -> list:
 
 
 def semantic_environment(env: dict, home: pathlib.Path) -> dict:
-    """Fetch the ONNX runtime once, which Frigg up to 0.11.0 loads. Frigg downloads a missing model."""
+    """Cache ONNX Runtime for Frigg through 0.11.0 and direct model downloads to shared storage."""
     script = pathlib.Path(__file__).resolve().parent.parent / "prepare-onnxruntime.sh"
     library = subprocess.run(
         ["bash", str(script)],
@@ -207,7 +213,7 @@ def stored_vectors(root: pathlib.Path) -> dict:
 
 
 def apply_edits(root: pathlib.Path) -> None:
-    """Change three files, delete one, rename one and add one, as an agent's edit would."""
+    """Apply repeatable edits, additions, deletions and renames for `index --changed`."""
     sources = plan._load(root)
     language = plan.languages_of(sources)[0]
     files = plan._pick(sources[language], 6)
@@ -224,13 +230,13 @@ def apply_edits(root: pathlib.Path) -> None:
 
 
 def add_tied_document(root: pathlib.Path) -> None:
-    """Add forty equal sections. Frigg embeds path and text, so only equal text in one file ties."""
+    """Repeat sections in one file to force ties: Frigg embeds the path as well as the text."""
     section = "## Proving section\n\nEvery proving section carries the same words.\n\n"
     (root / "frigg_proving_ties.md").write_text(section * 40)
 
 
 def timed_out(pages: list) -> bool:
-    """Frigg gives up on a search after a fixed deadline and answers with a timeout error."""
+    """Recognize a server search deadline, not a client transport timeout."""
     error = pages[-1].get("rpc_error") if isinstance(pages[-1], dict) else None
     return bool(error) and "search deadline" in error.get("message", "")
 
@@ -238,12 +244,11 @@ def timed_out(pages: list) -> bool:
 def record(
     binary, root, slug, commit, queries, home, phases, fallback=None, progress=None
 ) -> dict:
-    """Record every phase for one corpus.
+    """Record fresh answers and the selected phases for one disposable corpus.
 
-    `fallback` is a build of the same commit with a longer search deadline. It answers only the
-    questions that `binary` gave up on, so a faster candidate has something to be compared with.
-    `progress` marks a large repository: its fresh answers are kept in that file while the recording
-    runs, so an interrupted one continues, and it uses many short-lived servers to limit memory.
+    Use a same-commit `fallback` with a longer search deadline to fill in timed-out
+    pages without clearing the original timeout flag. A `progress` path enables
+    resumable fresh queries and memory-bounded server reuse for large corpora.
     """
     env = client.sealed_environment(home)
     artifacts = sorted((home / "scip" / root.name).glob("*.scip")) if "precise" in phases else []
@@ -289,11 +294,11 @@ def record(
         }
 
     def answer_late(server_env=env, extra=()):
-        """Ask the fallback once the main server is gone: two would not fit in memory together."""
+        """Run the fallback after the primary server exits to avoid overlapping memory peaks."""
         while fallback and unanswered:
             with client.StdioServer(fallback, root, server_env, extra) as server:
                 names = repository_replacements(server, root)
-                # Without a deadline a single answer on Symfony can take gigabytes.
+                # Isolate each large-corpus retry: one query can retain gigabytes.
                 for name, query in unanswered[: 1 if progress else None]:
                     answers[name]["pages"] = ask(server, query, names)[0]
                     unanswered.remove((name, query))
@@ -304,7 +309,7 @@ def record(
         if progress:
             save({"key": key, "kept": [answers, timeouts, unanswered, stats]}, progress)
 
-    # Edits and restores need less than the full plan: one query in three, chosen by id.
+    # Use the same stable sample for concurrent, native, edited and restored queries.
     sampled = [q for q in queries if int(plan._order(q["id"])[:8], 16) % 3 == 0]
 
     with corpus_lock(root):
@@ -317,7 +322,6 @@ def record(
             while True:
                 with client.StdioServer(binary, root, env) as server:
                     replacements = repository_replacements(server, root)
-                    # On 0.11.0 two hybrid questions on VS Code took one server past 10 GB.
                     while left and not (progress and server.memory()["rss_kb"] > SERVER_LIMIT_KB):
                         query = left.pop(0)
                         pages, seconds = ask(server, query, replacements)
@@ -353,7 +357,6 @@ def record(
                     stats["concurrent_server"] = server.memory()
 
             if artifacts:
-                # Index with the artifacts in place: hybrid search reads the relations stored then.
                 stats["precise_index"] = full_index(binary, root, env, artifacts=artifacts)
                 related = (*plan.NAVIGATION_TOOLS, "impact_bundle", "search_hybrid", "search_batch")
                 with client.StdioServer(binary, root, env) as server:
@@ -425,7 +428,7 @@ def record(
                                 binary, root, semantic_env, "index", "--changed", extra=SEMANTIC
                             )
                     except client.CommandFailed as failure:
-                        # A repository that cannot be embedded must keep failing the same way.
+                        # Embedding failures are comparable answers, not skipped corpora.
                         store(phase, indexing, normalize([failure.output], replacements))
                         break
                     store(phase, indexing, index_answer(result))
@@ -460,9 +463,10 @@ def record(
 
 
 def save(recording: dict, path: pathlib.Path) -> None:
+    """Atomically replace a recording or progress file with reproducible gzip output."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(".partial")
-    # mtime=0 keeps identical recordings byte-identical.
+    # Use an empty filename and zero mtime in the gzip header.
     with open(partial, "wb") as raw, gzip.GzipFile("", "wb", 6, raw, 0) as handle:
         handle.write(json.dumps(recording, sort_keys=True, ensure_ascii=False).encode())
     partial.replace(path)
@@ -543,10 +547,10 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
 
 
 def split_ties(old: list, new: list, vectors: dict) -> tuple[list[dict], list[str]]:
-    """Separate swaps between tied chunks from real differences.
+    """Separate equal-vector swaps at the semantic scan cutoff from other differences.
 
-    A swap is accepted only when the index is larger than the scan limit and every chunk that left
-    was replaced by one with the identical vector. Everything outside the swapped rows must match.
+    Only indexes larger than the scan limit qualify. Each removed chunk needs
+    a replacement with the same vector. Rows outside the swaps still compare normally.
     """
     everything = diff(old, new)
     if vectors["chunks"] <= SEMANTIC_SCAN_LIMIT:
@@ -574,7 +578,7 @@ def _semantic_chunks(value) -> set[str]:
 
 
 def _without(value, chunks: set[str]):
-    """Drop the rows that rest on any of these chunks."""
+    """Exclude rows citing any swapped chunk as a semantic source."""
     if isinstance(value, dict):
         return {key: _without(item, chunks) for key, item in value.items()}
     if isinstance(value, list):
@@ -587,10 +591,10 @@ def _without(value, chunks: set[str]):
 
 
 def _is_cut(old, new, column) -> bool:
-    """Tell whether a row differs only because a newer Frigg cuts lines above 500 bytes.
+    """Accept a 500-byte excerpt in place of a full line if it contains the match.
 
-    The part it shows must hold the match, which starts at the byte `column`. Context lines keep
-    their start, and a row does not say which of its lines is the one with the match.
+    The match starts at a one-based byte column. Multiline excerpts do not
+    identify the matching line, so context may retain the line prefix instead.
     """
     if not (isinstance(old, str) and isinstance(new, str) and isinstance(column, int)):
         return False
@@ -612,9 +616,9 @@ def _is_cut(old, new, column) -> bool:
 
 
 def _without_runtime_class(old: dict, new: dict) -> dict:
-    """Drop the path class of an old suggestion if the new one only leaves it out.
+    """Normalize an omitted or null runtime path class in `search_symbol` suggestions.
 
-    Without a class, a newer `search_symbol` searches runtime code first and then everything.
+    The default search tries runtime code first, then falls back to all paths.
     """
     if old.get("path_class") == "runtime" and "path_class" not in new:
         old = {key: value for key, value in old.items() if key != "path_class"}
@@ -655,10 +659,7 @@ def _short(value) -> str:
 
 
 def shortened(old: dict, new: dict) -> list[str]:
-    """List hybrid answers that lost files although the old one had filled its limit.
-
-    The old answer proves that enough files match, so the search must have dropped some of them.
-    """
+    """Flag fewer distinct hybrid paths on the first page when the base reached its limit."""
     found = []
     for name, before in sorted(old["answers"].items()):
         after = new["answers"].get(name)

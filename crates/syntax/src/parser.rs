@@ -1,5 +1,4 @@
-//! The parser (`parser.c`): a table-driven LR parser that follows several versions of the stack
-//! where the grammar is ambiguous or the file has errors.
+//! Table-driven LR parsing (`parser.c`) with parallel stack versions for ambiguity and recovery.
 
 use std::cmp::Ordering;
 
@@ -29,57 +28,43 @@ const MAX_VERSION_COUNT_OVERFLOW: usize = 4;
 const MAX_SUMMARY_DEPTH: u32 = 16;
 const MAX_COST_DIFFERENCE: u32 = 18 * ERROR_COST_PER_SKIPPED_TREE;
 
-/// The lex state of a parse state that must reduce without a lookahead, at the end of an extra that
-/// is not a token.
+/// Reduce without lookahead at the end of a nonterminal extra.
 const NO_LOOKAHEAD: u16 = u16::MAX;
 
-/// A longer file has no tree. Offsets and node numbers have 32 bits, and a node needs up to eight
-/// words.
+/// Source offsets and node IDs are 32-bit, with up to eight header words per node.
 const MAX_SOURCE_LENGTH: usize = 256 << 20;
 
-/// The memory that the arena and the stack may take: so much, and more for each byte of the file.
-/// Nodes that no version of the stack has any more do not count, see [`Parse::free_unused`]. Text
-/// that nests deep where the grammar is ambiguous needs the most: 220 MB for 400 KB of `a<a<` in
-/// Kotlin.
+/// Base budget for the live arena and stack after [`Parse::free_unused`]. Deeply nested
+/// ambiguities need a larger allowance per source byte, especially in small files.
 const FREE_BYTES: usize = 16 << 20;
 const BYTES_PER_SOURCE_BYTE: usize = 1024;
-/// What the bytes of a file behind the first [`DENSE_LENGTH`] add.
+/// Allowance per source byte beyond [`DENSE_LENGTH`].
 const BYTES_PER_LATER_BYTE: usize = 256;
 const DENSE_LENGTH: usize = 256 << 10;
 /// Keeps offsets into the arena below 32 bits.
 const MAX_BYTES: usize = 3 << 30;
 
-/// The parser looks for unused nodes when the arena and the stack take this much, and then each time
-/// they take twice what was in use. Tests look earlier, because few files take 4 MiB.
+/// First compaction threshold. Debug builds exercise compaction on smaller inputs.
 const MIN_BYTES_TO_CHECK: usize = if cfg!(debug_assertions) {
     1 << 10
 } else {
     4 << 20
 };
 
-/// The most bytes that a parse may read and free. It limits the time to about 10 seconds. After some
-/// errors, each item of a list makes a new copy of the list before it, so that 12 KB need 600 MB. In
-/// other files, the lexer reads to the end of the file for each `/*`, because nothing closes it.
-///
-/// Other work counts as the bytes that take about as long. A node of the stack that a walk visits
-/// counts as one byte.
+/// Work budget in byte equivalents, not elapsed time. Repeated lexing of unterminated
+/// comments and copying list prefixes during recovery can be quadratic even on small files.
+/// Each byte read or freed and each stack traversal step costs one unit.
 const MAX_WORK: usize = 3 << 29;
-/// How many versions the parser compares in the time that one byte of [`MAX_WORK`] takes. After an
-/// error it can have hundreds, and it compares each with all others.
+/// Recovery compares stack versions pairwise.
 const COMPARISONS_PER_BYTE: usize = 2;
-/// What the comparison of two nodes counts as.
 const BYTES_PER_COMPARED_PAIR: usize = 4;
-/// What a token counts as that can follow in a state, when the parser tries them all.
 const BYTES_PER_VALID_TOKEN: usize = 2;
-/// What a state counts as that the parser could go back to after an error.
 const BYTES_PER_SUMMARY_ENTRY: usize = 8;
 
-/// How often all versions may go on without one that gets further in the file. For some texts of a
-/// few bytes, C goes on without end. Others need many rounds: 800 classes after an open quote in Java
-/// need 2,400, and then [`MAX_WORK`] ends the parse.
+/// Bound rounds in which no stack version advances beyond the furthest input position.
 const MAX_ROUNDS_WITHOUT_PROGRESS: usize = 1 << 13;
 
-/// Parses files of one grammar.
+/// Reusable parser for files of one grammar.
 pub struct Parser {
     language: Language,
     productions: Productions,
@@ -152,17 +137,16 @@ struct Parse<'a> {
     stack: &'a mut Stack,
     scratch: &'a mut Scratch,
     cached: CachedToken,
-    /// The next token of the version that the parser works on. [`Parse::make_room`] keeps and
-    /// renames it.
+    /// Current token, kept live across arena compaction between reductions.
     lookahead: NodeId,
     finished: Option<NodeId>,
     accept_count: usize,
-    /// The memory that the arena and the stack may take. 0 if the parser has to give up.
+    /// Arena and stack budget, or 0 to abort parsing.
     max_bytes: usize,
-    /// The arena and the stack take this much at the next [`Parse::free_unused`].
+    /// Combined size that triggers [`Parse::free_unused`].
     next_check: usize,
     share: Share,
-    /// How many bytes the parser has read and freed so far.
+    /// Accumulated cost against [`MAX_WORK`].
     work: usize,
 }
 
@@ -194,7 +178,7 @@ impl Parser {
         }
     }
 
-    /// Makes the parser give up on files of more than `bytes`.
+    /// Sets a soft size limit without raising the 256 MiB hard limit.
     #[must_use]
     pub fn with_longest_source(mut self, bytes: usize) -> Self {
         self.longest_source = bytes;
@@ -206,9 +190,9 @@ impl Parser {
         self.language
     }
 
-    /// Parses a file. Text that the grammar does not allow becomes `ERROR` nodes. A file that takes
-    /// too much memory or time is one `ERROR` node without children. Returns `None` for a file of
-    /// more than 256 MiB.
+    /// Parses a file, recovering from syntax errors with `ERROR` nodes and missing tokens.
+    /// Exceeding the configured size, memory or work limits produces a single `ERROR` node
+    /// with [`Tree::parser_gave_up`] set. Files over 256 MiB return `None` instead.
     #[must_use]
     pub fn parse(&mut self, source: impl AsRef<[u8]>) -> Option<Tree> {
         self.parse_bytes(source.as_ref())
@@ -272,7 +256,7 @@ impl Parser {
 }
 
 impl Parse<'_> {
-    /// Returns the root, or `None` for a file that takes too much memory or time.
+    /// Returns `None` if parsing exceeds a memory, work or progress limit.
     fn run(&mut self) -> Option<NodeId> {
         let mut last_position = 0;
         let mut rounds = 0;
@@ -317,8 +301,8 @@ impl Parse<'_> {
         self.arena.bytes() + self.stack.bytes()
     }
 
-    /// Frees unused nodes if all nodes take much memory. Returns `false` if the parser gives the file
-    /// up. [`Parse::lookahead`] has to hold the token of a version that is between two reductions.
+    /// Compacts at the size threshold. Between reductions, keep the token in [`Parse::lookahead`]
+    /// so compaction can update its ID. Returns `false` if parsing must stop.
     #[inline]
     fn make_room(&mut self) -> bool {
         if self.bytes() >= self.next_check && !self.free_unused() {
@@ -328,8 +312,7 @@ impl Parse<'_> {
         true
     }
 
-    /// Frees the nodes that only versions had that the parser gave up. Returns `false` if the file
-    /// takes too much memory or time.
+    /// Reclaims unreachable nodes and remaps live IDs before checking the remaining budgets.
     #[cold]
     fn free_unused(&mut self) -> bool {
         let before = self.bytes();
@@ -349,7 +332,7 @@ impl Parse<'_> {
         let bytes = self.bytes();
         self.work += before - bytes;
         self.next_check = (2 * bytes).max(MIN_BYTES_TO_CHECK).min(self.max_bytes);
-        // With less space left, the parser would have to look for unused nodes again and again.
+        // Reserve headroom to avoid repeated compaction near the limit.
         if bytes >= self.max_bytes / 8 * 7 || self.work >= MAX_WORK {
             return false;
         }
@@ -430,8 +413,7 @@ impl Parse<'_> {
     /// valid lookahead. Returns the lowest cost of a version that is not in an error.
     fn condense_stack(&mut self) -> u32 {
         if self.stack.version_count() == 1 && self.stack.is_active(0) && self.finished.is_none() {
-            // Most of a file has one version. There is nothing to compare it with, and nobody asks
-            // for the cost, but the stack notes the lowest node count.
+            // Even without comparisons, the stack must record the minimum node count.
             self.stack.node_count_since_error(0);
             return 0;
         }
@@ -970,7 +952,7 @@ impl Parse<'_> {
         (self.stack.version_count() > initial_count).then_some(initial_count)
     }
 
-    /// Whether the right ones of two arrays of trees for the same text are the better ones.
+    /// Prefer lower error cost, then higher precedence. Only error-free ties need a tree comparison.
     fn select_right(
         &mut self,
         (left, left_trees): (Totals, &[NodeId]),
@@ -1042,11 +1024,9 @@ impl Parse<'_> {
             self.give_up();
             return;
         };
-        // Each path can make a root of a million children, so only the best one stays, in the place of
-        // the first one that was better than what the parser had.
+        // Reuse one arena slot for the best root; each path can have a large child list.
         let mut place_of_best = None;
-        // Most paths of a file with an error differ only near its end. So the sum over the children
-        // of the error goes on from the path before.
+        // Error paths often share a long prefix. Recompute totals only for the changed suffix.
         let (mut last_trees, mut sum) = (Vec::new(), Totals::default());
         for path in paths {
             let mut trees = self.stack.trees_on(version, &path);
@@ -1080,7 +1060,7 @@ impl Parse<'_> {
                 let (left, right) = (self.arena.totals(finished), self.arena.totals(root));
                 self.select_right((left, &[finished]), (right, &[root]))
             });
-            // The comparison can be the work that was too much.
+            // Comparing roots can exhaust the work budget.
             if self.gave_up() {
                 break;
             }

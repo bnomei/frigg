@@ -1,7 +1,5 @@
-//! Opt-in local routing stats for operator health.
-//!
-//! Session/process-local counters only — no cloud telemetry. Enable with
-//! `FRIGG_ROUTING_STATS=1` (or `true` / `yes` / `on`).
+//! Process-local routing counters shared by sessions, with no cloud telemetry.
+//! Enable with `FRIGG_ROUTING_STATS=1` (or `true` / `yes` / `on`).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,8 +52,7 @@ fn state() -> &'static Mutex<RoutingStatsState> {
     STATE.get_or_init(|| Mutex::new(RoutingStatsState::default()))
 }
 
-/// Test-only override so unit tests do not need process-wide env mutation under
-/// `unsafe_code = "deny"`.
+/// Lets tests enable recording without mutating the process environment.
 static TEST_FORCE_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Returns true when `FRIGG_ROUTING_STATS` opts into local recording.
@@ -86,7 +83,7 @@ pub fn record_tool_call(tool_name: &str) {
     *guard.tool_calls.entry(tool_name.to_owned()).or_insert(0) += 1;
 }
 
-/// Records a structured zero-hit recovery emission when stats are enabled.
+/// Counts a zero-hit response as both a miss and an issued recovery.
 pub fn record_zero_hit() {
     if !routing_stats_enabled() {
         return;

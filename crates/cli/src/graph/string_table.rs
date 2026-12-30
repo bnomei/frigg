@@ -1,7 +1,4 @@
-//! Distinct strings kept in one allocation and addressed by number.
-//!
-//! SCIP repeats long symbol strings for every occurrence, and Tree-sitter symbols repeat their path
-//! and kind. Storing each string once, without a separate allocation, is what keeps graphs small.
+//! Interns repeated graph labels and SCIP strings in a shared text buffer with 32-bit offsets.
 
 use std::hash::{BuildHasher, RandomState};
 use std::sync::LazyLock;
@@ -9,10 +6,9 @@ use std::sync::LazyLock;
 /// Marks an unused slot, so a table holds fewer than `u32::MAX` strings.
 const EMPTY: u32 = u32::MAX;
 
-/// All tables hash alike, so that [`Interner::intern_all`] can take over hashes.
+/// A shared hash seed lets [`Interner::intern_all`] reuse hashes across tables.
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
-/// A place in the hash table.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     hash: u32,
@@ -20,7 +16,6 @@ struct Slot {
     id: u32,
 }
 
-/// Read-only strings in one buffer.
 #[derive(Debug, Clone, Default)]
 pub(super) struct StringTable {
     text: String,
@@ -42,7 +37,7 @@ impl StringTable {
         &self.text[start as usize..end as usize]
     }
 
-    /// Looks a string up in a table whose numbers follow string order.
+    /// Binary search requires ids assigned in lexical order.
     pub(super) fn find(&self, value: &str) -> Option<u32> {
         self.spans
             .binary_search_by(|(start, end)| self.text[*start as usize..*end as usize].cmp(value))
@@ -52,8 +47,7 @@ impl StringTable {
 }
 
 impl StringTable {
-    /// Adds the strings of another table. The numbers of both follow string order, and still do
-    /// afterwards. Returns the new numbers of the strings of this table and of the other one.
+    /// Merges lexically ordered tables and returns old-to-new id maps for `self` and `other`.
     pub(super) fn merge(&mut self, other: &Self) -> Result<[Vec<u32>; 2], TableFull> {
         let mut spans = Vec::with_capacity(self.len() + other.len());
         let mut own_numbers = Vec::with_capacity(self.len());
@@ -133,13 +127,11 @@ impl Interner {
         self.table.get(id)
     }
 
-    /// Returns the number of `value` if it was added before.
     pub(crate) fn find(&self, value: &str) -> Option<u32> {
         let id = self.slots[self.slot_for(value, hash(value))].id;
         (id != EMPTY).then_some(id)
     }
 
-    /// Returns the number of `value`, adding it when it is new.
     pub(crate) fn intern(&mut self, value: &str) -> Result<u32, TableFull> {
         self.intern_hashed(value, hash(value))
     }
@@ -165,7 +157,7 @@ impl Interner {
         Ok(id)
     }
 
-    /// Adds the strings of another table and returns their numbers here, in the order of `other`.
+    /// Maps each string ID in `other` to its interned ID in this table.
     pub(super) fn intern_all(&mut self, other: &Self) -> Result<Vec<u32>, TableFull> {
         let mut hashes = vec![0; other.len()];
         for slot in other.slots.iter().filter(|slot| slot.id != EMPTY) {
@@ -177,7 +169,7 @@ impl Interner {
             .collect()
     }
 
-    /// Forgets every string after the first `len`.
+    /// Rolls back to a checkpoint within the append-only portion of the table.
     pub(super) fn truncate(&mut self, len: usize) {
         if len == self.table.len() {
             return;
@@ -189,19 +181,18 @@ impl Interner {
         self.rebuild_slots();
     }
 
-    /// Returns memory reserved for growth.
     pub(crate) fn shrink_to_fit(&mut self) {
         self.table.text.shrink_to_fit();
         self.table.spans.shrink_to_fit();
     }
 
-    /// Finishes the table without changing any number.
+    /// Preserves all interned IDs.
     pub(super) fn into_table(mut self) -> StringTable {
         self.shrink_to_fit();
         self.table
     }
 
-    /// Finishes the table with numbers in string order, and returns the new number of each old one.
+    /// Assigns IDs in lexical order and returns the mapping from original IDs to ranks.
     pub(super) fn into_sorted_table(self) -> (StringTable, Vec<u32>) {
         let mut table = self.into_table();
         let mut order = (0..table.len() as u32).collect::<Vec<_>>();
@@ -227,7 +218,6 @@ impl Interner {
         }
     }
 
-    /// Hashes all strings and enters them into new slots.
     fn rebuild_slots(&mut self) {
         let slots = (0..self.table.len() as u32)
             .map(|id| Slot {
@@ -238,7 +228,6 @@ impl Interner {
         self.enter(slots.into_iter());
     }
 
-    /// Replaces the slots by twice as many as there are strings, and fills them.
     fn enter(&mut self, strings: impl Iterator<Item = Slot>) {
         let count = (self.table.len() * 2).next_power_of_two().max(16);
         let mut slots = vec![Slot { hash: 0, id: EMPTY }; count];

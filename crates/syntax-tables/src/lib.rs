@@ -20,14 +20,9 @@
 //! | `TSLanguage`                     | [`LanguageTables`]                            |
 //! | `TSLanguageMetadata`             | [`LanguageMetadata`]                          |
 //!
-//! They differ from C on purpose in a few places:
-//!
-//! - The large arrays stay in the blob, and [`Table`] reads them there, so the parts that a parse
-//!   does not use cost no time or memory. The first use copies the small arrays into `Vec`s.
-//! - Each array has its exact length, so a read out of range panics.
-//! - The lexers are tables and not functions.
-//! - [`ExternalScannerTables::create`] returns the external scanner as a trait object, and `Drop`
-//!   replaces C's `destroy`.
+//! [`Table`] reads large arrays in place; decoding copies small arrays into `Vec`s.
+//! Out-of-range indexing panics. [`ExternalScannerTables::create`] returns a trait
+//! object whose `Drop` replaces C's `destroy`.
 //!
 //! The crate began as `mesquite_language` 0.26.1, which translated Tree-sitter's C declarations.
 #![deny(unsafe_code)]
@@ -60,8 +55,7 @@ pub const SERIALIZATION_BUFFER_SIZE: usize = 1024;
 
 /// The magic bytes that start a table blob.
 pub const BLOB_MAGIC: &[u8; 8] = b"TSPORTTB";
-/// The supported blob format version. It changes with the layout, so that the decoder rejects an old
-/// blob with a clear message. Version 3 holds the lexers as tables.
+/// Blob layout version, independent of the Tree-sitter ABI. Version 3 stores lexer tables.
 pub const BLOB_FORMAT_VERSION: u32 = 3;
 
 /// `TSSymbolMetadata`.
@@ -88,9 +82,8 @@ pub struct FieldMapEntry {
     pub inherited: bool,
 }
 
-/// The lexer mode (`TSLexerMode` in ABI 15). ABI 14 uses `TSLexMode` and lacks the
-/// `reserved_word_set_id` field. For these grammars the field is 0 here and in the
-/// result of the C runtime's `ts_language_lex_mode_for_state`.
+/// Lexer mode (`TSLexerMode` in ABI 15). ABI 14's `TSLexMode` has no `reserved_word_set_id`;
+/// use 0 to match `ts_language_lex_mode_for_state`.
 ///
 /// `lex_state` is `StateId::MAX` (`(TSStateId)(-1)`) for states that never lex.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -158,7 +151,7 @@ pub trait ExternalScanner: Send {
     /// bytes.
     fn serialize(&mut self, buffer: &mut [u8]) -> usize;
     /// Restores the state saved by `serialize` (`deserialize(payload, buffer, length)`).
-    /// An empty `buffer` resets the scanner.
+    /// An empty `buffer` means no saved state; reset behavior follows the grammar's scanner.
     fn deserialize(&mut self, buffer: &[u8]);
 }
 
@@ -282,10 +275,8 @@ fn fail<T>(message: impl Into<String>) -> Result<T, DecodeError> {
 }
 
 impl LanguageTables {
-    /// Returns `(reusable, actions)` for the list at `parse_actions[index]`. Use
-    /// the terminal's parse table entry as `index`. It points to the header just
-    /// before the `count` actions in the list. C reads `parse_actions[index].entry`
-    /// and then `(const TSParseAction *)(entry + 1)`.
+    /// Returns `(reusable, actions)` for a terminal's parse table entry. `index` points
+    /// to the header in `parse_actions`, immediately before its `count` actions.
     ///
     /// Panics if `index` doesn't point to a header.
     #[inline]
@@ -306,9 +297,8 @@ impl LanguageTables {
 
     /// Reads a blob and attaches the grammar's external scanner.
     ///
-    /// The decoder checks the layout, the length of every array and all of the lexer tables. Only
-    /// [`LanguageTables::validate`] checks the values of the other tables, and the tests of each
-    /// grammar crate call it.
+    /// Checks the layout, array lengths and lexer tables. Use [`LanguageTables::validate`]
+    /// to check values in the remaining tables.
     ///
     /// Panics if the blob is malformed or has another format version, or if a scanner is missing or
     /// unexpected.
@@ -528,8 +518,7 @@ impl LanguageTables {
     ///   is well formed.
     /// - Every terminal entry in the parse tables points to a header.
     ///
-    /// Validation reads every value, so it runs in the grammar crates' tests rather
-    /// than on first use of a grammar.
+    /// Runtime integration tests perform this full scan instead of charging it to first use.
     pub fn validate(&self) -> Result<(), DecodeError> {
         self.check(true)
     }

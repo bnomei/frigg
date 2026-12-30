@@ -18,8 +18,7 @@ import sys
 
 CRATES = ("core", "alloc", "std")
 SKIPPED_MODULES = {"arch", "simd", "intrinsics", "os", "backtrace", "assert_matches"}
-# Implementations of these traits do not change what a name refers to. The resolver takes them for
-# granted on types of the standard library.
+# The resolver assumes these traits on standard library types without explicit impls.
 ASSUMED_TRAITS = {
     "Copy", "Eq", "PartialEq", "Hash", "Debug", "Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe",
     "Sized", "Freeze", "StructuralPartialEq", "UpperHex", "LowerHex", "UpperExp", "LowerExp",
@@ -44,9 +43,9 @@ class Library:
                     self.by_path[tuple(summary["path"]), summary["kind"]] = (name, id)
         self.names = {}  # (crate, id) -> unique name
         self.taken = set()
-        self.items = []  # (crate, id) in the order they are found
+        self.items = []  # (crate, id) in discovery order
         self.modules = {}
-        self.paths = {}  # (crate, id) of a module -> where the file has it
+        self.paths = {}  # Module (crate, id) -> first exported path
 
     def item(self, key):
         crate, id = key
@@ -103,7 +102,7 @@ class Library:
                 entries.setdefault(name, None)
         elif kind in ("struct", "enum", "union", "trait", "function", "type_alias", "constant", "static"):
             entries[name] = self.name(key, path)
-            # `AtomicBool` is a stable name for `Atomic<bool>`, which is not stable itself.
+            # Stable aliases can expose unstable targets, e.g. `AtomicBool` for `Atomic<bool>`.
             target = kind == "type_alias" and inner["type"].get("resolved_path")
             target = target and self.locate(key[0], target["id"])
             if target:
@@ -135,7 +134,7 @@ class Printer:
         self.crate = None
         self.allocators = set()
 
-    # Types
+    # Unrepresentable types use the generated `Hidden` placeholder.
 
     def path(self, path, args_of=None):
         key = self.library.locate(self.crate, path["id"])
@@ -219,7 +218,7 @@ class Printer:
                 if inner["trait"] is None:
                     return f"{own}::{inner['name']}"
                 through = self.path(inner["trait"])
-                # The documentation leaves out arguments that are `Self`.
+                # rustdoc can omit an implicit `Self` argument.
                 if through and not inner["trait"]["args"] and self.has_parameters(inner["trait"]):
                     through += "<Self>"
                 return f"<{own} as {through}>::{inner['name']}" if through else "Hidden"
@@ -285,7 +284,7 @@ class Printer:
             f" where {', '.join(predicates)}" if predicates else "",
         )
 
-    # Items
+    # Declaration and impl signatures omit bodies.
 
     def function(self, item, name=None):
         function = item["inner"]["function"]
@@ -383,12 +382,11 @@ class Printer:
         inner = item["inner"]["impl"]
         if inner["is_synthetic"] or inner["blanket_impl"] or inner["is_negative"]:
             return None
-        # The documentation of `std` repeats what `core` implements for primitive types.
+        # `std` repeats primitive impls owned by `core`.
         if item["crate_id"] != 0:
             return None
         trait = inner["trait"]
-        # An impl without a trait inherits its stability from a module that can be private. Then its
-        # members say what is stable.
+        # Inherent impls can inherit a private module's stability. Filter their members instead.
         if trait is not None and not self.library.is_public(item):
             return None
         generics, where = self.generics(inner["generics"])
@@ -407,7 +405,7 @@ class Printer:
             return None
         if base in OPERATORS and implementing.lstrip("&").startswith(("Wrapping", "Saturating")):
             return None
-        # The resolver knows the operators of numbers, and conversions between them lead nowhere.
+        # Primitive operators are built in; primitive conversions add no project targets.
         converted = name[name.find("<") + 1:-1] if "<" in name else ""
         if is_primitive and (base in OPERATORS or base in ("From", "TryFrom") and converted in PRIMITIVES):
             return None

@@ -1,46 +1,37 @@
-//! Blade templates as PHP code.
-//!
-//! The PHP in a template is spread over echoes, arguments of directives, attributes of components
-//! and blocks. [`Template::read`] puts these parts into one PHP text, with the control structures
-//! that directives stand for around them. Then templates need nothing of their own to find out what
-//! names mean: `@foreach ($users as $user)` says what `$user` is because it is a `foreach`.
-//!
-//! Parts are copied as they are written, and [`Map`] knows where each comes from. The code between
-//! them comes from nowhere, so what is found there is not written into the index.
+//! Lower Blade expressions and directives to a single PHP control flow for name resolution.
+//! Only verbatim fragments map back to the template; synthetic wrappers produce no index entries.
 
 use std::ops::Range;
 
 use frigg_blade_syntax::{Node, is_known, parse};
 
-/// Whether a file is a template.
 pub(crate) fn is_template(path: &str) -> bool {
     path.ends_with(".blade.php")
 }
 
-/// Calls of functions that begin like this stand for directives.
+/// Prefix for synthetic calls recognized by the directive resolver.
 pub(crate) const DIRECTIVE: &str = "__blade";
 
 const START: &str = "<?php\n";
 
-/// How many scripts and comments can be inside of each other. Each is read again for the PHP in it.
+/// Limit recursive parsing of scripts and comments that can contain Blade syntax.
 const MAX_PARTS: usize = 3;
 
-/// Text that the template and its PHP text have both.
+/// A verbatim fragment shared by the template and synthesized PHP.
 #[derive(Debug, Clone, Copy)]
 struct Piece {
-    /// Where it is in the PHP text.
+    /// Byte offset in the synthesized PHP.
     at: usize,
-    /// Where it is in the template.
+    /// Byte offset in the original template.
     from: usize,
     length: usize,
 }
 
-/// Where the parts of a PHP text are in a template.
 #[derive(Debug, Default)]
 pub(crate) struct Map(Vec<Piece>);
 
 impl Map {
-    /// The place in the template. `None` if it is not from there, at least not as a whole.
+    /// Map only ranges contained in a single verbatim fragment.
     pub(crate) fn place(&self, range: &Range<usize>) -> Option<Range<usize>> {
         let after = self.0.partition_point(|piece| piece.at <= range.start);
         let piece = self.0.get(after.checked_sub(1)?)?;
@@ -50,31 +41,27 @@ impl Map {
     }
 }
 
-/// PHP code of a template.
 #[derive(Debug, Default)]
 pub(crate) struct Code {
     pub text: String,
     pub map: Map,
 }
 
-/// A template with everything in it that has names.
 #[derive(Debug, Default)]
 pub(crate) struct Template {
     pub code: Code,
-    /// The names in the tags of components, without `x-`.
+    /// Component name spans exclude the `x-` or `x:` prefix.
     pub components: Vec<Range<usize>>,
-    /// The names of components that Livewire finds.
     pub livewire: Vec<Range<usize>>,
-    /// PHP code that cannot stand in the text, for example because its brackets do not match.
+    /// Fragments with unmatched delimiters or other unsafe boundaries.
     pub broken: Vec<Range<usize>>,
 }
 
-/// A block that has not ended yet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
-    /// Whether there was an `@else`.
+    /// True after the final `@else`.
     If(bool),
-    /// A `@forelse` before its `@empty`.
+    /// `@forelse` awaiting `@empty`.
     ForElse,
     Switch,
     Other,
@@ -83,12 +70,12 @@ enum Open {
 struct Reader<'s> {
     source: &'s str,
     out: Template,
-    /// Imports have to be in front of everything else.
+    /// Hoist Blade imports ahead of the generated statements.
     imports: Code,
     open: Vec<Open>,
 }
 
-/// Marks everything in some code as open, given as a text of its own.
+/// Isolate malformed PHP so its names can be marked open without affecting other fragments.
 pub(crate) fn broken_code(source: &str, code: &Range<usize>) -> Code {
     let mut out = Code {
         text: START.to_owned(),
@@ -110,7 +97,6 @@ impl Code {
 }
 
 impl Template {
-    /// Reads a template. This takes about as long as parsing its PHP text.
     pub(crate) fn read(source: &str) -> Self {
         let mut reader = Reader {
             source,
@@ -134,7 +120,6 @@ impl Template {
     }
 }
 
-/// The arguments behind the directive `at`.
 fn arguments(nodes: &[Node], at: usize) -> Option<Range<usize>> {
     let mut nodes = nodes[at + 1..].iter();
     let start = nodes.next().filter(|node| node.kind == "(")?.range.end;
@@ -158,7 +143,7 @@ impl<'s> Reader<'s> {
         self.out.code.text.push_str(text);
     }
 
-    /// Reads a part of the template. Blocks that begin in it end with it.
+    /// Close blocks opened in this fragment before returning to the enclosing template.
     fn part(&mut self, range: Range<usize>, depth: usize) {
         if depth == MAX_PARTS {
             return self.out.broken.push(range);
@@ -179,8 +164,6 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Adds code with something around it. If it cannot stand there, a call takes its place that
-    /// says that nobody knows what happens.
     fn wrap(&mut self, before: &str, code: &Range<usize>, after: &str) {
         self.add(before);
         if is_whole(self.text(code)) {
@@ -188,12 +171,12 @@ impl<'s> Reader<'s> {
         } else {
             self.unknown(code);
         }
-        // The code can end with a comment.
+        // Keep a trailing line comment from swallowing the wrapper.
         self.add("\n");
         self.add(after);
     }
 
-    /// Code that cannot stand in the text. It can change all variables that it mentions.
+    /// Model an isolated fragment as a possible write to every variable it mentions.
     fn unknown(&mut self, code: &Range<usize>) {
         self.out.broken.push(code.clone());
         self.add(DIRECTIVE);
@@ -210,7 +193,6 @@ impl<'s> Reader<'s> {
         self.add(")");
     }
 
-    /// Reads a node and returns the next one to look at.
     fn node(&mut self, nodes: &[Node], at: usize, depth: usize) -> usize {
         let node = &nodes[at];
         let name = || {
@@ -222,7 +204,6 @@ impl<'s> Reader<'s> {
                 self.comment(&node.range, depth);
                 return node.next;
             }
-            // Blade is not looked for in it.
             "verbatim" => return node.next,
             "raw_text" => self.part(node.range.clone(), depth + 1),
             "php_only" => self.php(nodes, at),
@@ -243,8 +224,7 @@ impl<'s> Reader<'s> {
         at + 1
     }
 
-    /// Comments of Blade can say what variables are. Those of HTML are in the page, with what the
-    /// PHP in them prints.
+    /// Blade comments contribute only `@var` hints; HTML comments can contain executable PHP.
     fn comment(&mut self, range: &Range<usize>, depth: usize) {
         let text = self.text(range);
         let Some(inner) = text.strip_prefix("{{--") else {
@@ -259,12 +239,11 @@ impl<'s> Reader<'s> {
             self.out
                 .code
                 .copy(self.source, &(start..start + inner.len()));
-            // It says something about the statement behind it, and that can be another comment.
+            // Give each `@var` its own statement, even between adjacent comments.
             self.add("*/;\n");
         }
     }
 
-    /// The content of an echo or of a block of PHP.
     fn php(&mut self, nodes: &[Node], at: usize) {
         let sign = &nodes[at - 1];
         let before = match sign.kind {
@@ -272,7 +251,7 @@ impl<'s> Reader<'s> {
             "php_tag" => match self.text(&sign.range).trim_start() {
                 "<?=" => "echo ",
                 "<?php" => "",
-                // It is something else, such as `<?xml ... ?>`.
+                // Exclude non-PHP processing instructions such as `<?xml ... ?>`.
                 _ => return,
             },
             _ => "",
@@ -280,7 +259,6 @@ impl<'s> Reader<'s> {
         self.wrap(before, &nodes[at].range, ";\n");
     }
 
-    /// A directive without an end.
     fn directive(&mut self, name: &str, arguments: Option<Range<usize>>) {
         let lower = name.to_ascii_lowercase();
         match (&*lower, arguments) {
@@ -307,7 +285,7 @@ impl<'s> Reader<'s> {
                 Err(_) => self.wrap("if (", &value, &format!(") {lower};\n")),
             },
             ("use", Some(value)) => self.import(&value),
-            // Their ends are missing.
+            // An unmatched directive must not change the surrounding control flow.
             ("for" | "foreach" | "forelse" | "while" | "switch", Some(value)) => {
                 self.unknown(&value);
                 self.add(";\n");
@@ -318,10 +296,9 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Adds the arguments of a directive as those of a call.
     fn call(&mut self, name: &str, lower: &str, arguments: &Range<usize>) {
         let text = self.text(arguments).trim_start();
-        // Rules of CSS look like directives.
+        // Avoid interpreting CSS at-rules as custom Blade directives.
         if !is_known(name) && !text.starts_with(['\'', '"', '[', '\\']) && !text.contains('$') {
             return;
         }
@@ -338,12 +315,10 @@ impl<'s> Reader<'s> {
         self.wrap(&format!("{DIRECTIVE}{kind}("), arguments, ");\n");
     }
 
-    /// A directive with an end.
     fn block(&mut self, name: &str, arguments: Option<Range<usize>>) {
         let lower = name.to_ascii_lowercase();
         let mut open = Open::Other;
         match (&*lower, arguments) {
-            // The code comes as a node of its own.
             ("php", _) => return,
             ("foreach" | "forelse" | "for", Some(value)) => {
                 let before = match is_whole(self.text(&value)) {
@@ -358,7 +333,7 @@ impl<'s> Reader<'s> {
             }
             ("while", Some(value)) => self.wrap("while (", &value, ") {\n"),
             ("switch", Some(value)) => {
-                // Something can stand in front of the first case.
+                // A synthetic case lets PHP parse content before the first `@case`.
                 self.wrap("switch (", &value, ") {\ncase 0:\n");
                 open = Open::Switch;
             }
@@ -380,14 +355,13 @@ impl<'s> Reader<'s> {
                 if let Some(arguments) = arguments {
                     self.call(name, &lower, &arguments);
                 }
-                // This runs once, with the variables that are there.
+                // Model unrecognized blocks as straight-line code in the current scope.
                 self.add("{\n");
             }
         }
         self.open.push(open);
     }
 
-    /// `@else`, or `@elseif` and its relatives with a condition.
     fn branch(&mut self, name: &str, condition: Option<Range<usize>>) {
         let has_condition = !name.is_empty();
         let Some(Open::If(has_else)) = self.open.last_mut() else {
@@ -423,7 +397,7 @@ impl<'s> Reader<'s> {
             rest = start + length + 1;
         }
         if names.is_empty() {
-            // Without quotes, they are written as in PHP.
+            // Unquoted `@use` arguments follow PHP import syntax.
             names.push(0..text.len());
         }
         let is_name = |range: &Range<usize>| {
@@ -440,7 +414,7 @@ impl<'s> Reader<'s> {
         }
         for (before, name) in ["use ", " as "].iter().zip(names) {
             self.imports.text.push_str(before);
-            // `'App\\Models\\User'` has two for each `\`.
+            // Collapse escaped namespace separators without shifting subsequent source spans.
             let mut from = arguments.start + name.start;
             for piece in text[name].split_inclusive("\\\\") {
                 let length = piece.len() - usize::from(piece.ends_with("\\\\"));
@@ -451,7 +425,6 @@ impl<'s> Reader<'s> {
         self.imports.text.push_str(";\n");
     }
 
-    /// The name in a tag, and the attributes behind it.
     fn tag(&mut self, nodes: &[Node], at: usize) {
         let node = &nodes[at];
         let (name, range) = (self.text(&node.range), node.range.clone());
@@ -475,7 +448,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Attributes with `:` in front have PHP as their value.
+    /// A single `:` introduces PHP; `::` escapes the binding syntax.
     fn attribute(&mut self, parts: &[Node]) {
         let part = |kind: &str| parts.iter().find(|part| part.kind == kind);
         let Some(name) = part("attribute_name") else {
@@ -501,7 +474,6 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// Whether a block runs only if something holds.
 fn is_condition(name: &str) -> bool {
     matches!(
         name,
@@ -526,7 +498,7 @@ fn is_condition(name: &str) -> bool {
     )
 }
 
-/// The length of a text such as `<<<END`, up to the line that starts with its word.
+/// Byte length through the heredoc terminator, if unambiguous.
 fn heredoc(code: &str) -> Option<usize> {
     let is_part = |letter: char| letter.is_alphanumeric() || letter == '_';
     let (first, _) = code.split_once('\n')?;
@@ -540,7 +512,7 @@ fn heredoc(code: &str) -> Option<usize> {
         if let Some(rest) = rest.filter(|rest| !rest.starts_with(is_part)) {
             return Some(at + line.len() - rest.len());
         }
-        // Code in the text can have another one with the same word.
+        // Interpolated code can contain a nested heredoc with the same label.
         if line.contains("<<<") {
             return None;
         }
@@ -549,13 +521,12 @@ fn heredoc(code: &str) -> Option<usize> {
     None
 }
 
-/// Whether some code can stand between other code: everything that begins in it ends there, and
-/// nothing else does.
+/// Reject fragments that could escape their PHP wrapper or consume adjacent code.
 fn is_whole(code: &str) -> bool {
     let bytes = code.as_bytes();
     let mut open = Vec::new();
     let mut at = 0;
-    // The last byte that is no space and in no comment.
+    // Last non-whitespace byte outside comments.
     let mut last = b' ';
     while at < bytes.len() {
         let rest = &bytes[at..];
@@ -570,7 +541,7 @@ fn is_whole(code: &str) -> bool {
                     return false;
                 }
             }
-            // An echo in the arguments of a directive is a mistake.
+            // Blade echoes are invalid inside directive arguments.
             b'{' if rest.starts_with(b"{{") => return false,
             b'(' | b'[' | b'{' => open.push(rest[0]),
             b')' | b']' | b'}' => {
@@ -615,7 +586,7 @@ fn is_whole(code: &str) -> bool {
         }
         at += 1;
     }
-    // `foreach (...):` in one block of PHP ends in another one.
+    // Alternative syntax can span PHP blocks, e.g. `foreach (...):` and `endforeach`.
     let first = code.trim_ascii_start();
     let is_end = ["end", "else", "case ", "default:"];
     let is_end = is_end.iter().any(|word| first.starts_with(word)) && first.ends_with([';', ':']);

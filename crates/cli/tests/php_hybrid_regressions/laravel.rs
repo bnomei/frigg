@@ -1,4 +1,4 @@
-//! Integration regressions for Laravel PHP hybrid retrieval across Livewire components, Blade views, and UI witnesses.
+//! Laravel hybrid ranking across Livewire components, Blade views, and bootstrap providers.
 
 use super::*;
 

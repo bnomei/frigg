@@ -1,4 +1,4 @@
-//! Says what a file declares, and what each of its names refers to.
+//! Emits JVM declarations, references and open names for one source file.
 
 use frigg_scip::{Definition, Key, Name, SymbolKind, Target, Writer};
 
@@ -20,13 +20,13 @@ pub(crate) fn resolve(
 ) {
     let cache = Cache::default();
     let mut said = Vec::new();
-    // A file that could not be read before is not read again, because that can take seconds.
+    // Skip a second parse when declaration extraction failed.
     let is_readable = view.ask(Question::File(Name::of(path))).is_some();
     let ast = is_readable
         .then(|| crate::read(path, text, view.budget()))
         .flatten();
     if ast.is_none() {
-        // Nothing is resolved, so the summary has to say that this file is not finished.
+        // Exhaustion marks the file unfinished in the update summary.
         let _ = view.budget().spend(usize::MAX);
     }
     if let Some(ast) = ast
@@ -51,7 +51,7 @@ pub(crate) fn resolve(
     }
     open_rest(path, text, said, out);
     if cache.is_unfinished() {
-        // The names that this is about are open. This is for the summary.
+        // Open links are already emitted; report the incomplete traversal in the summary.
         let _ = view.budget().spend(usize::MAX);
     }
 }
@@ -60,7 +60,7 @@ fn range(span: Span) -> std::ops::Range<usize> {
     span.start as usize..span.end as usize
 }
 
-/// Writes what is found out, and remembers which names it was about.
+/// Tracks emitted spans so recovery only marks unvisited names open.
 struct Says<'s, 'w, 'a, 'p> {
     out: &'s mut Writer<'w, Jvm>,
     text: &'s str,
@@ -79,12 +79,12 @@ impl Sink for Says<'_, '_, '_, '_> {
         let is_broken = self.is_broken(at);
         let at = range(at);
         match link {
-            // What comes after something that is too deep could depend on it.
+            // Later expressions can depend on a subtree skipped at the depth limit.
             _ if is_broken || self.view.cache.is_cut() => self.out.open(at),
             Link::Key(key) => self.out.refer(at, key),
             Link::Expected(key) => {
                 self.out.refer(at.clone(), key);
-                // What this platform has for it, unless the code is for several.
+                // Link the platform implementation only when the visible `actual` is unique.
                 if let [actual] = &*self.view.actuals(key) {
                     self.out.refer(at, *actual);
                 }
@@ -111,7 +111,6 @@ impl Sink for Says<'_, '_, '_, '_> {
 }
 
 impl<'s> Says<'s, '_, '_, '_> {
-    /// Whether something is in code that could not be read, where anything can be missing.
     fn is_broken(&self, at: Span) -> bool {
         let after = self.broken.partition_point(|broken| broken.end <= at.start);
         let next = self.broken.get(after);
@@ -130,8 +129,7 @@ impl<'s> Says<'s, '_, '_, '_> {
     }
 }
 
-/// Leaves all names open about which nothing was said, because the code around them could not be
-/// read or followed.
+/// Leave unvisited names open after parse or resolution failures.
 fn open_rest(path: &str, text: &str, mut said: Vec<Span>, out: &mut Writer<'_, Jvm>) {
     said.sort_unstable();
     let mut said = said.iter().peekable();
@@ -154,7 +152,7 @@ struct File<'f, 'a, 'p, 's, 'w> {
 }
 
 impl File<'_, '_, '_, '_, '_> {
-    /// Everything that the file declares, except for variables.
+    /// Local variables are emitted separately during expression analysis.
     fn declarations(&mut self) {
         let facts = &self.ast.facts;
         for (index, class) in facts.classes.iter().enumerate() {
@@ -259,7 +257,7 @@ impl File<'_, '_, '_, '_, '_> {
             self.type_parameter(own.key, parameter.name.span);
         }
         for (number, (own, value)) in info.values.iter().zip(&member.values).enumerate() {
-            // A property is declared at the same place, and all names lead to that one.
+            // Constructor properties share their parameter's span and own its references.
             if own.property.is_none() {
                 let ty = types.and_then(|types| types.values.get(number));
                 let what = Definition {
@@ -271,7 +269,6 @@ impl File<'_, '_, '_, '_, '_> {
         }
     }
 
-    /// The types in declarations.
     fn head(&mut self) {
         let facts = &self.ast.facts;
         for index in 0..facts.classes.len() {
@@ -305,7 +302,7 @@ impl File<'_, '_, '_, '_, '_> {
         }
     }
 
-    /// Everything that an import adds. Several functions can have the name.
+    /// One import can refer to several overloads.
     fn import(&mut self, index: usize) {
         let import = &self.ast.facts.imports[index];
         if import.path.is_empty() {
@@ -356,7 +353,7 @@ impl File<'_, '_, '_, '_, '_> {
             }
             last.extend(members.iter().map(|key| view.link_to_member(*key)));
             if last.is_empty() && used == 0 && view.imports_own(index) {
-                // A tool can generate it.
+                // A missing project import may refer to generated code.
                 last.push(Link::Open);
             }
         }
@@ -387,7 +384,7 @@ impl File<'_, '_, '_, '_, '_> {
             }
         }
         if used == names.len() {
-            // The class was said above, and functions can have the same name.
+            // The class link is already emitted; include same-named functions as well.
             for link in last.iter().skip(1) {
                 if let (true, Some(span)) = (link.is_known(), spans.last()) {
                     self.says.link(*span, *link);

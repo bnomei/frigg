@@ -1,7 +1,4 @@
-//! Selection predicates over query text signals (CLI mentions, anchors, excerpt matches).
-//!
-//! Leaves extract CLI mentions, path anchors, and excerpt-match signals from normalized query
-//! text.
+//! Query-only selection predicates for CLI mentions, exact terms, and identifier or Blade anchors.
 
 use super::{PredicateLeaf, SelectionFacts};
 

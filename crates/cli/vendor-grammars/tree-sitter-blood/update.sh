@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Regenerates crates/grammars/blood from the grammar inside anomalyco/blood, and fetches `std.sig`, the
-# public declarations of the standard library, from a Blood release.
+# Regenerate the Blood parser and fetch `std.sig`, the public standard library
+# declarations from an anomalyco/blood release.
 #
 #   crates/cli/vendor-grammars/tree-sitter-blood/update.sh [commit [release]]
 #
-# Without arguments it rebuilds what crates/grammars/blood/UPSTREAM and the UPSTREAM file here pin.
-# Needs git, cargo, npx, curl and sha256sum.
+# The grammar commit defaults to crates/grammars/blood/UPSTREAM. The release
+# defaults to the local UPSTREAM pin; changing it records a new archive digest.
+# Requires git, cargo, npx, curl and sha256sum.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

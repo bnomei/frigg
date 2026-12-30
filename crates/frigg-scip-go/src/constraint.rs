@@ -1,15 +1,11 @@
-//! Which files belong together, by their build constraints and names.
-//!
-//! A package is not one set of files. It is another one for every system and every set of build
-//! tags, and a name can be declared in several of these sets. So every file is resolved in one
-//! [`World`]: the first system, in the order of [`SYSTEMS`], for which the file is built.
+//! Selects a single build [`World`] per file from Go filename suffixes and build directives.
+//! Package lookup uses that build to distinguish platform-specific declarations.
 
 use std::collections::BTreeMap;
 
 use crate::RELEASE;
 
-/// Systems in the order in which they are tried. Linux on x86-64 comes first, so a name with a
-/// declaration for each system leads to the one for Linux, unless the file is for another system.
+/// Target preference order; portable files default to Linux on amd64.
 const SYSTEMS: &[(&str, &str)] = &[
     ("linux", "amd64"),
     ("darwin", "arm64"),
@@ -64,7 +60,7 @@ const SYSTEMS: &[(&str, &str)] = &[
     ("js", "wasm"),
     ("wasip1", "wasm"),
     ("zos", "s390x"),
-    // Names of files know these, but no released Go builds for them.
+    // Recognized filename suffixes without a supported Go target.
     ("aix", "ppc"),
     ("hurd", "amd64"),
     ("nacl", "amd64p32"),
@@ -81,40 +77,38 @@ const SYSTEMS: &[(&str, &str)] = &[
 
 const NO_UNIX: &[&str] = &["js", "nacl", "plan9", "wasip1", "windows", "zos"];
 
-/// Longer constraints are not read.
 const MAX_LENGTH: usize = 4_096;
 const MAX_DEPTH: u32 = 50;
 
-/// How many steps it can take to find the tags for a constraint, for every part of it and at least.
+/// The tag search shares one base budget plus a per-term allowance across targets.
 const STEPS_PER_TERM: usize = 20;
 const MIN_STEPS: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Term {
-    /// Something that the system decides.
+    /// Fixed by the target, compiler or Go release.
     System(Box<str>),
-    /// Something that somebody sets for a build.
+    /// Configurable build tag.
     Tag(Box<str>),
     Not(Box<Term>),
     All(Vec<Term>),
     Any(Vec<Term>),
 }
 
-/// When a file is built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Constraint {
     term: Term,
-    /// How many parts it has.
+    /// Estimated term count for work accounting.
     pub size: usize,
-    /// False if it is too long, or no constraint.
+    /// False for oversized or malformed constraints.
     is_known: bool,
 }
 
-/// A system with the build tags that are not as usual.
+/// A target and its overrides to the default build tags.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct World {
     system: usize,
-    /// Sorted.
+    /// Sorted by tag for binary search.
     tags: Vec<(Box<str>, bool)>,
 }
 
@@ -124,7 +118,7 @@ impl World {
         tags: Vec::new(),
     };
 
-    /// Whether files are only built by themselves, for example with `go run`.
+    /// Files tagged `ignore` are treated as standalone programs.
     pub(crate) fn is_ignored(&self) -> bool {
         self.is_on("ignore")
     }
@@ -147,7 +141,6 @@ impl Term {
     }
 }
 
-/// Whether a system has something that a constraint calls so.
 fn has_system(tag: &str, (os, arch): (&str, &str)) -> bool {
     match (tag, os) {
         ("gc", _) | ("linux", "android") | ("solaris", "illumos") | ("darwin", "ios") => true,
@@ -161,8 +154,7 @@ fn has_system(tag: &str, (os, arch): (&str, &str)) -> bool {
     }
 }
 
-/// Whether a tag is on when nobody sets it. The experiments are what `go list` prints for the
-/// [`RELEASE`] of Go.
+/// Default tags include the experiments reported by `go list` for [`RELEASE`].
 fn is_usual(tag: &str) -> bool {
     match tag.strip_prefix("goexperiment.") {
         Some(experiment) => matches!(
@@ -237,8 +229,7 @@ impl Reader<'_> {
     }
 }
 
-/// Reads `// +build` lines: all of them have to hold, for each one of its words, and for a word
-/// all of its parts between commas.
+/// Legacy `// +build`: AND across lines, OR across words, AND across comma-separated tags.
 fn old_constraint(text: &str) -> Vec<Term> {
     let part = |part: &str| match part.strip_prefix('!') {
         Some(tag) => Term::Not(Box::new(Term::of(tag))),
@@ -251,14 +242,13 @@ fn old_constraint(text: &str) -> Vec<Term> {
         .collect()
 }
 
-/// The part of a constraint that comes from the name of a file, such as `poll_linux_arm64.go`.
-/// Two files with the same end and the same text have the same constraint.
+/// Extracts the OS and architecture suffixes used to group equivalent file constraints.
 pub(crate) fn name_tags(path: &str) -> (&str, &str) {
     let name = path.rsplit('/').next().unwrap_or(path);
     // Only the part before the first `.` counts, so `x_windows.gen.go` is for Windows.
     let name = name.split('.').next().unwrap_or(name);
     let name = name.strip_suffix("_test").unwrap_or(name);
-    // What comes before the first `_` never counts.
+    // Only suffixes after an underscore count as build tags.
     let Some((_, rest)) = name.split_once('_') else {
         return ("", "");
     };
@@ -277,7 +267,7 @@ pub(crate) fn name_tags(path: &str) -> (&str, &str) {
 }
 
 impl Constraint {
-    /// Reads the constraint of a file from the comments before its package and from its name.
+    /// Combines the header constraint with filename tags.
     pub(crate) fn new(text: &str, (os, arch): (&str, &str)) -> Self {
         let mut terms = Vec::new();
         for tag in [os, arch] {
@@ -288,7 +278,7 @@ impl Constraint {
         let mut size = terms.len() + 1;
         let mut is_known = text.len() <= MAX_LENGTH;
         if !is_known {
-            // Nothing of it is read.
+            // An oversized header invalidates the entire constraint, including filename tags.
         } else if let Some(new) = text.strip_prefix("//go:build ") {
             let mut reader = Reader {
                 rest: new,
@@ -313,9 +303,8 @@ impl Constraint {
         }
     }
 
-    /// Whether a file with this constraint is certainly built in a world.
     pub(crate) fn holds(&self, world: &World) -> bool {
-        /// It cannot go deeper than what [`Reader`] has read.
+        // Reader depth bounds recursion over the parsed constraint.
         fn holds(term: &Term, world: &World) -> bool {
             match term {
                 Term::System(tag) => has_system(tag, SYSTEMS[world.system]),
@@ -328,15 +317,14 @@ impl Constraint {
         self.is_known && holds(&self.term, world)
     }
 
-    /// Whether a file with this constraint is built together with one that has the `other`, whatever
-    /// that says.
+    /// Conservative implication check for files without a known build.
     pub(crate) fn is_always_with(&self, other: &Self) -> bool {
         let is_empty = matches!(&self.term, Term::All(terms) if terms.is_empty());
         self.is_known && other.is_known && (is_empty || self.term == other.term)
     }
 
-    /// The world in which a file with this constraint is looked at. `None` if there is none, or
-    /// nobody knows which one.
+    /// Prefers default tags across all targets. Unknown constraints, unsatisfiable constraints
+    /// and exhausted search budgets all yield `None`.
     pub(crate) fn world(&self) -> Option<World> {
         if !self.is_known {
             return None;
@@ -357,7 +345,6 @@ impl Constraint {
             if let Some(tags) = search.solve(vec![(&self.term, true)], BTreeMap::new()) {
                 let tags = tags.into_iter();
                 let tags = tags.filter(|(tag, is_on)| *is_on != is_usual(tag));
-                // The tree already has them in order.
                 let tags = tags.map(|(tag, is_on)| (tag.into(), is_on)).collect();
                 return Some(World { system, tags });
             }
@@ -369,10 +356,9 @@ impl Constraint {
     }
 }
 
-/// Looks for build tags with which all goals are true or false as wanted.
+/// Bounded search for a consistent assignment of configurable build tags.
 struct Search {
     system: usize,
-    /// How many are left.
     steps: usize,
 }
 
@@ -383,7 +369,7 @@ impl Search {
         left.map(|_| ())
     }
 
-    /// Every call from itself takes steps, so there are not many inside of each other.
+    /// Charging each recursive branch bounds backtracking depth.
     fn solve<'c>(
         &mut self,
         mut goals: Vec<(&'c Term, bool)>,

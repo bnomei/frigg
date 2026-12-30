@@ -1,9 +1,5 @@
-//! Best-effort install of the production `frigg-first-code-search` skill into host skill dirs.
-//!
-//! Writes the files that are built into the binary into an existing skills root, or removes the
-//! skill tree on uninstall. Destination layout is researched host defaults. The parent `…/skills`
-//! directory is never invented, with one exception: Claude's documented `~/.claude/skills` leaf,
-//! and only when `~/.claude` already exists.
+//! Install or remove the bundled `frigg-first-code-search` skill in a host's skills directory.
+//! Only the `skills` leaf under an existing `~/.claude` may be created.
 
 use std::fs;
 use std::io;
@@ -13,10 +9,9 @@ use frigg::mcp::SKILL_FILES;
 
 use crate::cli_args::SkillProvider;
 
-/// Skill directory name under each host skills root.
 pub(crate) const SKILL_DIR_NAME: &str = "frigg-first-code-search";
 
-/// Path and text of a file of the skill.
+/// Relative installation path and embedded contents.
 type SkillFile = (&'static str, &'static str);
 
 macro_rules! host_file {
@@ -28,20 +23,9 @@ macro_rules! host_file {
     };
 }
 
-/// Files that only some hosts get. Every host gets [`SKILL_FILES`].
-///
-/// `mcp.json` is Amp's config shape: a flat `{"frigg": {...}}` map with `includeTools`. Claude
-/// reads neither that filename nor that shape (it wants `.mcp.json` with an `mcpServers` wrapper,
-/// and does not implement `includeTools` at all).
-///
-/// The Claude entries turn the copied tree into a skills-directory plugin: Claude Code loads any
-/// folder under a skills dir that holds `.claude-plugin/plugin.json` as a plugin, picking up the
-/// sibling `.mcp.json` and `hooks/hooks.json` with it. One `--skill-provider claude` therefore
-/// wires skill, MCP server, and PreToolUse hook together.
-///
-/// `agents/openai.yaml` is the OpenAI prompt variant. Claude does not get it, because `agents/` is
-/// a default Claude plugin component directory: Claude Code would look for agents in it, or report
-/// an ignored folder in `claude plugin list` when the manifest names another one.
+/// Host-specific additions to [`SKILL_FILES`]. Amp reads a flat `mcp.json` with `includeTools`.
+/// Claude loads `.mcp.json` and PreToolUse hooks through the plugin manifest. Exclude the OpenAI
+/// prompt from Claude because the plugin loader interprets `agents/` as agent definitions.
 const HOST_FILES: &[(SkillFile, &[SkillProvider])] = &[
     (host_file!("mcp.json"), &[SkillProvider::Amp]),
     (
@@ -67,16 +51,12 @@ pub(crate) struct SkillInstallPlan {
     pub(crate) provider: SkillProvider,
     pub(crate) skills_parent: Option<PathBuf>,
     pub(crate) dest: Option<PathBuf>,
-    /// The one directory this plan authorizes creating, if any.
-    ///
-    /// Holds the path rather than a permission bit so apply can confirm it is creating exactly
-    /// what planning approved, and never re-derives the decision from ambient environment state.
+    /// Authorize one exact parent path, independent of environment changes before apply.
     pub(crate) parent_to_create: Option<PathBuf>,
     pub(crate) action: SkillInstallAction,
     pub(crate) reason: String,
 }
 
-/// Planned or applied skill-tree install action for host skill directories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillInstallAction {
     Create,
@@ -119,14 +99,7 @@ impl SkillProvider {
     }
 }
 
-/// Candidate parent skills directories for a provider (first existing dir wins).
-///
-/// Best-effort researched defaults (macOS/`~` style; same relative layout on Linux):
-/// - Amp: `~/.config/agents/skills`, then `~/.config/amp/skills`, then project `.agents/skills`
-/// - Claude: `~/.claude/skills`, then project `.claude/skills`
-/// - Codex: `~/.codex/skills`
-/// - Cursor: project `.cursor/skills`, then `~/.cursor/skills`
-/// - Copilot: project `.github/skills` (CI), then `~/.copilot/skills`
+/// Candidate skills directories in host-specific preference order.
 pub(crate) fn skill_parent_candidates(
     provider: SkillProvider,
     workspace_root: &Path,
@@ -168,11 +141,7 @@ pub(crate) fn skill_parent_candidates(
     candidates
 }
 
-/// Pick the first candidate parent skills directory that already exists as a directory.
-///
-/// An existing parent always wins over one Frigg could create, even when the creatable one ranks
-/// higher in `skill_parent_candidates`. A repo with `.claude/skills` checked in therefore keeps
-/// receiving the install, rather than having it move to a freshly created `~/.claude/skills`.
+/// An existing project directory outranks a personal directory that would need creation.
 pub(crate) fn resolve_existing_skills_parent(
     provider: SkillProvider,
     workspace_root: &Path,
@@ -183,17 +152,7 @@ pub(crate) fn resolve_existing_skills_parent(
         .find(|path| path.is_dir())
 }
 
-/// A skills parent Frigg may create when none exists yet.
-///
-/// Refusing to create the parent is the right default for a host whose layout Frigg is guessing:
-/// inventing `…/skills` somewhere wrong leaves litter the user never asked for. Claude is not a
-/// guess. `~/.claude/skills` is the documented personal skills directory, so on a machine where
-/// the user has Claude but has never written a skill, skipping produces no skill and an install
-/// that quietly did nothing.
-///
-/// The gate is `~/.claude` already existing. That directory is Claude's own, so its presence means
-/// Claude is set up here; its absence means Frigg would be creating a config tree for a tool that
-/// is not installed. Only the `skills` leaf is ever created, never `~/.claude` itself.
+/// Require Claude's own configuration directory as evidence that the host is installed.
 pub(crate) fn creatable_skills_parent(
     provider: SkillProvider,
     home: Option<&Path>,
@@ -217,14 +176,13 @@ pub(crate) fn plan_skill_install(
     uninstall: bool,
 ) -> SkillInstallPlan {
     let existing_parent = resolve_existing_skills_parent(provider, workspace_root, home);
-    // Uninstall never creates anything: with no parent there is nothing installed to remove.
+    // Uninstall must not create a missing parent.
     let creatable_parent = if uninstall {
         None
     } else {
         creatable_skills_parent(provider, home)
     };
 
-    // Record which source won: apply confirms against this exact path before any mkdir.
     let parent_to_create = existing_parent
         .is_none()
         .then(|| creatable_parent.clone())
@@ -304,8 +262,7 @@ pub(crate) fn plan_skill_install(
         dest: Some(dest),
         action,
         reason: match &parent_to_create {
-            // Creating a directory under the user's home is the one exception to this module's
-            // never-invent-a-parent rule, so it has to be visible in --dry-run and in the log.
+            // Include home-directory creation in dry-run output.
             Some(path) => format!("{reason} creating-skills-parent:{}", path.display()),
             None => reason.to_owned(),
         },
@@ -313,9 +270,7 @@ pub(crate) fn plan_skill_install(
     }
 }
 
-/// Apply a planned skill install (write tree or remove).
-///
-/// Creates the parent skills directory only when the plan set `create_parent`.
+/// Apply the planned tree replacement or removal without resolving the destination again.
 pub(crate) fn apply_skill_install(plan: &SkillInstallPlan) -> io::Result<()> {
     match plan.action {
         SkillInstallAction::Skipped | SkillInstallAction::Unchanged => Ok(()),
@@ -345,13 +300,10 @@ pub(crate) fn apply_skill_install(plan: &SkillInstallPlan) -> io::Result<()> {
                 .as_ref()
                 .ok_or_else(|| io::Error::other("skill install missing skills parent"))?;
             if !parent.is_dir() {
-                // Only the parent the plan itself judged creatable, and only its leaf directory:
-                // `create_dir` rather than `create_dir_all` so a missing grandparent still fails
-                // instead of materializing a config tree for a host that is not installed.
+                // Nonrecursive creation fails if the host's configuration directory disappeared.
                 if plan.parent_to_create.as_deref() == Some(parent.as_path()) {
                     fs::create_dir(parent).map_err(|err| {
-                        // `exists()` follows symlinks, so a dangling link reads as absent during
-                        // planning and then collides here. Say that rather than the bare EEXIST.
+                        // A dangling symlink looks absent to `exists()` but collides at mkdir.
                         let detail = if fs::symlink_metadata(parent).is_ok() {
                             "path already exists as a symlink or non-directory; remove or repoint it"
                         } else {
@@ -389,7 +341,6 @@ pub(crate) fn apply_skill_install(plan: &SkillInstallPlan) -> io::Result<()> {
     }
 }
 
-/// The files of this binary's skill that `provider` gets.
 fn provider_files(provider: SkillProvider) -> impl Iterator<Item = SkillFile> {
     let host_files = HOST_FILES
         .iter()
@@ -439,11 +390,8 @@ fn collect_relative_files_rec(
     Ok(())
 }
 
-/// Stage the assets this provider should receive under the existing skills parent, then
-/// rename into place. Leaves the previous dest intact if staging fails.
-///
-/// Promotion swaps the whole directory, so an asset a previous Frigg installed but this provider
-/// no longer owns is dropped rather than merged forward.
+/// Stage before renaming so staging failures leave the installed tree intact.
+/// Replacing the entire directory removes assets outside the provider's file set.
 fn write_skill_tree_atomic(
     dest: &Path,
     skills_parent: &Path,
@@ -521,7 +469,6 @@ fn write_provider_files(dest: &Path, provider: SkillProvider) -> io::Result<()> 
     Ok(())
 }
 
-/// Resolve `$HOME` for skill path candidates (macOS/Linux).
 pub(crate) fn resolve_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
@@ -532,8 +479,6 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    /// The upgrade path: an older Frigg copied the whole tree, so an existing install carries an
-    /// asset this provider no longer owns. Adopting again must drop it and then settle.
     #[test]
     fn install_drops_asset_left_by_a_previous_unfiltered_install() {
         let root = temp_dir("skill-stale-root");
@@ -541,7 +486,7 @@ mod tests {
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude/skills")).expect("skills parent");
 
-        // What an older, unfiltered Frigg would have left behind.
+        // Simulate a tree containing assets for multiple providers.
         let dest = home.join(".claude/skills").join(SKILL_DIR_NAME);
         fs::create_dir_all(&dest).expect("dest");
         fs::write(dest.join("SKILL.md"), "version=test-skill\n").expect("stale skill md");
@@ -568,8 +513,7 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// Guards the manifest fields that are easy to get silently wrong: a version pin that drifts
-    /// from the crate, and the skills path that older Claude Code needs to load the root SKILL.md.
+    // Older Claude Code versions need an explicit skills path for a root-level SKILL.md.
     #[test]
     fn bundled_claude_plugin_manifest_is_well_formed() {
         let (_, manifest) = provider_files(SkillProvider::Claude)
@@ -604,8 +548,6 @@ mod tests {
         );
     }
 
-    /// A machine with Claude but no skill ever written: `~/.claude` exists, `~/.claude/skills`
-    /// does not. Skipping here is what made `--skill-provider claude` quietly do nothing.
     #[test]
     fn creates_the_claude_skills_leaf_when_claude_home_exists() {
         let root = temp_dir("skill-create-root");
@@ -645,8 +587,6 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// Without `~/.claude`, Claude is not set up on this machine and Frigg must not invent a
-    /// config tree for it.
     #[test]
     fn does_not_create_claude_home_itself() {
         let root = temp_dir("skill-nohome-root");
@@ -662,7 +602,6 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// The exception is Claude-only. Other hosts keep the conservative never-create rule.
     #[test]
     fn other_providers_still_never_create_their_skills_parent() {
         let home = temp_dir("skill-other-home");
@@ -686,7 +625,6 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// Uninstall must not create anything: with no parent there is nothing installed to remove.
     #[test]
     fn uninstall_does_not_create_the_claude_skills_leaf() {
         let root = temp_dir("skill-uninst-root");
@@ -708,7 +646,6 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// A regular file sitting at `~/.claude/skills` must never be clobbered.
     #[test]
     fn refuses_to_replace_a_file_at_the_claude_skills_path() {
         let root = temp_dir("skill-filepath-root");
@@ -731,8 +668,6 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// `exists()` follows symlinks, so a dangling link reads as absent while planning and then
-    /// collides at mkdir. That must fail with an actionable message, not a panic or a bare EEXIST.
     #[test]
     fn reports_a_dangling_symlink_at_the_claude_skills_path() {
         let root = temp_dir("skill-symlink-root");
@@ -754,7 +689,6 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// The parent appearing between plan and apply is benign: apply rechecks and proceeds.
     #[test]
     fn tolerates_the_skills_parent_appearing_after_planning() {
         let root = temp_dir("skill-race-root");
@@ -883,11 +817,7 @@ mod tests {
         fs::remove_dir_all(home).ok();
     }
 
-    /// Unique temp path per call.
-    ///
-    /// A timestamp alone is not enough: these tests run on parallel threads and the system clock
-    /// is coarser than nanoseconds, so two concurrent calls can read the same value and hand two
-    /// tests the same directory. The pid and counter make collisions impossible.
+    // Parallel tests can read the same timestamp, so include the PID and a per-process counter.
     fn temp_dir(stem: &str) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let unique = SystemTime::now()

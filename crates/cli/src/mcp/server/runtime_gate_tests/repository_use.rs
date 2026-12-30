@@ -1,10 +1,9 @@
-//! Caches of repositories that a session holds open without asking about them.
+//! Idle cache eviction while a session keeps a repository open and watched.
 
 use super::*;
 
 const KEPT_UNUSED: Duration = Duration::from_millis(300);
 
-/// A session with a watched repository.
 struct Session {
     root: PathBuf,
     server: FriggMcpServer,
@@ -110,7 +109,7 @@ async fn caches_stay_while_a_call_or_an_index_run_uses_the_repository() {
     let session = Session::start("caches-in-use");
     let call = session.call();
     assert_eq!(symbols_of(&call), ["first"]);
-    // A search goes on in such a clone after its client has gone.
+    // A blocking worker can outlive the client request.
     let search = call.clone();
     drop(call);
     tokio::time::sleep(3 * KEPT_UNUSED).await;
@@ -133,7 +132,7 @@ async fn caches_stay_while_a_call_or_an_index_run_uses_the_repository() {
 
 #[test]
 fn edits_reach_the_index_of_an_unused_repository_and_leave_its_caches_empty() {
-    // Other tests pretend that rust-analyzer is installed, and it would run instead of the resolver.
+    // Isolate the built-in resolver from other tests' fake rust-analyzer installations.
     let without_tools = temp_workspace_root("caches-of-unused-repository-bin");
     with_fake_precise_generator_path(&without_tools, || {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
@@ -153,7 +152,6 @@ fn edits_reach_the_index_of_an_unused_repository_and_leave_its_caches_empty() {
                 "the session still has the repository"
             );
 
-            // The edit starts an index run and then the resolver.
             let recent_generations = || {
                 let tasks = session.tasks.read().expect("tasks should not be poisoned");
                 let tasks = tasks.recent_tasks();

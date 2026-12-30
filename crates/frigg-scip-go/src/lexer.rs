@@ -1,11 +1,11 @@
-//! The tokens of a Go file.
+//! Go tokenization, implicit semicolons and delimiter matching with a recovery pass.
 
-/// What a token is. Everything that ends a statement at the end of a line is [`Tok::Newline`].
+/// `Tok::Newline` represents a line break that terminates a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Tok {
     End,
-    /// Text that no token starts with, or a text without an end.
+    /// Invalid token or unterminated literal.
     Bad,
     Newline,
     Semicolon,
@@ -81,9 +81,8 @@ pub(crate) enum Tok {
 pub(crate) struct Token {
     pub kind: Tok,
     pub start: u32,
-    /// Where the text ends. For an opening bracket, the number of the token that ends what it
-    /// opens: usually the closing bracket, and otherwise the token that made clear that there is
-    /// none.
+    /// Exclusive byte end, except on opening delimiters: token index of the matching
+    /// closer or recovery boundary.
     pub end: u32,
 }
 
@@ -123,31 +122,27 @@ struct Lexer<'t> {
     bytes: &'t [u8],
     at: usize,
     tokens: Vec<Token>,
-    /// Brackets that are still open.
     open: Vec<Open>,
-    /// For each kind of bracket, how many are open up to the last one of that kind.
+    /// Stack depth of the latest opener of each kind, or zero.
     last: [u32; 3],
-    /// Whether a closing bracket has no other one.
+    /// An unmatched closing delimiter also triggers a recovery pass.
     is_broken: bool,
-    /// Where brackets start that have no closing one.
+    /// Byte offsets of unmatched opening delimiters.
     lonely: Vec<u32>,
-    /// What [`Lexer::lonely`] was after going through the text before, if there was a mistake. Then
-    /// these brackets end with their line, and keywords at the start of a line show where
-    /// declarations are.
+    /// First-pass unmatched offsets. Recovery uses line ends and declaration keywords
+    /// to contain damage from missing delimiters.
     mistakes: Option<Vec<u32>>,
 }
 
 struct Open {
-    /// The number of the token.
     token: u32,
     kind: Tok,
-    /// The value in [`Lexer::last`] before it.
+    /// Previous stack depth for this delimiter kind.
     before: u32,
-    /// Whether it ends with its line, because the closing one is missing.
+    /// Recover at the line boundary instead of waiting for a matching delimiter.
     is_lonely: bool,
 }
 
-/// The place of a bracket in [`Lexer::last`].
 fn place(opening: Tok) -> usize {
     match opening {
         Tok::OpenParen => 0,
@@ -156,8 +151,7 @@ fn place(opening: Tok) -> usize {
     }
 }
 
-/// Splits a file into tokens. The last one is [`Tok::End`]. Returns `None` for a file that is larger
-/// than any place in it can tell.
+/// Returns a `Tok::End`-terminated stream, or `None` if offsets cannot fit in `u32`.
 pub(crate) fn tokens(text: &str) -> Option<Vec<Token>> {
     if text.len() >= u32::MAX as usize {
         return None;
@@ -198,7 +192,7 @@ impl Lexer<'_> {
         });
     }
 
-    /// Whether a line break after the last token ends a statement.
+    /// Go's implicit semicolon rule applies only after these tokens.
     fn can_end(&self) -> bool {
         self.tokens.last().is_some_and(|last| {
             matches!(
@@ -251,7 +245,7 @@ impl Lexer<'_> {
                     let rest = &self.bytes[start + 2..];
                     let end = rest.windows(2).position(|two| two == b"*/");
                     self.at = end.map_or(self.bytes.len(), |end| start + 2 + end + 2);
-                    // A comment over several lines counts as a line break.
+                    // Go counts a multiline comment as a line break.
                     if self.bytes[start..self.at].contains(&b'\n') {
                         self.newline(start);
                     }
@@ -281,7 +275,6 @@ impl Lexer<'_> {
         self.push(Tok::End, self.at);
     }
 
-    /// Where a byte is next, or the end of the file.
     fn find(&self, byte: u8) -> usize {
         let rest = &self.bytes[self.at..];
         let found = rest.iter().position(|other| *other == byte);
@@ -335,7 +328,7 @@ impl Lexer<'_> {
                 self.push(Tok::Newline, start);
                 self.close_all(end);
             }
-            // The rest of a function that ended too early declares nothing for others.
+            // Do not export indented declarations from a prematurely closed function.
             if self.mistakes.is_some() && !is_first && is_after_all {
                 return self.push(Tok::Bad, start);
             }
@@ -343,9 +336,8 @@ impl Lexer<'_> {
         self.push(kind, start);
     }
 
-    /// Whether `func` starts a declaration of the file. Then the one before it is not finished, and
-    /// all brackets that are still open miss their end. Formatted code has nothing else with `func`
-    /// at the start of a line.
+    /// In formatted code, a column-zero `func` with a name starts a declaration.
+    /// Treat preceding open delimiters as unterminated at this boundary.
     fn is_next_declaration(&self) -> bool {
         let end = self.find(b'\n');
         let mut line = self.text[self.at..end].trim_start();
@@ -463,7 +455,7 @@ impl Lexer<'_> {
         let start = self.at;
         self.at += 1;
         let before = self.last[place(kind)];
-        // Statements in braces have several lines, and so do declarations after `const (`.
+        // Blocks and grouped declarations can span lines even during recovery.
         let last = self.tokens.last().map(|last| last.kind);
         let is_group = matches!(last, Some(Tok::Const | Tok::Import | Tok::Type | Tok::Var));
         let lonely = self
@@ -483,7 +475,7 @@ impl Lexer<'_> {
     fn closing(&mut self, opening: Tok, kind: Tok) {
         let number = self.tokens.len() as u32;
         let last = self.last[place(opening)];
-        // A block does not end before its own bracket does.
+        // A stray `)` or `]` must not close an enclosing block.
         let is_found = last > 0 && last >= self.last[place(Tok::OpenBrace)];
         while is_found && self.open.len() as u32 > last {
             self.close_last(number, false);
@@ -497,7 +489,6 @@ impl Lexer<'_> {
         self.push(if is_found { kind } else { Tok::Bad }, start);
     }
 
-    /// Closes the last bracket at a token, which is another one for it or not.
     fn close_last(&mut self, end: u32, is_closed: bool) {
         let Some(open) = self.open.pop() else { return };
         self.last[place(open.kind)] = open.before;

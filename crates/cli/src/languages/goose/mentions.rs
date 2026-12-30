@@ -1,9 +1,6 @@
-//! What a name in Goose source refers to, judged by its place in the syntax tree.
-//!
-//! The rules are those of the language specification (§7.5 and §11.1): a local hides a function
-//! inside a function, which hides what the namespace declares, which hides what is outside of all
-//! namespaces. `x.f(a)` looks in the namespace of the type of `x` first. The type is only known
-//! where the source writes it, so a call on another value can mean every function of its name.
+//! Goose reference lookup and overload filtering (language specification §7.5 and §11.1).
+//! Locals shadow nested functions, then namespace and global declarations. `x.f(a)` prefers
+//! the receiver type's namespace; an unknown receiver leaves other namespaces in play.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -25,11 +22,10 @@ const ALIASES: &[SymbolKind] = &[SymbolKind::TypeAlias];
 const VARIABLES: &[SymbolKind] = &[SymbolKind::Const, SymbolKind::Static];
 const FUNCTIONS: &[SymbolKind] = &[SymbolKind::Function];
 
-/// How far the type of a value is followed through `let a = b`, parentheses, indexes and the like.
-/// It keeps deep nesting from using up the stack.
+/// Bounds recursion through `let a = b` chains, parentheses and indexing expressions.
 const MAX_STEPS: usize = 32;
 
-/// The symbols of a repository, and the indexes that tell which of them have a name.
+/// Repository symbols with matching name indexes and a resolved import graph.
 #[derive(Clone, Copy)]
 pub(crate) struct GooseSymbols<'a> {
     pub(crate) symbols: &'a [SymbolDefinition],
@@ -38,16 +34,15 @@ pub(crate) struct GooseSymbols<'a> {
     pub(crate) imports: &'a GooseImports,
 }
 
-/// What a name can refer to, as far as its own file tells. A call comes with its arguments.
+/// File-local interpretation of an identifier before project lookup.
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Mention<'a> {
     Namespace(&'a str),
-    /// Functions inside a function, by the starts of their declarations.
+    /// Nested overloads identified by declaration offset.
     Nested(Shared<usize>, Option<Arguments<'a>>),
     Type(Name<'a>),
-    /// A variant of the enum with this name.
     VariantOf(Name<'a>),
-    /// A name in a pattern: a constant, or a variant of an enum that has all of `variants`.
+    /// A constant or enum variant. With no known type, the enum must contain all `variants`.
     Pattern {
         constant: Name<'a>,
         variants: Shared<&'a str>,
@@ -60,16 +55,14 @@ enum Mention<'a> {
     Value(Name<'a>),
 }
 
-/// A name and the namespaces to look for it, in order. The empty one stands for names outside of
-/// all namespaces.
+/// Ordered namespace search for a name, with `""` denoting global scope.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Name<'a> {
     name: &'a str,
     namespaces: Vec<&'a str>,
 }
 
-/// What a call writes: values and functions in parentheses and in a block after them, and how many
-/// types in front.
+/// Argument types including trailing blocks, plus the count of explicit type arguments.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Arguments<'a> {
     values: Vec<Type<'a>>,
@@ -83,12 +76,12 @@ enum Type<'a> {
     Named(Name<'a>, &'a str),
     Array(Box<Self>),
     BuiltIn(BuiltIn),
-    /// That of a constant, variable or function that another file can declare.
+    /// Resolving the value's type may require a declaration from another file.
     OfValue(Name<'a>),
     Unknown,
 }
 
-/// Types that no namespace declares, as far as overloads need to tell them apart.
+/// Built-in type distinctions used for overload selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum BuiltIn {
     Bool,
@@ -96,29 +89,29 @@ enum BuiltIn {
     Function,
 }
 
-/// The parameters of a function, with type names that mean the same in every file.
+/// Parameter types qualified for comparison across files.
 struct Signature {
     parameters: Vec<ResolvedType>,
     required: usize,
     type_parameters: usize,
-    /// Type parameters that only a function or a written type can stand for, as no value has them.
+    /// Type parameters requiring a function argument or explicit type rather than a value.
     without_value: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum ResolvedType {
-    /// Full name of a struct or enum, and a variant or nothing.
+    /// Fully qualified type and optional variant (`""` for the whole type).
     Named(String, String),
     Array(Box<Self>),
     BuiltIn(BuiltIn),
     Unknown,
 }
 
-/// The mentions of one symbol.
+/// Reusable reference search across files that can share a program with the target.
 pub(crate) struct GooseReferences<'a> {
     lookup: Lookup<'a>,
     target: usize,
-    /// The target comes first.
+    /// Target first so an equally compatible overload cannot mask it.
     overloads: Overloads,
 }
 
@@ -140,14 +133,14 @@ impl<'a> GooseReferences<'a> {
         }
     }
 
-    /// Offsets in the source of the file at `path` that refer to the symbol.
+    /// Returns candidate byte offsets, or an empty set for unrelated or unparseable files.
     pub(crate) fn offsets_in(&self, path: &Path, source: &str) -> HashSet<usize> {
         if !self.lookup.files.contains(path) {
             return HashSet::new();
         }
         let name = self.lookup.symbols.symbols[self.target].name.as_str();
         with_file(source, |file| {
-            // Most mentions in a file say the same.
+            // Equivalent mentions in the same file share one overload lookup.
             let mut is_meant = HashMap::new();
             file.root
                 .descendants()
@@ -175,7 +168,8 @@ impl<'a> GooseReferences<'a> {
     }
 }
 
-/// The symbol that the name at `offset` refers to. Locals and fields refer to none.
+/// Resolves a byte offset, preferring the file's import closure before other program
+/// files and same-file declarations within each search. Locals and fields return `None`.
 pub(crate) fn goose_symbol_at(
     symbols: GooseSymbols<'_>,
     path: &Path,
@@ -190,11 +184,10 @@ pub(crate) fn goose_symbol_at(
             .find(|node| node.kind() == "identifier" && node.byte_range().contains(&offset))?;
         let mention = file.mention(node)?;
         let name = match mention {
-            // The source can use an alias of it.
+            // Namespace aliases need the expanded name rather than the source spelling.
             Mention::Namespace(name) => name,
             _ => file.text(node),
         };
-        // Another file of the program can import what this one does not.
         [
             symbols.imports.imported_by(path),
             symbols.imports.sharing_program_with(path),
@@ -210,6 +203,7 @@ pub(crate) fn goose_symbol_at(
             let fitting = lookup
                 .fitting(&mention, path, &overloads)
                 .collect::<Vec<_>>();
+            // Keep name-based candidates when no signature fits an incomplete call.
             if !fitting.is_empty() {
                 targets = fitting;
             }
@@ -220,17 +214,16 @@ pub(crate) fn goose_symbol_at(
     .flatten()
 }
 
-/// The symbols that the files of one or more programs declare.
+/// Symbol lookup restricted to a set of program files.
 struct Lookup<'a> {
     symbols: GooseSymbols<'a>,
     files: HashSet<&'a Path>,
     kinds_by_name: RefCell<HashMap<&'a str, Rc<Kinds<'a>>>>,
 }
 
-/// The kinds of declaration that each full name with the same last part has.
+/// Declaration kinds grouped by full name for a single unqualified name.
 type Kinds<'a> = HashMap<&'a str, Vec<SymbolKind>>;
 
-/// Functions with one name, and what a call has to pass to each.
 type Overloads = Vec<(usize, Signature)>;
 
 impl<'a> Lookup<'a> {
@@ -249,7 +242,7 @@ impl<'a> Lookup<'a> {
         })
     }
 
-    /// Thousands of functions can have one name, so this reads them once.
+    /// Cache declaration kinds once per name, regardless of overload count.
     fn kinds(&self, name: &str) -> Option<Rc<Kinds<'a>>> {
         let first = self.symbols.by_name.named(name).next()?;
         let name = self.symbols.symbols[first].name.as_str();
@@ -302,7 +295,7 @@ impl<'a> Lookup<'a> {
             Mention::Namespace(_) | Mention::Nested(..) => false,
             Mention::Type(name) => is_found(name, TYPES),
             Mention::VariantOf(name) => enum_name.is_some_and(|enum_name| {
-                // An alias can have another name than the enum it stands for.
+                // An alias can hide the enum's declared name.
                 self.found_in(name, ALIASES).is_some()
                     || self
                         .found_in(name, TYPES)
@@ -328,8 +321,7 @@ impl<'a> Lookup<'a> {
                     Some(Type::Named(name, _)) if self.found_in(name, ALIASES).is_none() => {
                         self.found_in(name, TYPES)
                     }
-                    // The type can be from any namespace, and only those are searched before this
-                    // one.
+                    // An unknown or aliased receiver may prioritize any non-global namespace.
                     _ if !namespace_of(full_name).is_empty() => {
                         return symbol.kind == SymbolKind::Function;
                     }
@@ -357,7 +349,7 @@ impl<'a> Lookup<'a> {
 }
 
 impl Lookup<'_> {
-    /// Signatures of the functions among `targets`, unless there is only one to choose from.
+    /// Avoids reading signatures when there is no overload choice.
     fn overloads(
         &self,
         targets: Vec<usize>,
@@ -459,8 +451,7 @@ impl Lookup<'_> {
         }
     }
 
-    /// The overloads that fit the arguments of a call. There are none if no function fits, as while
-    /// the parameters of a function are being changed.
+    /// Filters by both scope and argument compatibility, preserving candidate order.
     fn fitting(
         &self,
         mention: &Mention<'_>,
@@ -491,7 +482,7 @@ impl Lookup<'_> {
 }
 
 impl<'a> Type<'a> {
-    /// The type of `x[0]` for an `x` of this one.
+    /// Infers `x[0]` only for a known array type.
     fn element(self) -> Type<'a> {
         match self {
             Self::Array(element) => *element,
@@ -534,7 +525,6 @@ impl ResolvedType {
     }
 }
 
-/// The reverse of [`namespace_of`].
 fn name_in<'a>(namespace: &str, name: &'a str) -> Cow<'a, str> {
     match namespace {
         "" => Cow::Borrowed(name),
@@ -542,17 +532,15 @@ fn name_in<'a>(namespace: &str, name: &'a str) -> Cow<'a, str> {
     }
 }
 
-/// A parsed file and the names it declares.
 struct File<'a> {
     source: &'a str,
     root: Node<'a>,
     scopes: Scopes<'a>,
-    /// What each `match` and `yield` that was asked for says, by the ID of its node.
+    /// Lazily cached `match` and `yield` alternatives by node ID.
     choices: RefCell<HashMap<usize, Choice<'a>>>,
 }
 
-/// The names in the patterns of a `match` or in the answers of a `yield`, and the value that is
-/// matched.
+/// Pattern or result names and the matched expression, if present.
 type Choice<'a> = (Shared<&'a str>, Option<Node<'a>>);
 
 fn with_file<T>(source: &str, read: impl FnOnce(&File<'_>) -> T) -> Option<T> {
@@ -578,8 +566,7 @@ impl<'a> File<'a> {
             .map_or("", |child| self.text(child))
     }
 
-    /// What the identifier `node` refers to, or `None` for a local, a field or the name of a
-    /// declaration.
+    /// Excludes locals, fields and declaration names from reference lookup.
     fn mention(&self, node: Node<'a>) -> Option<Mention<'a>> {
         let mut path = node;
         if let Some(scoped) = node
@@ -673,7 +660,6 @@ impl<'a> File<'a> {
             .then(|| Mention::VariantOf(self.name(value)))
     }
 
-    /// A name in an expression, or the name of the function in `call`.
     fn unless_local(&self, path: Node<'a>, call: Option<Node<'a>>) -> Option<Mention<'a>> {
         if self.local(path).is_some() {
             return None;
@@ -710,7 +696,6 @@ impl<'a> File<'a> {
         (!is_type_parameter).then(|| self.name(path))
     }
 
-    /// The name that an `identifier` or `scoped_identifier` writes, with the places to look for it.
     fn name(&self, path: Node<'a>) -> Name<'a> {
         if path.kind() == "scoped_identifier" {
             let namespace = self
@@ -729,7 +714,6 @@ impl<'a> File<'a> {
         }
     }
 
-    /// A name in an arm of a `match` or in the answers of a `yield`.
     fn pattern(&self, path: Node<'a>) -> Mention<'a> {
         let list = std::iter::successors(Some(path), Node::parent)
             .find(|node| matches!(node.kind(), "match_expression" | "yield_answers"));
@@ -781,11 +765,11 @@ impl<'a> File<'a> {
     }
 
     fn nested_functions(&self, path: Node<'a>) -> Option<Shared<usize>> {
-        // A `scoped_identifier` equals no name.
+        // A qualified identifier cannot match an unqualified nested function.
         self.scopes.functions(self.text(path), path.start_byte())
     }
 
-    /// The type that the source writes for a value. It is unknown after `steps` more.
+    /// Falls back to `Unknown` when the inference budget runs out.
     fn value_type(&self, value: Node<'a>, steps: usize) -> Type<'a> {
         let Some(steps) = steps.checked_sub(1) else {
             return Type::Unknown;

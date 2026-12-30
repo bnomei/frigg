@@ -1,4 +1,4 @@
-//! Reads the declarations of a file from its tree.
+//! Lower PHP syntax to declaration facts and file-local spans for subsequent name resolution.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -19,15 +19,13 @@ use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupReader, USERS, VIEW_PATHS, is_file};
 use crate::types::{MAX_SIZE, Scope, Ty, class_name};
 
-/// The longest text whose content is kept.
 const MAX_TEXT: usize = 200;
 
-/// How many `return` statements of a method are looked at for calls, and how many calls one after
-/// the other.
+/// Bound both the number and length of return chains retained for cross-file inference.
 const MAX_RETURNS: usize = 4;
 const MAX_CALLS: usize = 16;
 
-/// Methods whose code says which class Laravel uses, whatever they declare.
+/// Laravel hooks whose concrete return values matter even with explicit signatures.
 const SAYING: [&str; 5] = [
     "casts",
     "getFacadeAccessor",
@@ -36,10 +34,8 @@ const SAYING: [&str; 5] = [
     "newFactory",
 ];
 
-/// The attribute that makes a method of a model one of its queries.
 const SCOPE: &str = "Illuminate\\Database\\Eloquent\\Attributes\\Scope";
 
-/// What a class knows besides its facts, for the names inside of it.
 #[derive(Debug, Clone)]
 pub(crate) struct ClassInfo {
     pub around: ClassAround,
@@ -48,49 +44,43 @@ pub(crate) struct ClassInfo {
     pub has_more: bool,
 }
 
-/// Where the names of a class and of its members are. A class without a name has no place.
+/// Anonymous classes lack a name span but retain member spans.
 #[derive(Debug, Default)]
 pub(crate) struct ClassPlaces {
     pub name: Option<Span>,
     pub members: Vec<Span>,
 }
 
-/// The declarations of a file, and which nodes they come from.
 #[derive(Default)]
 pub(crate) struct Lowered {
     pub code: Code,
-    /// Numbers of classes by the node that declares them.
+    /// Syntax node IDs map to indices in the file's declaration lists.
     pub classes: FxHashMap<usize, u32>,
     pub functions: FxHashMap<usize, u32>,
     pub infos: Vec<ClassInfo>,
-    /// Imports by the node from which on they apply, in the order of the nodes.
+    /// Import snapshots ordered by the first node where each applies.
     imports: Vec<(usize, Rc<Imports>)>,
-    /// Comments by the node of the declaration that they belong to.
     pub docs: FxHashMap<usize, Range<usize>>,
-    /// Places of names, in the order of the declarations.
+    /// Spans parallel the declaration lists in `code`.
     pub class_places: Vec<ClassPlaces>,
     pub function_places: Vec<Span>,
     pub constant_places: Vec<Span>,
-    /// All of these places.
     declared: FxHashSet<Span>,
-    /// How many classes without a name there are.
     unnamed: usize,
 }
 
 impl Lowered {
-    /// Whether a name is one that the file declares here.
     pub(crate) fn declares(&self, place: Span) -> bool {
         self.declared.contains(&place)
     }
 
-    /// The imports that apply to a node.
     pub(crate) fn imports_at(&self, node: Node<'_>) -> Option<&Rc<Imports>> {
         let after = self.imports.partition_point(|(id, _)| *id <= node.id());
         self.imports.get(after.checked_sub(1)?).map(|(_, at)| at)
     }
 }
 
-/// The text of a node that spells out a text without any escapes.
+/// Extract a bounded literal without interpolation and normalize escaped backslashes.
 pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
     if !matches!(node.k(), Kind::String | Kind::Encapsed) {
         return None;
@@ -99,7 +89,7 @@ pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
     let text = match (parts.next(), parts.next()) {
         (None, _) => return Some(String::new()),
         (Some(only), None) if only.k() == Kind::StringContent => only.text(source),
-        // `'App\\Name'` has an escape in the middle.
+        // Escaped namespace separators split a class name into several syntax nodes.
         _ => {
             let text = node.text(source);
             let is_plain = node.named_children().all(|part| match part.k() {
@@ -114,7 +104,6 @@ pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
     (text.len() <= MAX_TEXT).then(|| text.replace("\\\\", "\\"))
 }
 
-/// Whether a text could be the name of something in PHP.
 fn is_identifier(text: &str) -> bool {
     let is_part = |letter: char| letter.is_alphanumeric() || letter == '_' || !letter.is_ascii();
     text.chars().all(is_part)
@@ -122,7 +111,7 @@ fn is_identifier(text: &str) -> bool {
         && !text.is_empty()
 }
 
-/// Where the text of a [`literal`] is, without the quotes.
+/// Original literal span without quotes, before escape normalization.
 pub(crate) fn literal_place(node: Node<'_>) -> Span {
     let place = node.place();
     Span {
@@ -131,14 +120,13 @@ pub(crate) fn literal_place(node: Node<'_>) -> Span {
     }
 }
 
-/// Whether a parameter is a reference to what the caller has.
 pub(crate) fn is_by_reference(parameter: Node<'_>) -> bool {
     let name = parameter.field("name");
     parameter.field("reference_modifier").is_some()
         || name.is_some_and(|name| name.k() == Kind::ByRef)
 }
 
-/// What a parameter declares: its name, and the node of the name with `$`.
+/// Return the full variable node, including `$`.
 pub(crate) fn parameter_name(node: Node<'_>) -> Option<Node<'_>> {
     let name = node.field("name")?;
     match name.k() {
@@ -148,7 +136,7 @@ pub(crate) fn parameter_name(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-/// The name of a variable without `$`.
+/// Variable names omit the leading `$`.
 pub(crate) fn variable<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
     if node.k() != Kind::VariableName {
         return None;
@@ -158,21 +146,19 @@ pub(crate) fn variable<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The comment in front of a declaration, and where the plain comments behind it end.
+/// Docblock span and the end of any intervening plain comments.
 type Comment = Option<(Range<usize>, usize)>;
 
 struct Lowering<'c> {
     path: &'c str,
     source: &'c str,
     budget: &'c Budget,
-    /// Whether some of the file could not be read.
     has_error: bool,
-    /// Whether a class gets a second name that the code does not spell out.
+    /// A dynamic `class_alias` argument prevents exact alias lookup.
     has_unknown_alias: bool,
     out: Lowered,
 }
 
-/// Reads all declarations of a file.
 pub(crate) fn lower(path: &str, tree: &Tree, source: &str, budget: &Budget) -> Lowered {
     let mut lowering = Lowering {
         path,
@@ -205,11 +191,9 @@ impl<'c> Lowering<'c> {
     fn file(&mut self, tree: &Tree) {
         let mut imports = Imports::new(None, self.source);
         let mut comment = None;
-        // Where the block of a namespace ends.
         let mut block_end = None;
         let mut has_changed = true;
         let mut current = Rc::new(Imports::default());
-        // Where the names of a `use` statement or a namespace end.
         let mut names_end = 0;
         let has_aliases = is_file(self.path, ALIASES);
         let has_views = is_file(self.path, VIEW_PATHS);
@@ -266,7 +250,7 @@ impl<'c> Lowering<'c> {
                 _ => continue,
             }
             if has_changed {
-                // They are copied each time that code comes between them, and all copies stay.
+                // Interleaved imports and statements retain a separate snapshot per change.
                 if !self.budget.spend(imports.len() * 64) {
                     return;
                 }
@@ -336,13 +320,12 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// Finds what is declared in code that could not be read, such as a class while somebody types
-    /// in it.
+    /// Recover declaration names from parser errors without treating them as complete.
     fn broken(&mut self, node: Node<'_>, imports: &Imports) {
         if node.parent().is_some_and(|around| around.is_error()) {
             return;
         }
-        // What is complete inside of it is declared as usual.
+        // Complete nested declarations still go through normal lowering.
         let mut start = node.start_byte();
         let complete = node.children().filter(|child| is_declaration(child.k()));
         let mut parts = Vec::new();
@@ -376,7 +359,6 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// Whether something is in a class that could not be read completely.
     fn is_in_broken_class(&self, node: Node<'_>) -> bool {
         let mut around = std::iter::successors(node.parent(), |node| node.parent());
         around.any(|node| {
@@ -392,13 +374,12 @@ impl<'c> Lowering<'c> {
         })
     }
 
-    /// Whether nothing but space is between two places.
     fn is_blank(&self, place: Range<usize>) -> bool {
         let between = self.source.get(place);
         between.is_some_and(|between| between.trim_ascii().is_empty())
     }
 
-    /// Notes a comment. A plain one does not part a declaration from the comment before it.
+    /// Plain comments do not detach a docblock from the following declaration.
     fn note_comment(&self, node: Node<'_>, comment: &mut Comment) {
         let place = node.byte_range();
         if is_doc_comment(node.text(self.source)) {
@@ -410,7 +391,6 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// Remembers the comment for a declaration if nothing else is between them.
     fn keep_comment(&mut self, node: Node<'_>, comment: Comment) {
         let name = node
             .field("name")
@@ -429,13 +409,12 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// The comment of a declaration, and where it starts.
     fn comment(&self, node: Node<'_>) -> (&'c str, usize) {
         let place = self.out.docs.get(&node.id()).cloned().unwrap_or(0..0);
         (self.source.get(place.clone()).unwrap_or(""), place.start)
     }
 
-    /// Whether something runs whenever the file does.
+    /// Distinguish unconditional, conditional and tool-only declarations.
     fn declares(&self, node: Node<'_>) -> Declares {
         let mut declares = Declares::Always;
         let mut inner = node;
@@ -453,7 +432,6 @@ impl<'c> Lowering<'c> {
         declares
     }
 
-    /// Whether the condition of an `if` is `false`.
     fn is_false(&self, node: Node<'_>) -> bool {
         let value = node
             .field("condition")
@@ -496,7 +474,7 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// `define` and `class_alias` declare something too.
+    /// Recognize runtime declarations through `define` and `class_alias`.
     fn call(&mut self, node: Node<'_>, context: &Context<'_>) {
         let Some(function) = node.field("function") else {
             return;
@@ -522,7 +500,7 @@ impl<'c> Lowering<'c> {
             });
             return;
         }
-        // A function gives the name only when something calls it, as a test does for its own use.
+        // A function-local alias depends on a call that may never run.
         let class = self.class_value(first, context);
         let class = class.filter(|_| !self.is_in_function(node));
         match self.class_value(second, context) {
@@ -531,7 +509,6 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// The name of the method that a call of `macro` adds to a class.
     fn macro_name(&self, node: Node<'_>) -> Option<Name> {
         let name = node.field("name")?.text(self.source);
         if !name.eq_ignore_ascii_case("macro") {
@@ -542,7 +519,7 @@ impl<'c> Lowering<'c> {
         Some(class_name(&text))
     }
 
-    /// Any text of the file can be the name that a class gets with a variable in `class_alias`.
+    /// A dynamic `class_alias` target makes any literal class name in the file a candidate.
     fn possible_aliases(&mut self, root: Node<'_>) {
         for node in root.descendants() {
             if !self.budget.spend(1) {
@@ -557,7 +534,6 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// The class that `Some::class` or a text names.
     fn class_value(&self, node: Node<'_>, context: &Context<'_>) -> Option<Name> {
         match self.value_type(node, context)? {
             Ty::Text(text) => Some(text.class),
@@ -569,7 +545,6 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// The type of a value that is written without any names of variables.
     fn value_type(&self, node: Node<'_>, context: &Context<'_>) -> Option<Ty> {
         if let Some(text) = literal(node, self.source) {
             return Some(Ty::text(&text));
@@ -597,7 +572,7 @@ impl<'c> Lowering<'c> {
         let Some(text) = context.imports.declared(name.text(self.source)) else {
             return;
         };
-        // It is a method if only a bracket is missing in front of it.
+        // A missing delimiter can make a method look like a free function.
         if self.has_error && self.is_in_broken_class(node) {
             let broken = (Global::Function, class_name(&text));
             return self.out.code.broken.push(broken);
@@ -656,7 +631,8 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// The calls whose results a method returns, if its declaration leaves something open.
+    /// Retain return chains only if all branches fit and the declaration needs refinement
+    /// or a Laravel hook uses the concrete return value.
     fn chains(
         &self,
         method: Node<'_>,
@@ -690,7 +666,6 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// Reads `$this->one()->other()`, `Name::one()->other()` or a value without a call.
     fn chain(&self, mut node: Node<'_>, context: &Context<'_>) -> Option<Chain> {
         let mut calls = Vec::new();
         let start = loop {
@@ -749,7 +724,6 @@ impl<'c> Lowering<'c> {
         })
     }
 
-    /// The type of a function without a name, with what it returns if that is written out.
     fn function_type(&self, node: Node<'_>, context: &Context<'_>) -> Ty {
         let result = match (node.field("return_type"), node.field("body")) {
             (Some(ty), _) => Some(context.native_type(ty, self.source)),
@@ -759,8 +733,7 @@ impl<'c> Lowering<'c> {
         Ty::Callable((Vec::new(), Box::new(result.unwrap_or(Ty::Unknown))))
     }
 
-    /// What `['column' => Name::class]` says about the columns of a model: the class that its value
-    /// goes through, or the type that Laravel gives it.
+    /// Map Eloquent column names to custom cast classes or built-in value types.
     fn casts(&self, list: Node<'_>, context: &Context<'_>) -> Ty {
         let mut casts = Vec::new();
         for element in list.parts() {
@@ -795,7 +768,7 @@ impl<'c> Lowering<'c> {
             };
             casts.push((Name::of(&key), ty));
         }
-        // Those that say a class come first if there are too many.
+        // Prioritize class-valued casts when truncating large mappings.
         casts.sort_by_key(|(_, ty)| ty.is_plain());
         let mut size = 1;
         casts.retain(|(_, ty)| {
@@ -805,7 +778,6 @@ impl<'c> Lowering<'c> {
         Ty::Shape(casts)
     }
 
-    /// The classes that attributes say, by the names of the attributes.
     fn attributes(&self, node: Node<'_>, context: &Context<'_>) -> Vec<(Name, Name)> {
         let lists = node.children();
         let lists = lists.filter(|child| child.k() == Kind::AttributeList);
@@ -822,7 +794,7 @@ impl<'c> Lowering<'c> {
             let first = arguments.flat_map(NodeExt::parts).next();
             let class = first
                 .and_then(|first| self.class_value(first.parts().into_iter().last()?, context));
-            // Without a class, only the name counts.
+            // An attribute without a class argument still identifies the hook.
             Some((name, class.unwrap_or(name)))
         });
         attributes.collect()
@@ -877,12 +849,12 @@ impl<'c> Lowering<'c> {
         parameters
     }
 
-    /// The values that a function returns. Generators return nothing here.
+    /// Exclude nested declarations and generators from ordinary return inference.
     fn returned<'t>(&self, function: Node<'t>) -> Vec<Option<Node<'t>>> {
         let mut found = Vec::new();
         let mut skip = 0;
         let body = function.field("body").map(|body| body.descendants());
-        // Functions can be inside of each other, and each looks at all that is inside of it.
+        // Nested functions can charge overlapping descendant ranges.
         let body = body.filter(|body| self.budget.spend(body.len()));
         for node in body.into_iter().flatten() {
             if node.start_byte() < skip {
@@ -902,7 +874,6 @@ impl<'c> Lowering<'c> {
         found
     }
 
-    /// Whether a value is `$this`, at least in one case.
     fn is_this(&self, value: Node<'_>) -> bool {
         match value.k() {
             Kind::VariableName => value.text(self.source) == "$this",
@@ -914,7 +885,7 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// What a function returns, if every `return` says it without any detour.
+    /// Infer a return type only when every return has a statically known value type.
     fn returned_type(&self, returned: &[Option<Node<'_>>], context: &Context<'_>) -> Option<Ty> {
         let mut found = Ty::Never;
         for value in returned {
@@ -1043,7 +1014,7 @@ impl<'c> Lowering<'c> {
         self.out.class_places.push(places);
     }
 
-    /// Adds what a comment says about the type parameters of a parent.
+    /// Apply PHPDoc generic arguments to matching native parent declarations.
     fn add_arguments(&self, types: &mut [Ty], from: &Ty) {
         let Ty::Class((name, from)) = from else {
             return;
@@ -1101,7 +1072,7 @@ impl<'c> Lowering<'c> {
                         && node.part(Kind::VisibilityModifier).is_none()
                         && let Some(name) = context.imports.declared(name.text(self.source))
                     {
-                        // It is a function if only the end of the class is missing.
+                        // A missing class terminator can make a free function look like a method.
                         let broken = (Global::Function, class_name(&name));
                         self.out.code.broken.push(broken);
                     }
@@ -1159,11 +1130,10 @@ impl<'c> Lowering<'c> {
         }
     }
 
-    /// What is in front of the name of a member. A declaration can have many names, so this is read
-    /// once for all of them.
+    /// Members declared together share modifiers, so parse them once per declaration.
     fn modifiers(&self, node: Node<'_>) -> (Visibility, bool) {
         let mut words = node.children();
-        // `private(set)` is only about writing.
+        // Asymmetric `private(set)` does not limit read access.
         let visibility = words.find(|word| {
             word.k() == Kind::VisibilityModifier && !word.text(self.source).ends_with(')')
         });
@@ -1286,7 +1256,7 @@ impl<'c> Lowering<'c> {
             let signature = Signature {
                 native: native.clone(),
                 doc: doc.map(|(_, ty)| ty.clone()),
-                // Other texts say nothing.
+                // Only qualified string defaults provide evidence of a class name.
                 default: default.filter(|ty| !matches!(ty, Ty::Text(text) if !text.is_qualified)),
                 ..Signature::default()
             };
@@ -1342,7 +1312,6 @@ impl<'c> Lowering<'c> {
     }
 }
 
-/// The class of `new Name`.
 fn new_class(node: Node<'_>, source: &str, context: &Context<'_>) -> Option<Ty> {
     let class = node.parts().into_iter().next()?;
     match class.k() {

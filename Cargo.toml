@@ -123,11 +123,10 @@ todo = "warn"
 unimplemented = "warn"
 unwrap_used = "warn"
 
-# Without optimization a debug build needs minutes for what the arithmetic does in a second.
+# Keep inference and whole-project resolver tests practical in debug builds.
 [profile.dev.package.frigg-embed]
 opt-level = 3
 
-# Their tests parse and resolve whole projects again and again.
 [profile.dev.package.frigg-scip]
 opt-level = 2
 

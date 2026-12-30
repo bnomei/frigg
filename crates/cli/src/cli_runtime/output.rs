@@ -1,7 +1,5 @@
-//! CLI output policy for stable machine lines and human terminal diagnostics.
-//!
-//! Non-interactive callers receive one-line structured events on stdout or stderr, while TTY
-//! sessions receive richer human blocks on stderr without changing the underlying event fields.
+//! Machine output separates stdout results from stderr diagnostics. Interactive terminals
+//! render both as cards on stderr.
 
 use std::error::Error;
 use std::fmt::Display;
@@ -34,7 +32,7 @@ pub(crate) use index::{emit_index_plan_events, emit_index_progress_event};
 const HUMAN_INTRO_ENABLED: bool = true;
 static HUMAN_INTRO_EMITTED: AtomicBool = AtomicBool::new(false);
 
-/// Quiet, normal, or verbose CLI output policy selected from global flags.
+/// Quiet suppresses results and warnings, but errors always reach stderr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputMode {
     Quiet,
@@ -56,7 +54,7 @@ impl OutputMode {
     }
 }
 
-/// Output sink that routes structured result lines to stdout and diagnostics to stderr by mode.
+/// Emit progress in verbose mode or on an interactive terminal unless quiet.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CliOutput {
     mode: OutputMode,
@@ -91,7 +89,6 @@ pub(crate) struct OutputField {
     value: String,
 }
 
-/// Builds one `key=value` field for structured CLI event formatting.
 pub(crate) fn field(key: &'static str, value: impl Display) -> OutputField {
     OutputField {
         key,
@@ -365,7 +362,6 @@ impl Display for ReportedCliError {
 
 impl Error for ReportedCliError {}
 
-/// Wraps an error whose message was already emitted through structured CLI output.
 pub(crate) fn reported_error(message: impl Into<String>) -> Box<dyn Error> {
     Box::new(ReportedCliError::new(message))
 }

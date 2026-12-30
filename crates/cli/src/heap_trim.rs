@@ -1,31 +1,22 @@
-//! Gives memory that finished work has freed back to the operating system.
-//!
-//! glibc keeps freed memory in up to eight arenas per core. Searches and index runs free hundreds
-//! of megabytes on many threads, so a busy server held gigabytes that nothing used. The other
-//! release targets use other allocators and need no trimming.
+//! Return unused glibc arena memory to the OS after bursts of parallel indexing or search.
 
 use std::time::{Duration, Instant};
 
 const SERVER_INTERVAL: Duration = Duration::from_secs(5);
-/// An index run is over in seconds and frees most of its memory on the way.
 const INDEX_INTERVAL: Duration = Duration::from_millis(500);
-/// RSS does not show how much was freed, but only work frees memory. An idle server is left alone.
+// RSS includes freed arena memory. Use process CPU time to skip idle intervals.
 const TRIM_AFTER_CPU_TIME: Duration = Duration::from_millis(100);
 
 /// Starts the thread that trims the heap of a long-running server.
 pub fn start_for_server() -> std::io::Result<()> {
-    // malloc_trim skips the free block at the end of every arena but the first. glibc returns such
-    // a block itself above a threshold, but raises the threshold to as much as 64 MB unless it is
-    // set.
+    // Pin the automatic trim threshold for arena tails that malloc_trim skips.
     set(libc::M_TRIM_THRESHOLD, 128 << 10);
     start(SERVER_INTERVAL)
 }
 
 /// Starts the thread that trims the heap of a command that indexes and then ends.
 pub fn start_for_index_run() -> std::io::Result<()> {
-    // Setting anything stops glibc from raising its limits, so blocks from 128 KB on are returned
-    // when they are free. A few megabytes at the end of every arena save the time of asking for
-    // memory in small steps.
+    // Setting M_TOP_PAD disables dynamic thresholds but leaves room for bursts of allocations.
     set(libc::M_TOP_PAD, 8 << 20);
     start(INDEX_INTERVAL)
 }
@@ -61,7 +52,6 @@ fn set(parameter: libc::c_int, value: libc::c_int) {
     unsafe { libc::mallopt(parameter, value) };
 }
 
-/// Takes about 10 ms for a heap of 400 MB.
 #[allow(unsafe_code)]
 pub(crate) fn trim() {
     // SAFETY: malloc_trim takes no pointers and locks each arena while it works on it.

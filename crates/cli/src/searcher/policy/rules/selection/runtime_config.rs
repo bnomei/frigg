@@ -1,7 +1,4 @@
 //! Selection rules for runtime-config artifacts, repo-root configs, and TypeScript indexes.
-//!
-//! Scores runtime-config artifacts, repo-root configs, and TypeScript index paths under config
-//! recall intent.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

@@ -1,11 +1,10 @@
-//! Writes `src/library.nim`: what the standard library of Nim declares, without code and comments.
+//! Extracts Nim standard library declarations for the bundled `src/library.nim`.
 //!
 //! ```text
 //! cargo run -p frigg-scip-nim --example library -- <nim>/lib > crates/frigg-scip-nim/src/library.nim
 //! ```
 //!
-//! Every module starts with a line `#module $std/<name>.nim`. Declarations keep their names, types
-//! and parameters. A template keeps what it declares for the code around it.
+//! Each `#module $std/<name>.nim` section retains signatures and template-injected declarations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -13,21 +12,19 @@ use std::path::{Path, PathBuf};
 
 use frigg_syntax::{Node, Parser};
 
-/// Longer values say nothing about types that is worth their space.
+/// Limit initializer text retained for type inference.
 const MAX_VALUE: usize = 60;
 
 struct Module<'a> {
     library: &'a Path,
-    /// Lines, without those that were there before.
     lines: Vec<String>,
-    /// Lines, and routines up to their result, because alternatives of a `when` can repeat them.
+    /// Deduplicate `when` alternatives by signature, ignoring routine return types.
     known: BTreeSet<String>,
-    /// Types that were there before. Several alternatives of a `when` can declare one, and the
-    /// first is that of most programs.
+    /// Keep the first declaration of each type across `when` branches.
     types: BTreeSet<String>,
-    /// Types that other modules cannot name, but declarations that they can use refer to.
+    /// Private types available for transitive expansion of exported declarations.
     private: BTreeMap<String, String>,
-    /// Templates that declare routines where they are used, with their parameters and code.
+    /// Templates that inject routines at the call site.
     templates: BTreeMap<String, (Vec<String>, String)>,
 }
 
@@ -41,7 +38,7 @@ fn flat(node: Node<'_>, source: &str) -> String {
         if node.kind().contains("comment") || node.kind() == "pragma_list" {
             return;
         }
-        // `string{lit}` takes only some values of the type.
+        // Drop literal constraints such as `{lit}` in `string{lit}`.
         if let Some(ty) = node
             .child_by_field_name("left")
             .filter(|_| node.kind() == "curly_expression")
@@ -69,7 +66,7 @@ fn flat(node: Node<'_>, source: &str) -> String {
     }
     let mut out = String::new();
     add(node, source, &mut out);
-    // Between spaces on only one side an operator belongs to what follows it.
+    // Asymmetric spacing can turn an infix operator into a prefix operator.
     out.replace("` ", "`").replace(" ..", "..")
 }
 
@@ -104,7 +101,6 @@ fn words(line: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// The module that a line of another one imports.
 fn imported<'k>(
     line: &str,
     by: &str,
@@ -133,11 +129,10 @@ fn imported<'k>(
     found.map(|(name, _)| name)
 }
 
-/// Leaves out what modules import only for their code. Otherwise every program would need most of
-/// the library.
+/// Omit imports needed only by routine bodies.
 fn without_unused_imports(modules: &mut BTreeMap<String, Vec<String>>) {
     let is_import = |line: &str| line.starts_with("import ") || line.starts_with("from ");
-    // The names that a module shows others: all of them, and only the types.
+    // Per module: all exported names, then just type names.
     let mut names: BTreeMap<String, [BTreeSet<String>; 2]> = BTreeMap::new();
     for (name, lines) in &*modules {
         let own = names.entry(name.clone()).or_default();
@@ -202,7 +197,6 @@ fn is_exported(name: Node<'_>) -> bool {
     name.kind() == "exported_symbol"
 }
 
-/// The names of symbols that a list declares, if they are exported.
 fn exported(list: Node<'_>, source: &str) -> Vec<String> {
     let symbols = list
         .descendants()
@@ -212,7 +206,7 @@ fn exported(list: Node<'_>, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The fields of an object without its structure, because all of them can be used.
+/// Flatten variant branches to expose all possible fields.
 fn fields(node: Node<'_>, source: &str, out: &mut String) {
     for child in node.children() {
         match child.kind() {
@@ -269,7 +263,6 @@ fn type_body(node: Node<'_>, source: &str) -> String {
     }
 }
 
-/// Whether a list of pragmas has one of these.
 fn has_pragma(node: Node<'_>, source: &str, name: &str) -> bool {
     let lists = node
         .children()
@@ -301,7 +294,7 @@ impl Module<'_> {
         for child in node.children() {
             let condition = child.child_by_field_name("condition");
             let condition = condition.map_or("", |condition| text(condition, source));
-            // Almost no program is compiled for these.
+            // Prefer the native branch over JavaScript and NimScript alternatives.
             if ["defined(js)", "defined(nimscript)"]
                 .iter()
                 .any(|word| condition.starts_with(word))
@@ -351,7 +344,6 @@ impl Module<'_> {
         }
     }
 
-    /// Remembers a template whose code declares routines that other modules can use.
     fn template(&mut self, node: Node<'_>, source: &str) {
         let (Some(name), Some(body)) = (
             node.child_by_field_name("name"),
@@ -363,7 +355,7 @@ impl Module<'_> {
             child.kind().ends_with("_declaration")
                 && child.child_by_field_name("name").is_some_and(is_exported)
         };
-        // Those for `{lit}` are the same routines again, for values that are known early.
+        // Literal-only variants duplicate the unconstrained routines.
         if is_exported(name)
             || !body.children().any(declares)
             || text(body, source).contains("{lit}")
@@ -386,7 +378,7 @@ impl Module<'_> {
             .insert(text(name, source).to_owned(), (parameters, body));
     }
 
-    /// The declarations that a template makes at this place.
+    /// Expand injected declarations at the template call site.
     fn expand(&mut self, call: Node<'_>, source: &str, path: &Path) {
         let Some(name) = call.child_by_field_name("function") else {
             return;
@@ -422,7 +414,7 @@ impl Module<'_> {
         self.block(tree.root_node(), &code, path);
     }
 
-    /// Adds the private types that the lines mention, and those that these mention.
+    /// Include transitive dependencies on private types.
     fn add_private(&mut self) {
         let mut from = 0;
         while from < self.lines.len() {
@@ -513,7 +505,7 @@ impl Module<'_> {
         else {
             return;
         };
-        // The compiler gives `value[index]` a type itself, which the declaration does not say.
+        // Nim infers the type of `value[index]` independently of its declaration.
         let mut pragmas = node.children().filter(|part| part.kind() == "pragma_list");
         if pragmas.any(|list| {
             ["\"ArrGet\"", "\"ArrPut\""]
@@ -542,7 +534,7 @@ impl Module<'_> {
             let mut names = names
                 .map(|name| flat(name, source))
                 .collect::<BTreeSet<_>>();
-            // Some of these only hand their code to another one.
+            // A template may forward its body to another template.
             if flat(name, source).ends_with("It*") {
                 names.insert("it".to_owned());
             }
@@ -557,7 +549,6 @@ impl Module<'_> {
     }
 }
 
-/// The modules in a directory with the names that an import uses for them.
 fn modules(library: &Path) -> BTreeMap<String, PathBuf> {
     let mut found = BTreeMap::new();
     let directories = [

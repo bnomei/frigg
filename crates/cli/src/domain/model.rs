@@ -1,7 +1,4 @@
 //! Repository identity and match payloads exchanged between indexing, search, and MCP tools.
-//!
-//! Holds stable repository ids, manifest match records, and structural follow-up shapes that stay
-//! serde- and schema-stable across storage, retrieval, and MCP response envelopes.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct RepositoryId(pub String);
 
 impl RepositoryId {
-    /// Builds the canonical repository id for a filesystem root.
+    /// Uses the same path-derived ID as [`stable_repository_id_for_root`].
     pub fn for_root(root: &Path) -> Self {
         stable_repository_id_for_root(root)
     }
@@ -45,7 +42,7 @@ pub struct TextMatch {
     pub path: String,
     pub line: usize,
     pub column: usize,
-    // Shared by all rows on the line, because a minified line can be megabytes long.
+    // Share the excerpt across hits: a minified line can span megabytes.
     pub excerpt: Arc<str>,
     /// Internal path-witness score hint (not serialized on the wire).
     #[serde(skip, default)]
@@ -176,7 +173,7 @@ pub struct ToolInvocation {
     pub finished_at: DateTime<Utc>,
 }
 
-/// Derives a stable slug-plus-hash repository id from a canonical workspace root.
+/// Derives a slug and hash from the canonical root, or the supplied path if resolution fails.
 pub fn stable_repository_id_for_root(root: &Path) -> RepositoryId {
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let display = canonical_root

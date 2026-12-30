@@ -1,8 +1,5 @@
-//! Finds out the types in a function body: variables, traits, methods.
-//!
-//! The code is known to compile, so nothing here reports type errors. What matters is to notice
-//! when the known facts do not settle an answer: every question about a trait can end in "maybe",
-//! and a method whose lookup passes a "maybe" stays open.
+//! Body-local type inference for link resolution, not type checking.
+//! Trait and method lookup distinguish uncertain matches from absent candidates.
 
 use std::sync::Arc;
 
@@ -18,7 +15,7 @@ enum Variable {
     Same(Ty),
 }
 
-/// Something that helps to find out types once more of them are known.
+/// Deferred obligation with separate retry and recursion limits.
 #[derive(Debug, Clone)]
 struct Pending {
     fact: Fact,
@@ -29,7 +26,7 @@ struct Pending {
 #[derive(Debug, Clone)]
 enum Fact {
     Implements(Ty, Bound),
-    /// The variable stands for the projection.
+    /// Deferred equality between an inference variable and an associated type.
     Equals(u32, Arc<Projection>),
 }
 
@@ -41,27 +38,27 @@ struct Closure {
 pub(crate) struct Infer<'v, 'p> {
     pub view: &'v View<'p>,
     variables: Vec<Variable>,
-    /// For each variable whether it stands for something that is not understood.
+    /// Per-variable uncertainty inherited from unknown types.
     doubted: Vec<bool>,
-    /// Earlier values of variables and of `doubted`, to undo an attempt.
+    /// Previous bindings and uncertainty flags for speculative lookup rollback.
     log: Vec<(u32, Variable, bool)>,
     pending: Vec<Pending>,
-    /// What the signature of the function promises about types.
+    /// Bounds supplied by the signature and its enclosing definitions.
     environment: Vec<(Ty, Bound)>,
     closures: Vec<Closure>,
-    /// Traits that are in scope because the code is in an impl of them.
+    /// Traits in scope through enclosing declarations or impls.
     traits_around: Vec<DefId>,
     has_foreign_around: bool,
-    /// What was taken for true without being known.
+    /// Strongest uncertainty in the current attempt.
     doubt: Doubt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Doubt {
     None,
-    /// A condition on a trait from outside the repository.
+    /// Unchecked external trait bound.
     Condition,
-    /// A type that is not understood.
+    /// Matching depended on an unknown type.
     Type,
 }
 
@@ -77,50 +74,47 @@ struct Mark {
 enum Truth {
     No,
     Maybe,
-    /// Everything holds apart from traits from outside the repository, which cannot be checked.
-    /// That is enough where an impl is for one type: another impl with the same item would overlap.
+    /// Only external trait conditions remain unchecked. Concrete impls can rely on non-overlap.
     Likely,
     Yes,
 }
 
-/// Why a type implements a trait.
+/// Evidence for a trait bound, distinct from an inconclusive or negative result.
 #[derive(Debug, Clone)]
 pub(crate) enum Choice {
-    /// An impl with its arguments, and whether all its conditions are known to hold.
+    /// Impl, substitutions and whether selection treats the match as certain.
     Impl(DefId, Args, bool),
-    /// A bound on a type parameter or trait object.
     Bound(Bound),
-    /// Built into the language or derived.
+    /// Assumed by a language or derive heuristic.
     Builtin,
-    /// Not known, because the signatures of the standard library leave it out.
+    /// Impl coverage is incomplete in the bundled standard library.
     Unchecked,
     Maybe,
     No,
 }
 
-/// A function or constant that belongs to a type.
+/// Associated function or constant with separate signature and link targets.
 #[derive(Debug, Clone)]
 pub(crate) struct Associated {
-    /// The item whose signature counts.
+    /// Signature used for inference.
     pub item: DefId,
-    /// The item that a reference leads to: the one of the impl if there is one. `None` if it is
-    /// not known which impl is meant.
+    /// Link target, preferring an override. `None` defers impl selection.
     pub target: Option<DefId>,
-    /// Arguments of the trait or impl around `item`.
+    /// Type arguments of the enclosing trait or impl.
     pub arguments: Vec<Ty>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Lookup {
     Found(Associated),
-    /// There can be something that is not known.
+    /// A match remains possible. Unlike `Absent`, this blocks `cfg` fallback.
     Open,
     Absent,
 }
 
 const MAX_DEPTH: u8 = 7;
 const MAX_TRIES: u8 = 12;
-/// What it costs to look at a member that a name could mean.
+/// Work charged per member candidate.
 const CANDIDATE_COST: usize = 16;
 
 struct Candidate {
@@ -182,7 +176,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         infer
     }
 
-    /// What follows from `own: bound`.
+    /// Instantiate implied bounds for `own: bound`.
     fn required_by(&self, own: &Ty, bound: &Bound) -> Vec<(Ty, Bound)> {
         let Some(implemented) = bound.implemented else {
             return Vec::new();
@@ -198,7 +192,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             .iter()
             .map(|(ty, required)| {
                 let mut required = required.substitute(&arguments);
-                // `trait A: Iterator` with `A<Item = u8>` says what the item of the iterator is.
+                // `A<Item = u8>` constrains `Iterator::Item` when `trait A: Iterator`.
                 if ty == &Ty::Parameter(0) && !bound.bindings.is_empty() {
                     let mut bindings = required.bindings.to_vec();
                     bindings.extend(bound.bindings.iter().cloned());
@@ -209,7 +203,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             .collect()
     }
 
-    // Variables
+    // Inference variables and rollback
 
     fn add_variable(&mut self, variable: Variable) -> Ty {
         self.variables.push(variable);
@@ -253,7 +247,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.doubted.truncate(mark.variables);
     }
 
-    /// The type without a variable at its outside, if that is known.
+    /// Follow only the outermost chain of variable bindings.
     pub(crate) fn shallow(&self, ty: &Ty) -> Ty {
         let mut ty = ty;
         let mut passed = 0;
@@ -268,13 +262,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         ty.clone()
     }
 
-    /// The type with everything that is known by now.
+    /// Substitute nested variables up to the expansion limit, then fall back to unknown.
     pub(crate) fn resolve(&self, ty: &Ty) -> Ty {
-        // Variables can stand for types with variables, so a small type can be a very large one.
         let mut left = MAX_SIZE;
         let mut parts = 0;
         let resolved = self.resolve_within(ty, &mut left, &mut parts);
-        // Every part is looked at, also in a type without variables.
+        // Charge traversal even when no variables need substitution.
         self.view.spend(1 + MAX_SIZE - left + parts);
         if left == 0 { Ty::Unknown } else { resolved }
     }
@@ -305,7 +298,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         found
     }
 
-    /// Whether there is a variable in a type of which nothing is known.
     fn has_free(&self, ty: &Ty) -> bool {
         self.resolve(ty).any(&mut |part| {
             matches!(part, Ty::Var(variable)
@@ -369,12 +361,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         true
     }
 
-    /// Makes two types equal where they are not known. Returns whether they can be equal.
+    /// Bind compatible types. A mismatch can leave partial bindings; use `try_unify` for rollback.
     pub(crate) fn unify(&mut self, left: &Ty, right: &Ty) -> bool {
         self.unify_within(left, right, &mut { 2 * MAX_SIZE })
     }
 
-    /// `budget` is how many parts can still be compared. What is not compared could be equal.
+    /// Budget exhaustion leaves the pair compatible but uncertain.
     fn unify_within(&mut self, left: &Ty, right: &Ty, budget: &mut usize) -> bool {
         if *budget == 0 || !self.view.spend(1) {
             self.doubt = Doubt::Type;
@@ -383,7 +375,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         *budget -= 1;
         let (left, right) = (self.shallow(left), self.shallow(right));
         match (&left, &right) {
-            // A type from outside cannot be one that the repository declares.
+            // External types can match bundled standard types, not local declarations.
             (Ty::External, Ty::Adt(def, _)) | (Ty::Adt(def, _), Ty::External) => {
                 self.view.is_std(*def)
             }
@@ -408,7 +400,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                     &self.variables[*one as usize],
                     &self.variables[*other as usize],
                 );
-                // The elements of an array all lead to one variable, not each to the next.
+                // Avoid chaining every array element variable to the next.
                 match kinds {
                     (Variable::Free, _)
                     | (Variable::Integer, Variable::Integer)
@@ -466,7 +458,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Like [`Self::unify`], but changes nothing if the types differ.
+    /// Roll back variable bindings and pending facts on a mismatch.
     pub(crate) fn try_unify(&mut self, left: &Ty, right: &Ty) -> bool {
         let mark = self.mark();
         let fits = self.unify(left, right);
@@ -476,7 +468,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         fits
     }
 
-    // Traits
+    // Trait selection
 
     fn is_callable_trait(&self, id: DefId) -> bool {
         let lang = &self.view.lang;
@@ -490,7 +482,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         id == lang.async_fn || id == lang.async_fn_mut || id == lang.async_fn_once
     }
 
-    /// Traits that a type parameter, trait object or associated type is declared to implement.
+    /// Collect matching signature bounds and bounds on the type itself.
     pub(crate) fn declared_bounds(&self, ty: &Ty) -> Vec<Bound> {
         let mut bounds = Vec::<Bound>::new();
         let resolved = self.resolve(ty);
@@ -551,8 +543,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             .collect()
     }
 
-    /// Finds out whether and why a type implements a trait. When there is one answer, what follows
-    /// from it for the variables is applied.
+    /// Select evidence for a trait bound and apply its inferred bindings.
     pub(crate) fn choose(
         &mut self,
         own: &Ty,
@@ -594,7 +585,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 return Choice::Builtin;
             }
             Ty::Adt(def, parts) if self.view.derives(*def, wanted) => {
-                // What is derived compares a type with itself. It can be written for others.
+                // Derived comparisons use `Self`; explicit impls can accept other types.
                 let written = self.view.trait_impls(wanted, own.head());
                 if !written.is_empty() && !arguments.is_empty() {
                     let mark = self.mark();
@@ -644,7 +635,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                         for (one, other) in first.arguments.iter().zip(arguments) {
                             self.unify(one, other);
                         }
-                        // The one that says most about associated types.
+                        // Prefer the bound with the most associated type bindings.
                         let best = found.iter().max_by_key(|bound| bound.bindings.len());
                         return Choice::Bound(best.unwrap_or(first).clone());
                     }
@@ -656,10 +647,10 @@ impl<'v, 'p> Infer<'v, 'p> {
         let choice = self.choose_impl(&own, wanted, arguments, &heads, depth);
         let derives_more = matches!(own, Ty::Adt(def, _) if self.view.derives_more(def));
         let is_left_out = self.is_left_out(&own, wanted);
-        // `#[from]` of `thiserror` writes impls next to those in the code.
+        // `thiserror` can generate conversion impls from `#[from]`.
         let is_conversion = [lang.from, lang.try_from, lang.as_ref].contains(&Some(wanted));
         match choice {
-            // It is the only one that is known, but nothing says that it is the one that fits.
+            // A unique visible impl may compete with omitted or generated impls.
             Choice::Impl(id, ..)
                 if (is_left_out || derives_more && is_conversion)
                     && (self.has_unknown_header(id)
@@ -677,7 +668,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Whether a part of what an impl is for is not known, so that it can be anything.
+    /// Unknown or external types in the impl header weaken candidate filtering.
     fn has_unknown_header(&self, id: DefId) -> bool {
         let is_unknown = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Unknown | Ty::External));
         match &self.view.types(id).signature {
@@ -689,14 +680,13 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Whether the signatures of the standard library leave out impls of this trait.
+    /// Known gaps in the bundled standard library impls.
     fn is_left_out(&self, own: &Ty, wanted: DefId) -> bool {
         let is_own = matches!(own, Ty::Adt(def, _) if !self.view.is_std(*def));
         if is_own || !self.view.is_std(wanted) {
             return false;
         }
         match self.view.names.text(self.view.item(wanted).name) {
-            // Those between primitive types.
             "From" | "TryFrom" => matches!(own, Ty::Primitive(_)),
             "Copy" | "Eq" | "PartialEq" | "Hash" | "Debug" | "UnwindSafe" | "RefUnwindSafe"
             | "UpperHex" | "LowerHex" | "UpperExp" | "LowerExp" | "Octal" | "Binary"
@@ -720,7 +710,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut count = 0;
         for head in heads {
             for id in self.view.trait_impls(wanted, *head) {
-                // Also for the many that `cfg` can remove.
+                // Charge even candidates excluded by `cfg`.
                 self.view.spend(1);
                 if !self.view.keeps(self.view.def(*id).removal) {
                     continue;
@@ -753,8 +743,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         Choice::Impl(id, own_arguments, sure.is_some())
     }
 
-    /// Searches once more among everything that `cfg` removes if nothing else fits. The code
-    /// compiles for somebody, so then it is for other conditions than the ones assumed here.
+    /// Retry with excluded `cfg` candidates only after a miss that skipped some.
     pub(crate) fn or_removed<T>(
         &mut self,
         search: impl Fn(&mut Self) -> T,
@@ -851,7 +840,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         for (name, expected) in bound.bindings.iter() {
             let found = self.bound_type(own, wanted, &bound.arguments, *name, depth);
             match expected {
-                // `Item: Clone` in the place of `Item = Type`.
+                // `Item: Clone` constrains the binding without fixing its type.
                 Ty::Impl(bounds) => {
                     for bound in bounds.iter() {
                         truth = truth.min(self.holds(&found, bound, depth + 1));
@@ -867,8 +856,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         truth
     }
 
-    /// The associated type `name` of a type that implements `wanted`. The trait can have it from
-    /// one that it requires, as `DerefMut` has `Target`.
+    /// The associated type can belong to a supertrait, e.g. `DerefMut` inherits `Deref::Target`.
     fn bound_type(
         &mut self,
         own: &Ty,
@@ -895,7 +883,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.project(&projection, depth)
     }
 
-    /// Applies `own: Fn(A) -> B` for a type that can be called.
     fn unify_call(&mut self, own: &Ty, bound: &Bound) -> bool {
         let Some((parameters, result)) = self.callable(own) else {
             return true;
@@ -908,20 +895,20 @@ impl<'v, 'p> Infer<'v, 'p> {
             if *name == Name::OUTPUT {
                 fits &= self.try_unify(&result, expected)
                     || matches!(self.shallow(&result), Ty::Never)
-                    // The result of a closure can still be coerced.
+                    // Closure results still allow coercions.
                     || matches!(self.shallow(own), Ty::Closure(_));
             }
         }
         fits
     }
 
-    // Associated types
+    // Associated type projection and deferred obligations
 
     pub(crate) fn instantiate(&mut self, ty: &Ty, arguments: &[Ty], depth: u8) -> Ty {
         self.normalize(&ty.substitute(arguments), depth)
     }
 
-    /// Replaces associated types by what they stand for.
+    /// Resolve associated types where the current bindings permit.
     pub(crate) fn normalize(&mut self, ty: &Ty, depth: u8) -> Ty {
         let change = &mut |ty: &Ty| {
             self.view.spend(1);
@@ -974,7 +961,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 match bindings.find(|(name, _)| *name == projection.name) {
                     Some((_, ty)) if depth < MAX_DEPTH => {
                         let ty = ty.clone();
-                        // `T: Iterator<Item = T::Item>` leads nowhere.
+                        // Stop at self-referential bounds like `T: Iterator<Item = T::Item>`.
                         if matches!(&ty, Ty::Projection(other) if other.name == projection.name
                             && other.own == projection.own)
                         {
@@ -998,7 +985,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// A projection that only the signature of the function says something about.
+    /// Preserve a symbolic projection with the receiver's current bindings.
     fn equal_projection(&self, projection: Projection, _depth: u8) -> Ty {
         let resolved = Projection {
             own: self.resolve(&projection.own),
@@ -1020,7 +1007,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         ty
     }
 
-    /// Remembers that a type implements a trait, if that can tell something about variables.
+    /// Defer known trait bounds only when they could constrain inference variables.
     pub(crate) fn expect_bound(&mut self, own: Ty, bound: Bound, depth: u8) {
         if bound.implemented.is_none() || depth > MAX_DEPTH {
             return;
@@ -1037,7 +1024,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Uses the pending facts whose types are known by now.
+    /// Retry pending obligations in bounded passes while bindings or queue length change.
     pub(crate) fn settle(&mut self) {
         for _ in 0..6 {
             if !self.view.spend(self.pending.len()) {
@@ -1059,7 +1046,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                             let found = self.project(projection, each.depth);
                             self.set_doubted(*variable, false);
                             self.unify(&Ty::Var(*variable), &found);
-                            // The same question was asked again, so nothing is new.
+                            // Replacement obligations inherit the projection's retry count.
                             if self.pending.len() > waiting && each.tries < MAX_TRIES {
                                 for new in &mut self.pending[waiting..] {
                                     new.tries = each.tries + 1;
@@ -1083,7 +1070,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Whether the type that a fact is about is not known at all.
     fn is_waiting(&self, fact: &Fact) -> bool {
         let own = match fact {
             Fact::Implements(own, _) => own,
@@ -1092,7 +1078,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         matches!(self.shallow(own), Ty::Var(_))
     }
 
-    /// Returns whether there is nothing more to learn.
+    /// `false` requests another pass, subject to the retry limit.
     fn apply_bound(&mut self, own: &Ty, bound: &Bound, depth: u8) -> bool {
         let own = self.shallow(own);
         match own {
@@ -1155,7 +1141,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    // Calls
+    // Call signatures and coercions
 
     pub(crate) fn add_closure(&mut self, parameters: Vec<Ty>, result: Ty) -> Ty {
         self.closures.push(Closure {
@@ -1165,7 +1151,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         Ty::Closure(self.closures.len() as u32 - 1)
     }
 
-    /// Parameters and result of a type that can be called.
     pub(crate) fn callable(&mut self, ty: &Ty) -> Option<(Args, Ty)> {
         let mut ty = self.shallow(ty);
         for _ in 0..6 {
@@ -1233,7 +1218,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         None
     }
 
-    /// `impl Future<Output = result>`.
     pub(crate) fn future_of(&self, result: Ty) -> Ty {
         match self.view.lang.future {
             Some(future) => Ty::Impl(
@@ -1247,8 +1231,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Parameters and result of a function whose container has these arguments. `own` are the
-    /// arguments of the function itself, if the code writes them.
+    /// Instantiate a signature with container arguments, then explicit and inferred item arguments.
     pub(crate) fn call(&mut self, id: DefId, mut arguments: Vec<Ty>, own: &[Ty]) -> Ty {
         let types = self.view.types(id);
         if !self.view.spend(4 * types.parameters as usize) {
@@ -1297,7 +1280,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Lets a value flow to a place of another type.
+    /// Propagate constraints across a coercion without requiring identical types.
     pub(crate) fn coerce(&mut self, from: &Ty, to: &Ty) {
         let (from, to) = (self.shallow(from), self.shallow(to));
         match (&from, &to) {
@@ -1323,7 +1306,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 let known = self.shallow(inner);
                 let target = self.shallow(wanted);
                 if let Ty::Var(_) = known {
-                    // Dereferencing can still happen when the type becomes known.
+                    // A later binding may enable deref coercion.
                     if let Ty::Var(_) = target {
                         self.unify(&known, &target);
                     }
@@ -1364,7 +1347,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             }
             (Ty::Adt(one, own), Ty::Adt(other, others)) if one == other => {
                 for (from, to) in own.iter().zip(others.iter()) {
-                    // `Box<T>` becomes `Box<dyn Trait>`, and `Box<[T; 2]>` becomes `Box<[T]>`.
+                    // Unsizing through `Box`, e.g. `Box<[T; 2]>` to `Box<[T]>`.
                     match (self.shallow(from), self.shallow(to)) {
                         (_, Ty::Dyn(_)) => {}
                         (Ty::Array(from, _), Ty::Slice(to)) => drop(self.try_unify(&from, &to)),
@@ -1382,9 +1365,8 @@ impl<'v, 'p> Infer<'v, 'p> {
             .is_some_and(|id| self.is_callable_trait(id))
     }
 
-    // Members of types
+    // Autoderef and member lookup
 
-    /// The type that `*value` has.
     pub(crate) fn deref(&mut self, ty: &Ty) -> Step {
         let ty = self.shallow(ty);
         match &ty {
@@ -1434,7 +1416,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// The type and everything it dereferences to, and whether that is all.
+    /// Autoderef chain with array unsizing. Only an unknown next step sets the flag to false.
     pub(crate) fn steps(&mut self, ty: &Ty) -> (Vec<Ty>, bool) {
         let mut steps = vec![self.shallow(ty)];
         loop {
@@ -1457,7 +1439,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Finds the method in `receiver.name()`.
     pub(crate) fn find_method(&mut self, receiver: &Ty, name: Name, scope: ModuleId) -> Lookup {
         if self.has_free(receiver) {
             self.settle();
@@ -1465,10 +1446,9 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.find_settled_method(receiver, name, scope)
     }
 
-    /// Like [`Self::find_method`], but for an attempt that can be undone.
+    /// Reversible lookup: no settling inside speculative attempts.
     fn find_settled_method(&mut self, receiver: &Ty, name: Name, scope: ModuleId) -> Lookup {
-        // What is not inferred by now could be inferred by Rust, and be another type than the one
-        // that a method asks for.
+        // A method's receiver constraint alone cannot establish a free variable's type.
         let mut trusted = Vec::new();
         self.resolve(receiver).any(&mut |part| {
             if let Ty::Var(variable) = part
@@ -1492,16 +1472,14 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.unless_spent(found)
     }
 
-    /// Finds the method in `receiver.name()` if `behind` is the type of the receiver or what that
-    /// refers to. It has to be the same one for both.
+    /// Require the same method and link target for `T`, `&T` and `&mut T`.
     pub(crate) fn find_method_behind(
         &mut self,
         behind: &Ty,
         name: Name,
         scope: ModuleId,
     ) -> Lookup {
-        // Settling replaces facts by new ones. Undoing would not bring back the old ones, and would
-        // remove the variables that the new ones are about. So it is done before the attempts.
+        // Rollback truncates pending facts but cannot restore facts replaced by `settle`.
         self.settle();
         let mut others = Vec::new();
         for is_mutable in [false, true] {
@@ -1524,7 +1502,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         if others.len() < 2 || !others.iter().all(is_same) {
             return Lookup::Open;
         }
-        // `into_iter` is the same method for a list and a reference to it, but not of one type.
+        // The same method, e.g. `into_iter`, can have different substitutions for `T` and `&T`.
         let arguments = found.arguments.iter().map(|ty| self.resolve(ty));
         let arguments = arguments.collect::<Vec<_>>();
         if others.iter().any(|(_, _, others)| *others != arguments) {
@@ -1533,10 +1511,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         Lookup::Found(found)
     }
 
-    /// What `receiver.name()` is if the receiver is a number and nobody knows of which type. It is
-    /// `None` if the method is no method of numbers themselves.
-    ///
-    /// Rust does not compile this, so the type follows from something that was not understood here.
+    /// Estimate the result of an inherent numeric method without committing a numeric type.
     pub(crate) fn method_of_a_number(
         &mut self,
         receiver: &Ty,
@@ -1566,7 +1541,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// Without work left, other candidates were not looked at any more.
+    /// A budget cutoff can hide competing candidates.
     fn unless_spent(&self, found: Lookup) -> Lookup {
         match self.view.is_spent() {
             true => Lookup::Open,
@@ -1594,7 +1569,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             && !self.has_foreign_around
             && !self.view.may_have_foreign_traits(scope);
 
-        // A derive macro from outside could implement `Deref`, but that is no reason for doubt.
+        // Ignore speculative `Deref` impls from external derives.
         let is_derived = |ty: &Ty| {
             let (Ty::Adt(def, _), Some(deref)) = (ty, self.view.lang.deref) else {
                 return false;
@@ -1615,8 +1590,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                     Lookup::Open
                 };
             }
-            // A trait from outside can also be implemented for references, boxes and so on. What it
-            // offers for those comes before what it offers for the type behind them.
+            // An external trait impl on a wrapper precedes one on its dereference target.
             let before = steps.iter().take_while(|before| *before != step);
             let is_behind_foreign = self.can_be_foreign(before);
             for adjusted in adjustments(step) {
@@ -1659,7 +1633,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Before 2021 `array.into_iter()` borrows, and before 2024 that of a boxed slice does.
+    /// `into_iter()` borrows arrays before edition 2021 and boxed slices before 2024.
     fn skips_into_iter(&self, step: &Ty, name: Name, scope: ModuleId) -> bool {
         let edition = self.view.crate_at(scope).edition;
         let is_slice = |ty: &Ty| matches!(self.shallow(ty), Ty::Slice(_));
@@ -1681,19 +1655,17 @@ impl<'v, 'p> Infer<'v, 'p> {
                 .is_some_and(|name| &**name == "into_iter")
     }
 
-    /// Whether an item is from an impl of a trait from outside the repository.
     fn is_foreign(&self, found: &Associated) -> bool {
         let container = self.view.def(found.item).container;
         let header = container.and_then(|container| self.view.header(container));
         header.is_some_and(|header| header.is_trait && header.implemented.is_none())
     }
 
-    /// Whether an impl outside of the repository can be for one of these types.
     fn can_be_foreign<'t>(&self, mut steps: impl Iterator<Item = &'t Ty>) -> bool {
         steps.any(|step| !matches!(step, Ty::Adt(def, _) if !self.view.is_std(*def)))
     }
 
-    /// The one method that is not ruled out for any step. The call compiles, so there has to be one.
+    /// Require one viable candidate across all dereference steps and adjustments.
     fn only_possible(&mut self, steps: &[Ty], candidates: &[Candidate]) -> Lookup {
         let mut possible = None::<(usize, Ty, usize)>;
         for (at, step) in steps.iter().enumerate() {
@@ -1725,7 +1697,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Whether something else fits too, for this type or one behind it.
+    /// Probe for competing targets without retaining their bindings.
     fn has_other(
         &mut self,
         found: &Associated,
@@ -1734,7 +1706,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         candidates: &[Candidate],
     ) -> bool {
         let is_condition = doubt == Doubt::Condition;
-        // Everything fits a type that is not known. That is no reason to doubt what was found.
+        // For uncertain bounds alone, an unknown receiver would match every candidate.
         let is_known = |step: &&Ty| {
             let step = self.shallow(step);
             !is_condition || !matches!(step, Ty::External | Ty::Unknown | Ty::Var(_))
@@ -1760,8 +1732,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         false
     }
 
-    /// Whether an item is in the impl that another one requires: `impl<T: Stream> Wrapper<T>` is
-    /// meant for a type because of its `impl Stream`, even if that trait is from outside.
+    /// Approximate a wrapper's required trait by its final path segment, even for external traits.
     fn meets_condition(&self, required_by: DefId, item: DefId) -> bool {
         let container = |id: DefId| self.view.def(id).container;
         let (Some(wrapper), Some(inner)) = (container(required_by), container(item)) else {
@@ -1787,7 +1758,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         !self.view.declares(name)
     }
 
-    /// Finds the function or constant in `Type::name`.
+    /// Resolve `Type::name` in the value namespace.
     pub(crate) fn find_associated(&mut self, ty: &Ty, name: Name, scope: ModuleId) -> Lookup {
         let found = self.or_removed(
             |infer| infer.search_associated(ty, name, scope),
@@ -1822,8 +1793,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             if *receiver != SelfKind::None)
     }
 
-    /// Adds what belongs to the type itself. Returns whether a trait from outside the repository
-    /// could add more.
+    /// Collect inherent and bound members. Returns whether external bounds could add more.
     fn add_inherent(
         &mut self,
         ty: &Ty,
@@ -1900,7 +1870,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Chooses among candidates that are equally close. `adjusted` is the type of the receiver.
+    /// Break ties at one receiver adjustment.
     fn pick(&mut self, candidates: &[Candidate], adjusted: &Ty) -> Lookup {
         self.pick_with(candidates, false, |infer, candidate| {
             infer.try_candidate(candidate, Some(adjusted), None)
@@ -1932,7 +1902,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 Truth::No => {}
             }
         }
-        // Methods of the type itself come before those of traits from outside the repository.
+        // Prefer a unique inherent method over competing trait methods.
         if found.len() > 1 {
             let is_own = |candidate: &&Candidate| match candidate.source {
                 Source::Impl(id) => self.view.header(id).is_some_and(|header| !header.is_trait),
@@ -1957,7 +1927,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// Checks a candidate against the type of the receiver, or against the type in front of `::`.
+    /// Match either an adjusted receiver or the type before `::`.
     fn try_candidate(
         &mut self,
         candidate: &Candidate,
@@ -2033,7 +2003,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             }
         }
         if truth != Truth::No && receiver.is_some() {
-            // `where Self: Sized` and conditions on the parameters of the type.
+            // Method-specific bounds can also constrain `Self` and its parameters.
             for (ty, bound) in &types.predicates {
                 let ty = self.instantiate(ty, &arguments, 2);
                 if self.has_variables(&ty) {
@@ -2054,7 +2024,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         (truth, Some(found))
     }
 
-    /// The item of a trait that `Trait::name` means, for a type that is not known yet.
+    /// Resolve `Trait::name` before the implementing type is known.
     pub(crate) fn find_in_trait(&mut self, implemented: DefId, name: Name) -> Option<Associated> {
         let member = self
             .view
@@ -2068,7 +2038,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    /// The item of the impl that a trait item means for a type, if that is known by now.
+    /// Resolve a deferred link to an override or the trait member without binding variables.
     pub(crate) fn implementing(&mut self, member: DefId, arguments: &[Ty]) -> Option<DefId> {
         let implemented = self.view.def(member).container?;
         if !self.view.is_trait(implemented) {
@@ -2092,7 +2062,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         found.filter(|_| !self.view.is_spent())
     }
 
-    /// An associated type of a type through a trait of the standard library.
+    /// Project an associated type through a standard library trait.
     pub(crate) fn output_of(
         &mut self,
         own: &Ty,
@@ -2114,7 +2084,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         )
     }
 
-    /// Whether a type is an integer, known or not.
+    /// Includes unsuffixed integer variables.
     pub(crate) fn is_integer(&self, ty: &Ty) -> bool {
         match self.shallow(ty) {
             Ty::Primitive(primitive) => primitive.is_integer(),
@@ -2132,7 +2102,7 @@ impl<'v, 'p> Infer<'v, 'p> {
     }
 }
 
-/// The types that a receiver can be passed as.
+/// Receiver search order at each dereference step.
 fn adjustments(step: &Ty) -> [Ty; 3] {
     [
         step.clone(),
@@ -2144,6 +2114,6 @@ fn adjustments(step: &Ty) -> [Ty; 3] {
 pub(crate) enum Step {
     Next(Ty),
     End,
-    /// The type may lead further, but it is not known where.
+    /// Further dereferencing is possible but the target is unknown.
     Unknown,
 }

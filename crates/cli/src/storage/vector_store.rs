@@ -82,8 +82,8 @@ pub(super) fn validate_semantic_chunk_embedding_record(
     })
 }
 
-/// Checks that the vector scan can compute a cosine distance for `embedding`: it fits the maximum
-/// width, and its squared length is neither zero nor infinite in `f32`.
+/// Cosine search requires a nonempty vector within the width limit and a finite,
+/// nonzero squared length in the scan's `f32` arithmetic.
 pub(super) fn validate_embedding(embedding: &[f32]) -> Result<(), String> {
     if embedding.is_empty() {
         return Err("must not be empty".to_owned());

@@ -1,7 +1,5 @@
-//! Symbol corpus construction and caching for navigation-oriented MCP tools.
-//!
-//! Repository corpora are expensive enough to cache across requests. The cache keeps one corpus
-//! per repository within a byte budget, and concurrent requests share a single build.
+//! Incremental symbol corpora for search and navigation. Requests serialize builds per repository
+//! and share a byte-budgeted cache.
 
 use std::collections::HashSet;
 use std::sync::{MutexGuard, TryLockError};
@@ -34,30 +32,26 @@ struct SymbolCorpusManifest {
     diagnostics: RepositoryDiagnosticsSummary,
 }
 
-/// Files that are parsed at once. Rayon starts work from other requests only when its workers run
-/// dry, so small batches let a search in another repository in between them.
+/// Small parse batches let Rayon schedule work for other repositories between batches.
 const CORPUS_BATCH_FILES: usize = 256;
-/// Files that are only read at once, which is many times faster than parsing. An index run gets its
-/// turn after each batch as well, so small ones would add up its turns.
+/// Read-only batches amortize scheduling overhead across more files than parse batches.
 const READ_BATCH_FILES: usize = 2048;
 
 /// Above this many reported paths, all files are compared.
 const MAX_REPORTED_PATHS: usize = 4096;
 
-/// How long a request waits for an index run that has not stored all symbols yet. An answer has to
-/// be ready within 30 seconds, and it still parses or reads files after the wait.
+/// Reserve time to read and parse files after waiting for the index writer.
 const INDEX_RUN_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 const INDEX_RUN_POLL: Duration = Duration::from_millis(200);
 
-/// New position of a symbol whose file changed or is gone.
+/// Sentinel for old positions whose source file changed or disappeared.
 const REMOVED: usize = usize::MAX;
 
-/// What a corpus has to do for one file.
 enum SourceFileUpdate {
-    /// The old corpus has this content at this file position.
+    /// Position of the unchanged file in the old corpus.
     Kept(usize),
     Read(Option<blake3::Hash>, Option<SourceFacts>),
-    /// An index run is still to store the facts of this file.
+    /// The index writer has not published this file's facts yet.
     LeftToIndex,
 }
 
@@ -75,7 +69,7 @@ enum SymbolFacts {
     Rust(RustIndexedSourceAnalysis),
     Blood(Vec<(usize, String)>),
     Goose(Vec<(usize, String)>, Vec<GooseImport>),
-    /// The file is not the one its symbols came from any more.
+    /// Source changed after symbol extraction.
     Outdated,
 }
 
@@ -100,8 +94,8 @@ fn read_source(root: &Path, path: &Path) -> Option<(String, blake3::Hash)> {
     Some((source, hash))
 }
 
-/// Waits until an index run has stored the facts of nearly all `open_files`, until it ends, or until
-/// `answer_by`. Returns the stored facts, and whether files without facts are left to the run.
+/// Waits for the writer until at most one parse batch remains, the run ends, or `answer_by`.
+/// The flag defers a larger remainder to a still-active writer.
 fn facts_of_index_run(
     root: &Path,
     repository_id: &str,
@@ -114,12 +108,12 @@ fn facts_of_index_run(
             file.hash = read_source(root, file.path).map(|(_, hash)| hash);
         });
     }
-    // An index run reports all files, and most of them still have the content they had.
+    // A full index report includes unchanged files.
     open_files.retain(|file| file.hash != file.old_hash);
 
     let mut stored_facts = StoredSourceFacts::default();
     loop {
-        // Asked first, because a run stores facts until its end.
+        // Read activity first so a finishing writer's final batch is visible below.
         let index_run_goes_on = index_run_parses_files();
         let paths = open_files
             .iter()
@@ -274,14 +268,9 @@ impl RepositorySymbolCorpus {
         })
     }
 
-    /// Brings the corpus to the state of `files`, which are sorted by path. Only changed files are
-    /// read, and the result equals a corpus built from nothing.
-    ///
-    /// The indexes refer to symbols by position. So the symbols of unchanged files move to their
-    /// new places first, then the indexes follow them, and the changed files are added last.
-    ///
-    /// With many changed files and an index run that parses them as well, this waits until
-    /// `answer_by` for what the run stores, and then leaves out the rest.
+    /// Updates the corpus from a path-sorted manifest. Remap retained symbols before merging
+    /// new ones because lookup indexes store positions. Files deferred to the index writer
+    /// make this corpus incomplete.
     fn update(
         &mut self,
         files: &[&FileMetadataDigest],
@@ -326,7 +315,7 @@ impl RepositorySymbolCorpus {
                 answer_by,
             )
         } else if changed > CORPUS_BATCH_FILES {
-            // The few files of an edit are newer than the stored results.
+            // Only large updates justify loading stored facts; small edits usually need parsing.
             let stored = StoredSourceFacts::load(&root, &self.runtime_repository_id, |_| true);
             (stored, false)
         } else {
@@ -368,8 +357,7 @@ impl RepositorySymbolCorpus {
             .reserve_exact(old_symbol_count);
         let mut read_files = Vec::new();
         let mut gone = vec![true; old_files.len()];
-        // Each batch is merged at once, because the buffers of all files together would leave holes
-        // between the strings that stay.
+        // Merge per batch to limit temporary buffers interleaved with retained strings.
         let batch_files = if leaves_rest_to_index {
             READ_BATCH_FILES
         } else {
@@ -431,7 +419,7 @@ impl RepositorySymbolCorpus {
         self.is_incomplete = self.source_files.iter().any(|file| file.left_to_index);
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         if changed > CORPUS_BATCH_FILES {
-            // They take up to a seventh of the finished corpus.
+            // Return temporary source-fact allocations after a large update.
             crate::heap_trim::trim();
         }
         for (path, _) in old_paths.iter().zip(gone).filter(|(_, gone)| *gone) {
@@ -493,7 +481,7 @@ impl RepositorySymbolCorpus {
         self.symbols.extend(facts.symbols);
         self.rust_symbol_context_by_index
             .resize(self.symbols.len(), None);
-        // Only the relations are read from here. The rest takes a quarter of the corpus of Symfony.
+        // Retain only the evidence needed to build the lazy relation graph.
         match evidence {
             Some(SourceEvidence::Php(evidence)) => {
                 let relations = PhpSourceEvidence {
@@ -516,7 +504,7 @@ impl RepositorySymbolCorpus {
         }
     }
 
-    /// Lets every index follow the symbols to `new_positions` and adds those of `read_files`.
+    /// Remaps retained symbol positions and inserts symbols from reread files.
     fn update_indexes(&mut self, new_positions: &[usize], read_files: &[usize]) {
         let moved = new_positions
             .iter()
@@ -725,11 +713,8 @@ impl FriggMcpServer {
         containers
     }
 
-    /// Makes the next request compare these files with the cached corpus by content. `None` stands
-    /// for all files.
-    ///
-    /// The corpus stays cached. Index runs and repeated events report files that the corpus has
-    /// read already, and dropping a large corpus here would hold up the watcher.
+    /// Queues content checks for reported paths (`None` means all files). Deferring the checks
+    /// keeps the watcher responsive and allows reuse after duplicate events.
     pub(super) fn report_symbol_corpus_files(&self, repository_id: &str, paths: Option<&[String]>) {
         if paths.is_none() {
             self.forget_whether_own_indexes_are_current(repository_id);
@@ -767,8 +752,7 @@ impl FriggMcpServer {
         Arc::clone(builds.entry(repository_id.to_owned()).or_default())
     }
 
-    /// What a corpus knows about one file, if the file has the expected content. `stored` is the
-    /// database of the repository, if it has one.
+    /// Reuses stored symbol facts only when their hash matches the live file and any expected hash.
     pub(super) fn current_file_facts(
         stored: Option<&StorageSession>,
         workspace: &AttachedWorkspace,
@@ -783,16 +767,9 @@ impl FriggMcpServer {
             .current(path, &relative_path, &source, &hash)
     }
 
-    /// Returns the current symbol corpus, building it at most once for all waiting requests.
-    ///
-    /// A corpus of a large repository takes seconds and hundreds of megabytes to build, so each
-    /// repository builds one at a time. Requests that wait share the next result, but never one
-    /// whose manifest was read before they arrived. A build that has started always finishes and
-    /// reaches the cache, even when its own request times out, so a retry does not start over.
-    /// After an edit, a build only reads the changed files and updates the previous corpus.
-    ///
-    /// While an index run has not stored the symbols of many files yet, the corpus is incomplete.
-    /// It stays in the cache only as the start of the next update.
+    /// Waiters can share a build whose manifest was read after they arrived. Once an update
+    /// starts, it can populate the cache even if the initiating request times out. Incomplete
+    /// corpora seed the next update rather than serving as complete cache hits.
     pub(super) fn collect_repository_symbol_corpus(
         &self,
         repository_id: String,
@@ -800,7 +777,7 @@ impl FriggMcpServer {
         root: PathBuf,
     ) -> Result<Arc<RepositorySymbolCorpus>, ErrorData> {
         Self::ensure_symbol_corpus_still_wanted()?;
-        // Counts from the arrival, so requests that wait for each other do not add up their waits.
+        // Time waiting for another builder counts against the index wait budget.
         let answer_by = Instant::now() + INDEX_RUN_WAIT;
         let builds = self.symbol_corpus_builds(&repository_id);
         let mut ticket = live_files_number(&root);
@@ -821,14 +798,13 @@ impl FriggMcpServer {
         }
         Self::ensure_symbol_corpus_still_wanted()?;
         if waited {
-            // Files may have changed during the wait, and the build that just ended may have
-            // cached exactly the corpus this request needs.
+            // Both files and cached results may have changed while waiting for the build lock.
             forget_file_checks(&root);
             ticket = live_files_number(&root);
             manifest =
                 self.symbol_corpus_manifest(&repository_id, &runtime_repository_id, &root)?;
         }
-        // Reports that arrive from here on may be about content that is not read below.
+        // Preserve later reports: they may describe edits this build never saw.
         let last_report = lock(&builds.reported).reports;
         let corpus = match self.unchanged_symbol_corpus(&builds, &repository_id, &manifest) {
             Some(corpus) => corpus,
@@ -972,10 +948,8 @@ impl FriggMcpServer {
             last.1.clone()
         };
         if !watched {
-            // Nobody reports an edit that keeps size and time. But then the files no longer match the
-            // index, or match a newer one, or have another state if they did not match before. So
-            // every change makes the next request compare all files. Only a file that was edited right
-            // before the last request can have changed again and kept its state.
+            // Without watch events, a changed snapshot or file state requires a full comparison.
+            // Even with equal state, recheck recent edits that could share size and timestamp.
             let mut last_files = lock(&builds.unwatched_files);
             let last_unsettled = std::mem::replace(&mut *lock(&builds.unsettled_files), unsettled);
             let files = Some(UnwatchedFiles {
@@ -1021,8 +995,7 @@ impl FriggMcpServer {
             Arc::unwrap_or_clone,
         );
         self.retry_failed_precise_artifacts(&repository_id);
-        // The search data of a snapshot is stored after all of its files were parsed. What an index
-        // run does then, such as embeddings, brings no more symbols.
+        // Once a snapshot is searchable, later indexing stages cannot add symbols to it.
         let storage = resolve_provenance_db_path(&corpus.root).map(Storage::new);
         let runtime_repository_id = corpus.runtime_repository_id.clone();
         let is_searchable = |snapshot_id: &str| {

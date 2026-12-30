@@ -1,7 +1,4 @@
-//! `search_symbol` implementation over cached repository symbol corpora.
-//!
-//! Queries cached per-repository symbol corpora with manifest freshness bounds for
-//! navigation-oriented lookup.
+//! `search_symbol` ranks full names, prefixes, and substring matches across repository corpora.
 
 use super::*;
 use crate::mcp::server_cache::ContinuationBinding;
@@ -12,7 +9,6 @@ use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-/// How many symbol names one thread compares with a query at a time.
 const NAMES_PER_TASK: usize = 4096;
 
 impl FriggMcpServer {
@@ -123,7 +119,7 @@ impl FriggMcpServer {
                         .path_class
                         .unwrap_or(SearchSymbolPathClass::Runtime);
                     let mut ranked_matches = find(path_class_filter)?;
-                    // Many repositories keep their source in folders that no path class knows.
+                    // Only the implicit runtime filter may broaden to include unclassified paths.
                     if ranked_matches.is_empty() && params_for_blocking.path_class.is_none() {
                         path_class_filter = SearchSymbolPathClass::Any;
                         ranked_matches = find(path_class_filter)?;
@@ -263,7 +259,6 @@ impl FriggMcpServer {
         self.finalize_read_only_tool(&execution_context, result, provenance_result)
     }
 
-    /// The symbols that a query names, best fit first.
     fn ranked_symbol_matches<'a>(
         corpora: &'a [Arc<RepositorySymbolCorpus>],
         query: &str,
@@ -291,7 +286,7 @@ impl FriggMcpServer {
                 path_regex,
             ));
             let name_rank_offset = if query_looks_canonical { 3 } else { 0 };
-            // The names start with the query, at least in another case.
+            // Prefix lookup already matched case-insensitively, so equal length means a full match.
             let mut add = |symbol_index: usize, name: &str, rank_offset: u8| {
                 let rank = match name {
                     _ if name == query => 0,
@@ -317,8 +312,7 @@ impl FriggMcpServer {
                 add(position, &corpus.symbols[position].name, name_rank_offset);
             }
         }
-        // Names that only contain the query. They are read in the order of the corpus, because the
-        // ordered list leads to another place in memory for each name.
+        // Scan substrings in corpus order to avoid an indirect lookup for every name.
         let contains_query = memchr::memmem::Finder::new(&query_lower);
         let cancellation = crate::mcp::search_work_cancellation_token();
         let containing_in = |(chunk, symbols): (usize, &[SymbolDefinition])| {

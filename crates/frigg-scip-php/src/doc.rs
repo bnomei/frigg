@@ -1,4 +1,4 @@
-//! What comments say about types, in the notation of PHPDoc, PHPStan and Psalm.
+//! Parse PHPDoc, PHPStan and Psalm type annotations and retain spans for name resolution.
 
 use std::collections::hash_map::Entry;
 
@@ -10,19 +10,16 @@ use crate::names::{Context, builtin_type, is_relative_class};
 use crate::syntax::Span;
 use crate::types::{Conditional, MAX_TEMPLATES, Related, Scope, Subject, Ty, class_name};
 
-/// How many types with a name of their own a comment can declare.
 const MAX_ALIASES: usize = 200;
 
-/// A class that a comment mentions.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mention {
     pub place: Span,
-    /// `None` if nobody knows what the name means.
+    /// Unresolved names retain their source spans.
     pub class: Option<Name>,
 }
 
 impl Mention {
-    /// Where the last part of the name is.
     pub(crate) fn last_part(&self, source: &str) -> Span {
         let Span { start, end } = self.place;
         let text = source.get(start as usize..end as usize);
@@ -45,15 +42,14 @@ pub(crate) struct DocMember<'t> {
     pub ty: Option<Ty>,
 }
 
-/// Everything that a comment says.
 #[derive(Debug, Default)]
 pub(crate) struct Doc<'t> {
     pub templates: Vec<Template>,
     pub parameters: Vec<(&'t str, Ty)>,
-    /// What `$this` is in a closure that is passed for a parameter.
+    /// Callback `$this` bindings by parameter name.
     pub closure_this: Vec<(&'t str, Ty)>,
     pub result: Option<Ty>,
-    /// The name is empty if the comment leaves it out.
+    /// An unnamed `@var` uses the empty string.
     pub variables: Vec<(&'t str, Ty)>,
     pub globals: Vec<(&'t str, Ty)>,
     pub parents: Vec<Ty>,
@@ -63,7 +59,7 @@ pub(crate) struct Doc<'t> {
     pub mentions: Vec<Mention>,
 }
 
-/// Whether PHP keeps a comment for the declaration behind it.
+/// PHP recognizes `/**` as a docblock opener only when followed by whitespace.
 pub(crate) fn is_doc_comment(comment: &str) -> bool {
     let rest = comment.strip_prefix("/**");
     rest.is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_whitespace()))
@@ -71,12 +67,10 @@ pub(crate) fn is_doc_comment(comment: &str) -> bool {
 
 struct Tag<'t> {
     name: &'t str,
-    /// Where the text behind the name is in the comment.
     start: usize,
     end: usize,
 }
 
-/// Splits a comment into its tags.
 fn tags(comment: &str) -> Vec<Tag<'_>> {
     let mut found = Vec::<Tag<'_>>::new();
     let mut start = 0;
@@ -108,7 +102,7 @@ fn tags(comment: &str) -> Vec<Tag<'_>> {
     found
 }
 
-/// Which of the tools a tag is for. What is written for a tool is more exact.
+/// Tool-specific annotations outrank unprefixed tags for the same declaration.
 fn split_prefix(name: &str) -> (u8, &str) {
     for (rank, prefix) in [(3, "phpstan-"), (2, "psalm-"), (1, "phan-")] {
         if let Some(name) = name.strip_prefix(prefix) {
@@ -126,12 +120,10 @@ fn is_template_tag(name: &str) -> bool {
 }
 
 impl<'t> Doc<'t> {
-    /// Whether the text is a comment that can have tags.
     pub(crate) fn is_doc(comment: &str) -> bool {
         is_doc_comment(comment) && comment.contains('@')
     }
 
-    /// Adds the type parameters that a comment declares to the context.
     pub(crate) fn declare_templates(comment: &str, scope: Scope, context: &mut Context<'_>) {
         let before = context.templates.len();
         for tag in tags(comment) {
@@ -158,7 +150,7 @@ impl<'t> Doc<'t> {
         }
     }
 
-    /// Reads a comment that starts at `offset`.
+    /// Use the comment's file offset to produce source spans for type references.
     pub(crate) fn parse(comment: &'t str, offset: usize, context: &Context<'_>) -> Self {
         let mut doc = Self::default();
         if !Self::is_doc(comment) {
@@ -166,13 +158,12 @@ impl<'t> Doc<'t> {
         }
         let mut result_rank = 0;
         let mut variable_rank = 0;
-        // Positions in the lists of `doc`, and for parameters the rank.
         let mut parameters = FxHashMap::<&str, (usize, u8)>::default();
         let mut variables = FxHashMap::<&str, usize>::default();
         let mut members = FxHashMap::<(bool, Name), usize>::default();
         for tag in tags(comment) {
             let (rank, name) = split_prefix(tag.name);
-            // Without a budget, the parser only finds the names.
+            // After budget exhaustion, retain name mentions without full type parsing.
             let _ = context.budget.spend(1 + (tag.end - tag.start) / 8);
             let mut parser = TypeParser {
                 text: &comment[..tag.end],
@@ -183,7 +174,7 @@ impl<'t> Doc<'t> {
             };
             match name {
                 "return" => {
-                    // It says something, even if nobody can read it.
+                    // An unreadable return tag still participates in precedence.
                     let ty = parser.whole_type().unwrap_or(Ty::Unknown);
                     doc.result = Some(match doc.result.take() {
                         Some(known) if rank < result_rank => known,
@@ -287,7 +278,7 @@ impl<'t> Doc<'t> {
         doc
     }
 
-    /// Adds a member. A comment can have one several times, for example with other parameters.
+    /// Merge repeated member tags, including overloaded `@method` declarations.
     fn add_member(&mut self, known: &mut FxHashMap<(bool, Name), usize>, member: DocMember<'t>) {
         let name = match member.is_method {
             true => class_name(member.name),
@@ -309,12 +300,10 @@ impl<'t> Doc<'t> {
     }
 }
 
-/// Adds what another tag says about the same thing.
 fn add_type(known: &mut Ty, other: Ty) {
     *known = std::mem::replace(known, Ty::Never).or(other);
 }
 
-/// Whether a name in a type is no class.
 fn is_known_type(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains('-')
@@ -323,12 +312,12 @@ fn is_known_type(name: &str) -> bool {
         || (lower == name && OTHER_SCALARS.contains(&name) || name == "list")
 }
 
-/// Names of types without members that only the tools know.
+/// PHPDoc scalar aliases with no members.
 const OTHER_SCALARS: [&str; 7] = [
     "integer", "boolean", "double", "scalar", "numeric", "number", "resource",
 ];
 
-/// The names behind `laravel-` in `std/laravel.php`.
+/// Project-specific `laravel-` markers in `std/laravel.php`.
 fn related(name: &str) -> Option<Related> {
     Some(match name {
         "factory" => Related::Factory,
@@ -345,10 +334,10 @@ fn related(name: &str) -> Option<Related> {
 }
 
 struct TypeParser<'t, 'c> {
-    /// The comment up to the end of the tag.
+    /// Comment prefix ending at the current tag boundary.
     text: &'t str,
     at: usize,
-    /// Where the comment starts in the file.
+    /// File offset of the opening comment delimiter.
     offset: usize,
     context: &'c Context<'c>,
     mentions: Vec<Mention>,
@@ -363,7 +352,6 @@ impl<'t> TypeParser<'t, '_> {
         &self.text[self.at..]
     }
 
-    /// Skips spaces, line breaks and the `*` at the start of lines.
     fn skip_space(&mut self) {
         loop {
             let rest = self.rest();
@@ -378,7 +366,6 @@ impl<'t> TypeParser<'t, '_> {
         }
     }
 
-    /// Takes this text if it comes next.
     fn take(&mut self, wanted: &str) -> bool {
         self.skip_space();
         let is_next = self.rest().starts_with(wanted);
@@ -388,7 +375,6 @@ impl<'t> TypeParser<'t, '_> {
         is_next
     }
 
-    /// Takes a word if it comes next as a whole.
     fn word(&mut self, wanted: &str) -> bool {
         self.skip_space();
         let rest = self.rest().strip_prefix(wanted);
@@ -415,7 +401,7 @@ impl<'t> TypeParser<'t, '_> {
         Some((name, Span { start, end }))
     }
 
-    /// A name with `$`, `&$` or `...$` in front. The place includes `$`.
+    /// The returned span includes `$` but not reference or variadic markers.
     fn variable(&mut self) -> Option<(&'t str, Span)> {
         self.skip_space();
         let before = self.at;
@@ -438,7 +424,7 @@ impl<'t> TypeParser<'t, '_> {
         None
     }
 
-    /// `Type $name`, or `$name Type` as some people write it.
+    /// Accept both `Type $name` and `$name Type`.
     fn typed_variable(&mut self) -> Option<(Ty, &'t str, Span)> {
         if let Some((name, place)) = self.variable() {
             let ty = self.whole_type().unwrap_or(Ty::Unknown);
@@ -456,7 +442,7 @@ impl<'t> TypeParser<'t, '_> {
         let first = self.whole_type();
         self.skip_space();
         let (ty, name, place) = if self.rest().starts_with('(') {
-            // What looked like a type is the name.
+            // Without a return type, the first name is the method, not a class reference.
             self.at = before;
             self.mentions.truncate(mentions);
             let (name, place) = self.name()?;
@@ -480,7 +466,6 @@ impl<'t> TypeParser<'t, '_> {
         })
     }
 
-    /// Reads what is between parentheses as types, each perhaps with a name.
     fn parameters(&mut self) -> Vec<Ty> {
         let mut all = Vec::new();
         if !self.take("(") {
@@ -500,7 +485,6 @@ impl<'t> TypeParser<'t, '_> {
             self.take("=");
             all.push(ty);
             self.variable();
-            // Default values are of no interest.
             while !self.rest().is_empty() && !self.rest().starts_with([',', ')']) {
                 let letter = self.rest().chars().next().map_or(1, char::len_utf8);
                 self.at += letter;
@@ -529,10 +513,10 @@ impl<'t> TypeParser<'t, '_> {
         }
     }
 
-    /// Goes over a type that is too deep, without any recursion. Nothing is known about its names.
+    /// Skip over-depth types iteratively without resolving names inside them.
     fn open_part(&mut self) {
         let mut brackets = Vec::new();
-        // Whether a type can follow at the outermost level.
+        // Track whether another top-level type can follow.
         let mut is_expected = true;
         loop {
             let before = self.at;
@@ -644,7 +628,7 @@ impl<'t> TypeParser<'t, '_> {
                 self.at += 2;
                 ty = Ty::array(Ty::AnyText, ty);
             } else {
-                // `T[K]` is what is stored under a key.
+                // Indexed access `T[K]` is distinct from the array suffix `T[]`.
                 self.at += 1;
                 self.nested(Self::union)?;
                 if !self.take("]") {
@@ -699,7 +683,7 @@ impl<'t> TypeParser<'t, '_> {
         }
     }
 
-    /// A type in parentheses, or one that depends on something.
+    /// Parentheses can enclose a type or a conditional on a type or argument.
     fn inside_parentheses(&mut self) -> Option<Ty> {
         self.skip_space();
         let subject = match self.rest().starts_with('$') && !self.rest().starts_with("$this") {
@@ -715,7 +699,6 @@ impl<'t> TypeParser<'t, '_> {
         self.condition(subject)
     }
 
-    /// What comes after `is`.
     fn condition(&mut self, subject: Subject) -> Option<Ty> {
         let is_negated = self.word("not");
         let before = self.at;
@@ -740,7 +723,7 @@ impl<'t> TypeParser<'t, '_> {
         })))
     }
 
-    /// The branches of a condition can be conditions without parentheses.
+    /// Nested conditional types need no parentheses within a branch.
     fn branch(&mut self) -> Option<Ty> {
         self.skip_space();
         match self.rest().starts_with('$') && !self.rest().starts_with("$this") {
@@ -755,7 +738,6 @@ impl<'t> TypeParser<'t, '_> {
         }
     }
 
-    /// What is between `<` and `>`.
     fn arguments(&mut self) -> Option<Vec<Ty>> {
         let mut all = Vec::new();
         if !self.rest().starts_with('<') {
@@ -763,7 +745,7 @@ impl<'t> TypeParser<'t, '_> {
         }
         self.at += 1;
         loop {
-            // `covariant T` and `*` tell how strict a parameter is.
+            // Variance annotations and wildcards qualify generic arguments.
             let _ = self.word("covariant") || self.word("contravariant");
             if self.take("*") {
                 all.push(Ty::Unknown);
@@ -784,7 +766,6 @@ impl<'t> TypeParser<'t, '_> {
         }
     }
 
-    /// The parts of `array{key: Type, ...}`.
     fn shape(&mut self) -> Option<Vec<(Name, Ty)>> {
         let mut parts = Vec::new();
         self.at += 1;
@@ -832,7 +813,7 @@ impl<'t> TypeParser<'t, '_> {
     fn named(&mut self) -> Option<Ty> {
         let (name, place) = self.name()?;
         let lower = name.to_ascii_lowercase();
-        // Names of types that only tools know are written in lower case.
+        // Recognize tool-specific pseudo-types only in lowercase.
         let is_lower = lower == name;
         let ty = match &*lower {
             "int" | "bool" | "false" | "true" | "float" | "null" | "void" => {
@@ -900,7 +881,7 @@ impl<'t> TypeParser<'t, '_> {
         Some(ty)
     }
 
-    /// Takes the constant of a class, or several with `*`.
+    /// Class constant reference, including wildcard patterns.
     fn constant(&mut self) -> bool {
         if !self.take("::") {
             return false;

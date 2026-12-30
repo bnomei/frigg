@@ -80,7 +80,7 @@ async fn hybrid_search_finds_symbols_of_its_results_without_a_corpus() {
         "src/Invoice.php",
         "<?php\nnamespace App\\Billing;\n\nclass Invoice {}\n",
     );
-    // Text search finds this file although Git ignores it. The index does not have it.
+    // Text search includes this Git-ignored file, but the index omits it.
     write(".gitignore", "/setup.py\n");
     write("setup.py", "def parse_invoice(): pass\n");
     let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
@@ -780,7 +780,7 @@ fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
         );
     }
 
-    // Without a watcher there are no reports, but the edited file does not match the index any more.
+    // Detect edits even without a watcher report or a change in modification time.
     for (name, reported) in [
         ("quiet", None),
         ("again", Some(Some(&["src/lib.rs"][..]))),
@@ -954,7 +954,7 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
                 container.is_some_and(|container| built.symbols[container].path != symbol.path)
             })
             .count();
-        // A request that still uses an old corpus must not see it change.
+        // In-flight requests must retain an immutable corpus snapshot.
         if step % 7 == 0 {
             held.push((Arc::clone(&updated), (*updated).clone()));
         }
@@ -1022,7 +1022,7 @@ fn symbol_corpus_from_stored_parse_results_equals_one_parsed_from_disk() {
         &SemanticRuntimeCredentials::default(),
     )
     .expect("index should succeed");
-    // Same length, so only the content tells the stored row apart from the file.
+    // Preserve length to distinguish stale rows by content alone.
     fs::write(
         workspace_root.join("src/Gamma.php"),
         "<?php\nnamespace App;\nclass Delta {}\n",

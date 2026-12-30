@@ -1,11 +1,4 @@
-//! CLI runtime helpers that resolve configuration, run startup gates, and dispatch utility
-//! commands without pulling watch or HTTP transport wiring into every handler.
-//!
-//! Semantic map:
-//! - `config_resolution` — maps CLI flags into `FriggConfig` for serve and utility commands.
-//! - `startup_gates` — semantic-runtime and vector-readiness checks before serving or index.
-//! - `storage_paths` — storage database path resolution for workspace roots.
-//! - `commands` — init, index, portable cache, storage maintenance, and context summaries.
+//! CLI configuration, startup checks, output, and command handlers shared by the dispatcher.
 
 mod commands;
 mod config_resolution;

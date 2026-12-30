@@ -1,8 +1,5 @@
-//! SCIP-backed enrichment for retrieval projection bundles.
-//!
-//! Applies bounded SCIP artifact ingestion to augment path relations and anchor sketches when live
-//! symbol graphs are available alongside manifest path witnesses. It adds no surface terms: they help
-//! to choose the files that are searched, and SCIP files must not hide text matches.
+//! Bounded SCIP ingestion enriches path relations and anchor sketches, never surface terms.
+//! Surface terms affect file selection, so adding SCIP terms could hide lexical matches.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -37,8 +34,8 @@ pub(super) struct ScipArtifactInput {
     payload: Vec<u8>,
 }
 
-/// Names the SCIP files that contribute to projections, by file name and content. Empty without
-/// any, so a file that is regenerated with the same bytes, or is over the limits, changes nothing.
+/// Cache key over admitted artifact names and bytes, independent of mtimes and excluded
+/// artifacts. An empty input list yields an empty key.
 pub(super) fn scip_input_key(artifacts: &[ScipArtifactInput]) -> String {
     if artifacts.is_empty() {
         return String::new();
@@ -157,9 +154,8 @@ fn push_scip_path_relations(
         witness_by_path,
         definitions_by_symbol,
     } = prepared;
-    // Some symbols do not say which file they mean, so they relate no files. Local symbols are
-    // numbered per file. A Go package is a folder: scip-go 0.2.10 defines it in every file of the
-    // package, and 0.1.26 in one of them. Other symbols can have several defining files too.
+    // Cross-file edges require a unique defining file. Local IDs are file-scoped and Go
+    // packages identify directories even when an indexer reports a single declaration.
     let means_one_file = |symbol: &PreciseSymbolRecord, definition: &PreciseOccurrenceRecord| {
         let id = symbol.symbol.as_str();
         !is_local_symbol(id)
@@ -217,8 +213,8 @@ fn push_scip_path_relations(
         }
     }
 
-    // Ranking adds up the rows of a file and keeps eight per source, so two files get one row per
-    // kind however many symbols link them. The strongest stays.
+    // Keep the strongest edge per file pair and kind: repeated symbols must not inflate
+    // the score or consume the per-source relation budget.
     relations.sort_by(|left, right| {
         left.src_path
             .cmp(&right.src_path)

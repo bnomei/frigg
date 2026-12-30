@@ -1,8 +1,5 @@
-//! All files of a run together: their names, their modules, and what every variable, class and
-//! function hands out.
-//!
-//! Names of Python mean what the code gives them, so the type of one thing depends on others, often
-//! in circles. All of them are found out together, see [`rounds`].
+//! Project-wide Python bindings, class hierarchies and module exports.
+//! [`rounds`] resolves cyclic dependencies between inferred types.
 
 mod changes;
 mod graph;
@@ -20,16 +17,16 @@ use crate::types::{
     Atom, Form, List, ModuleId, ScopeId, Sources, Special, Target, Ty, Types, VariableId,
 };
 
-/// How many classes one class can have as direct and indirect bases.
+/// Bound on inheritance linearization.
 const MAX_BASES: usize = 200;
 
-/// How many modules a name is looked for in through imports with a star.
+/// Distinct modules visited per star-import lookup.
 const MAX_STARS: usize = 64;
 
-/// How many such imports are looked at for one name. A name behind more of them is open.
+/// Exceeding the star-import work limit leaves the name open.
 const MAX_STAR_STEPS: usize = 500;
 
-/// What a name or attribute has: a type, and the definitions that it can come from.
+/// Inferred type and candidate definitions for a name or attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub ty: Ty,
@@ -51,85 +48,80 @@ impl Binding {
     };
 }
 
-/// A file with its code. Those of the standard library come first.
+/// Indexed file. Bundled stubs precede repository files.
 pub(crate) struct File {
     pub code: FileCode,
-    /// The names of the code.
     pub names: Vec<Name>,
-    /// Its first scope, which is the module.
+    /// First project scope ID, always the module.
     pub first: u32,
-    /// What the parts of the imports lead to.
+    /// Resolved modules by import and path component.
     pub imports: Vec<Vec<Resolved>>,
-    /// Names of all scopes with their variables, sorted within each scope.
+    /// Variable indices sorted by name within each scope.
     named: Vec<(Name, u32)>,
-    /// The names in `__all__`, sorted.
+    /// Sorted `__all__` entries.
     exports: Option<Vec<Name>>,
     pub is_standard: bool,
-    /// False if nobody knows what the file declares.
+    /// False for files with unknown declarations.
     pub is_known: bool,
 }
 
 struct ScopeInfo {
     file: u32,
-    /// The first of its values. After those of the variables come the one of the definition and the
-    /// one of the result. Classes keep their metaclass and their bases there. The last ones are
-    /// for [`Scope::early`].
+    /// Start of contiguous slots: variables, definition and result (metaclass and
+    /// bases for classes), then definition-time captures from [`Scope::early`].
     slots: u32,
-    /// The part of the names of the file that is about this scope.
+    /// Range in [`File::named`].
     named: (u32, u32),
     key: Option<Key>,
 }
 
-/// What is known about a class.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ClassInfo {
-    /// The class and all its bases, in the order in which Python looks for attributes, with their
-    /// type arguments.
+    /// Method resolution order with specialized type arguments.
     pub order: Vec<(ScopeId, List)>,
     pub parameters: Vec<VariableId>,
     pub metaclass: Option<ScopeId>,
     pub gap: Option<Gap>,
-    /// Its metaclass can change what the class says about its attributes.
+    /// The metaclass can alter attribute lookup.
     pub is_magic: bool,
     pub is_enum: bool,
 }
 
 impl ClassInfo {
-    /// Whether there can be attributes that nobody sees here.
     pub(crate) fn is_open(&self) -> bool {
         self.gap.is_some()
     }
 }
 
-/// The first base in an order that is not known. It can have any attribute of those after it.
+/// First unknown base in method resolution order. It can shadow later attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Gap {
-    /// How many classes come before it.
+    /// Number of known classes preceding the gap.
     pub place: u32,
-    /// The class whose code names it.
+    /// Class declaring the unknown base.
     pub class: ScopeId,
 }
 
 impl Gap {
-    /// Stands for the base in a list of classes. No project has so many scopes.
+    /// Complemented scope IDs reserve the high range for unknown bases during merging.
     fn stand_in(self) -> ScopeId {
         ScopeId(!self.class.0)
     }
 }
 
-/// What the rounds find out.
+/// Inference state shared between rounds.
 #[derive(Default)]
 pub(crate) struct Values {
     pub slots: Vec<Binding>,
     pub classes: Vec<ClassInfo>,
-    /// Files with code that takes too long. What they hand out is not known.
+    /// Files whose analysis exceeded the budget; their exports remain unknown.
     pub cut: FxHashSet<ModuleId>,
 }
 
 macro_rules! known {
     (classes { $($class:ident = $class_name:literal in $module:literal,)+ }
      names { $($name:ident = $text:literal,)+ }) => {
-        /// Classes and names that the language itself uses.
+        /// Builtin classes and protocol names used by inference.
         #[derive(Debug, Clone, Copy)]
         pub(crate) struct Known {
             $(pub $class: ScopeId,)+
@@ -144,7 +136,6 @@ macro_rules! known {
                 }
             }
 
-            /// The names of all classes, to test that they are there.
             #[cfg(test)]
             pub(crate) const CLASSES: &[(&str, &str)] = &[$((concat!("/", $module, ".pyi"), $class_name),)+];
         }
@@ -213,6 +204,7 @@ known! {
     }
 }
 
+/// Run-local symbol indices, resolved imports and inferred Python bindings.
 pub struct Project {
     pub(crate) files: Vec<File>,
     scopes: Vec<ScopeInfo>,
@@ -222,34 +214,32 @@ pub struct Project {
     constants: [Ty; 10],
     builtins: ModuleId,
     pub(crate) values: Values,
-    /// Names of modules and of what they and their classes have.
+    /// Module names and names bound by modules and classes.
     declared: FxHashSet<Name>,
     parameters: FxHashSet<Name>,
-    /// Names of attributes that code gives to other objects than its own.
+    /// Attributes assigned on other receivers than `self`.
     given: FxHashSet<Name>,
-    /// The modules that an import of some file names.
     imported: FxHashSet<ModuleId>,
-    /// The slots of variables that code of another place assigns to, as in `object.name = value`.
-    /// True says that this can also replace a class or function.
+    /// Slots written from other scopes. `true` includes replacing a class or function.
     patched: FxHashMap<u32, bool>,
     pub(crate) changes: Changes,
-    /// There is a file of which nobody knows what it declares, so it could be anything.
+    /// An unindexed file may declare any name.
     has_unknown_file: bool,
-    /// The place of every class in [`Values::classes`].
+    /// Scope ID to [`Values::classes`] index.
     classes: Vec<u32>,
     class_scopes: Vec<ScopeId>,
-    /// The classes of the project that bind a name, sorted by the name.
+    /// Sorted by bound attribute name.
     classes_by_name: Vec<(Name, ScopeId)>,
-    /// The symbols of variables that other files can see.
+    /// Symbol keys for externally visible variables.
     variable_keys: Vec<Option<Key>>,
     first_variables: Vec<u32>,
-    /// Where the hashes in questions lead.
+    /// Reverse indices for persisted dependency queries.
     by_path: FxHashMap<Name, ModuleId>,
     scopes_by_hash: FxHashMap<u64, ScopeId>,
     modules_by_hash: FxHashMap<u64, ModuleId>,
 }
 
-/// Collects what the scopes and variables of all files are called.
+/// Assigns scope hashes and symbols across files.
 struct Naming<'s> {
     symbols: &'s mut Symbols,
     scopes: Vec<ScopeInfo>,
@@ -265,13 +255,12 @@ struct Naming<'s> {
 }
 
 impl Naming<'_> {
-    /// Names everything in a file. `key` is the one of the file, if it is not from the standard
-    /// library.
+    /// Assign file-local and project identities. Bundled stubs have no symbol key.
     fn file(&mut self, number: u32, file: &mut File, path: &str, key: Option<Key>) {
         let file_hash = key.map_or_else(|| Name::of(path).hash(), hash_key);
-        // How often there is something without a symbol of its own.
+        // Distinguish repeated anonymous or unsymbolized scopes.
         let mut seen = FxHashMap::<(u32, ScopeKind, Name), u64>::default();
-        // How many scopes belong together so far.
+        // Ordinals distinguish scopes sharing a definition.
         let mut parts = FxHashMap::<u32, u64>::default();
         for (local, scope) in file.code.scopes.iter().enumerate() {
             let around = (scope.parent != NONE).then(|| (file.first + scope.parent) as usize);
@@ -322,7 +311,7 @@ impl Naming<'_> {
                 let is_public = is_visible
                     && match variable.kind {
                         VariableKind::Plain => true,
-                        // `self.count += 1` alone defines nothing.
+                        // Augmented assignment requires an existing attribute.
                         VariableKind::Member => variable.is_assigned,
                         _ => false,
                     };
@@ -341,7 +330,7 @@ impl Naming<'_> {
                 self.variable_keys.push(key);
                 self.variables.push(match (key, name) {
                     (Some(key), _) => hash_key(key),
-                    // Nobody else sees the others, so their number is as good as a name.
+                    // File-local identities need only be unique within the file.
                     (None, name) => {
                         let mut mixer = Mixer::new(hash);
                         mixer.number(name.map_or(place as u64, Name::hash));
@@ -381,7 +370,7 @@ impl Naming<'_> {
 }
 
 impl Project {
-    /// `standard` is how many of the sources are the standard library.
+    /// `standard` counts the leading sources from the bundled library.
     pub(crate) fn new(
         sources: Vec<Source<FileCode>>,
         standard: usize,
@@ -417,7 +406,7 @@ impl Project {
             let scopes = code.scopes.iter();
             let slots = scopes.map(|scope| scope.variables.len() + scope.early.len() + 1);
             let count = slots.sum::<usize>() + code.names.len() + code.imports.len();
-            // Files after the end of the budget are there, but nothing in them.
+            // Preserve file IDs when the budget prevents indexing declarations.
             let (code, is_known) = match budget.spend(count) {
                 true => (code, is_known),
                 false => (FileCode::empty(), false),
@@ -452,7 +441,7 @@ impl Project {
                     true => modules.resolve(module, import.level, &parts, budget),
                     false => vec![Resolved::Missing],
                 };
-                // `pytest_celery` hands out what belongs to Celery.
+                // An external extension can re-export a project package named in its import.
                 let first = import.parts.first();
                 let first = first.and_then(|(name, _)| file.code.names.get(*name as usize));
                 if found.first() == Some(&Resolved::Outside)
@@ -471,7 +460,6 @@ impl Project {
             module_hashes.push(naming.hashes[first as usize]);
             by_path.insert(Name::of(&source.path), ModuleId(number as u32));
             if !is_standard {
-                // The names of the modules themselves.
                 let parts = source.path.split('/');
                 let parts = parts.map(|part| part.split_once('.').map_or(part, |(stem, _)| stem));
                 naming.declared.extend(parts.map(Name::of));
@@ -501,7 +489,7 @@ impl Project {
         let numbers = |hashes: &[u64]| {
             let hashes = hashes.iter().enumerate();
             let hashes = hashes.map(|(number, hash)| (*hash, number as u32));
-            // Of several with the same hash the first one counts.
+            // Keep the first entry for each hash.
             hashes.rev().collect::<FxHashMap<_, _>>()
         };
         let scopes_by_hash = numbers(&naming.hashes).into_iter();
@@ -578,8 +566,8 @@ impl Project {
         project
     }
 
-    /// Finds the variables behind all `object.name = value`. If it is not known what the object
-    /// is, all attributes with this name count.
+    /// Collect slots affected by attribute writes. Unresolved receivers match every
+    /// candidate with the same attribute name.
     fn find_patched(&self, budget: &Budget) -> FxHashMap<u32, bool> {
         let mut out = FxHashMap::default();
         let count = self.variable_keys.len();
@@ -647,7 +635,6 @@ impl Project {
         &self.files[self.scopes[scope.0 as usize].file as usize]
     }
 
-    /// The code that others can notice of a scope.
     pub(crate) fn scope(&self, id: ScopeId) -> &Scope {
         let file = self.file(id);
         &file.code.scopes[(id.0 - file.first) as usize]
@@ -658,7 +645,7 @@ impl Project {
         (parent != NONE).then(|| ScopeId(self.file(id).first + parent))
     }
 
-    /// The first scope of those that define the same thing.
+    /// First scope sharing this definition.
     pub(crate) fn head(&self, id: ScopeId) -> ScopeId {
         ScopeId(self.file(id).first + self.scope(id).head)
     }
@@ -692,7 +679,7 @@ impl Project {
         self.modules_by_hash.get(&hash).copied()
     }
 
-    /// The symbol of a definition, if it is not from the standard library.
+    /// Bundled library definitions have no project symbol.
     pub(crate) fn key(&self, target: Target) -> Option<Key> {
         match target {
             Target::Scope(scope) => self.scopes.get(scope.0 as usize)?.key,
@@ -712,7 +699,7 @@ impl Project {
         }
     }
 
-    /// Whether something is in the project. That does not mean that it has a symbol.
+    /// Project origin does not imply a symbol exists.
     pub(crate) fn is_ours(&self, target: Target) -> bool {
         match target {
             Target::Scope(scope) => !self.is_standard(scope),
@@ -723,14 +710,12 @@ impl Project {
         }
     }
 
-    /// The name of a class or function.
     pub(crate) fn name_of(&self, id: ScopeId) -> Name {
         let names = &self.file(id).names;
         let name = names.get(self.scope(id).name as usize).copied();
         name.unwrap_or(Name::none())
     }
 
-    /// The variable of a module or class with a name.
     pub(crate) fn find(&self, scope: ScopeId, name: Name) -> Option<u32> {
         let info = &self.scopes[scope.0 as usize];
         let named = &self.files[info.file as usize].named;
@@ -745,25 +730,23 @@ impl Project {
         (variable < count).then(|| self.scopes[scope.0 as usize].slots + variable)
     }
 
-    /// The value of a definition with all its decorators, or the metaclass of a class.
+    /// Decorated definition or class metaclass.
     pub(crate) fn value_slot(&self, scope: ScopeId) -> u32 {
         self.scopes[scope.0 as usize].slots + self.scope(scope).variables.len() as u32
     }
 
-    /// The result of a function, or the bases of a class.
+    /// Function result or class bases.
     pub(crate) fn result_slot(&self, scope: ScopeId) -> u32 {
         self.value_slot(scope) + 1
     }
 
-    /// What a variable around a scope held where the scope is defined. `number` is its place in
-    /// [`Scope::early`].
+    /// Definition-time capture indexed by [`Scope::early`].
     pub(crate) fn early_slot(&self, scope: ScopeId, number: u32) -> Option<u32> {
         let count = self.scope(scope).early.len() as u32;
         (number < count).then(|| self.result_slot(scope) + 1 + number)
     }
 
-    /// Whether anything in the project can have a name. The name of an argument can mean a parameter,
-    /// but also something else, such as a field in `create(title=text)`.
+    /// Keywords may name fields as well as parameters. An unknown file precludes exclusion.
     pub(crate) fn declares(&self, name: Name, is_keyword: bool) -> bool {
         self.has_unknown_file
             || self.declared.contains(&name)
@@ -776,7 +759,6 @@ impl Project {
         (*number != NONE).then_some(*number as usize)
     }
 
-    /// The classes of the project that bind a name.
     pub(crate) fn classes_with(&self, name: Name) -> &[(Name, ScopeId)] {
         let all = &self.classes_by_name;
         let first = all.partition_point(|(other, _)| *other < name);
@@ -784,12 +766,11 @@ impl Project {
         &all[first..end]
     }
 
-    /// The number that stands for a class among what code reads.
+    /// Class dependencies count down from `u32::MAX` to avoid slot IDs.
     pub(crate) fn class_reading(&self, number: usize) -> u32 {
         u32::MAX - number as u32
     }
 
-    /// All slots of a file.
     fn slots_of(&self, module: ModuleId) -> std::ops::Range<u32> {
         let file = &self.files[module.0 as usize];
         let last = ScopeId(file.first + file.code.scopes.len() as u32 - 1);
@@ -798,14 +779,12 @@ impl Project {
     }
 
     fn scope_of_slot(&self, slot: u32) -> ScopeId {
-        // Every scope has its slots in one row.
+        // Scope slots form contiguous ranges in scope order.
         let scopes = self.scopes.partition_point(|scope| scope.slots <= slot);
         ScopeId(scopes.saturating_sub(1) as u32)
     }
 
-    // Classes.
-
-    /// Classes whose own code now says something else about their bases.
+    /// Classes with a changed metaclass or base list.
     fn changed_classes(&self, changed: &[u32]) -> Vec<usize> {
         let numbers = changed.iter().filter_map(|slot| {
             let class = self.scope_of_slot(*slot);
@@ -817,7 +796,7 @@ impl Project {
         numbers
     }
 
-    /// Every class with each of its direct bases, sorted by the base.
+    /// Sorted direct edges from bases to subclasses.
     fn classes_below(&self, values: &Values) -> Vec<(usize, usize)> {
         let numbers = (0..self.class_scopes.len()).into_par_iter();
         let below = numbers.with_min_len(256).flat_map_iter(|number| {
@@ -832,7 +811,7 @@ impl Project {
                 Atom::Class(class, _) => self.class_number(*class),
                 _ => None,
             });
-            // `class Name(Name)` can have the name from before as well.
+            // `class Name(Name)` can refer to an earlier binding, not a self-edge.
             let bases = bases.filter(move |base| *base != number);
             bases.map(move |base| (base, number))
         });
@@ -842,8 +821,7 @@ impl Project {
         below
     }
 
-    /// Finds out about these classes and all below them, each after its bases. Returns those for
-    /// which something is different now.
+    /// Recompute affected hierarchies base-first and return the changed classes.
     fn settle_classes(
         &self,
         values: &mut Values,
@@ -863,7 +841,7 @@ impl Project {
             all.take_while(move |(other, _)| *other == base)
                 .map(|(_, class)| *class)
         };
-        // How many of its bases have to come before a class.
+        // Count unresolved bases within the affected subgraph.
         let mut open_bases = waiting
             .iter()
             .map(|class| (*class, 0))
@@ -883,7 +861,7 @@ impl Project {
         while !open_bases.is_empty() {
             let is_circle = ready.is_empty();
             if is_circle {
-                // Nobody knows the bases of classes that are above themselves.
+                // A cycle leaves no base-first ordering.
                 ready.extend(open_bases.keys());
             }
             let infos = ready
@@ -920,7 +898,7 @@ impl Project {
         changed
     }
 
-    /// A class with bases that nobody knows.
+    /// Fallback hierarchy with an unknown base before `object`.
     fn open_class(&self, class: ScopeId) -> ClassInfo {
         ClassInfo {
             order: vec![(class, List::EMPTY), (self.known.object, List::EMPTY)],
@@ -930,7 +908,7 @@ impl Project {
         }
     }
 
-    /// The bases that the code names, and how many of them come before the first that is not known.
+    /// Direct bases and the position of the first ambiguous or unknown base.
     fn direct_bases(
         &self,
         values: &Values,
@@ -959,7 +937,7 @@ impl Project {
                             add(&mut out, base, arguments);
                         }
                         Atom::Form(ty) => {
-                            // `tuple[int, str]`
+                            // Parameterized tuples still inherit from `tuple`.
                             for atom in self.types.atoms(ty) {
                                 match atom {
                                     Atom::Tuple(_) => {
@@ -973,7 +951,7 @@ impl Project {
                     }
                 }
                 if out.len() > before + 1 || atoms.len() > 1 && atoms.contains(&Atom::Unknown) {
-                    // Nobody knows which of them it is.
+                    // Alternatives for one base make the order uncertain before any of them.
                     gap = gap.or(Some(before));
                 }
                 if is_open {
@@ -984,8 +962,7 @@ impl Project {
         (out, gap)
     }
 
-    /// The type parameters of a class: those in the brackets after its name or after `Generic`, or
-    /// all in the order in which its bases use them.
+    /// Use explicit type parameters, then `Generic` arguments, then first use in bases.
     fn class_parameters(&self, class: ScopeId, bases: &[(ScopeId, List)]) -> Vec<VariableId> {
         let scope = self.scope(class);
         let own = scope.variables.iter().enumerate();
@@ -1012,7 +989,7 @@ impl Project {
             }
         }
         waiting.reverse();
-        // Types are at most a few levels deep, but they can be wide.
+        // Bound traversal by width as well as type depth.
         for _ in 0..1_000 {
             let Some(ty) = waiting.pop() else {
                 break;
@@ -1041,8 +1018,7 @@ impl Project {
         out
     }
 
-    /// Puts together what is known about a class from its own code and from what its bases were
-    /// known to be. Also returns how many steps it took.
+    /// Derive the class hierarchy and lookup cost from previously resolved bases.
     fn class_info(&self, values: &Values, class: ScopeId) -> (ClassInfo, usize) {
         let (bases, own_gap) = self.direct_bases(values, class);
         let parameters = self.class_parameters(class, &bases);
@@ -1064,7 +1040,7 @@ impl Project {
             self.known.abstract_meta,
             self.known.enum_meta,
         ];
-        // Type arguments of all bases, seen from the class itself.
+        // Specialize inherited type arguments in the subclass context.
         let mut arguments = FxHashMap::from_iter([(class, own)]);
         let mut lists = Vec::with_capacity(bases.len() + 1);
         let mut gaps = Vec::new();
@@ -1075,7 +1051,7 @@ impl Project {
                 continue;
             };
             is_magic |= info.is_magic;
-            // One of its own is below those of the bases, as Python wants it.
+            // An explicit metaclass takes precedence over inherited candidates.
             if named == Ty::NEVER {
                 metaclass = match (metaclass, info.metaclass) {
                     (Some(one), Some(other)) if one != other && !plain.contains(&other) => {
@@ -1131,7 +1107,7 @@ impl Project {
         if order.len() > MAX_BASES {
             return (self.open_class(class), steps);
         }
-        // Only the first base that is not known makes a difference.
+        // The earliest gap can shadow every later binding.
         let mut gap = is_impossible.then_some(Gap { place: 1, class });
         let mut place = 0;
         order.retain(|class| {
@@ -1167,7 +1143,6 @@ impl Project {
         (info, steps)
     }
 
-    /// Puts types in the place of type variables.
     pub(crate) fn replace_variables(&self, ty: Ty, map: &[(VariableId, Ty)]) -> Ty {
         let types = &self.types;
         if !types.is_generic(ty) {
@@ -1203,10 +1178,8 @@ impl Project {
         out
     }
 
-    // Modules.
-
-    /// What a name leads to in a module, also through imports with a star. `read` gets the slots
-    /// that this depends on. Also returns how many modules were looked at.
+    /// Resolve a module attribute, including submodules and star imports.
+    /// Report slot dependencies through `read` and return the lookup cost.
     pub(crate) fn exported(
         &self,
         values: &Values,
@@ -1268,8 +1241,8 @@ impl Project {
         (out, steps)
     }
 
-    /// Whether an import of a module that is in a package replaced what the package has under the
-    /// same name. The package itself knows that if it imports the module.
+    /// Importing a submodule elsewhere can overwrite a package attribute of the same name.
+    /// Imports in the package itself already contribute to its binding.
     fn is_replaced_by(&self, file: &File, own: Binding, inner: ModuleId) -> bool {
         let is_inner = |part: Option<&Resolved>| part == Some(&Resolved::Module(inner));
         own != Binding::NOTHING
@@ -1281,7 +1254,7 @@ impl Project {
             && !file.imports.iter().any(|parts| is_inner(parts.last()))
     }
 
-    /// A value without the possibility that there is none, and whether there was one.
+    /// Strip the absent alternative and report whether it was present.
     fn present(&self, binding: Binding) -> (Binding, bool) {
         let (sources, can_be_absent) = self.types.present(binding.sources);
         (Binding { sources, ..binding }, can_be_absent)
@@ -1301,7 +1274,7 @@ impl Project {
         }
     }
 
-    /// What a name leads to that a module only has from imports with a star.
+    /// Resolve only names introduced by the module's star imports.
     pub(crate) fn starred(
         &self,
         values: &Values,
@@ -1318,7 +1291,7 @@ impl Project {
         }
     }
 
-    /// What an import of a module with a star brings under a name.
+    /// Apply the module's export policy to `from module import *`.
     pub(crate) fn passed_on(
         &self,
         values: &Values,
@@ -1330,8 +1303,7 @@ impl Project {
         self.search_stars(values, vec![Star { from, floor: 0 }], name, read)
     }
 
-    /// Looks for a name in imports with a star. The last one that has it counts, and those before
-    /// it only count as well if it does not always happen.
+    /// Search star imports in reverse order. A definite binding shadows earlier candidates.
     fn search_stars(
         &self,
         values: &Values,
@@ -1341,7 +1313,6 @@ impl Project {
     ) -> (Exported, usize) {
         let mut seen = Vec::new();
         let mut found = None;
-        // How many modules have the name, and whether one of them does not always have it.
         let mut count = 0;
         let mut is_unclear = false;
         let mut is_outside = false;
@@ -1353,7 +1324,6 @@ impl Project {
                     is_outside = true;
                     continue;
                 }
-                // It could have the name.
                 Resolved::Missing if name.is_hidden => continue,
                 Resolved::Missing => return (Exported::Open, steps),
             };
@@ -1407,8 +1377,7 @@ impl Project {
         (out, steps)
     }
 
-    /// Whether an import with a star takes a name if the module has it. `Some(false)` says that it
-    /// can.
+    /// Star export policy: `None` excludes the name; `Some(false)` means dynamic `__all__`.
     fn is_exported(&self, file: &File, name: Name) -> Option<bool> {
         let is_there = match &file.exports {
             _ if file.code.has_open_exports => return Some(false),
@@ -1418,25 +1387,23 @@ impl Project {
         is_there.then_some(true)
     }
 
-    /// The slot of a name that every module has.
     pub(crate) fn builtin(&self, name: Name) -> Option<u32> {
         let scope = self.module_scope(self.builtins)?;
-        // The names with an underscore are only there to describe the others.
+        // Private stub helpers are not builtins; special names remain visible.
         let is_real = !name.is_hidden || name.is_special;
         let variable = self.find(scope, name).filter(|_| is_real)?;
         self.slot(scope, variable)
     }
 }
 
-/// An import with a star in a list of those that can have a name.
 struct Star {
     from: Resolved,
-    /// How many of those before it still count if it has the name.
+    /// Pending candidates to retain after a definite match.
     floor: usize,
 }
 
-/// The imports with a star in a file, for a list with `count` others. `floor` is what hides the
-/// others if one of them always happens.
+/// Unconditional imports inherit the caller's cutoff. Conditional imports must
+/// preserve earlier candidates even if the imported module exports the name.
 fn stars_of(file: &File, count: usize, floor: usize) -> impl Iterator<Item = Star> {
     let stars = file.code.stars.iter().zip(count..);
     stars.map(move |((import, is_certain), place)| {
@@ -1449,24 +1416,23 @@ fn stars_of(file: &File, count: usize, floor: usize) -> impl Iterator<Item = Sta
     })
 }
 
-/// What a module has under a name.
+/// Module lookup result, distinguishing absence from uncertainty.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Exported {
     Found(Binding),
-    /// An import with a star can bring it, but that is not certain.
+    /// A star import may supply the binding.
     Maybe(Binding),
-    /// It can come from an import with a star that leads out of the repository.
+    /// Only external star imports could supply the name.
     Outside,
-    /// It can come from something in the project that is not known.
+    /// A project binding cannot be ruled out.
     Open,
     Nothing,
 }
 
-/// Merges orders so that every class comes before its own bases, as Python does. Returns true if
-/// that is impossible. Then the first list wins, because the order does not matter for code that
-/// Python refuses.
+/// C3 merge with a first-head fallback for inconsistent hierarchies.
+/// Returns `true` only when the order exceeds [`MAX_BASES`].
 fn merge(lists: &[Vec<ScopeId>], out: &mut Vec<ScopeId>) -> bool {
-    // Where each list goes on, and how often a class is still behind the front of a list.
+    // A head is eligible when it no longer occurs in any list tail.
     let mut places = vec![0; lists.len()];
     let mut behind = FxHashMap::<ScopeId, u32>::default();
     for class in lists.iter().flat_map(|list| list.iter().skip(1)) {
@@ -1476,7 +1442,6 @@ fn merge(lists: &[Vec<ScopeId>], out: &mut Vec<ScopeId>) -> bool {
     done.extend(out.iter().copied());
     while out.len() <= MAX_BASES {
         let front = |list: usize, places: &[usize]| lists[list].get(places[list]).copied();
-        // A class that has itself as a base is already there.
         for list in 0..lists.len() {
             while front(list, &places).is_some_and(|class| done.contains(&class)) {
                 places[list] += 1;

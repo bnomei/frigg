@@ -14,8 +14,7 @@ use super::PostSelectionRuleMeta;
 use super::is_test_support_guardrail_replacement;
 use super::test_support_guardrail_replacement_priority;
 
-/// A match that a guardrail may promote, with the facts it is compared by. Picking the best of
-/// thousands compares most of them more than once, so facts and score are built once per candidate.
+/// Promotion candidate with selection facts and score cached across guardrail comparisons.
 pub(super) struct GuardrailCandidate<'e> {
     pub(super) entry: Cow<'e, HybridRankedEvidence>,
     pub(super) facts: SelectionFacts,

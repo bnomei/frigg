@@ -1,9 +1,9 @@
-//! Code that is nested deeper than anybody writes it.
+//! PHP depth limits must leave uncertain references open rather than link a wrong target.
 
 use frigg_scip::check;
 use frigg_scip_php::Php;
 
-/// Classes that have the same names for different things. `A` is what a wrong link leads to.
+/// Overlapping member names expose accidental fallback from `B` to `A`.
 const CLASSES: &str = "<?php
 class A {
     public A $next;
@@ -34,11 +34,8 @@ function same(A $value): A { return $value; }
 function plain(mixed $value): mixed { return $value; }
 ";
 
-/// Checks code in which `open` and `close` are repeated around `inner`. The parts are `before`,
-/// `open`, `inner`, `close` and `after`.
-///
-/// All of them are in one project, because each one takes a while. So a name has to lead to the
-/// same in all of them.
+/// Repeat `open` and `close` around `inner` in each `[before, open, inner, close, after]`
+/// fixture. Cases share a project and must agree on each reference target.
 #[track_caller]
 fn nested(cases: &[[&str; 5]]) {
     check::nesting(&Php, |depth| {
@@ -56,7 +53,6 @@ fn nested(cases: &[[&str; 5]]) {
     });
 }
 
-/// A file with a namespace of its own.
 fn file(number: usize, code: &str) -> (String, String) {
     let names = "use A, B, Box; use function same, plain;";
     (
@@ -65,7 +61,6 @@ fn file(number: usize, code: &str) -> (String, String) {
     )
 }
 
-/// Everything here is a `B`.
 #[test]
 fn expressions() {
     nested(&[
@@ -111,14 +106,14 @@ fn expressions() {
         ],
         ["", "(", "new B", " |> same(...))", "->run();"],
     ]);
-    // Without the last one it is another box.
+    // Omitting the last `get()` leaves a `Box`, not the wrapped value.
     nested(&[["", "(new Box(", "new B", "))->get()", "->run();"]]);
 }
 
-/// What code changes is not known behind it if the code is not.
+/// Skipped code can invalidate earlier assignments.
 #[test]
 fn variables() {
-    // Everything that `$x` becomes makes it an `A` in the end, and `$y` stays a `B`.
+    // `$x` can become an `A` while `$y` remains a `B`.
     let before = "function f(A $x, A $y) { $x = new B; $y = new B;";
     nested(&[
         [
@@ -199,7 +194,6 @@ fn variables() {
             " }",
         ],
     ]);
-    // Everything is a `B`.
     nested(&[
         [
             before,
@@ -240,7 +234,7 @@ fn variables() {
     ]]);
 }
 
-/// The way to a value is as long as the code likes.
+/// Access paths can exceed the tracking limit without overflowing the stack.
 #[test]
 fn paths() {
     check::nesting(&Php, |depth| {
@@ -261,7 +255,7 @@ fn paths() {
     });
 }
 
-/// `$x` is a `B` where the condition holds, and otherwise it is what it was before.
+/// Nested tests narrow `$x` to `B` only on the matching branch.
 #[test]
 fn conditions() {
     let mut cases = Vec::new();
@@ -362,7 +356,7 @@ fn declarations() {
     nested(&cases);
 }
 
-/// Comments have types that are nested too. Everything is a `B`.
+/// Nested PHPDoc types must not redirect `B` members to `A`.
 #[test]
 fn types_in_comments() {
     let types = [
@@ -407,7 +401,7 @@ fn types_in_comments() {
     });
 }
 
-/// Templates with one thing inside of another. Everything is a `B`, except for `$y`.
+/// Nested Blade directives may reassign `$y` while `$x` retains type `B`.
 #[test]
 fn templates() {
     let cases = [
@@ -493,7 +487,7 @@ fn templates() {
     });
 }
 
-/// Classes can be made from many others. Then nobody knows what the last one has.
+/// Truncating an ancestry search must not imply a unique inherited member.
 #[test]
 fn long_lines_of_parents() {
     for (first, next, uses) in [

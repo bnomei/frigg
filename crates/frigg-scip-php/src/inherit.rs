@@ -1,7 +1,5 @@
-//! What classes have from their parents, traits and interfaces.
-//!
-//! The project searches them, so that a file asks one question for a member however many classes
-//! are above. Which classes those are is found out once.
+//! Resolve inherited PHP members using cached parent, interface and trait links.
+//! Carry generic bindings and trait adaptations from each declaration to the lookup class.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -16,25 +14,20 @@ use crate::laravel::is_relation;
 use crate::project::{MODEL, MemberEntry, Origin, Project};
 use crate::types::{Scope, Ty, class_name};
 
-/// How many classes can be between a class and the end of its parents. Real ones have about ten.
+/// Bound ancestry walks even for malformed or adversarial inheritance graphs.
 const MAX_ANCESTORS: usize = 500;
 
-/// How many classes that use a trait are looked at.
 pub(crate) const MAX_USERS: usize = 50;
 
-/// How many classes below another one are looked at.
 const MAX_BELOW: usize = 1000;
 
-/// How many interfaces with the same method are compared.
 const MAX_INTERFACES: usize = 16;
 
-/// What it takes to look at a class, in steps of the budget.
 const CLASS: usize = 4;
 
-/// What it takes to copy a member that was found.
 pub(crate) const FOUND: usize = 16;
 
-/// Traits that only models of Laravel use.
+/// Trait evidence for Eloquent models with unresolved parents.
 static FOR_MODELS: LazyLock<[Name; 2]> = LazyLock::new(|| {
     [
         "Illuminate\\Database\\Eloquent\\Factories\\HasFactory",
@@ -43,80 +36,66 @@ static FOR_MODELS: LazyLock<[Name; 2]> = LazyLock::new(|| {
     .map(class_name)
 });
 
-/// What the type parameters of a class stand for.
 pub(crate) type Bindings = Vec<(Name, Ty)>;
 
 written! {
-    /// What the names stand for that a class uses for itself.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Meaning {
-        /// The class that `self` stands for. For a trait it is the one that uses it.
+        /// `self` denotes the consuming class for a trait.
         pub own: Name,
         pub bindings: Bindings,
     }
 
-    /// How a name leads to a member.
+    /// Dispatch path from a source name to the underlying declaration.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Way {
-        /// It is the name of the member.
         Itself,
-        /// Laravel calls the method for a property of a model: one that gives the value, one that
-        /// gives an `Attribute` with it, or one that gives a relation.
+        /// Eloquent properties can dispatch to a value accessor, `Attribute` or relation.
         Value,
         Attribute,
         Relation,
-        /// Laravel calls it for a method of a query, which the call does not give to it.
+        /// Laravel supplies the first argument of a query scope implicitly.
         Scope,
-        /// An object hands the name on to another one, and gives back something else.
+        /// Forwarded call with a different return value.
         Passed,
     }
 
-    /// A member that was found through a class.
     #[derive(Debug, Clone)]
     pub struct Found<'p> {
-        /// The class that declares it.
+        /// Declaring class, not necessarily the receiver.
         pub class: Key,
         pub class_name: Name,
         pub kind: ClassKind,
         pub origin: Origin,
-        /// How the name in the code leads to it.
         pub way: Way,
-        /// What the names in the declaration mean, in the words of the class that was searched.
+        /// Declaring class bindings expressed in the lookup class's context.
         pub of: Meaning,
         pub member: &'p MemberEntry,
         pub visibility: Visibility,
-        /// Whether something else fits as well, such as the same member in another declaration of
-        /// the class, or in another trait.
+        /// Competing class or trait declarations can supply the same member.
         pub is_unsure: bool,
-        /// The object that the code of the member works on, if it is another one than the object
-        /// that it was found through.
+        /// Underlying receiver when dispatch forwards to a different object.
         pub inner: Option<Ty>,
     }
 
-    /// What a class says about a name, with everything that it is made from.
     #[derive(Debug, Default)]
     pub struct Inherited<'p> {
-        /// The member itself. For a property that nothing but the comment of a class declares, it is
-        /// what the comment says.
+        /// Selected declaration, including a PHPDoc fallback for virtual properties.
         pub found: Option<Found<'p>>,
-        /// The first one that only a comment declares.
+        /// First matching docblock-only member.
         pub described: Option<Found<'p>>,
-        /// Whether a method such as `__call` answers to names that nothing declares, or that the
-        /// code around must not use. Not known if the member is public.
+        /// Magic dispatch for missing or inaccessible members. Not checked for public hits.
         pub has_magic: bool,
-        /// Whether some of what the class is made from is not known.
+        /// Incomplete ancestry can affect the result.
         pub is_open: bool,
-        /// Whether that is so only for a trait. It hardly has a member with the name of one that is
-        /// known.
+        /// A missing trait may supply otherwise unresolved members.
         pub has_unknown_trait: bool,
-        /// Whether the class itself or one of its traits cannot be read completely, so that it can
-        /// have something private that nobody sees.
+        /// Incomplete class or trait code can hide a private member.
         pub is_itself_open: bool,
     }
 }
 
 impl Meaning {
-    /// What the class means by its own names. Nothing is known about the type parameters.
     pub(crate) fn itself(class: &Header) -> Self {
         Self {
             own: class.name,
@@ -124,7 +103,7 @@ impl Meaning {
         }
     }
 
-    /// Replaces what depends on the class: its type parameters, and `self` and `parent` in a trait.
+    /// Substitute class parameters and trait-relative `self` and `parent`.
     pub(crate) fn fill(&self, ty: &Ty, parent: &dyn Fn() -> Option<Ty>) -> Ty {
         let filled = ty.map(&mut |part| match part {
             Ty::Parameter((Scope::Class, name)) => {
@@ -140,10 +119,9 @@ impl Meaning {
     }
 }
 
-/// What the type parameters of a class stand for in a type that names it. `fill` says what an
-/// argument means where the type is.
+/// Bind class parameters after resolving each argument in its use-site context.
 pub(crate) fn bind(class: &Header, arguments: &[Ty], fill: impl Fn(&Ty) -> Ty) -> Bindings {
-    // `Collection<Item>` only says what the values are.
+    // The one-argument `Collection<Item>` shorthand omits the key type.
     let is_keyed = matches!(&class.templates[..], [key, _] if key.name == Name::of("TKey"));
     let left_out = usize::from(is_keyed && arguments.len() == 1);
     let templates = class.templates.iter().enumerate();
@@ -163,44 +141,37 @@ pub(crate) fn bind(class: &Header, arguments: &[Ty], fill: impl Fn(&Ty) -> Ty) -
     bindings.collect()
 }
 
-/// What it takes to copy bindings.
 pub(crate) fn work(bindings: &Bindings) -> usize {
     bindings.iter().map(|(_, ty)| 1 + ty.work()).sum()
 }
 
-/// A class that another one names as its parent, interface or trait.
 #[derive(Debug)]
 struct Link {
     class: u32,
-    /// The position of the type that names it.
+    /// Index into the declaring header's corresponding type list.
     at: usize,
 }
 
 #[derive(Debug)]
 struct Links {
-    /// Where the types are that name them.
     types: fn(&Header) -> &[Ty],
     known: Vec<Link>,
-    /// Whether all of them are known.
     is_complete: bool,
 }
 
-/// The classes that a class is made from.
 #[derive(Debug)]
 pub(crate) struct MadeFrom {
-    /// What it took to find them. Everybody who asks pays for it, so that nothing depends on who
-    /// asks first.
+    /// Charge each query the original lookup cost so cache order cannot affect results.
     steps: usize,
     parents: Links,
     interfaces: Links,
     traits: Links,
 }
 
-/// A class on the way up from another one.
 #[derive(Clone)]
 struct Step {
     class: u32,
-    /// In the words of the class where the way began.
+    /// Bindings relative to the class where lookup started.
     meaning: Meaning,
 }
 
@@ -208,11 +179,10 @@ struct Step {
 struct Wanted {
     space: Space,
     name: Name,
-    /// Whether it is one that only comments declare.
     is_doc: bool,
 }
 
-/// Declarations that fit equally well. Only one that all of them agree on is certain.
+/// Equally ranked declarations must agree on a single target.
 #[derive(Default)]
 pub(crate) struct Fitting<'p>(pub Option<Found<'p>>);
 
@@ -226,7 +196,6 @@ impl<'p> Fitting<'p> {
             || known.member.key != found.member.key
             || known.visibility != found.visibility;
         if known.of.bindings != found.of.bindings {
-            // What is not bound is unknown.
             known.of.bindings.clear();
         }
         if known.inner != found.inner {
@@ -235,11 +204,9 @@ impl<'p> Fitting<'p> {
     }
 }
 
-/// Classes that were looked at.
 struct Visited<'b> {
     classes: FxHashSet<u32>,
     budget: &'b Budget,
-    /// Whether there were too many.
     is_cut: bool,
 }
 
@@ -252,7 +219,6 @@ impl<'b> Visited<'b> {
         }
     }
 
-    /// Returns false for a class that was there before, and when there are too many.
     fn enter(&mut self, class: u32) -> bool {
         if self.classes.len() >= MAX_ANCESTORS || !self.budget.spend(CLASS) {
             self.is_cut = true;
@@ -267,8 +233,7 @@ impl Project {
         &self.class(class).entry.header
     }
 
-    /// Finds the classes that a class is made from. Their names mean what they mean in its file.
-    /// Returns `None` if the budget does not last.
+    /// Resolve direct ancestry in the declaring file's scope. `None` means budget exhaustion.
     fn made_from(&self, number: u32, budget: &Budget) -> Option<&MadeFrom> {
         let class = self.class(number);
         if let Some(known) = class.made_from.get() {
@@ -327,8 +292,7 @@ impl Project {
         }))
     }
 
-    /// Whether a class whose parent is not in the project can only be a model of Laravel: it uses a
-    /// trait for models, or has a relation.
+    /// Infer Eloquent ancestry from model traits or relations when the parent is unavailable.
     fn looks_like_model(&self, class: u32, spend: &dyn Fn(usize) -> bool) -> bool {
         let traits = &self.header(class).traits;
         let is_for_models =
@@ -342,7 +306,6 @@ impl Project {
                 }))
     }
 
-    /// The class where a way begins. Its type parameters stand for themselves.
     fn start(&self, class: u32) -> Step {
         let header = self.header(class);
         let templates = header.templates.iter().map(|template| template.name);
@@ -357,7 +320,7 @@ impl Project {
         }
     }
 
-    /// Goes from a class to those that it names. `user` is the class that uses a trait.
+    /// Bind a trait's `self` to its consuming class, `user`.
     fn follow<'a>(
         &'a self,
         from: &'a Step,
@@ -384,25 +347,21 @@ impl Project {
         })
     }
 
-    /// All declarations of a class in its file. Usually it is one.
     fn variants(&self, class: u32) -> impl Iterator<Item = u32> + '_ {
         let others = self.class(class).entry.others.iter();
         let others = others.filter_map(|key| self.number(*key));
         std::iter::once(class).chain(others)
     }
 
-    /// Whether a class can have more members than those that are known.
     fn is_broken(&self, class: u32) -> bool {
         let mut variants = self.variants(class);
         variants.any(|class| self.header(class).is_broken)
     }
 
-    /// Whether `std/laravel.php` has only some of its members.
     fn is_partial(&self, class: u32) -> bool {
         self.class(class).entry.origin == Origin::Laravel
     }
 
-    /// What a class itself says about a member.
     fn own_member(&self, step: &Step, wanted: Wanted, budget: &Budget) -> Option<Found<'_>> {
         let mut found = None::<Found<'_>>;
         let variants = self.variants(step.class).take_while(|_| budget.spend(1));
@@ -435,7 +394,6 @@ impl Project {
         found
     }
 
-    /// Whether a class or one of its traits has a method such as `__call`.
     fn has_magic(&self, class: u32, space: Space, budget: &Budget) -> Option<bool> {
         let mut visited = Visited::new(budget);
         let mut waiting = Vec::new();
@@ -453,10 +411,8 @@ impl Project {
         Some(visited.is_cut)
     }
 
-    /// Searches the traits of a class. They can use traits as well.
-    ///
-    /// PHP takes nothing from two traits that have the same method, so none of them comes first. An
-    /// abstract method is what a trait asks for, and gives way to a real one.
+    /// Resolve nested traits without breaking ties by declaration order. Concrete methods
+    /// take precedence over abstract requirements.
     fn search_traits<'p>(
         &'p self,
         user: &Step,
@@ -466,14 +422,13 @@ impl Project {
     ) -> Option<Found<'p>> {
         let traits = &self.made_from(user.class, budget)?.traits;
         result.has_unknown_trait |= !traits.is_complete && !wanted.is_doc;
-        // Most classes have none.
         if traits.known.is_empty() {
             return None;
         }
         let mut real = Fitting::default();
         let mut asked_for = Fitting::default();
         let mut visited = FxHashSet::default();
-        // Each with who can use the method, if a class on the way changes that.
+        // Carry visibility changes from trait adaptations along the lookup path.
         let mut waiting = vec![(Cow::Borrowed(user), wanted.name, None)];
         while let Some((step, name, visibility)) = waiting.pop() {
             let traits = &self.made_from(step.class, budget)?.traits;
@@ -538,7 +493,6 @@ impl Project {
         real.0.or(asked_for.0)
     }
 
-    /// Searches the interfaces of a line of classes.
     fn search_interfaces<'p>(
         &'p self,
         mut waiting: Vec<(Step, &'p Links)>,
@@ -583,7 +537,7 @@ impl Project {
         }
     }
 
-    /// The member that all interfaces agree on. One replaces what the one that it extends has.
+    /// Prefer a derived interface's declaration; unrelated interfaces must agree.
     fn most_exact<'p>(&'p self, found: Vec<Found<'p>>, budget: &Budget) -> Option<Found<'p>> {
         if found.len() > MAX_INTERFACES {
             return None;
@@ -599,10 +553,7 @@ impl Project {
         fitting.0
     }
 
-    /// Finds what a class has for a name.
-    ///
-    /// PHP takes what the class itself has, then what its traits have, and then what its parent has.
-    /// Interfaces come last, because classes implement what they declare.
+    /// Resolve in PHP precedence order: class, traits, parent chain, then interfaces.
     pub(crate) fn inherited(
         &self,
         class: Key,
@@ -620,21 +571,19 @@ impl Project {
             ..real
         };
         let mut result = Inherited::default();
-        // A trait only asks for its abstract methods, and what a class inherits can be the answer.
+        // An inherited implementation can satisfy an abstract trait requirement.
         let mut asked_for = None;
         let mut commented = None;
         let mut waiting = Vec::new();
         let mut next = Some(self.start(self.number(class)?));
         let mut passed = 0;
         let mut has_partial = false;
-        // The parents are walked in a loop, because a chain of them can be long.
         while let Some(step) = next.take() {
-            // Damaged code can have a class above itself.
+            // Malformed inheritance can be cyclic.
             if passed == MAX_ANCESTORS || !budget.spend(CLASS) {
                 result.is_open = true;
                 break;
             }
-            // What is private belongs only to the class that declares it.
             let is_visible =
                 |found: &Found<'_>| passed == 0 || found.visibility != Visibility::Private;
             let mut has_own = false;
@@ -645,7 +594,7 @@ impl Project {
                 has_partial |= self.is_partial(step.class);
                 result.found = own.filter(is_visible);
             }
-            // What a class has itself hides what its traits have, even if it is private.
+            // A class declaration shadows traits even when the member is private.
             if result.found.is_none()
                 && !has_own
                 && !result.is_open
@@ -695,19 +644,18 @@ impl Project {
         if result.found.is_none() && !result.is_open {
             result.found = asked_for;
         }
-        // A parent that is not known can have it, and it would come first.
+        // An unresolved parent could take precedence over any interface match.
         if result.found.is_none() && !result.is_open {
             self.search_interfaces(waiting, real, &mut result, budget);
         }
         result.found = result.found.or(commented);
-        // Classes that are only written down in part say all that is known about their parents.
+        // A partial stub cannot rule out additional members unless a public match was found.
         let is_public = |found: &Found<'_>| found.visibility == Visibility::Public;
         result.is_open |= has_partial && !result.found.as_ref().is_some_and(is_public);
         (!budget.is_spent()).then_some(result)
     }
 
-    /// Visits a class and everything that it is made from: traits before parents, and interfaces at
-    /// the end. Returns whether all of it is known.
+    /// Visit traits before parents and interfaces last. The result records ancestry completeness.
     fn ancestors(&self, class: u32, budget: &Budget, visit: &mut dyn FnMut(&Step)) -> Option<bool> {
         let mut visited = Visited::new(budget);
         let mut is_complete = true;
@@ -718,7 +666,6 @@ impl Project {
             }
             visit(&step);
             let made_from = self.made_from(step.class, budget)?;
-            // What is added last comes first.
             let user = Some(step.meaning.own);
             for (links, user) in [
                 (&made_from.interfaces, None),
@@ -732,7 +679,7 @@ impl Project {
         Some(is_complete && !visited.is_cut)
     }
 
-    /// The same member of the classes that a class is made from, if they can be replaced.
+    /// Collect unambiguous, non-private ancestor members overridden by this declaration.
     pub(crate) fn replaced(
         &self,
         class: Key,
@@ -748,7 +695,7 @@ impl Project {
         };
         let mut all = Vec::new();
         self.ancestors(own, budget, &mut |step| {
-            // Of several declarations of a class, nobody knows which one it is.
+            // Competing class declarations make the override target ambiguous.
             if step.class != own && self.class(step.class).entry.others.is_empty() {
                 let found = self.own_member(step, wanted, budget);
                 let found = found
@@ -759,8 +706,7 @@ impl Project {
         (!all.is_empty()).then_some(all)
     }
 
-    /// Whether a class below this one, or one of its traits, has a member of its own with a name.
-    /// Too many classes count as one that has it.
+    /// Assume a descendant override is possible when the search exceeds its limit.
     pub(crate) fn is_replaced_below(
         &self,
         class: Key,
@@ -802,7 +748,6 @@ impl Project {
         Some(false)
     }
 
-    /// The classes and interfaces of the project that a class is made from.
     pub(crate) fn implements(&self, class: Key, budget: &Budget) -> Option<Vec<Key>> {
         let own = self.number(class)?;
         let mut all = Vec::new();
@@ -816,8 +761,7 @@ impl Project {
         (!all.is_empty()).then_some(all)
     }
 
-    /// Which of the classes that name a trait like this one mean this one, up to one more than
-    /// [`MAX_USERS`].
+    /// Verify trait users by resolved identity, retaining one extra result to detect overflow.
     pub(crate) fn users(&self, used: Key, named: &[u32], budget: &Budget) -> Option<Vec<Key>> {
         let own = self.number(used)?;
         let mut all = Vec::new();
@@ -836,8 +780,7 @@ impl Project {
         Some(all)
     }
 
-    /// What the comments of a class and of what it is made from name with `@mixin`, each with the
-    /// name of the class that says it.
+    /// Pair inherited `@mixin` types with the class that declared each annotation.
     pub(crate) fn mixins(&self, class: Key, budget: &Budget) -> Option<Vec<(Name, Ty)>> {
         let mut all = Vec::new();
         self.ancestors(self.number(class)?, budget, &mut |step| {
@@ -851,7 +794,7 @@ impl Project {
         (!all.is_empty()).then_some(all)
     }
 
-    /// Whether a class is another one or has it as a parent. `None` if that is not known.
+    /// `None` indicates incomplete ancestry rather than a disproved subtype relation.
     pub(crate) fn is_a(&self, class: Key, other: Name, budget: &Budget) -> Option<bool> {
         let mut visited = Visited::new(budget);
         let mut is_complete = true;
@@ -862,7 +805,7 @@ impl Project {
                 continue;
             }
             let header = self.header(class);
-            // A parent that is not known has the right name all the same.
+            // A declared parent name is usable even if the parent itself is missing.
             let mut named = header.parents.iter().chain(&header.interfaces);
             let is_other = |ty: &Ty| matches!(ty, Ty::Class((name, _)) if *name == other);
             if header.name == other || named.any(is_other) {
@@ -870,7 +813,7 @@ impl Project {
             }
             is_complete &= !self.is_broken(class);
             let made_from = self.made_from(class, budget)?;
-            // What Laravel's own classes extend is not in the project.
+            // Partial Laravel stubs can omit parent classes.
             let is_settled = is_of_project && self.is_partial(class);
             for links in [&made_from.parents, &made_from.interfaces] {
                 is_complete &= links.is_complete || is_settled;
@@ -880,8 +823,7 @@ impl Project {
         (is_complete && !visited.is_cut).then_some(false)
     }
 
-    /// What the type parameters of a parent stand for in a class. It can have the same parent
-    /// several times, and then all of them have to agree.
+    /// Reconcile generic bindings across every inheritance path to the same parent.
     pub(crate) fn as_parent(&self, class: Key, parent: Name, budget: &Budget) -> Option<Bindings> {
         let mut found = None::<Bindings>;
         let mut visited = Vec::<Step>::new();
@@ -913,8 +855,7 @@ impl Project {
     }
 }
 
-/// Keeps what two answers about the same type parameters have in common. One that knows nothing
-/// does not count.
+/// Ignore missing bindings, but mark conflicting known types ambiguous.
 fn agree(known: &mut Bindings, other: &Bindings) {
     for ((_, known), (_, other)) in known.iter_mut().zip(other) {
         if known.is_unknown() {

@@ -1,7 +1,4 @@
-//! Workspace `.frigg/precise.json` configuration and external precise-generator probing.
-//!
-//! Reads workspace `.frigg/precise.json` and probes configured external SCIP generators before
-//! generation or ingest.
+//! Workspace `.frigg/precise.json` settings and file exclusions for SCIP generation and ingest.
 
 use std::io::{self, Read};
 
@@ -32,8 +29,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// A cloned repository can have a link to a device or a named pipe in place of the file, and
-    /// reading one of those may never end.
+    /// Require a regular file: a repository can link the config to a device or pipe that blocks.
     fn read_workspace_precise_config(path: &Path) -> io::Result<WorkspacePreciseConfigFile> {
         if !fs::metadata(path)?.is_file() {
             return Err(io::Error::other("it is not a regular file"));

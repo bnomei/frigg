@@ -1,7 +1,4 @@
-//! Runtime profile resolution from transport and watch settings.
-//!
-//! Maps stdio versus HTTP transport and watch attachment into persistence and freshness profiles
-//! that gate manifest reuse, watch supervisor startup, and long-lived service behavior.
+//! Persistence profiles for stdio and HTTP transports.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -46,7 +43,7 @@ impl RuntimeProfile {
         }
     }
 
-    /// Whether durable storage and watch-driven index are expected for this profile.
+    /// Only an ephemeral stdio process lacks persistent state.
     pub fn persistent_state_available(self) -> bool {
         matches!(
             self,
@@ -55,7 +52,7 @@ impl RuntimeProfile {
     }
 }
 
-/// Maps transport and watch state to the runtime profile used for storage lifecycle.
+/// Watching selects the attached stdio profile. HTTP profiles persist regardless of watch mode.
 pub fn runtime_profile_for_transport(
     transport: RuntimeTransportKind,
     watch_enabled: bool,

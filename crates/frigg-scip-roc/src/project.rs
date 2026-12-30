@@ -1,5 +1,4 @@
-//! The files put together: what the names at the top of a file and in a type mean, and which types
-//! the declarations have.
+//! Project-wide lookup for Roc declarations, imports, type members and platform requirements.
 
 use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, written};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -12,45 +11,40 @@ use crate::library;
 use crate::modules::{Modules, Place};
 use crate::types::{Definition, Id, Scheme, Scope, Ty, Values, WhereSet, values};
 
-/// How far other names for a type are followed. They can lead back to themselves.
+/// Bounds alias traversal, including cycles.
 const MAX_STEPS: usize = 64;
 
 frigg_scip::stored! {
-    /// Names of different kinds of things can be the same.
+    /// Identical names can coexist in separate namespaces.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Space { Value, Type, Where }
 
-    /// What a name can be that nobody finds.
+    /// Expected kind for an unresolved reference.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Sort { Value, Method, Field, Tag, Type }
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// The symbols of what a file declares.
         File(Name),
-        /// A type at the top of a file, or in a type around the place.
+        /// Search the enclosing types and file scope.
         Type { file: Name, around: Option<Key>, name: Name },
-        /// A type in another one.
         InnerType { of: Key, name: Name },
         Definition(Key),
-        /// A value at the top of a file, or in a type around the place.
         Value { file: Name, around: Option<Key>, name: Name },
-        /// A value in a type.
         Member { of: Key, name: Name },
-        /// A value behind the name of a type, in the code of a file. The answer is a type that
-        /// nobody knows if the name could mean another type.
+        /// Qualified value access. An ambiguous qualifier yields `TypeAnswer::Unknown`.
         Behind { file: Name, of: Key, name: Name },
-        /// A `where` that has a name.
+        /// Named `where` constraint.
         Where { file: Name, around: Option<Key>, path: Vec<Name> },
-        /// What the words of an import mean, by its position.
+        /// Import by source order, not byte offset.
         Import { file: Name, number: u32 },
-        /// A module that the header of a file shows others.
+        /// Module exposed by the file header.
         Exposed { file: Name, name: Name },
-        /// The type that the platform of an app requires for a value.
+        /// Platform-required type of an app value.
         Required { file: Name, name: Name },
-        /// A type that every file sees, whatever else is called like it.
+        /// Built-in lookup ignores shadowing.
         Builtin(Name),
-        /// Whether anything in the project is called like this, or could be.
+        /// Includes possible declarations in unreadable code.
         Known { file: Name, name: Name, sort: Sort },
     }
 }
@@ -73,21 +67,21 @@ written! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct FileAnswer<'p> {
         pub module: Key,
-        /// Everything that gets a symbol, in the order of [`name_all`].
+        /// Symbol keys in [`name_all`] order.
         pub keys: &'p [(Name, Key)],
     }
 
     #[derive(Debug, Clone, PartialEq)]
     pub struct ImportAnswer {
         pub shorthand: Option<Key>,
-        /// The type of the module, and those in it that the import names.
+        /// Module type followed by imported nested types.
         pub types: Vec<TypeAnswer>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct KnownAnswer {
         pub exists: bool,
-        /// The only method that a call can mean, whatever it is called on.
+        /// Unique method target independent of receiver type.
         pub only: Option<Key>,
     }
 
@@ -111,24 +105,22 @@ fn key_of(answer: &ValueAnswer) -> Option<Key> {
     }
 }
 
-/// Where something is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Around {
     File(u32),
     Type(u32),
 }
 
-/// A place in the code from which names are looked for.
+/// Lexical context for name lookup.
 #[derive(Debug, Clone, Copy)]
 struct From {
     file: u32,
-    /// The type whose `.{ }` is around the place.
+    /// Enclosing type's `.{ }` block.
     around: Option<u32>,
-    /// The declaration that the place belongs to, if its own name means something else in it.
+    /// Exclude this declaration when resolving a self-shadowing alias.
     besides: Option<u32>,
 }
 
-/// What the name of a type leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     Type(u32),
@@ -144,19 +136,17 @@ struct File {
     keys: Vec<(Name, Key)>,
     imports: Vec<Import>,
     places: Vec<Place>,
-    /// The type of the module and those in it that every import names.
+    /// Module type and nested types for each import path.
     imported: Vec<Vec<Found>>,
-    /// What the header shows others.
     exposes: Vec<(Name, Place)>,
-    /// The main file of the package, if there is only one that the file belongs to.
+    /// Entry point if package ownership is unambiguous.
     owner: Option<u32>,
-    /// The platform of an app.
     platform: Option<u32>,
     requires: Vec<Requirement>,
     /// The symbols of the shorthands in the header.
     shorthands: Vec<(Name, Key)>,
     broken: Vec<Name>,
-    /// Whether everything is known that the file declares.
+    /// False when some declarations may be missing.
     is_whole: bool,
     is_builtin: bool,
     is_closed: bool,
@@ -166,11 +156,11 @@ struct Declared {
     key: Key,
     file: u32,
     around: Option<u32>,
-    /// Without what is in the type.
+    /// Nested declarations have separate entries.
     item: Item,
 }
 
-/// Something with a name, and whether there are more of them.
+/// First declaration and whether the name is unique in its namespace.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     first: u32,
@@ -183,17 +173,16 @@ pub struct Project {
     declared: Vec<Declared>,
     by_key: FxHashMap<Key, u32>,
     by_name: FxHashMap<(Around, Space, Name), Entry>,
-    /// The imports of a file that bring a name, by their positions.
+    /// Import indices by file and introduced name.
     imported: FxHashMap<(u32, Name), Vec<u32>>,
-    /// Names that the repository declares.
     known: FxHashSet<(Sort, Name)>,
-    /// What types have as members, also those of the library.
+    /// Member names across all types, including built-ins.
     members: FxHashMap<Name, Entry>,
-    /// Methods that some `where` asks for.
+    /// Method names required by `where` constraints.
     required: FxHashSet<Name>,
-    /// Words in code that nobody can read, of all files.
+    /// Potential declarations from parse errors across all files.
     broken: FxHashSet<Name>,
-    /// Whether everything is known that all files declare.
+    /// False if any file has incomplete declarations.
     is_whole: bool,
     builtin: Option<u32>,
 }
@@ -328,7 +317,6 @@ impl Project {
         });
     }
 
-    /// Finds the types that the imports name, and what the files call them.
     fn follow_imports(&mut self, budget: &Budget) {
         for number in 0..self.files.len() {
             let file = &self.files[number];
@@ -359,7 +347,6 @@ impl Project {
         }
     }
 
-    /// The type that a module shows others.
     fn module_type(&self, place: Place) -> Found {
         match place {
             Place::File(file) => {
@@ -439,7 +426,6 @@ impl Project {
         }
     }
 
-    /// Notes the names of fields and tags.
     fn know_parts(&mut self, code: &TypeCode, budget: &Budget) {
         let mut waiting = vec![code];
         while let Some(code) = waiting.pop() {
@@ -482,23 +468,22 @@ fn add_entry<K: std::hash::Hash + Eq>(entries: &mut FxHashMap<K, Entry>, name: K
         });
 }
 
-// ---- what names mean ----
+// ---- lexical lookup ----
 
 impl Project {
-    /// The only declaration with a name in some place.
+    /// Returns only unambiguous declarations.
     fn entry(&self, around: Around, space: Space, name: Name) -> Option<u32> {
         let entry = self.by_name.get(&(around, space, name))?;
         entry.is_alone.then_some(entry.first)
     }
 
-    /// Whether a place that does not declare a name could do so in code that nobody can read.
+    /// An unreadable declaration can shadow an otherwise visible name.
     fn is_uncertain(&self, file: u32, name: Name) -> bool {
         let file = &self.files[file as usize];
         !file.is_whole || file.broken.binary_search(&name).is_ok()
     }
 
-    /// Looks for a declaration from the inside to the outside, without imports. `Err` says that
-    /// it could be there, but that this is not certain.
+    /// Search lexical scopes before imports. `Err` means a declaration cannot be ruled out.
     fn declared(
         &self,
         from: From,
@@ -509,7 +494,7 @@ impl Project {
         let mut around = from.around;
         loop {
             let place = around.map_or(Around::File(from.file), Around::Type);
-            // The name of a type means the type itself in it, also if there is another one in it.
+            // A type's own name takes precedence over a nested type of the same name.
             if let Some(ty) = around.filter(|ty| {
                 space == Space::Type && self.declared[*ty as usize].item.ident().name() == name
             }) {
@@ -558,7 +543,7 @@ impl Project {
                 false => Found::Unknown,
             };
         }
-        // The whole file sees what is in the type of the module.
+        // Module type members are visible throughout the file.
         if let Found::Type(module) = self.module_type(Place::File(from.file))
             && let Some(entry) = self.by_name.get(&(Around::Type(module), Space::Type, name))
             && Some(entry.first) != from.besides
@@ -571,7 +556,6 @@ impl Project {
         self.automatic(name).map_or(Found::Unknown, Found::Type)
     }
 
-    /// A type that every file sees without an import.
     fn automatic(&self, name: Name) -> Option<u32> {
         let is_hidden = |hidden: &&str| Name::of(hidden) == name;
         match library::HIDDEN.iter().any(is_hidden) {
@@ -580,7 +564,7 @@ impl Project {
         }
     }
 
-    /// A type that is declared in another one. `Module.Module` is the type of a module too.
+    /// `Module.Module` can also denote the module type itself.
     fn inner(&self, around: u32, name: Name) -> Found {
         if let Some(found) = self.entry(Around::Type(around), Space::Type, name) {
             return Found::Type(found);
@@ -604,8 +588,7 @@ impl Project {
         }
     }
 
-    /// The place of what is written inside of a declaration. `Color : Color` gives another name to
-    /// a type further outside, but any other type sees itself and what is in it.
+    /// `Color : Color` aliases an outer type; other type bodies can refer to themselves.
     fn inside(&self, number: u32) -> From {
         let declared = &self.declared[number as usize];
         let is_alias = self.type_item(number).map(|ty| ty.kind == TypeKind::Alias);
@@ -619,7 +602,7 @@ impl Project {
         }
     }
 
-    /// Follows other names for a type to the type itself.
+    /// Follows aliases to the underlying type.
     fn origin(&self, mut found: Found, budget: &Budget) -> Found {
         for _ in 0..MAX_STEPS {
             let Found::Type(number) = found else {
@@ -648,7 +631,7 @@ impl Project {
         };
         let mut found = match others.is_empty() || *first != self.files[from.file as usize].stem {
             true => self.type_from(from, *first, budget),
-            // The name of the module in front of another one means the module everywhere.
+            // In a qualified type path the module name takes precedence.
             false => match self.module_type(Place::File(from.file)) {
                 Found::Unknown => self.type_from(from, *first, budget),
                 module => module,
@@ -684,7 +667,7 @@ impl Project {
         }
     }
 
-    /// The type of a value. `None` if only its code says it.
+    /// Return an annotated or derived type without inferring from the body.
     fn scheme(&self, number: u32, value: &Value, budget: &Budget) -> Option<Scheme> {
         let declared = &self.declared[number as usize];
         if let Some(annotation) = &value.annotation {
@@ -708,7 +691,7 @@ impl Project {
     }
 }
 
-/// The project as a place in it sees it.
+/// Project lookup scoped to one declaration.
 struct Seen<'a> {
     project: &'a Project,
     from: From,
@@ -818,7 +801,6 @@ impl Project {
         }
     }
 
-    /// `None` if nothing is called like this.
     fn member(&self, around: u32, name: Name, budget: &Budget) -> Option<ValueAnswer> {
         let file = self.declared[around as usize].file;
         match self
@@ -833,7 +815,6 @@ impl Project {
         }
     }
 
-    /// The same for a type that can have another name.
     fn member_of(&self, around: Found, name: Name, budget: &Budget) -> Option<ValueAnswer> {
         match self.origin(around, budget) {
             Found::Type(around) => self.member(around, name, budget),
@@ -842,8 +823,8 @@ impl Project {
         }
     }
 
-    /// The value that `Module.Type.name` in another file means for the compiler if the top of the
-    /// file of the module has a `Type.name` too. The documentation says that others do not see it.
+    /// In cross-file `Module.Type.name` expressions the compiler can prefer a top-level
+    /// `Type` over the nested type, despite the documented visibility rules.
     fn at_the_top(&self, from: u32, of: u32, name: Name, budget: &Budget) -> Option<Key> {
         let file = self.declared[of as usize].file;
         if file == from || self.files[file as usize].is_builtin {
@@ -870,7 +851,7 @@ impl Project {
 
     fn value(&self, from: From, name: Name, budget: &Budget) -> Option<ValueAnswer> {
         match self.declared(from, Space::Value, name, budget) {
-            // Before the declaration the name means what the import has.
+            // Before a local declaration, the same name may refer to an import.
             Ok(Some(found))
                 if self.declared[found as usize].around.is_none()
                     && self.imported.contains_key(&(from.file, name)) =>
@@ -899,7 +880,6 @@ impl Project {
         })
     }
 
-    /// A place in a file and a type in it.
     fn place(&self, file: Name, around: Option<Key>) -> Option<From> {
         let around = match around {
             Some(key) => Some(*self.by_key.get(&key)?),
@@ -947,14 +927,13 @@ impl Project {
             .filter(|declared| !self.files[declared.file as usize].is_builtin);
         let is_known = self.known.contains(&(sort, name));
         KnownAnswer {
-            // Code that cannot be read could declare it.
+            // Parse errors may hide a declaration.
             exists: is_known || !self.is_whole || self.broken.contains(&name),
             only: only.map(|declared| declared.key),
         }
     }
 
-    /// The type that the platform requires for a value of an app. A type that only the app knows
-    /// is a variable with the name that the platform gives it.
+    /// Platform requirements represent app-defined types as named variables.
     fn required(&self, app: u32, name: Name, budget: &Budget) -> Option<Ty> {
         let platform = self.files[app as usize].platform?;
         let all = &self.files[platform as usize].requires;

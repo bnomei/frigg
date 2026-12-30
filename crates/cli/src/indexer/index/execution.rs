@@ -1,7 +1,5 @@
-//! Ordered index execution across manifest persistence, retrieval projections, and semantic refresh.
-//!
-//! Runs manifest snapshot writes, projection bundle rebuilds, and semantic refresh in a fixed
-//! phase order with rollback hooks so partial failures leave stored snapshots consistent.
+//! Persists the manifest and retrieval projections before refreshing embeddings and pruning
+//! snapshots. A semantic failure can roll back a new snapshot only if no run intervened.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -38,7 +36,7 @@ use super::plan::{
 };
 use super::semantic::{build_semantic_refresh, store_semantic_refresh};
 
-/// Batches of parsed files that wait for SQLite before parsing waits for it.
+/// Bounds the backlog between parallel parsers and the single SQLite writer.
 const PARSED_BATCHES_IN_QUEUE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,24 +60,21 @@ impl IndexExecutionPhase {
     }
 }
 
-/// Locks that index runs and projection rebuilds of one database hold in this process.
-///
-/// SQLite only serializes single transactions. A run reads the newest snapshot first and writes
-/// several transactions later.
+/// Per-database locks serialize read-plan-write sequences across SQLite transactions
+/// within this process. Acquire `embeddings` before `index` when both are needed.
 #[derive(Default)]
 pub(super) struct IndexLocks {
     /// Held by every run, except while it computes embeddings.
     index: Mutex<IndexRuns>,
-    /// Held by a run with embeddings until its end, and taken before `index`.
+    /// Held throughout an embedding run, including while `index` is released.
     embeddings: Mutex<()>,
 }
 
-/// What runs tell each other about a database.
 #[derive(Default)]
 pub(super) struct IndexRuns {
-    /// How often a run took the index.
+    /// Lock acquisition count used to detect intervening runs.
     turns: u64,
-    /// The snapshot for which another run computes embeddings at the moment.
+    /// Protects the in-flight embedding snapshot from retention pruning.
     snapshot_to_embed: Option<String>,
 }
 
@@ -100,7 +95,7 @@ impl IndexLocks {
 pub(super) fn index_locks(db_path: &Path) -> Arc<IndexLocks> {
     static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<IndexLocks>>>> =
         LazyLock::new(Mutex::default);
-    // The first run takes its lock before the database exists. Its directory exists already.
+    // Canonicalize only the parent: the first run locks before creating the database.
     let key = match (
         db_path.parent().map(Path::canonicalize),
         db_path.file_name(),
@@ -112,8 +107,7 @@ pub(super) fn index_locks(db_path: &Path) -> Arc<IndexLocks> {
     Arc::clone(locks.entry(key).or_default())
 }
 
-/// Returns the files that semantic indexing left out because they are not valid UTF-8, and all
-/// indexed files on which the parser gave up.
+/// Returns diagnostics for invalid UTF-8 skipped during embedding and failed source parses.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_index_plan(
     storage_session: &mut StorageSession,
@@ -425,11 +419,8 @@ fn execute_retrieval_projection_phase(
     Ok(true)
 }
 
-/// Rebuilds the projections of the newest snapshot if the SCIP files changed since they were built.
-///
-/// For callers that wrote SCIP files after an index run. The rows describe the files as the
-/// snapshot recorded them, so nothing is written once a file was edited or a newer snapshot exists.
-/// The index run that picks up the edit builds them instead. Returns whether rows were written.
+/// Returns whether a projection bundle was published after SCIP generation. Metadata
+/// changes or a newer snapshot prevent publication, even if parsing already stored facts.
 pub(crate) fn refresh_projections_after_scip_change(
     repository_id: &str,
     workspace_root: &Path,
@@ -444,8 +435,7 @@ pub(crate) fn refresh_projections_after_scip_change(
     let Some(snapshot_id) = storage_session.load_latest_manifest_snapshot_id(repository_id)? else {
         return Ok(false);
     };
-    // Only the SCIP files that count in ranking are part of this key. So a run that wrote another
-    // one, such as an index that Frigg makes itself, ends here without loading the file list.
+    // Only SCIP files used for ranking contribute to the key.
     let outdated_families = storage_session
         .stale_or_missing_retrieval_projection_families_for_repository_snapshot(
             repository_id,
@@ -472,7 +462,7 @@ pub(crate) fn refresh_projections_after_scip_change(
         true,
         &mut storage_session,
     )?;
-    // An edit during the build may have reached the rows.
+    // Reject rows that may include an edit made during the build.
     if !manifest_files_unchanged(&manifest) {
         return Ok(false);
     }
@@ -504,7 +494,7 @@ impl<'a> ListedFiles<'a> {
         files.map(|(path, file)| (path.as_str(), file.hash_blake3_hex.as_str()))
     }
 
-    /// Counts the files that are new, removed or have another content than in an earlier `list`.
+    /// Counts additions, removals and content changes, ignoring timestamp-only differences.
     fn count_of_others(&self, list: &Self) -> usize {
         let mut earlier = list.hashes().collect::<HashMap<_, _>>();
         let hashes = self.hashes();
@@ -512,7 +502,6 @@ impl<'a> ListedFiles<'a> {
         others.count() + earlier.len()
     }
 
-    /// Hashes of those `paths` that are in the list.
     fn hashes_of<'p>(&self, paths: impl IntoIterator<Item = &'p String>) -> HashMap<&str, &str> {
         let hash_of = |path: &String| {
             let in_order = |listed: &String| Path::new(listed).cmp(Path::new(path));
@@ -526,8 +515,8 @@ impl<'a> ListedFiles<'a> {
     }
 }
 
-/// Stores the projections of the snapshot of `plan`. A run for changed files takes over those of the
-/// newest snapshot that has them, except for the rows that can differ.
+/// Reuses unaffected projection rows when a compatible base is available, otherwise
+/// replaces the entire bundle.
 fn refresh_snapshot_projections(
     repository_id: &str,
     workspace_root: &Path,
@@ -562,7 +551,7 @@ fn refresh_snapshot_projections(
         )?
     {
         let changed_files = changes.to_read.iter().chain(&changes.removed);
-        // Someone may have written SCIP files in the meantime.
+        // A concurrent SCIP update invalidates the selected base.
         if bundle.scip_key == scip_key
             && storage_session.change_retrieval_projections_of_snapshot(
                 repository_id,
@@ -597,27 +586,24 @@ fn refresh_snapshot_projections(
     storage_session.release_kept_snapshots(repository_id, None, limit)
 }
 
-/// Each has the parse results of the files that differ from the others.
+/// Retained branch snapshots share parse results for identical files.
 const MAX_KEPT_SNAPSHOTS: usize = 3;
 
-/// How the files of a new snapshot differ from those of an earlier one.
 struct FileChanges {
-    /// New files, and files whose stored rows or facts came from another text.
+    /// Includes unchanged files with missing or stale extraction results.
     to_read: Vec<String>,
-    /// The new files among those to read.
     added: Vec<String>,
     removed: Vec<String>,
-    /// How many files are not in both snapshots with the same content.
+    /// Snapshot differences excluding repairs to extraction results alone.
     other_files: usize,
-    /// Files whose stored facts are not those of their listed content.
+    /// Stale facts, including those for removed paths.
     outdated_facts: HashSet<String>,
-    /// Facts of the PHP and Blade files among those to read and the removed ones, as they were in the
-    /// earlier snapshot. New files have none. `None` if those of another file are not stored.
+    /// Base PHP and Blade facts needed to invalidate relations. `None` if any required
+    /// record is missing or stale; new files require no prior record.
     earlier_facts: Option<HashMap<String, SourceFactsRecord>>,
 }
 
-/// Compares `files` with those of the newest snapshot whose rows can be taken over, if there is one. If
-/// many files differ, it takes the closest of the kept snapshots instead, and its parse results.
+/// For large deltas, prefer a retained snapshot with fewer content changes and restore its facts.
 fn changes_since_closest_snapshot(
     repository_id: &str,
     workspace_root: &Path,
@@ -641,7 +627,7 @@ fn changes_since_closest_snapshot(
                 None => return Ok(None),
             },
         };
-        // A repository that was moved can have a snapshot with paths of its old directory.
+        // Stored paths may still refer to a previous workspace root.
         Ok(files.ok().map(|files| (base, files)))
     };
     let changes_since = |(base, base_files): &(ProjectionBase, ListedFiles<'_>), session: &_| {
@@ -680,7 +666,7 @@ fn changes_since_closest_snapshot(
                 closest = Some(kept);
             }
         }
-        // After a run that was stopped, the stored facts can be those of another snapshot.
+        // An interrupted run may have advanced facts without publishing its projections.
         let has_other_facts = changes.to_read.len() + changes.removed.len() > changes.other_files;
         if closest.is_some() || (has_other_facts && kept_ids.contains(&base.0.snapshot_id)) {
             base = closest.unwrap_or(base);
@@ -716,7 +702,7 @@ fn load_earlier_facts(
             continue;
         }
         let record = storage_session.load_file_source_facts(repository_id, path)?;
-        // A stopped run can have stored newer facts than those that the rows came from.
+        // The current facts may be newer than the base projection rows.
         let record = record.filter(|record| {
             is_source_facts_key(&record.content_key, hash) && !outdated_paths.contains(path)
         });
@@ -728,7 +714,6 @@ fn load_earlier_facts(
     Ok(Some(earlier_facts))
 }
 
-/// Finds the files whose rows or facts are not those of their listed content.
 fn file_changes(
     repository_id: &str,
     workspace_root: &Path,
@@ -758,11 +743,11 @@ fn file_changes(
         if base_file.is_none() {
             added.push(path.to_owned());
         }
-        // Nothing is known about the content that the rows of outdated paths came from.
+        // A concurrent edit can make the base rows disagree with the recorded hash.
         let has_new_text = base_file != Some((path, hash)) || outdated_paths.contains(path);
         files_with_new_text += usize::from(has_new_text);
         let has_outdated_facts = !outdated_facts.is_empty() && outdated_facts.contains(path);
-        // A stopped run can have left a file without facts. Text that is not UTF-8 has none.
+        // Missing facts require repair after interruption, except for non-UTF-8 files.
         let lacks_facts = || {
             !files_with_facts.contains(path)
                 && SymbolLanguage::from_path(Path::new(path)).is_some()
@@ -784,8 +769,7 @@ fn file_changes(
     })
 }
 
-/// Returns the listed files that have stored facts of any content, and all files whose stored facts
-/// are not those of their listed content. These can be files that are gone.
+/// Returns listed paths with facts and stale paths needing cleanup. A path can be in both sets.
 fn files_with_facts<'a>(
     repository_id: &str,
     files: &'a ListedFiles<'_>,
@@ -804,10 +788,7 @@ fn files_with_facts<'a>(
     Ok((with_facts, outdated))
 }
 
-/// Builds the projections of a snapshot and stores the facts of the files that it parsed.
-///
-/// With `reuse_facts` only files without current facts are parsed. Without it everything is, which
-/// also replaces facts that should not be trusted.
+/// With `reuse_facts` disabled, reparse even sources whose stored facts appear current.
 fn build_snapshot_projections(
     repository_id: &str,
     workspace_root: &Path,
@@ -848,8 +829,7 @@ fn build_snapshot_projections(
     ))
 }
 
-/// Builds the rows of a snapshot that can differ from those of `base`, and stores the facts of the
-/// files that it parsed. Returns `None` if rows of `base` are damaged.
+/// Returns `None` to trigger a full bundle rebuild if required base rows are unavailable.
 fn build_changed_projections(
     repository_id: &str,
     workspace_root: &Path,
@@ -954,22 +934,16 @@ fn build_changed_projections(
     )))
 }
 
-/// Relations that can differ from those of an earlier snapshot.
 struct AffectedRelations {
     sources: BTreeSet<String>,
-    /// PHP and Blade files among the sources, and those that declare a name to which a source refers.
+    /// PHP and Blade sources plus files declaring the names they reference.
     linked: Vec<String>,
 }
 
-/// Finds the files whose relations can differ from those of `base`:
-///
-/// - PHP and Blade files with other names or references than before,
-/// - those that refer to a name that a file declares now and did not before, or the other way around,
-/// - files with other relations that follow from paths.
-///
-/// A file keeps only a few relations, chosen from those of all kinds, so all relations from these files
-/// have to be built. Returns `None` if that can be so for all files, because it is not known what
-/// changed, or because new files can have relations in SCIP files.
+/// Changes to declarations can invalidate unchanged callers as well as the edited file.
+/// All relation kinds compete for one per-file limit, so rebuild them together for each
+/// affected source. `None` requests a full rebuild when prior links are unknown or path
+/// changes may affect SCIP edges.
 fn affected_relations(
     repository_id: &str,
     workspace_root: &Path,
@@ -1003,7 +977,7 @@ fn affected_relations(
         return Ok(Some(affected));
     }
 
-    // The files that were read have their new names here, and the removed ones are gone.
+    // Stored names already reflect the new files and deletions.
     let names_by_path = storage_session.load_link_names(repository_id)?;
     let contains_any =
         |names: &HashSet<u32>, of_file: &[u32]| of_file.iter().any(|name| names.contains(name));
@@ -1042,8 +1016,7 @@ fn load_facts_of<'a>(
     facts.collect::<FriggResult<_>>().map(by_path)
 }
 
-/// Reads files, does something else at the same time, and stores the facts of the files that it parsed.
-/// SQLite writes with one thread, so it starts while the other threads still parse.
+/// Streams parse results to a single SQLite writer while independent projection work runs.
 fn read_and_store_facts<T: Send>(
     repository_id: &str,
     workspace_root: &Path,
@@ -1058,7 +1031,7 @@ fn read_and_store_facts<T: Send>(
         let writer = scope.spawn(move || {
             storage_session.update_source_facts(repository_id, outdated_facts, to_store)
         });
-        // Sending fails once writing has failed, and that error is returned below.
+        // A disconnected channel means the writer failed; joining preserves its error.
         let on_parsed = |facts| _ = parsed.send(facts);
         let read = read_files(workspace_root, to_read, known, on_parsed, meanwhile);
         drop(parsed);
@@ -1070,8 +1043,7 @@ fn read_and_store_facts<T: Send>(
     })
 }
 
-/// Gives the index back while it computes embeddings, which can take hours, so that edits are
-/// indexed meanwhile. The snapshot may not be the newest one afterwards.
+/// Releases the index lock during embedding so edits can advance the manifest concurrently.
 #[allow(clippy::too_many_arguments)]
 fn execute_semantic_refresh_phase<'a>(
     storage_session: &mut StorageSession,
@@ -1108,7 +1080,7 @@ fn execute_semantic_refresh_phase<'a>(
     );
     let mut runs = locks.index();
     runs.snapshot_to_embed = None;
-    // Another run may have reported this snapshot as the current one.
+    // Never roll back a snapshot another run may already have reported as current.
     let is_ours = runs.turns == turn + 1;
     let stored = build.and_then(|build| {
         store_semantic_refresh(

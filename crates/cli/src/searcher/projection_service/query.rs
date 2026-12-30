@@ -51,9 +51,7 @@ impl ProjectionStoreService {
         })
     }
 
-    /// Starts to rebuild the links between files, if files were added or removed.
-    ///
-    /// Ranking needs them after the text search, which is long enough to build them beside it.
+    /// Overlap path-link reconstruction after additions or removals with the lexical scan.
     pub(in crate::searcher) fn start_file_links(&self, repository: &RepositoryCandidateUniverse) {
         let Some(snapshot_id) = repository.snapshot_id.clone() else {
             return;
@@ -62,8 +60,7 @@ impl ProjectionStoreService {
             return;
         }
         let (service, repository) = (self.clone(), repository.clone());
-        // Not on rayon's workers, because questions wait for each other here. Workers that wait
-        // cannot do the work that the first question needs.
+        // Wait outside Rayon: the request initializing shared links needs its workers.
         std::thread::spawn(move || _ = service.file_links(&repository, &snapshot_id));
     }
 
@@ -172,8 +169,7 @@ impl ProjectionStoreService {
         )
     }
 
-    /// Scores every candidate of `repository`. `base_repository` holds the same files without the
-    /// hidden ones that the intent adds.
+    /// Score candidates in repository order. `base_repository` excludes intent-driven supplements.
     pub(in crate::searcher) fn path_witness_scores(
         &self,
         repository: &RepositoryCandidateUniverse,
@@ -425,8 +421,7 @@ impl ProjectionStoreService {
         (overlay_boosts, relations)
     }
 
-    /// Coverage hints of the found files, keyed by repository id and path. A repository can hold
-    /// tens of thousands of relations, and ranking only asks about files that a channel found.
+    /// Restrict relation-based coverage hints to channel hits, keyed by repository ID and path.
     pub(crate) fn coverage_hint_keys_for_repositories(
         &self,
         repositories: &[RepositoryCandidateUniverse],
@@ -438,7 +433,6 @@ impl ProjectionStoreService {
             let Some(snapshot_id) = repository.snapshot_id.as_deref() else {
                 continue;
             };
-            // Each found file with the families that its relations add.
             let mut found_paths = found_files
                 .iter()
                 .filter(|document| document.repository_id == repository.repository_id)
@@ -538,7 +532,6 @@ impl ProjectionStoreService {
     }
 }
 
-/// The bonus of a file for its surface terms.
 fn surface_term_bonus(found: TermMatch) -> f32 {
     found.weight as f32 * 0.01 + if found.is_exact { 0.08 } else { 0.0 }
 }

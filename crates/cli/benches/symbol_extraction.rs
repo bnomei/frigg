@@ -1,4 +1,4 @@
-//! Criterion benchmarks for per-language symbol extraction from source files.
+//! Symbol extraction across fixture sources, excluding manifest construction.
 
 #[path = "common/mod.rs"]
 mod support;

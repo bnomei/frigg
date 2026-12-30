@@ -1,7 +1,5 @@
-//! Hybrid search pipeline: candidate intake through channel fan-out.
-//!
-//! Runs lexical seeding, path-witness frontier expansion, graph and semantic channels, then hands
-//! channel hits to fusion with stage attribution samples.
+//! Coordinate lexical, path-witness, graph, and semantic recall with stage attribution.
+//! Named-symbol priority applies after fusion and post-selection repairs.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -384,7 +382,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                 .unwrap_or(u64::MAX);
         }
     }
-    // A full text search stopped early, also when a few files have all its matches.
+    // A full occurrence window may hide files even when it contains few distinct paths.
     let text_search_is_full = lexical_output.matches.len() >= lexical_working_limit;
     let named = search_named_symbols(searcher, &query_text, &candidate_universe, query.limit)?;
     let named_matches = named.output.matches.clone();
@@ -642,29 +640,21 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     })
 }
 
-/// The names from code that a question contains.
+/// Independent lexical recall for code identifiers embedded in prose.
 #[derive(Default)]
 struct NamedSymbols {
-    /// Every place that contains one of the names.
     output: SearchExecutionOutput,
-    /// Repository and path of the files that define each name, in the order of the question. Empty
-    /// for a name without a definition, such as a setting.
+    /// Definition sets in query order; an empty set denotes a reference-only name.
     defining_files: Vec<BTreeSet<(String, String)>>,
-    /// Whether a name does not count because more files have it than the answer has room for.
+    /// An undefined identifier exceeded the file-frequency threshold for this result limit.
     skips_a_name: bool,
 }
 
-/// A name that no file defines counts only when at most this many files per row of the answer have
-/// it. Otherwise they could fill the answer, although the name says little about where to look.
+/// Bound undefined identifiers by files per requested row so common names cannot dominate.
 const FILES_WITH_NAME_PER_ROW: usize = 3;
 
-/// Finds the names from code that a question contains.
-///
-/// The other words of a sentence are common, and their matches fill the search limit in path order
-/// before the search reaches the name. A word counts when it is written like code and the search
-/// finds all of its matches. No file has to define it: settings, environment variables and names
-/// of other projects have no definition here. A name with too many matches, such as that of the
-/// project itself, does not tell where to look.
+/// Search names separately so common prose cannot exhaust recall first. Discard full match
+/// windows; rare references such as environment variables need no local definition.
 fn search_named_symbols(
     searcher: &TextSearcher,
     query_text: &str,
@@ -707,7 +697,7 @@ fn files_that_define(
     let mut defining_files = BTreeSet::new();
     for repository in &candidate_universe.repositories {
         let id = &repository.repository_id;
-        // What the index says about a changed file is outdated.
+        // Live definitions replace, rather than augment, stale indexed definitions.
         let (changed, indexed) = matches
             .iter()
             .filter(|found| found.repository_id == *id)
@@ -730,16 +720,12 @@ fn files_that_define(
     defining_files
 }
 
-/// The repository and path of the file that a hit is in.
 fn file_of(document: &HybridDocumentRef) -> (&str, &str) {
     (&document.repository_id, &document.path)
 }
 
-/// Puts all files that contain one of the names before the others, also those that the answer lacks.
-///
-/// The best ranked file that defines each symbol comes first of all. Only one file per symbol does.
-/// A question can mention a symbol and ask for its callers or tests, and a name can have dozens of
-/// definitions that would push those files out of the answer.
+/// Restore named files ahead of unrelated hits. Promote only the best definition per symbol
+/// to the front so duplicate definitions do not crowd out callers or tests.
 fn lead_with_named_files(
     matches: &mut Vec<HybridRankedEvidence>,
     named_matches: &[TextMatch],

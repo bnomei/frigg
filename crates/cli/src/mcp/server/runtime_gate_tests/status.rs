@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for workspace status and repository summary precise/index status fields.
+//! Tool registration, watch activity, and repository readiness in MCP status responses.
 
 use super::*;
 use crate::agent_directive::FRIGG_FIRST_DIRECTIVE;

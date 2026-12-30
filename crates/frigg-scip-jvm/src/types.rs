@@ -1,4 +1,4 @@
-//! Types whose names have been resolved.
+//! Resolved JVM types, type substitution and bounded generic expansion.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -8,16 +8,16 @@ use frigg_scip::{Key, Mixer, Name, Out, Written, stored, written};
 use crate::ast::Primitive;
 use crate::project::Named;
 
-/// The names of a package or class, one after the other.
+/// Ordered components of a package or class name.
 pub(crate) type Path = Arc<[Name]>;
 
 stored! {
-    /// Stands for the names of a path. Questions are kept by the million, and this is small.
+    /// Compact path identifier retained in incremental queries.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct PathId { number: u64 }
 }
 
-/// Unlike other hashers, a [`Mixer`] gives the same in every version.
+/// [`Mixer`] keeps path IDs stable across versions.
 struct Numbers(Mixer);
 
 impl Hasher for Numbers {
@@ -43,7 +43,6 @@ impl PathId {
         }
     }
 
-    /// A name behind a path.
     pub(crate) fn at(path: &[Name], name: Name) -> Self {
         let mut numbers = Numbers(Mixer::new(0));
         let names = path.iter().chain([&name]);
@@ -58,9 +57,8 @@ impl PathId {
 const MAX_SIZE: u32 = 120;
 
 written! {
-    /// Which type arguments stand for more than one type: `out T` and `? extends T`, or `in T` and
-    /// `? super T`. Both together say that nobody knows it. There is one bit for each, and later
-    /// ones than the 32nd are not noted.
+    /// Variance bits for the first 32 arguments. `out` corresponds to `? extends`, `in` to
+    /// `? super`. Both bits set means unknown variance.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub struct Wild {
         pub outs: u32,
@@ -69,7 +67,6 @@ written! {
 }
 
 impl Wild {
-    /// That of only one argument.
     pub(crate) fn at(self, index: usize) -> Self {
         let bit = |bits: u32| bits.checked_shr(index as u32).unwrap_or(0) & 1;
         Self {
@@ -78,7 +75,6 @@ impl Wild {
         }
     }
 
-    /// Notes what [`Self::at`] says for an argument.
     pub(crate) fn add(&mut self, index: usize, own: Self) {
         let bit = |bit: u32| bit.checked_shl(index as u32).unwrap_or(0);
         self.outs |= bit(own.outs);
@@ -86,14 +82,14 @@ impl Wild {
     }
 }
 
-/// The parts of a type. Without parts it takes no memory.
+/// Shared type components with no allocation for an empty list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Args(Option<Arc<Parts>>);
 
 #[derive(Debug, Clone)]
 struct Parts {
     size: u32,
-    /// Two types can be equal without this, because Java and Kotlin say it in different places.
+    /// Equality ignores variance because Java and Kotlin encode it in different places.
     wild: Wild,
     all: Box<[Ty]>,
 }
@@ -112,7 +108,7 @@ impl Hash for Parts {
     }
 }
 
-/// Finds what stands for a type parameter.
+/// Lookup for a type parameter's replacement and variance.
 type Finder<'a> = &'a dyn Fn(Key) -> Option<(Ty, Wild)>;
 
 impl Args {
@@ -178,8 +174,7 @@ impl Args {
         Some(Self::new(parts)?.with_wild(wild))
     }
 
-    /// Puts type arguments in the place of parameters. Without arguments, nothing is known about
-    /// the parameters.
+    /// Substitute arguments for parameters, treating omitted type arguments as unknown.
     pub(crate) fn with(&self, parameters: &[Named], args: &Self) -> Self {
         self.put(&|key| bound_to(parameters, args, key))
             .unwrap_or_default()
@@ -197,7 +192,6 @@ impl Written for Args {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Ty {
-    /// Nothing is known. It can be any type.
     #[default]
     Unknown,
     Null,
@@ -205,21 +199,19 @@ pub enum Ty {
     Nothing,
     Void,
     Primitive(Primitive),
-    /// Without parts it stands for a class without parameters, or for one that leaves them out.
+    /// Empty arguments represent either a non-generic class or omitted type arguments.
     Class(Key, Args),
     /// A class that is not in the project. A single name says that its package is not known.
     Outside(Path, Args),
     Array(Args),
-    /// A Kotlin function: its parameters, and the result as the last part. What it takes as
-    /// `context(..)` comes first, then its receiver.
+    /// Kotlin function parts in order: contexts, optional receiver, parameters, result.
     Function {
         contexts: u8,
         has_receiver: bool,
         parts: Args,
     },
-    /// A type parameter.
     Parameter(Key),
-    /// All of these at once.
+    /// Intersection type.
     All(Args),
 }
 
@@ -277,7 +269,6 @@ impl Ty {
         element.map_or(Self::Unknown, |args| Self::Array(args.with_wild(wild)))
     }
 
-    /// `Array` with these type arguments.
     pub(crate) fn array_of(args: &Args) -> Self {
         let element = Args::new([args.get(0).cloned().unwrap_or_default()]);
         let wild = args.wild().at(0);
@@ -295,7 +286,7 @@ impl Ty {
         Args::new(parts).map_or(Self::Unknown, function)
     }
 
-    /// How many parameters of a function are for `context(..)`, so that a call does not show them.
+    /// Number of implicit `context(..)` arguments.
     pub(crate) fn contexts(&self) -> usize {
         match self {
             Self::Function { contexts, .. } => usize::from(*contexts),
@@ -303,7 +294,7 @@ impl Ty {
         }
     }
 
-    /// Something that has all of these types.
+    /// Flatten and deduplicate an intersection, returning `Unknown` if empty or oversized.
     pub(crate) fn all(types: impl IntoIterator<Item = Self>) -> Self {
         let mut all = Vec::<Self>::new();
         for ty in types {
@@ -327,13 +318,12 @@ impl Ty {
         matches!(self, Self::Unknown)
     }
 
-    /// Whether nothing in it is unknown.
     pub(crate) fn is_complete(&self) -> bool {
         let mut parts = self.parts().map_or(&[][..], Args::as_slice).iter();
         !self.is_unknown() && parts.all(Self::is_complete)
     }
 
-    /// The parts of a type that is several at once.
+    /// Intersection components, or a singleton slice for a non-intersection type.
     pub(crate) fn each(&self) -> &[Self] {
         match self {
             Self::All(parts) => parts.as_slice(),
@@ -376,7 +366,6 @@ impl Ty {
         }
     }
 
-    /// Puts type arguments in the place of the parameters of a class.
     pub(crate) fn with(&self, parameters: &[Named], args: &Args) -> Self {
         if parameters.is_empty() {
             return self.clone();
@@ -384,7 +373,6 @@ impl Ty {
         self.put(&|key| bound_to(parameters, args, key))
     }
 
-    /// Whether a type parameter for which `is_wanted` holds is somewhere in it.
     pub(crate) fn mentions(&self, is_wanted: &dyn Fn(Key) -> bool) -> bool {
         match self {
             Self::Parameter(key) => is_wanted(*key),
@@ -407,7 +395,7 @@ fn bound_to(parameters: &[Named], args: &Args, key: Key) -> Option<(Ty, Wild)> {
 }
 
 written! {
-    /// Whether a value of Kotlin code can be `null`.
+    /// Kotlin value nullability.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
     pub enum Null {
         Never,
@@ -417,7 +405,7 @@ written! {
     }
 }
 
-/// An answer that can depend on something unknown.
+/// Three-way result for checks involving incomplete type information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Likely {
     No,

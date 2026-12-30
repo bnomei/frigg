@@ -1,7 +1,4 @@
-//! Selection rules promoting runtime-adjacent test and CLI test companions.
-//!
-//! Promotes runtime-adjacent test and CLI test companions when primary candidates lack executable
-//! witnesses.
+//! Test companions gain weight from runtime anchors, CLI intent, language, and subtree affinity.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

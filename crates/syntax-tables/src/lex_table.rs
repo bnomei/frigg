@@ -1,10 +1,6 @@
-//! A grammar's lex function as a table.
-//!
-//! Tree-sitter generates a C function with a `case` per lex state. Here each state is a row of
-//! [`LexTable::transitions`], and each ASCII character selects a column through its class. The
-//! characters that no state tells apart share one class.
-//!
-//! This module reads the tables without bounds checks. [`LexTable::new`] checks every value first.
+//! Table-driven lexer for Tree-sitter grammars. States select rows; ASCII characters
+//! with identical transitions share a column. Non-ASCII input uses range tables.
+//! [`LexTable::new`] validates the indices used by unchecked reads.
 #![allow(unsafe_code)]
 
 use crate::lexer::{DECODE_ERROR, blank_length, decode};
@@ -40,7 +36,7 @@ pub struct LexTableParts {
     pub end_class: u8,
     /// Each state has `1 << row_shift` transitions.
     pub row_shift: u8,
-    /// A transition is [`STOP`], or a state with [`SKIP`] and [`ACCEPT`].
+    /// Each entry is `STOP` or a state number packed with the `SKIP` and `ACCEPT` flags.
     pub transitions: Table<u16>,
     /// The token that each state accepts, or [`NO_TOKEN`].
     pub accept: Table<Symbol>,
@@ -55,7 +51,7 @@ pub struct LexTableParts {
 #[derive(Clone, Copy)]
 pub struct LexTable(LexTableParts);
 
-/// What [`LexTable::run`] found.
+/// Longest accepted token and the position reached during lookahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LexMatch {
     /// The token, or [`NO_TOKEN`].
@@ -191,8 +187,8 @@ impl LexTable {
         }
     }
 
-    /// The state after spaces and line feeds, if `state` skips them and any number of them leads to
-    /// the same one. `run` does not look them up one by one then.
+    /// Skip a run of spaces and line feeds in bulk only if every nonempty run reaches
+    /// the same non-accepting state.
     #[inline]
     fn after_blanks(&self, state: usize) -> Option<usize> {
         let transition = |state: usize, byte: u8| {

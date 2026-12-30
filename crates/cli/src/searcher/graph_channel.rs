@@ -1,10 +1,5 @@
-//! Graph channel entry point for hybrid search.
-//!
-//! Expands lexical seeds into **hybrid ranking** hits via durable path-relation projections and/or
-//! a `SymbolGraph` that is built from the files on demand. This pipeline shares relation types
-//! with MCP navigation (`crates/cli/src/graph`) but is **not** the navigation graph: it does not
-//! run `go_to_definition` / `incoming_calls` / SCIP resolution. Agent-facing honesty:
-//! `SearchHybridMatch.graph_mode` + ranking_note (EXP-nav-hybrid-graph-channel).
+//! Hybrid ranking expands lexical seeds through stored path relations or an on-demand
+//! `SymbolGraph`. These hits are ranking evidence, not MCP definition or caller resolution.
 
 use super::*;
 

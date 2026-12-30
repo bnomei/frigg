@@ -1,7 +1,4 @@
-//! Nim language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! Nim and NimScript outlines group procedures, iterators, templates and macros as functions.
 
 use std::path::Path;
 
@@ -19,7 +16,6 @@ pub(crate) fn is_nim_path(path: &Path) -> bool {
         })
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "proc_declaration"
@@ -39,7 +35,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     Some(reader)
 }
 
-/// The name without the `*` that exports it, as in `proc run*()`.
+/// Strips the export marker from declarations such as `proc run*()`.
 fn declared_name(source: &str, node: Node<'_>) -> Option<String> {
     let mut name = node_field_text(node, source, "name")?;
     if let Some(exported) = name.strip_suffix('*') {

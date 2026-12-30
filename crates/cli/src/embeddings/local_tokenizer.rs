@@ -1,9 +1,5 @@
-//! WordPiece tokenizer of the local embedding model.
-//!
-//! Written from the model's `tokenizer.json`, the public description of BERT's tokenization and
-//! the ids that the `tokenizers` crate gave for test inputs. A stored index is only comparable to
-//! a query when both were cut into the same ids, so the character classes are fixed to the Unicode
-//! versions that produced the existing indexes.
+//! BERT WordPiece tokenization for the local model, checked against `tokenizers`.
+//! Pinned Unicode character classes keep query token IDs compatible with stored indexes.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -12,7 +8,6 @@ use icu_normalizer::{DecomposingNormalizer, DecomposingNormalizerBorrowed};
 use regex::Regex;
 use serde_json::Value;
 
-/// The model has no positions beyond this one.
 const MAX_POSITIONS: u64 = 512;
 /// A longer word becomes one `[UNK]`.
 const MAX_WORD_CHARS: usize = 100;
@@ -23,14 +18,13 @@ const END: u32 = 102;
 const MASK: u32 = 103;
 const CONTINUATION: &str = "##";
 
-/// Special tokens keep their meaning when they appear in a text, but only in this spelling.
+/// Match special tokens case-sensitively before normalizing ordinary text.
 static SPECIAL_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[(?:PAD|UNK|CLS|SEP|MASK)\]").expect("special tokens should compile")
 });
 
-/// Control, format, private and accent characters as Unicode 8.0 classified them.
-///
-/// The single characters are those whose category changed after 8.0.
+/// Unicode 8.0 control, format, private-use and nonspacing mark categories,
+/// with explicit corrections for later category changes.
 static REMOVED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^[[[\p{Cc}\p{Cf}\p{Co}\p{Mn}&&\p{age:8.0}]\x{FFFD}\x{1734}\x{1171E}]--\x{1885}\x{1886}\x{A9BD}\x{111C9}]$",
@@ -44,7 +38,6 @@ static PUNCTUATION: LazyLock<Regex> =
 
 const NFD: DecomposingNormalizerBorrowed<'static> = DecomposingNormalizer::new_nfd();
 
-/// Turns text into the ids of the local model's vocabulary.
 pub(super) struct LocalTokenizer {
     /// Pieces that start a word.
     first: HashMap<Box<str>, u32>,
@@ -56,13 +49,9 @@ pub(super) struct LocalTokenizer {
 }
 
 impl LocalTokenizer {
-    /// Reads the vocabulary from `tokenizer.json` and the length limit from
-    /// `tokenizer_config.json`. The caller knows both files, so their other settings are the ones
-    /// that this code implements.
-    ///
-    /// The published versions of the model cut texts after 512 or 256 ids, and stored vectors
-    /// depend on it. Only `model_max_length` counts. The truncation and padding in
-    /// `tokenizer.json` also differ between those versions, but were never applied.
+    /// Reads the vocabulary from `tokenizer.json`. For compatibility with stored vectors,
+    /// only `model_max_length` in `tokenizer_config.json` controls truncation (256 or 512 IDs).
+    /// Ignore the vocabulary file's padding and truncation settings.
     pub(super) fn from_json(json: &str, config: &str) -> Result<Self, String> {
         let read = |error: serde_json::Error| format!("failed to read tokenizer.json: {error}");
         let max_ids = serde_json::from_str::<Value>(config)
@@ -211,9 +200,7 @@ fn is_punctuation(character: char) -> bool {
         || (!character.is_ascii() && PUNCTUATION.is_match(character.encode_utf8(&mut [0; 4])))
 }
 
-/// Chinese characters, each of which is a word of its own.
-///
-/// U+2B820 to U+2B91F belong to the same block but were never treated as such.
+/// Split ideographs into individual words, excluding U+2B820–U+2B91F for BERT compatibility.
 fn is_ideograph(character: char) -> bool {
     matches!(
         character,
@@ -288,7 +275,6 @@ mod tests {
         assert_eq!((cut.len(), &cut[253..]), (256, &[95, 102, 102][..]));
     }
 
-    /// The model versions of June 2025 and September 2026 state 512 and 256.
     #[test]
     fn local_tokenizer_cuts_texts_where_the_model_version_does() {
         for (stated, length) in [(256, 256), (512, 512), (4096, 512)] {

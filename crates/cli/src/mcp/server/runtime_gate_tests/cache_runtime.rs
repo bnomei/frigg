@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for runtime cache budgets, bypass rules, and repository invalidation.
+//! Runtime cache budgets, file freshness, and invalidation across session lifetimes.
 
 use super::*;
 

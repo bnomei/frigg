@@ -1,15 +1,14 @@
-//! Questions that contain a name from code.
+//! Named-symbol priority, live definitions, and omission reporting in hybrid search.
 
 use super::changed_files::index;
 use super::*;
 use crate::indexer::IndexMode;
 
-/// The paths of an answer, best first.
 fn answer(searcher: &TextSearcher, query: &str, limit: usize) -> FriggResult<Vec<String>> {
     Ok(answer_and_gap(searcher, query, limit)?.0)
 }
 
-/// The paths of an answer, best first, and whether it says that files are left out.
+/// Ranked paths and the searcher's `omits_files` flag.
 fn answer_and_gap(
     searcher: &TextSearcher,
     query: &str,
@@ -25,7 +24,7 @@ fn answer_and_gap(
     Ok((paths.collect(), output.omits_files))
 }
 
-/// The notes contain every other word of the questions more often than the search looks for.
+/// Common query words in the notes exhaust broad lexical recall before reaching the source.
 #[test]
 fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     let notes = "where does it work and what does it cover\n".repeat(300);
@@ -73,10 +72,10 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     assert_eq!(files[..2], ["src/units.rs", "src/chart.rs"], "{files:?}");
     assert!(files.contains(&"a/notes.md".to_owned()), "{files:?}");
 
-    // A name that no file defines counts too.
+    // A rare reference qualifies even without a local definition.
     let files = answer(&searcher, "Where does HexView work?", 5)?;
     assert_eq!(files[..2], ["src/show.rs", "src/start.rs"], "{files:?}");
-    // A name with too many matches does not.
+    // Truncated name searches cannot establish priority.
     let files = answer(&searcher, "Where does AllUnits work?", 5)?;
     assert_eq!(files[0], "a/notes.md", "{files:?}");
 
@@ -102,8 +101,7 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     Ok(())
 }
 
-/// `many.rs` has more matches than the ranking looks at, and a question about tests also finds
-/// tests that lack the name.
+/// `many.rs` fills the anchor pool; other named files still precede unrelated tests.
 #[test]
 fn hybrid_search_lists_every_file_with_a_name_before_the_others() -> FriggResult<()> {
     let many = "fn draw(sum: ByteMultiple) -> ByteMultiple { sum } // maxTableSize\n".repeat(40);
@@ -145,7 +143,6 @@ fn hybrid_search_lists_every_file_with_a_name_before_the_others() -> FriggResult
         let files = answer(&searcher, "Which tests cover ByteMultiple?", limit)?;
         assert_eq!(files, expected[..limit], "limit {limit}");
     }
-    // The same holds for a name that no file defines.
     let files = answer(&searcher, "Which tests cover maxTableSize?", 3)?;
     let expected = [
         "src/many.rs",
@@ -158,8 +155,7 @@ fn hybrid_search_lists_every_file_with_a_name_before_the_others() -> FriggResult
     Ok(())
 }
 
-/// One file has the name often, and the notes have every other word of the questions. Only with
-/// 200 rows does the text search read all files.
+/// Vary the result limit across the file-frequency threshold for undefined identifiers.
 #[test]
 fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult<()> {
     let notes = "where does it work and what does it cover\n".repeat(300);
@@ -185,7 +181,7 @@ fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult
         ("maxTableSize", 2, false, true),
         ("maxTableSize", 3, true, true),
         ("maxTableSize", 200, true, false),
-        // A name with a definition always counts.
+        // A definition bypasses the file-frequency threshold.
         ("ByteMultiple", 1, true, true),
     ] {
         let question = format!("Where does {name} work?");
@@ -194,7 +190,7 @@ fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult
         assert_eq!(is_first, counts, "{name}, limit {limit}: {files:?}");
         assert_eq!(says_so, omits_files, "{name}, limit {limit}: {files:?}");
     }
-    // The text search takes twelve words, and here the name comes after them.
+    // The identifier falls beyond the broad lexical token budget.
     let question = "Please explain slowly which former colleague first wrote down some helpful \
                     remarks regarding minTableSize";
     assert_eq!(answer_and_gap(&searcher, question, 1)?, (vec![], true));

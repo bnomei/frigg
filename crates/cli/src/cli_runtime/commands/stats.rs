@@ -1,7 +1,4 @@
-//! CLI `stats` command: live opt-in routing stats surface.
-//!
-//! Reads routing counters from the running loopback/HTTP MCP server process, where tool-call
-//! telemetry is recorded. Never sends telemetry off-machine.
+//! `frigg stats` reads process-local routing counters from the configured MCP HTTP endpoint.
 
 use std::error::Error;
 use std::io;
@@ -13,7 +10,7 @@ use frigg::mcp::routing_stats::{
 };
 use reqwest::header;
 
-/// Fetches and prints routing stats from the running MCP HTTP server.
+/// JSON mode prints the server response without reserializing it.
 pub(crate) async fn run_stats_command(
     json: bool,
     endpoint_url: &str,

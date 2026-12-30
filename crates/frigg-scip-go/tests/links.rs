@@ -1,4 +1,4 @@
-//! What names lead to, for the rules that decide between a link and an open name.
+//! Go link targets, open names and interface implementation edges.
 
 use frigg_scip::check::{Run, Texts, run};
 use frigg_scip::{Document, File, Occurrence, SYMBOL_PREFIX, update};
@@ -6,8 +6,7 @@ use frigg_scip_go::Go;
 
 const MODULE: &str = "module example.com/app\n";
 
-/// Puts files together, with a module around them if they have none. Returns the places of the
-/// names between `<<` and `>>` too, in the order of the files.
+/// Supplies a default module and records `<<name>>` positions in input order.
 fn project(files: &[(&str, &str)]) -> (Texts, Vec<(String, u32, u32)>) {
     let mut wanted = Vec::new();
     let mut texts = Texts::new();
@@ -32,8 +31,7 @@ fn project(files: &[(&str, &str)]) -> (Texts, Vec<(String, u32, u32)>) {
     (texts, wanted)
 }
 
-/// A symbol without what is the same for all in these tests, and with the line of its definition
-/// for what only the file knows.
+/// Strip shared symbol prefixes and identify locals by one-based definition line.
 fn short(run: &Run, path: &str, symbol: &str) -> String {
     let document = &run.documents[path];
     if symbol.starts_with("local ") {
@@ -48,7 +46,7 @@ fn short(run: &Run, path: &str, symbol: &str) -> String {
     let symbol = symbol.replace('`', "");
     match symbol.splitn(4, ' ').collect::<Vec<_>>()[..] {
         [mark @ ("open" | "outside"), ..] => mark.to_owned(),
-        // The package of the module itself is called `.`.
+        // `.` represents the module root.
         [_, module, _, name] => match name.strip_prefix(['.']) {
             Some(name) => format!("{module}{name}"),
             None => format!("{module}/{name}"),
@@ -57,7 +55,6 @@ fn short(run: &Run, path: &str, symbol: &str) -> String {
     }
 }
 
-/// What the marked names lead to.
 fn links(files: &[(&str, &str)]) -> Vec<String> {
     let (texts, wanted) = project(files);
     let run = run(&Go, &texts, None);
@@ -84,7 +81,7 @@ fn links_in(run: &Run, wanted: &[(String, u32, u32)]) -> Vec<String> {
     wanted.iter().map(target).collect()
 }
 
-/// What the declarations of a project implement, as `own: other other`.
+/// Sorted implementation edges as `own: target target`.
 fn implemented(files: &[(&str, &str)]) -> Vec<String> {
     let (texts, _) = project(files);
     let run = run(&Go, &texts, None);
@@ -161,7 +158,6 @@ fn names_of_packages_are_what_the_package_calls_itself() {
     assert_eq!(found, expected);
 }
 
-/// All places with one of these symbols count as uses of the same thing.
 #[test]
 fn a_name_from_outside_has_the_symbol_of_its_package() {
     let (texts, wanted) = project(&[(
@@ -196,7 +192,7 @@ fn a_name_from_outside_has_the_symbol_of_its_package() {
         "frigg outside go . `example.org/far/v2`/",
         "frigg outside go . `example.org/far/v2`/Conn.",
         "frigg outside go . net/Conn#Close().",
-        // What its type is, nobody can look up.
+        // Unknown receiver type: no package-qualified method symbol.
         "frigg outside go . Close.",
         "frigg outside go . len.",
     ];
@@ -249,7 +245,7 @@ fn a_name_means_the_innermost_declaration_before_it() {
     ];
     assert_eq!(found, expected);
 
-    // Both are mistakes, but the names cannot mean the type `T` of the package.
+    // Invalid local bindings must still shadow the package type `T`.
     let found = links(&[(
         "a.go",
         "package a\n\
@@ -302,20 +298,20 @@ fn members_come_from_the_nearest_embedded_type() {
         format!("{app}Base#ID."),
         format!("{app}Middle#Name."),
         format!("{app}Base#Run()."),
-        // Both are as near.
+        // Equal promotion depth.
         "open".to_owned(),
         format!("{app}Top#Left."),
         format!("{app}Left#Same."),
-        // The type from outside is as near, and could have it, too.
+        // An external embedding could supply the same member at this depth.
         "open".to_owned(),
         format!("{app}Far#Own."),
-        // It is not exported, so it cannot come from outside.
+        // External embeddings cannot supply unexported names.
         format!("{app}Base#small."),
         "outside".to_owned(),
         format!("{app}Base#ID."),
         format!("{app}Runner#Run()."),
         "open".to_owned(),
-        // Here the type from outside is nearer, and could have it.
+        // An unknown external member could be nearer.
         "open".to_owned(),
         format!("{app}Base#Run()."),
         format!("{app}Top#Middle."),
@@ -375,14 +371,14 @@ fn types_follow_from_values_and_calls() {
         text,
         "outside",
         next,
-        // It keeps the type of `any`, which has no such name.
+        // The static type remains `any`.
         "open",
         next,
         text,
         next,
         next,
         next,
-        // A function from outside can return what it gets.
+        // An external function can return a project argument.
         "open",
         "outside",
         trim,
@@ -489,10 +485,10 @@ fn a_file_uses_what_its_own_build_has() {
     let other = &format!("{app}open(+1).");
     let expected = [
         open,
-        // Only the build for Windows has it, and this file is looked at in the one for Linux.
+        // A portable caller uses Linux, not the Windows-only declaration.
         "open",
         "open",
-        // Tests can use what others declare, but not the other way round.
+        // Non-test files cannot see test-only declarations.
         "open",
         &format!("{app}tested()."),
         open,
@@ -505,7 +501,6 @@ fn a_file_uses_what_its_own_build_has() {
     assert_eq!(found, expected);
 }
 
-/// Another build can declare a name, but that must not hide what it means in this one.
 #[test]
 fn what_another_build_declares_hides_nothing() {
     let found = links(&[
@@ -566,13 +561,12 @@ fn what_another_build_declares_hides_nothing() {
     assert_eq!(found, [""; 0]);
 }
 
-/// `go list` was asked which of the files a build has.
+/// Expected file selection follows `go list`.
 #[test]
 fn a_build_has_the_files_that_go_takes() {
     let cases = [
-        // No released version of Go has these tags.
         ("new.go", "//go:build go1.999\n\n"),
-        // Names of files count up to the first `.`, and some do not count at all.
+        // Go checks filename suffixes only before the first dot.
         ("t_windows.gen.go", ""),
         ("_old.go", ""),
         (".old.go", ""),
@@ -693,7 +687,7 @@ fn a_type_implements_what_its_methods_are_enough_for() {
     assert_eq!(found, expected);
 }
 
-/// The method is declared far from the interface, and only a third type brings them together.
+/// A third type promotes the method into a matching method set.
 #[test]
 fn a_method_implements_what_others_need_that_embed_its_type() {
     let found = implemented(&[
@@ -741,7 +735,7 @@ fn modules_find_each_other_and_what_is_vendored() {
             "vendor/example.org/ven/a.go",
             "package ven\nfunc Get() {}\n",
         ),
-        // A replacement wins over it, but not one that another module has.
+        // Only a replacement visible to the importer takes precedence over vendor.
         (
             "vendor/example.com/lib/net/a.go",
             "package net\nfunc Dial() {}\n",
@@ -766,14 +760,14 @@ fn modules_find_each_other_and_what_is_vendored() {
     assert_eq!(found, expected);
 }
 
-/// `go list` was asked for the directories.
+/// Expected workspace directories follow `go list`.
 #[test]
 fn a_workspace_decides_for_all_of_its_modules() {
     const LIB: &str = "module example.com/lib\n";
     const GET: &str = "package lib\nfunc Get() {}\n";
     const USE: &str = "package a\nimport \"example.com/lib\"\nfunc f() { lib.<<Get>>() }\n";
-    // The nearest workspace counts, whether its directory comes first or not. The second module
-    // with a path has its directory in the symbol.
+    // Workspace proximity wins regardless of path order. A repeated module path adds
+    // the directory to the second symbol.
     for (own, expected) in [
         ("a", "example.com/lib/Get()."),
         ("z", "example.com/lib [z/lib]/Get()."),
@@ -790,7 +784,7 @@ fn a_workspace_decides_for_all_of_its_modules() {
         ]);
         assert_eq!(found, [expected]);
     }
-    // What one module replaces is so for the others, unless they do not agree.
+    // Workspace members share replacements unless they conflict.
     for (replace, expected) in [
         ("", "example.com/fork/Get()."),
         ("replace example.com/lib => ../lib\n", "open"),
@@ -812,7 +806,6 @@ fn a_workspace_decides_for_all_of_its_modules() {
     }
 }
 
-/// None of this compiles, or it depends on something that nobody can look at.
 #[test]
 fn a_name_that_could_mean_several_things_stays_open() {
     let found = links(&[
@@ -868,8 +861,7 @@ fn a_name_that_could_mean_several_things_stays_open() {
     assert_eq!(found, expected);
 }
 
-/// The test cannot know which of the two its directory stands for, or what the other one declares.
-/// Nothing has a member `Paint`, so only the package can leave the name open.
+/// No type has a `Paint` member, isolating package ambiguity from member lookup.
 #[test]
 fn a_test_beside_two_packages_leaves_open_what_it_imports() {
     let found = links(&[
@@ -905,7 +897,7 @@ fn a_module_that_could_be_in_several_places_stays_open() {
         ("three/a.go", "package more\nvar X int\n"),
         ("four/go.mod", "module example.com/more\n"),
         ("four/a.go", "package more\nvar X int\n"),
-        // Nobody knows what this one replaces, or whether its packages are the ones in `six`.
+        // The malformed manifest can hide replacements or the package imported from `six`.
         ("five/go.mod", "module\n"),
         ("five/a.go", a),
         ("five/net/a.go", "package net\nvar X int\n"),
@@ -926,7 +918,7 @@ fn text_that_cannot_be_read_leaves_names_open() {
             "package a\ntype T struct{ x int }\nfunc f(t T) {\n\ty := ) t. (\n\t<<y>>.<<x>>()\n}\n\
                   func g(t T) { t.<<x>>++ }\n",
         ),
-        // A brace is missing, and nobody knows where.
+        // Missing braces make block boundaries ambiguous.
         ("b.go", "package a\nfunc h() {\n\t{ <<f>>() \n"),
         (
             "c.go",
@@ -946,7 +938,6 @@ fn text_that_cannot_be_read_leaves_names_open() {
     assert_eq!(found, expected);
 }
 
-/// The project does without the file, but it does not take what others have under the same names.
 #[test]
 fn a_file_that_cannot_be_read_leaves_open_what_it_could_declare() {
     let (mut texts, wanted) = project(&[
@@ -964,7 +955,7 @@ fn a_file_that_cannot_be_read_leaves_open_what_it_could_declare() {
         ("lib/a.go", "package lib\nfunc Get() {}\n"),
         ("open_linux.go", "package a\nfunc open() {}\n"),
         ("open_windows.go", "package a\nfunc open() {}\n"),
-        // Without `lib`, this would be the package.
+        // An unreadable local package must block this vendor fallback.
         (
             "vendor/example.com/app/lib/a.go",
             "package lib\nfunc Get() {}\n",
@@ -997,8 +988,7 @@ fn a_file_that_cannot_be_read_leaves_open_what_it_could_declare() {
         app("g()."),
         app("Base#x."),
     ];
-    // The names by their numbers above that are open without the file. A name of the package wins
-    // over one of `import .`, and a field of `T` over one of `Base`.
+    // Missing declarations could shadow a dot import or a promoted field.
     let with_open = |open: &[usize]| {
         let mut expected = whole.clone();
         open.iter().for_each(|at| expected[*at] = "open".to_owned());
@@ -1014,7 +1004,7 @@ fn a_file_that_cannot_be_read_leaves_open_what_it_could_declare() {
         assert_eq!(found, with_open(open), "without {path}");
     }
 
-    // Nobody reads a file with far too many names for its size either.
+    // Excessive name density has the same effect as an unreadable file.
     let names = "a,".repeat(3_000);
     let text = format!("package a\nfunc g() {{}}\nvar {names} a int\n");
     texts.insert("g.go".to_owned(), text);
@@ -1054,7 +1044,6 @@ fn a_new_file_without_its_package_leaves_the_package_as_it_is() {
     }
 }
 
-/// What the names mean while somebody writes a declaration, up to where it is missing.
 #[test]
 fn a_declaration_that_is_not_finished_does_not_lead_to_others() {
     let uses = "package a\n\
@@ -1090,7 +1079,7 @@ fn a_declaration_that_is_not_finished_does_not_lead_to_others() {
         ])
     };
     assert_eq!(found(whole), expected(name, run, limit));
-    // The name of a method or variable can still come.
+    // A partial declaration can still introduce a method or package variable.
     for start in [
         "f",
         "func",
@@ -1119,7 +1108,7 @@ fn a_declaration_that_is_not_finished_does_not_lead_to_others() {
             )
         );
     }
-    // The next declaration starts, whatever is missing before it.
+    // Recovery must not consume the following declaration.
     for start in ["func g(a T) b.", "var g = a +", "type G = *"] {
         let text = format!(
             "package a\ntype T struct{{ x int }}\n{start}\n\nfunc f(a, b T) {{ <<a>>.<<x>>++ }}\n"
@@ -1127,7 +1116,7 @@ fn a_declaration_that_is_not_finished_does_not_lead_to_others() {
         let found = links(&[("a.go", &text)]);
         assert_eq!(found, ["line 5".to_owned(), app("T#x.")], "{start}");
     }
-    // Without a comma in the brackets, `K` and `V` are not known as type parameters.
+    // Missing separators make type parameter bindings uncertain.
     let expected = |function: &str, method: &str| [function, method].map(str::to_owned);
     for (start, receiver, found) in [
         (
@@ -1146,7 +1135,6 @@ fn a_declaration_that_is_not_finished_does_not_lead_to_others() {
     }
 }
 
-/// A bracket, a brace or a keyword is missing. The names also mean something in what is left.
 #[test]
 fn a_missing_bracket_does_not_change_what_names_mean() {
     let shared = "package a\n\
@@ -1155,29 +1143,29 @@ fn a_missing_bracket_does_not_change_what_names_mean() {
                   type List[P any] struct{ x P }\n\
                   func get(any) U\nfunc name() T\nvar t T\n";
     for (text, expected) in [
-        // `(` before the results, `]` in a parameter, and `[` in one.
+        // Missing delimiters in results and parameters.
         ("func f() name T) { <<name>>.<<x>> }", &["open"; 2][..]),
         ("func f(name [T) { <<name>>.<<x>> }", &["open"; 2]),
         ("func f(a map[int]Tint, T], b T) { _ = <<T>>{} }", &["open"]),
         ("var _ = func() name T) { <<name>>.<<x>> }", &["open"; 2]),
-        // `get(t).m` and `List[T]{x: …}` without the end of the bracket.
+        // A missing closer changes the receiver or literal type.
         ("func f() { get(t.<<m>>().<<x>> }", &["open"; 2]),
         ("func f() { get(get(t.<<m>>()) }", &["open"]),
         ("func f() { _ = List[T{<<x>>: 1} }", &["open"]),
-        // The same in a line of its own, where a selector can still follow.
+        // A later selector could change the inferred type of `v`.
         ("func f() { v := (t\n\tv.<<x>>++ }", &["open"]),
         ("func f() { v := t.m(1\n\tv.<<x>>++ }", &["open"]),
-        // A closed bracket is of no interest to one of another kind around it.
+        // A matched index isolates its selector from the unclosed call.
         (
             "func f(all []T) { get(all[t.<<x>>].<<x>> }",
             &["example.com/app/T#x.", "open"],
         ),
-        // `x` in front of `:` can be the key in a literal around the bracket.
+        // `x` may be a key in the enclosing literal.
         (
             "func f(x int) { _ = T{a[List[int]{}, <<x>>: 1} }",
             &["open"],
         ),
-        // `if`, `case`, and the line break in front of `case`.
+        // Missing `if`, `case` or clause boundary.
         (
             "func f() { name := t; name.x > 1 {}\n<<name>>.x++ }",
             &["open"],
@@ -1194,17 +1182,17 @@ fn a_missing_bracket_does_not_change_what_names_mean() {
             "func f() { var name T for name := t; <<name>>; {} }",
             &["open"],
         ),
-        // The word `type`.
+        // Missing `type` in the switch guard.
         (
             "func f() { switch name := any(t).() { case <<name>>: } }",
             &["open"],
         ),
-        // A line break after `type`, where a name was.
+        // Missing type name before the newline.
         ("type\n\tS int\n}\nvar _ <<S>>", &["open"]),
-        // Results or a type that would come next.
+        // Incomplete results or type arguments.
         ("func (S) m()\n\treturn\n}\nvar _ = S.m().<<x>>", &["open"]),
         ("type S[<<T>> ", &["open"]),
-        // `inner struct {` in front of `y`.
+        // Missing nested struct header before `y`.
         (
             "type S struct {\n\tT\n\ty int\n\t}\n\tz int\n}\nvar _ = S{}.<<x>>",
             &["open"],
@@ -1240,7 +1228,7 @@ fn a_statement_that_is_not_finished_does_not_lead_to_others() {
     ] {
         assert_eq!(found(start), ["open", other], "{start}");
     }
-    // It can become `call(other, 1)`.
+    // The incomplete tuple may be a call argument list, not a parenthesized value.
     let text =
         "package a\ntype A struct{ N int }\nfunc f(a A) {\n\tb := (a, 1)\n\t_ = b.<<N>>\n}\n";
     assert_eq!(links(&[("a.go", text)]), ["open"]);

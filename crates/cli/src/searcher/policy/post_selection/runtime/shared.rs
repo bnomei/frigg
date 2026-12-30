@@ -74,8 +74,7 @@ pub(super) fn runtime_companion_surface_supports_query(
         || (facts.has_path_witness_source && facts.path_overlap > 0)
 }
 
-/// How many other support surfaces of the query share a workspace with a path. Counted once for a
-/// match list, because picking the best candidate asks about the same paths in every comparison.
+/// Per-workspace support counts for comparing companion candidates against one match list.
 pub(super) struct RuntimeClusterSupport<'a> {
     support_paths: FxHashSet<&'a str>,
     count_by_workspace: FxHashMap<String, usize>,

@@ -1,4 +1,4 @@
-//! Regression tests for CLI-workflow hybrid queries that recover command dispatch and runtime config witnesses.
+//! Hybrid recall for CLI tests, hidden CI workflows, operational scripts, and build configuration.
 
 use super::*;
 

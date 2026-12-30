@@ -1,4 +1,4 @@
-//! Criterion benchmarks comparing native lexical search against ripgrep-backed recall.
+//! Literal and regex search latency with the native backend and, when available, ripgrep.
 
 #[path = "common/mod.rs"]
 mod support;

@@ -36,7 +36,7 @@ use super::scheduler::{
 
 const WATCH_TICK_MS: u64 = 50;
 const MAX_COMMANDS_AT_ONCE: usize = 4096;
-/// How long a repository with too many directories to watch is refused before Frigg tries again.
+/// Cooldown after exhausting the OS watch limit for a directory tree.
 const WATCH_LIMIT_RETRY: Duration = Duration::from_secs(60);
 const WATCH_INDEX_WORKER_PANIC_MESSAGE: &str = "watch index worker panicked";
 const WATCH_STALE_DISPATCH_EPOCH_MESSAGE: &str =
@@ -47,9 +47,9 @@ const WATCH_STALE_DISPATCH_EPOCH_MESSAGE: &str =
 pub enum RepositoryCacheInvalidation<'a> {
     /// These files changed. The stored index is still the same.
     FilesChanged(&'a [String]),
-    /// An index run ended that took up these files. Without files it changed nothing.
+    /// Paths covered by the completed refresh. An empty slice indicates no changes.
     IndexChanged(&'a [String]),
-    /// Nobody knows what changed: file events were lost or a refresh failed.
+    /// Lost events or a failed refresh prevent path-specific invalidation.
     Unknown,
 }
 
@@ -61,7 +61,6 @@ fn startup_refresh_error_blocks_retry(error: &FriggError) -> bool {
     matches!(error, FriggError::InvalidInput(_))
 }
 
-/// Callback invoked for user-facing watch progress events.
 pub type WatchEventReporter = Arc<dyn Fn(WatchEvent) + Send + Sync + 'static>;
 
 /// User-facing watch lifecycle and index-progress events emitted by the shared supervisor.
@@ -187,7 +186,7 @@ enum SupervisorCommand {
 impl From<notify::Result<Event>> for SupervisorCommand {
     fn from(result: notify::Result<Event>) -> Self {
         match result {
-            // The queue of the system was full, and the event cannot name the changes that were lost.
+            // A rescan signal cannot identify paths lost to queue overflow.
             Ok(event) if event.need_rescan() => Self::NotifyDropped {
                 error: "the system dropped file events".to_owned(),
             },
@@ -203,7 +202,7 @@ impl From<notify::Result<Event>> for SupervisorCommand {
 enum WatchRefreshFailureKind {
     Retryable,
     StorageSchemaIncompatible,
-    /// The run was to make an index where there was none.
+    /// Failed to rebuild a missing index after an edit.
     NoIndex,
 }
 
@@ -226,7 +225,7 @@ impl WatchRefreshFailure {
         }
     }
 
-    /// Why the run is not repeated before a file changes.
+    /// A blocked refresh waits for a file change instead of retrying on a timer.
     fn blocked_reason(&self) -> Option<&'static str> {
         match self.kind {
             WatchRefreshFailureKind::Retryable => None,
@@ -298,16 +297,13 @@ pub struct WatchLeaseStatus {
     pub lease_count: usize,
 }
 
-/// Shared filesystem watch supervisor for long-lived runtimes. It leases repository watches to
-/// sessions so multiple clients can benefit from incremental freshness without duplicate watchers.
+/// Shares one recursive watch per root across all sessions holding a lease.
 pub struct WatchRuntime {
     watcher: Mutex<RecommendedWatcher>,
-    /// Repositories with more directories than the system lets Frigg watch. Each try walks them
-    /// until the limit, which can take seconds, and every call needs the watch.
+    /// Avoid repeating an expensive recursive registration on every request after a limit error.
     beyond_watch_limit: Mutex<BTreeMap<String, (Option<DirectoryIdentity>, Instant)>>,
     repositories: Arc<RwLock<BTreeMap<String, WatchedRepository>>>,
     lease_counts: Arc<RwLock<BTreeMap<String, usize>>>,
-    /// Dual-class queue depth / dirty hints for agents (EXP-hotpath-queue D). No third class.
     queue_snapshots: Arc<RwLock<BTreeMap<String, WatchRepositoryQueueSnapshot>>>,
     validated_manifest_candidate_cache: Arc<RwLock<ValidatedManifestCandidateCache>>,
     supervisor_handle: JoinHandle<()>,
@@ -316,9 +312,7 @@ pub struct WatchRuntime {
 }
 
 impl WatchRuntime {
-    /// Registers a watch lease for one attached workspace and queues startup refresh on first
-    /// holder. Returns whether the directory has replaced one that was watched before, which makes
-    /// everything known about the repository wrong.
+    /// The first lease starts the watch. Returns `true` if a replacement root invalidated caches.
     pub(crate) fn acquire_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<bool> {
         let mut watcher = self.lock_watcher();
         let is_replacement = self.watch_current_directory(&mut watcher, workspace)?;
@@ -337,10 +331,9 @@ impl WatchRuntime {
         Ok(is_replacement)
     }
 
-    /// Does for the holder of a lease what [`Self::acquire_lease`] does for a new one when the
-    /// directory was deleted and created again.
+    /// Reattaches a replaced root without incrementing the lease count.
     pub(crate) fn renew_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<bool> {
-        // Every call asks this. It must not wait for a watch that starts on another repository.
+        // The common case must not wait for recursive registration on another root.
         if self.watches_current_directory(workspace) {
             return Ok(false);
         }
@@ -413,8 +406,7 @@ impl WatchRuntime {
         let Err(error) = watcher.watch(&repository.root, RecursiveMode::Recursive) else {
             return Ok(());
         };
-        // The directories that it reached stay watched. They would use up the limit, which all
-        // programs of the user share.
+        // Partial registration still consumes the user's shared watch quota.
         let _ = watcher.unwatch(&repository.root);
         if !matches!(error.kind, ErrorKind::MaxFilesWatch) {
             return Err(error.to_string());
@@ -455,7 +447,6 @@ impl WatchRuntime {
         remaining
     }
 
-    /// Returns the root that was watched.
     fn stop_watching(
         &self,
         watcher: &mut RecommendedWatcher,
@@ -488,8 +479,8 @@ impl WatchRuntime {
         root
     }
 
-    /// Whoever changes a lease holds this lock until the watch and the supervisor know about it.
-    /// Otherwise a lease that is taken while the last one ends loses its new watch.
+    /// Serialize lease changes through OS registration and supervisor notification so the last
+    /// release cannot unregister a newly acquired watch.
     fn lock_watcher(&self) -> MutexGuard<'_, RecommendedWatcher> {
         self.watcher
             .lock()
@@ -515,7 +506,6 @@ impl WatchRuntime {
             .set_watched(root, watched);
     }
 
-    /// Returns whether a repository root currently has active watch leases.
     pub(crate) fn lease_status(&self, repository_id: &str) -> WatchLeaseStatus {
         let lease_count = self
             .lease_counts
@@ -530,10 +520,7 @@ impl WatchRuntime {
         }
     }
 
-    /// Dual-class queue snapshot for a repository (pending/in-flight units + dirty hint count).
-    ///
-    /// Used by MCP `runtime.watch_status` so agents can choose `wait_watch` vs
-    /// `use_live_disk_for_touched_files` without inventing a third hot-path class.
+    /// Last queue snapshot published by the supervisor for MCP `runtime.watch_status`.
     pub(crate) fn queue_status(&self, repository_id: &str) -> Option<WatchRepositoryQueueSnapshot> {
         self.queue_snapshots
             .read()
@@ -542,7 +529,6 @@ impl WatchRuntime {
             .cloned()
     }
 
-    /// Test helper: install a dual-class queue snapshot without driving notify events.
     #[cfg(test)]
     pub(crate) fn test_set_queue_snapshot(
         &self,
@@ -555,7 +541,6 @@ impl WatchRuntime {
             .insert(repository_id.to_owned(), snapshot);
     }
 
-    /// Test helper: set lease count without registering a filesystem watcher root.
     #[cfg(test)]
     pub(crate) fn test_set_lease_count(&self, repository_id: &str, lease_count: usize) {
         self.set_lease_count(repository_id, lease_count);
@@ -580,8 +565,7 @@ impl Drop for WatchRuntime {
     }
 }
 
-/// Starts the shared watch supervisor only when the resolved runtime profile makes incremental
-/// freshness worthwhile.
+/// Returns `None` when watch mode is disabled for this transport.
 pub fn maybe_start_watch_runtime(
     config: &FriggConfig,
     transport: RuntimeTransportKind,
@@ -599,7 +583,7 @@ pub fn maybe_start_watch_runtime(
     )
 }
 
-/// Starts the shared watch supervisor with an optional user-facing event reporter.
+/// Reports startup or disabled status even before any session acquires a lease.
 pub fn maybe_start_watch_runtime_with_reporter(
     config: &FriggConfig,
     transport: RuntimeTransportKind,
@@ -912,7 +896,6 @@ async fn run_supervisor(
                 repository_cache_invalidation_callback.clone();
             let reporter = reporter.clone();
             let worker_epochs = Arc::clone(&repository_epochs);
-            // Side effect: blocking index runs off the supervisor tick loop.
             tokio::task::spawn_blocking(move || {
                 let invalidation_epochs = Arc::clone(&worker_epochs);
                 // A failed recovery waits for an edit. Startup and embeddings keep their own retry policy.
@@ -993,7 +976,7 @@ async fn run_supervisor(
                             &repository.storage_repository_id,
                             &repository.root,
                             &repository.db_path,
-                            // Also when no embeddings exist yet. They need no second parse.
+                            // Even the first embedding pass can reuse the manifest's parse results.
                             IndexMode::ChangedOnly,
                             &semantic_runtime,
                             &semantic_credentials,
@@ -1166,8 +1149,7 @@ async fn next_command(
     received.pop_front()
 }
 
-/// A branch switch reports several events for each of thousands of files. One set of paths takes
-/// their place, so each file is looked at once and the caches are cleared once.
+/// Deduplicate consecutive path events without reordering them across lease or index commands.
 fn merge_changed_paths(
     commands: impl IntoIterator<Item = SupervisorCommand>,
 ) -> VecDeque<SupervisorCommand> {
@@ -1712,7 +1694,6 @@ mod tests {
         assert_eq!(fresh_dispatch_epoch, epochs.current("repo-001"));
     }
 
-    /// A repository in a new directory, and a runtime that does not watch it yet.
     fn unwatched_repository(name: &str) -> (WatchRuntime, AttachedWorkspace) {
         let root = std::env::temp_dir().join(format!("frigg-{name}-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join(".git")).expect("root should be creatable");
@@ -1738,7 +1719,7 @@ mod tests {
         (runtime, workspace)
     }
 
-    /// Watches nothing, like a system at its limit.
+    /// Simulates OS watch exhaustion and counts cleanup attempts.
     #[derive(Default)]
     struct FullWatcher {
         tries: u32,
@@ -1800,7 +1781,7 @@ mod tests {
         let (runtime, workspace) = unwatched_repository("lease-race");
         let root = &workspace.root;
         runtime.acquire_lease(&workspace).expect("first lease");
-        // The release needs this lock to forget the repository, so it stops halfway.
+        // Pause release between decrementing the count and unregistering the watch.
         let repositories = runtime.repositories.read().expect("repositories");
         std::thread::scope(|scope| {
             scope.spawn(|| runtime.release_lease("repo-001"));
@@ -1808,7 +1789,6 @@ mod tests {
                 std::thread::yield_now();
             }
             scope.spawn(|| runtime.acquire_lease(&workspace).expect("second lease"));
-            // Until the second lease is taken or waits for the release.
             while !runtime.lease_status("repo-001").active && runtime.watcher.try_lock().is_ok() {
                 std::thread::yield_now();
             }
@@ -2015,7 +1995,7 @@ mod tests {
             scheduler.next_ready_refresh(now).is_none(),
             "pending manifest refresh should wait while old task is active"
         );
-        // A long task must not lengthen the wait after its end, and is reported once.
+        // Repeated contention neither increases backoff nor emits another notification.
         let now = now + retry;
         assert!(!scheduler.defer(&ready.repository_id, ready.class, now, retry));
         assert_eq!(

@@ -1,4 +1,4 @@
-//! The files put together, and what one file can ask about the others.
+//! Goose declaration index and namespace lookup across overlapping programs.
 
 use std::hash::BuildHasher;
 use std::rc::Rc;
@@ -15,7 +15,6 @@ use crate::types::{Named, Type};
 stored! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// What the file with this path declares.
         File(Name),
         Namespace { file: Name, name: Name },
         /// A struct, enum or alias.
@@ -23,16 +22,13 @@ stored! {
         /// A variable outside of functions.
         Variable { file: Name, within: Within, name: Name },
         Functions { file: Name, within: Within, name: Name },
-        /// A field of a struct or of a variant, or a variant of an enum.
         Member { of: Key, name: Name },
-        /// The only field or variant with this name that the file can mean.
+        /// Requires a unique member visible in every program containing the file.
         AnyMember { file: Name, is_variant: bool, name: Name },
-        /// Whether the repository can declare the name in any of its programs. Without a namespace, it
-        /// counts in all of them.
+        /// Repository-wide fallback; `None` searches every namespace.
         Declared { file: Name, space: Space, namespace: Option<Name>, name: Name },
     }
 
-    /// What a name is declared as.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Space {
         Namespaces,
@@ -43,16 +39,14 @@ stored! {
         Variants,
     }
 
-    /// The namespaces in which a name is looked for, one after the other. The first one that has
-    /// it counts, and the others are not looked at.
+    /// Ordered lookup: receiver, local namespace, global. Each program stops at its first match.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Within {
-        /// That of the type before the dot in `x.f()`, or `None` for `f()`.
+        /// Namespace of the receiver type in `x.f()`.
         pub receiver: Option<Name>,
-        /// Whether nobody knows the type before the dot. Then every namespace counts.
+        /// An unknown receiver admits all namespaces.
         pub anywhere: bool,
         pub own: Option<Name>,
-        /// Outside of all namespaces.
         pub is_global: bool,
     }
 }
@@ -66,15 +60,15 @@ written! {
         Variable(&'p VariableInfo),
         Functions(Rc<Functions<'p>>),
         Member(&'p MemberInfo),
-        /// It could be something that the project declares, but it is not certain what.
+        /// Possible project target without a unique declaration.
         Unclear,
-        /// Nothing has the name, but a file is missing that could declare it.
+        /// No visible declaration, but a missing file could supply one.
         Missing,
     }
 
     pub struct FileInfo {
         pub key: Key,
-        /// What the file declares, in the order of the text.
+        /// Source order must match the syntax walk in `resolve`.
         pub declared: Vec<Declared>,
         pub imports: Vec<Import>,
     }
@@ -102,7 +96,7 @@ written! {
         pub key: Key,
         pub is_outside: bool,
         pub parameters: u32,
-        /// The type itself, with its type parameters as arguments, or what an alias stands for.
+        /// Self-parameterized type, or the resolved target of an alias.
         pub ty: Type,
     }
 
@@ -121,69 +115,67 @@ written! {
 
     pub struct Functions<'p> {
         pub all: Vec<Overload<'p>>,
-        /// Whether code that nobody knows can have more of them.
+        /// Unavailable code may supply additional overloads.
         pub has_more: bool,
     }
 
     pub struct Overload<'p> {
         pub function: &'p FunctionInfo,
-        /// Whether every program that has the file and any of the functions has this one.
+        /// Present in every relevant program that has at least one overload.
         pub is_everywhere: bool,
     }
 
     pub struct FunctionInfo {
         pub key: Key,
         pub is_outside: bool,
-        /// The namespace that declares it. It counts only for some types if that is not known.
+        /// Receiver lookup may select this namespace only for some argument types.
         pub namespace: Name,
         pub signature: Signature,
     }
 
-    /// What a call has to know about a function.
     #[derive(Debug, Default)]
     pub struct Signature {
         pub type_parameters: Vec<TypeParameter>,
         pub parameters: Vec<Parameter>,
-        /// Empty if there are none, or if they are not known.
+        /// Empty for both unknown and absent results.
         pub results: Vec<Type>,
     }
 
     #[derive(Debug)]
     pub struct TypeParameter {
         pub is_integer: bool,
-        /// If it stands for a function: what that function gets, if this is known.
+        /// Inferred callback parameter types, when known.
         pub receives: Option<Vec<Type>>,
     }
 
     #[derive(Debug)]
     pub struct Parameter {
-        /// Every type can be given if there is none.
+        /// `None` accepts any argument type.
         pub ty: Option<Type>,
         pub has_default: bool,
     }
 }
 
-/// Something with a name outside of functions.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     file: FileNumber,
-    /// Its position in the list for the space.
+    /// Index in the declaration list for this symbol space.
     number: u32,
-    /// The entry point is only there if its file is the root of the program.
+    /// `main` is visible only when its file is the program root.
     is_main: bool,
 }
 
-/// What a file sees under a name.
+/// Lookup results across the programs containing one source file.
 struct Seen {
-    /// Positions, and whether every program that has any of them has this one.
+    /// Entry index and whether it occurs in every program with a match.
     all: Vec<(u32, bool)>,
-    /// Whether other names that nobody knows could hide these.
+    /// All matches came from the highest-priority namespace group.
     is_first: bool,
-    /// Whether the repository has the name, but not where the file could see it.
+    /// Another program has a distinct candidate.
     is_elsewhere: bool,
-    /// Whether broken code of a program can have it.
+    /// A parse error in a relevant program could conceal this name.
     is_damaged: bool,
-    /// Whether the library has it in a file that no program loads itself.
+    /// A package could import the library declaration indirectly.
     is_in_library: bool,
 }
 
@@ -192,33 +184,30 @@ pub struct Project {
     library_files: usize,
     files: FxHashMap<Name, (FileNumber, Option<FileInfo>)>,
     entries: FxHashMap<(Space, Name, Name), Vec<Entry>>,
-    /// The namespaces that have a function with this name.
     namespaces_of: FxHashMap<Name, Vec<Name>>,
     types: Vec<TypeInfo>,
     variables: Vec<VariableInfo>,
     functions: Vec<FunctionInfo>,
-    /// The parameters of every function as they are written.
+    /// Hashes of the written parameter lists, before type resolution.
     written: Vec<u64>,
     members: FxHashMap<(Key, Name), MemberInfo>,
-    /// Files and types of all fields or variants with a name.
+    /// Reverse lookup for fields and variants with unknown receiver types.
     members_by_name: FxHashMap<(bool, Name), Vec<(FileNumber, Key)>>,
-    /// Files with broken code that could declare a name.
     damaged: FxHashMap<Name, Vec<FileNumber>>,
-    /// What the repository declares, in all namespaces.
+    /// Project declarations across all namespaces.
     declared: FxHashSet<(Space, Name)>,
-    /// Whether nobody knows what a file of the repository declares.
+    /// An unread repository file may declare any name.
     is_unread: bool,
-    /// Files that declare something in a namespace, and which of these belong together.
+    /// Namespace identities by declaring file and program group.
     namespaces: FxHashMap<Name, Vec<(FileNumber, NamespaceInfo)>>,
 }
 
-/// The namespace of a name in a declaration, and of the names inside of it.
 fn namespace_of<'a>(facts: &'a Facts, item: &'a Item) -> &'a str {
     item.namespace.as_deref().unwrap_or(&facts.namespace)
 }
 
 impl Within {
-    /// Where a name without a namespace is looked for by code in `namespace`.
+    /// Unqualified lookup falls back to the global namespace.
     pub fn from(namespace: &str) -> Self {
         Self {
             receiver: None,
@@ -228,7 +217,7 @@ impl Within {
         }
     }
 
-    /// Where `namespace::name` is looked for, or `::name` if it is empty.
+    /// Restrict lookup to the explicit namespace, or the global scope for `::name`.
     pub fn only(namespace: &str) -> Self {
         Self {
             is_global: namespace.is_empty(),
@@ -236,8 +225,7 @@ impl Within {
         }
     }
 
-    /// Looks for a function first where the type before the dot in `x.f()` is declared. False if
-    /// nobody knows where that is.
+    /// Prioritizes the receiver's namespace for `x.f()`. Returns false for unknown receivers.
     pub fn look_at(&mut self, receiver: &Type) -> bool {
         let of = match receiver.target() {
             Type::Named(named) => named,
@@ -276,7 +264,6 @@ impl Project {
         };
         project.name_all(sources, symbols, budget);
         project.group_namespaces(sources, symbols, budget);
-        // Without a budget, not everything has a name, and nothing is linked anyway.
         if !budget.is_spent() {
             project.describe_all(sources, budget);
             project.add_types();
@@ -288,7 +275,7 @@ impl Project {
         (file as usize) < self.library_files
     }
 
-    /// Gives a key to everything, so that types can refer to what comes later.
+    /// Assign keys before resolving types so forward references work.
     fn name_all(&mut self, sources: &[Source<Facts>], symbols: &mut Symbols, budget: &Budget) {
         let packages = [symbols.package("goose"), symbols.package("")];
         let mut file_keys = Vec::new();
@@ -473,7 +460,7 @@ impl Project {
         all.push((file, of));
     }
 
-    /// Two programs can have namespaces with the same name that have nothing to do with each other.
+    /// Merge same-named namespaces only across files connected by program membership.
     fn group_namespaces(
         &mut self,
         sources: &[Source<Facts>],
@@ -505,7 +492,7 @@ impl Project {
         }
         for name in names {
             let files = &files[name];
-            // The first file of a group stands for it.
+            // The first file gives the group a stable symbol.
             let mut first_of_program = FxHashMap::default();
             let mut group = (0..files.len()).collect::<Vec<_>>();
             for (position, file) in files.iter().enumerate() {
@@ -536,14 +523,12 @@ impl Project {
         }
     }
 
-    /// Finds out the types in all declarations.
     fn describe_all(&mut self, sources: &[Source<Facts>], budget: &Budget) {
         let known = || {
             let facts = sources.iter().enumerate();
             facts.filter_map(|(file, source)| Some((file as FileNumber, source.facts.as_ref()?)))
         };
-        // Aliases come first, because all others can use them. They can use each other in any
-        // order, and a few rounds are enough for all that make sense.
+        // Alias targets can be forward references. Limit retries so cycles stay unknown.
         for _ in 0..4 {
             let mut number = 0;
             let mut has_more = false;
@@ -624,7 +609,7 @@ impl Project {
                 }
             }
         }
-        // A function can pass on what another one passes to it, and that one too.
+        // Propagate block argument types across calls that forward callbacks.
         for _ in 0..4 {
             let mut functions = 0;
             let mut has_changed = false;
@@ -651,7 +636,7 @@ impl Project {
                 break;
             }
         }
-        // These can have the type of what a function returns.
+        // Variable initializers can depend on function signatures.
         let mut variables = 0;
         for (file, facts) in known() {
             for item in &facts.items {
@@ -683,8 +668,7 @@ impl Project {
         }
     }
 
-    /// The type of something that is written in several ways, if all of them are the same. Some can
-    /// be references, which makes no difference for what is behind them.
+    /// Retain a shared target type when the call sites differ only by reference wrappers.
     fn one_type(
         &self,
         all: &[Spelled],
@@ -706,7 +690,7 @@ impl Project {
         }
     }
 
-    /// What a call returns first, or passes to its block.
+    /// Resolves a call's first result or a positional argument passed to its block.
     fn given(
         &self,
         call: &Called,
@@ -777,7 +761,6 @@ impl Project {
         }
     }
 
-    /// What a written type means in a namespace of a file.
     fn ty(&self, written: &Spelled, file: FileNumber, namespace: &str, budget: &Budget) -> Type {
         let ty = |inner: &Spelled| self.ty(inner, file, namespace, budget);
         if !budget.spend(1) {
@@ -841,7 +824,6 @@ impl Project {
         }
     }
 
-    /// Looks for a name as the programs with a file see it.
     fn see(
         &self,
         space: Space,
@@ -880,7 +862,7 @@ impl Project {
             true => &[LIBRARY],
             false => self.programs.of(file),
         };
-        // The programs in which the name was not found yet.
+        // Clear each program's bit after its first matching namespace.
         let mut left = vec![u64::MAX; programs.len().div_ceil(64)];
         let mut found = Vec::new();
         let mut elsewhere = Vec::new();
@@ -942,8 +924,8 @@ impl Project {
             .iter()
             .map(|(number, own)| (*number, *own == any))
             .collect();
-        // No program can have two functions with the same parameters, such as those in a copy of
-        // the file. And if it has a type or variable, it has no other one with the name.
+        // Only distinct overloads can coexist. Duplicate signatures, types and variables
+        // in other programs cannot add alternatives to a valid program.
         let written = |number: &u32| self.written[*number as usize];
         let known = match space {
             Space::Functions => found.iter().map(|(number, _)| written(number)).collect(),
@@ -957,7 +939,7 @@ impl Project {
         seen
     }
 
-    /// Marks the programs of a file that also have an entry. False if the budget is spent.
+    /// Marks programs containing both the file and entry. Returns false on budget exhaustion.
     fn mark(
         &self,
         entry: Entry,
@@ -1015,7 +997,6 @@ impl Project {
     }
 
     pub fn answer<'p>(&'p self, question: &Question, budget: &Budget) -> Option<Answer<'p>> {
-        // If one thing is not certain, or if nothing is there but could be.
         let one = |seen: Seen, file, answer: &dyn Fn(u32) -> Answer<'p>| {
             let unknown = self.programs.unknown(file);
             match seen.certain(unknown) {
@@ -1082,11 +1063,11 @@ impl Project {
                 if !budget.spend(seen.all.len()) {
                     return None;
                 }
-                // Packages can load files of the library. And if nobody knows the type before a dot,
-                // it can be one of theirs, or of a file that is missing.
+                // Packages can import library overloads. An unknown receiver also admits
+                // namespaces from packages and missing files.
                 let of_packages = unknown.outside && (seen.is_in_library || within.anywhere);
                 let of_missing = unknown.missing && within.anywhere;
-                // One in the namespace of the code would hide those outside of all namespaces.
+                // A missing declaration in the local namespace could shadow a global.
                 let is_hidden = !seen.is_first && (seen.is_damaged || unknown.inside);
                 let all = seen.all.iter().map(|(number, is_everywhere)| Overload {
                     function: &self.functions[*number as usize],
@@ -1106,12 +1087,12 @@ impl Project {
             } => {
                 let unknown = self.programs.unknown(self.file(*file)?);
                 let around = namespace.unwrap_or_else(|| Name::of(""));
-                // Those of the library come first.
+                // Library entries precede project entries.
                 let entries = self.entries.get(&(*space, around, *name));
                 let entries = entries.map_or(&[][..], Vec::as_slice);
                 let is_in_library = |entry: &Entry| self.is_library(entry.file);
                 let is_declared = match namespace {
-                    // Packages can load files of the library.
+                    // External packages can import library files indirectly.
                     _ if unknown.outside && entries.first().is_some_and(is_in_library) => false,
                     Some(_) => entries.last().is_some_and(|entry| !is_in_library(entry)),
                     None => {
@@ -1164,7 +1145,6 @@ impl Project {
 }
 
 impl Signature {
-    /// Whether two functions certainly have the same types of parameters.
     pub fn takes_the_same(&self, other: &Self) -> bool {
         let mut pairs = self.parameters.iter().zip(&other.parameters);
         self.parameters.len() == other.parameters.len()
@@ -1176,7 +1156,7 @@ impl Signature {
     }
 }
 
-/// The first of a group, and shorter ways to it for the next time.
+/// Namespace group representative, with path compression.
 fn first(group: &mut [usize], mut position: usize) -> usize {
     while group[position] != position {
         group[position] = group[group[position]];
@@ -1185,7 +1165,6 @@ fn first(group: &mut [usize], mut position: usize) -> usize {
     position
 }
 
-/// Whether two ascending lists have a number in common.
 fn share_one(one: &[u32], other: &[u32]) -> bool {
     let (few, many) = if one.len() < other.len() {
         (one, other)
@@ -1196,7 +1175,6 @@ fn share_one(one: &[u32], other: &[u32]) -> bool {
         .any(|program| many.binary_search(program).is_ok())
 }
 
-/// The namespaces for a name in a declaration.
 fn within(name: &Path, namespace: &str) -> Within {
     match &name.namespace {
         Some(namespace) => Within::only(namespace),
@@ -1205,8 +1183,8 @@ fn within(name: &Path, namespace: &str) -> Within {
 }
 
 impl Seen {
-    /// The only thing that the name can be. Two with the same name are an error in one program,
-    /// so files that nobody knows do not have another one.
+    /// A valid program cannot redeclare a type or variable in the same namespace.
+    /// Missing code can still shadow a fallback from a lower-priority namespace.
     fn certain(&self, unknown: Unknown) -> Option<u32> {
         match *self.all {
             [(number, true)] if !self.is_damaged && (self.is_first || !unknown.inside) => {
@@ -1221,7 +1199,6 @@ impl Seen {
         !self.all.is_empty() || self.has_more(unknown) || is_elsewhere
     }
 
-    /// Whether files that nobody knows can have others with the name.
     fn has_more(&self, unknown: Unknown) -> bool {
         unknown.inside || self.is_damaged || unknown.is_part && self.is_elsewhere
     }

@@ -1,7 +1,4 @@
-//! `list_files` implementation for repository-aware file discovery.
-//!
-//! Lists manifest paths under repository roots with ignore-aware filtering for agent file
-//! discovery.
+//! `list_files` filters and paginates live repository manifests.
 
 use super::*;
 use crate::indexer::ManifestDiagnosticKind;
@@ -106,8 +103,7 @@ impl FriggMcpServer {
                     )?;
                     let scoped_workspaces = scoped_execution_context.scoped_workspaces.clone();
                     scoped_repository_ids = scoped_execution_context.scoped_repository_ids.clone();
-                    // `list_files` builds from a live manifest, so its continuation identity
-                    // must use that same live-manifest source on both issuance and replay.
+                    // Bind replay to the live manifest, not a potentially older index snapshot.
                     let mut snapshot_fingerprints = Vec::with_capacity(scoped_workspaces.len());
                     let mut manifest_outputs = Vec::with_capacity(scoped_workspaces.len());
                     let mut incomplete_reasons = Vec::new();
@@ -218,8 +214,7 @@ impl FriggMcpServer {
                             next_position: resume_offset.saturating_add(page.len()),
                         })
                     });
-                    // The walk goes by paths. Where a folder was a link at that moment, it found the
-                    // files outside.
+                    // Recheck containment: a directory symlink during the walk could expose outside files.
                     let listed = page.len();
                     let check = |mut file: ListFilesEntry| {
                         let mut workspaces = scoped_workspaces.iter();

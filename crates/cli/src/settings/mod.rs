@@ -1,6 +1,4 @@
-//! Runtime configuration types that decide what Frigg can serve and which background services
-//! should be active. Centralizing these switches keeps CLI, indexing, watch, and MCP startup on
-//! the same operating profile.
+//! Workspace limits, search backends, and transport-specific runtime defaults.
 
 mod frigg_config;
 mod lexical_runtime;

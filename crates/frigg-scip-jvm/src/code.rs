@@ -1,4 +1,4 @@
-//! Follows code to find out what its names refer to and which types its values have.
+//! Resolves expressions and local names with flow-sensitive types and implicit receivers.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,10 +18,9 @@ use crate::project::deeper;
 use crate::types::{Args, Likely, Null, Path, Ty};
 use crate::view::{Builtin, Link, Meaning, Place, Reach, View, path_of};
 
-/// Takes what is found out.
+/// Receives links and local declarations during expression analysis.
 pub(crate) trait Sink {
     fn link(&mut self, at: Span, link: Link);
-    /// A variable is declared here.
     fn variable(&mut self, at: Span, number: u32, ty: Option<Key>, is_parameter: bool);
 }
 
@@ -32,8 +31,7 @@ impl Sink for Nowhere {
     fn variable(&mut self, _: Span, _: u32, _: Option<Key>, _: bool) {}
 }
 
-/// Something that has the same value as long as nobody assigns to it, as a way from a variable or
-/// from `this` through properties.
+/// Property path rooted at a local or `this`, stable until an assignment invalidates it.
 pub(super) type Stable = Rc<[Step]>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,13 +41,13 @@ pub(super) enum Step {
     Member(Key),
 }
 
-/// What a condition says about the code that depends on it.
+/// Flow refinement implied by a condition.
 #[derive(Debug, Clone)]
 pub(super) enum Hint {
     Cast(Stable, Ty, Null),
-    /// Something that is not `null` then.
+    /// Path proven non-null.
     Present(Stable),
-    /// A variable that is known then.
+    /// A binding introduced by a successful match.
     Known(Name, u32),
 }
 
@@ -57,7 +55,7 @@ pub(super) enum Hint {
 pub(super) struct Implied {
     when_true: Vec<Hint>,
     when_false: Vec<Hint>,
-    /// When it is not `null`.
+    /// Facts implied by a non-null result.
     when_present: Vec<Hint>,
 }
 
@@ -95,10 +93,10 @@ impl Implied {
     }
 }
 
-/// What a variable without assignments says about other things.
+/// Flow facts preserved by an immutable binding.
 struct Remembered {
     number: u32,
-    /// It is the same as this.
+    /// Stable path aliased by this variable.
     same: Option<Stable>,
     implied: Implied,
 }
@@ -109,11 +107,10 @@ pub(super) struct Value {
     pub null: Null,
     pub stable: Option<Stable>,
     implied: Option<Box<Implied>>,
-    /// A number without a type of its own.
+    /// Numeric literal subject to contextual typing.
     pub is_literal: bool,
-    /// Such a number that comes from others, so that it can be too large for a `Byte`.
+    /// A computed literal may overflow `Byte` even if its operands fit.
     pub is_computed: bool,
-    /// `super`.
     is_super: bool,
 }
 
@@ -125,7 +122,7 @@ impl Value {
         }
     }
 
-    /// What is known if it is not `null`. Nobody can ask for that twice.
+    /// Consume the hints implied by a non-null value.
     fn present(&mut self) -> Vec<Hint> {
         let implied = self.implied.as_mut();
         let mut hints = implied.map_or_else(Vec::new, |all| std::mem::take(&mut all.when_present));
@@ -143,7 +140,7 @@ impl From<Ty> for Value {
     }
 }
 
-/// What is in front of a dot.
+/// Qualifier of a member access.
 #[derive(Debug, Clone)]
 pub(super) enum On {
     Value(Value),
@@ -151,9 +148,8 @@ pub(super) enum On {
     Builtin(Builtin),
     /// The start of a path that has not led to a class yet.
     Package(Vec<Name>),
-    /// Something that the project does not declare.
+    /// External qualifier.
     Outside(Path),
-    /// Nobody knows.
     Open,
 }
 
@@ -170,11 +166,11 @@ pub(super) enum Local {
         ty: Ty,
         null: Null,
         link: Link,
-        /// How many levels were around it.
+        /// Receiver depth at declaration.
         level: usize,
-        /// Whether nothing is assigned to it, for Kotlin.
+        /// Immutable Kotlin binding.
         is_fixed: bool,
-        /// Whether a lambda has assigned something to it, which can happen again at any time.
+        /// A captured write can recur on later lambda invocations.
         is_shared: bool,
     },
     Function {
@@ -184,37 +180,35 @@ pub(super) enum Local {
     },
 }
 
-/// Something whose members can be used without a name in front of them.
+/// Implicit receiver for unqualified member lookup.
 #[derive(Debug, Clone)]
 pub(super) struct Level {
     pub ty: Ty,
-    /// Set if this is a class around the code, which can also use what is static there.
+    /// Enclosing class whose static members are also in scope.
     pub class: Option<Key>,
     pub label: Option<Name>,
-    /// Whether the code has no objects of the classes further outside.
+    /// Outer instances are unavailable beyond this level.
     pub hides_outer: bool,
-    /// Whether this is an `object`, which classes in it can use as well.
+    /// Nested classes retain access to an enclosing Kotlin `object`.
     pub is_object: bool,
-    /// Whether this is a lambda of a function that is not known, so that it can have a receiver.
+    /// An unresolved lambda target may introduce an implicit receiver.
     pub is_possible: bool,
-    /// Whether this receiver is certainly not an object of the project.
+    /// Receiver known to be external to the project.
     pub is_foreign: bool,
-    /// Whether the code writes down the type, as in front of the name of an extension.
+    /// Explicit receiver type, as on an extension declaration.
     pub is_written: bool,
-    /// Whether the code runs before there is an object of the class.
+    /// The enclosing instance is not yet constructed.
     pub is_unmade: bool,
     pub null: Null,
 }
 
 impl Level {
-    /// Whether the code only has what is static here, when that is all it has of the classes from
     /// here on.
     pub(super) fn is_static_here(&self, is_static_only: bool) -> bool {
         is_static_only && !self.is_object || self.is_unmade
     }
 }
 
-/// A function or lambda around the code.
 #[derive(Debug, Default)]
 struct Frame {
     label: Option<Name>,
@@ -223,18 +217,18 @@ struct Frame {
     returns: Vec<Ty>,
 }
 
-/// How a lambda is called.
+/// Expected lambda signature at a call site.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Shape {
-    /// What it can use because of `context(..)`. The values come after that.
+    /// Context values precede explicit arguments.
     pub contexts: Vec<Ty>,
     pub values: Vec<Ty>,
     pub result: Ty,
     pub has_receiver: bool,
     pub is_known: bool,
-    /// Whether the code wants no type at all.
+    /// No expected result type.
     pub is_free: bool,
-    /// Whether everything that is not known about it is certainly not from the project.
+    /// Unknown parts cannot refer to project types.
     pub is_foreign: bool,
     /// Whether its receiver or its first value can be `null`.
     pub null: Null,
@@ -244,7 +238,7 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     pub(super) view: &'c View<'a, 'p>,
     sink: &'c mut dyn Sink,
     facts: &'c Facts,
-    /// The code that is no fact.
+    /// Bodies excluded from shared declaration facts.
     bodies: &'c Code,
     code: &'c Code,
     /// The last expression of the code that is followed.
@@ -252,54 +246,50 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     pub(super) place: Place,
     pub(super) levels: Vec<Level>,
     pub(super) locals: Vec<Local>,
-    /// What the functions around the code have as `context(..)`.
+    /// Context parameters of enclosing functions.
     pub(super) contexts: Vec<Ty>,
     names: FxHashMap<Name, Vec<u32>>,
     /// The names of the variables that the current scopes added.
     added: Vec<Name>,
-    /// How many there were at the start of the innermost scope.
+    /// Length of `added` on entry to the innermost scope.
     scope: usize,
     casts: Vec<Cast>,
-    /// By the numbers of the variables.
+    /// Indexed by local variable number.
     remembered: Vec<Remembered>,
     frames: Vec<Frame>,
-    /// The types of members of local classes and of local functions. They can depend on variables,
-    /// so the project does not know them.
+    /// Types that depend on local variables cannot be inferred in the shared project index.
     inferred: FxHashMap<Key, Ty>,
-    /// How many variables there were in the file.
     count: u32,
-    /// What was said last.
+    /// Last emitted link.
     pub(super) last: Link,
     /// Whether the result of the last call can be `null`.
     pub(super) null: Null,
-    /// What this result says about what was passed.
+    /// Flow facts implied by the last call about its arguments.
     pub(super) implied: Option<Box<Implied>>,
     /// Whether this is about an operator, which has no name that could be open.
     pub(super) is_operator: bool,
     pub(super) doubt: Doubt,
     /// The classes that the last annotation is in.
     around: Vec<ClassIndex>,
-    /// What is at the top of files, by name.
+    /// Top-level candidates by name in lookup order.
     pub(super) tiers: RefCell<FxHashMap<Name, Tiers<'p>>>,
 }
 
-/// Whether the name that is looked for can mean something else than what is found, because it
-/// could belong to an object further inside.
+/// Risk that an implicit receiver shadows an outer lookup result.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Doubt {
     #[default]
     None,
-    /// Nobody knows whether there is such an object, as in a lambda for an unknown function.
+    /// The receiver itself is uncertain, as in a lambda for an unknown function.
     Little,
-    /// There is one, and it can have more members from a library.
+    /// Only library members may be missing.
     Library,
-    /// There is one, and not all of its members are known.
+    /// The receiver has an incomplete member list.
     Full,
 }
 
 impl Doubt {
-    /// What is left of it for a thing that the file imports by its name. Nobody does that to use
-    /// another thing with the name, but it can be for other places in the file.
+    /// Explicit imports reduce shadowing uncertainty but may serve a different use site.
     pub(super) fn after_import(self) -> Self {
         match self {
             Self::Library | Self::None => Self::None,
@@ -308,14 +298,14 @@ impl Doubt {
     }
 }
 
-/// What is known about something from here on.
+/// Type and nullability refinements for a stable path.
 struct Cast {
     of: Stable,
     ty: Option<Ty>,
     null: Null,
 }
 
-/// What to go back to at the end of a scope.
+/// State restored on scope exit.
 struct Mark {
     added: usize,
     scope: usize,
@@ -325,7 +315,7 @@ struct Mark {
     previous: Option<ClassIndex>,
 }
 
-/// Finds the type of a member that only its code tells.
+/// Infer a member type from its body without emitting links.
 pub(crate) fn infer(view: &View<'_, '_>, index: MemberIndex) -> Ty {
     let empty = Code::default();
     let mut nowhere = Nowhere;
@@ -406,8 +396,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Says that a name was not found. `is_open` tells whether it was looked for in something
-    /// that is not known completely.
+    /// An incomplete lookup stays open only if the name could refer to a project or local symbol.
     pub(super) fn not_found(&mut self, at: Ident, is_open: bool) {
         let could_be = self.view.declares(at.name) || self.locals_named(at.name).next().is_some();
         let link = match is_open && could_be {
@@ -419,7 +408,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
 
     // Declarations.
 
-    /// Follows the code in all classes of the file.
     pub(crate) fn file(&mut self) {
         for (index, class) in self.facts.classes.iter().enumerate() {
             if class.owner == Owner::File {
@@ -452,7 +440,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Returns the place before.
     fn go_to(&mut self, place: Place) -> Place {
         self.view.here.set(place.owner);
         std::mem::replace(&mut self.place, place)
@@ -478,8 +465,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             null: Null::Never,
         };
         if self.view.is_kotlin() {
-            // Code in a class needs no name in front of what its companion has, and those of the
-            // classes above it.
+            // Unqualified lookup includes the class's companion and those of its superclasses.
             let companions = self.companions(key).into_iter().rev();
             self.levels.extend(companions.map(|ty| Level {
                 ty,
@@ -493,7 +479,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.levels.push(level);
     }
 
-    /// Follows the code of a member, and returns the type that it has because of that.
     fn member(&mut self, index: MemberIndex) -> Ty {
         let member = &self.facts.members[index.at()];
         let more = member.more();
@@ -593,13 +578,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         found
     }
 
-    /// The type of a member, or of the result of a function.
     pub(super) fn type_of(&self, member: Key) -> Ty {
         let inferred = self.inferred.get(&member).cloned();
         inferred.unwrap_or_else(|| self.view.type_of(member))
     }
 
-    /// Follows code that runs before there is an object of the class around it.
+    /// Resolve code that runs before the enclosing instance exists.
     pub(super) fn unmade<T>(&mut self, is_unmade: bool, inner: impl FnOnce(&mut Self) -> T) -> T {
         let is_unmade = is_unmade && self.view.is_kotlin();
         let class = self.levels.iter().rposition(|level| level.class.is_some());
@@ -614,7 +598,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         result
     }
 
-    /// The main constructor of the class that a member is in.
     fn primary(&self, member: &Member) -> Option<MemberIndex> {
         match member.owner {
             Owner::Class(class) => self.view.primary(class),
@@ -724,7 +707,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         numbers.map(|number| (*number, &self.locals[*number as usize]))
     }
 
-    /// Declares a variable without letting anybody use it yet.
+    /// Allocate a local before introducing it into scope.
     fn declare(&mut self, name: Ident, ty: &Ty, null: Null, is_parameter: bool) -> u32 {
         let number = self.count;
         self.count += 1;
@@ -762,7 +745,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// What is known when one of two things is true, and nobody knows which.
+    /// Keep flow facts that hold in both alternatives.
     fn one_of(&self, first: &[Hint], second: &[Hint]) -> Vec<Hint> {
         if !self.view.is_kotlin() || !self.view.spend(first.len() * second.len()) {
             return Vec::new();
@@ -793,7 +776,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         });
     }
 
-    /// After `require(a is B)`, everything knows that.
+    /// Apply assertion contracts such as the smart cast after `require(a is B)`.
     pub(super) fn require(&mut self, calling: &Calling) {
         static NAMES: LazyLock<[Name; 8]> = LazyLock::new(|| {
             let of_conditions = ["require", "check", "assertTrue", "assertFalse"];
@@ -815,7 +798,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             return;
         };
         let is_open = self.last == Link::Open;
-        // Those of JUnit promise nothing to the compiler.
+        // JUnit assertions have no Kotlin smart-cast contract.
         let tiers = self.tiers(name);
         let mut found = tiers.iter().flat_map(|tier| &tier.found);
         if !found.any(|found| found.info.is_std) {
@@ -832,7 +815,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         };
         let mut hints = hints.unwrap_or_default();
         if is_open {
-            // Another function can be meant, which promises nothing.
+            // An ambiguous assertion target may lack the contract.
             for hint in &mut hints {
                 if let Hint::Cast(_, ty, null) = hint {
                     (*ty, *null) = (Ty::Unknown, Null::Unknown);
@@ -842,7 +825,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.apply_hints(&hints);
     }
 
-    /// The type of something, together with what the conditions around the code say about it.
+    /// Apply current smart casts and nullability facts to a stable path.
     pub(super) fn narrowed(&self, ty: Ty, null: Null, stable: Option<Stable>) -> Value {
         let (mut ty, mut null) = (ty, null);
         let is_shared = match stable.as_deref() {
@@ -886,7 +869,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Leaves out what other parts of a type say already, because they are below it.
+    /// Drop redundant supertypes from an intersection.
     fn nearest(&self, ty: Ty) -> Ty {
         let parts = ty.each();
         if parts.len() < 2 {
@@ -909,7 +892,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.view.resolve_type(self.place, self.code, id, &mut emit)
     }
 
-    /// The same, and whether a value of the type can be `null`.
+    /// Resolve both the written type and its nullability.
     fn ty_and_null(&mut self, id: TypeId) -> (Ty, Null) {
         let ty = self.ty(id);
         let null = self.view.null_of(self.place, self.code, id, &ty);
@@ -918,7 +901,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
 
     // Expressions.
 
-    /// The result of the last call.
     pub(super) fn result(&mut self, ty: Ty) -> Value {
         Value {
             ty,
@@ -953,7 +935,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// What is in front of `::`.
     pub(super) fn qualifier(&mut self, id: ExprId) -> On {
         self.on(id, &Ty::Unknown, true)
     }
@@ -964,8 +945,8 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Follows an expression. Chains go to the left in a loop, because they can be long.
-    /// `is_type_allowed` says whether something behind it can use a class or package.
+    /// Walk left-associated chains iteratively. `is_type_allowed` permits a class or package
+    /// as the qualifier of a later expression.
     fn on(&mut self, id: ExprId, expected: &Ty, is_type_allowed: bool) -> On {
         let view = self.view;
         let found = deeper(view.budget(), || {
@@ -1018,7 +999,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// An expression that does not start with another one.
     fn base(&mut self, id: ExprId, expected: &Ty, is_type_allowed: bool) -> On {
         let code = self.code;
         let Some(expr) = code.exprs.get(id.at()) else {
@@ -1239,7 +1219,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         })
     }
 
-    /// The value of what is in front of an operator.
     pub(super) fn value_of(&mut self, on: On) -> Value {
         match on {
             On::Value(value) => value,
@@ -1248,7 +1227,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// An expression that goes on behind another one.
     fn follow(&mut self, id: ExprId, on: On, expected: &Ty, is_type_allowed: bool) -> On {
         let code = self.code;
         let boolean = Ty::Primitive(Primitive::Boolean);
@@ -1260,7 +1238,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             } => self.field(on, *name, is_type_allowed),
             Expr::Call(call) if !call.is_safe => self.call_on(on, call),
             Expr::Field { .. } | Expr::Call(_) => {
-                // This may not run, so nobody knows afterwards what it checks.
+                // A safe call can short-circuit, so its flow facts are conditional.
                 let mark = self.enter();
                 let mut present = Vec::new();
                 let on = match on {
@@ -1485,7 +1463,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 let right = self.expr(right, &Ty::Unknown);
                 self.leave(&mark);
                 let second = right.implied.map(|implied| *implied).unwrap_or_default();
-                // Long chains have many, so they are moved.
+                // Move hints to avoid copying growing lists along a chain.
                 let both = |mut one: Vec<Hint>, other: Vec<Hint>| {
                     one.extend(other);
                     one
@@ -1540,7 +1518,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                         (_, Ty::Null) => implied.when_false = left.present(),
                         (Ty::Null, _) => implied.when_false = right.present(),
                         _ => {
-                            // What is equal to something that is there, is there too.
+                            // Equality with a non-null value excludes null on both sides.
                             let (one, other) = (left.null, right.null);
                             for (value, null) in [(&mut left, other), (&mut right, one)] {
                                 if null == Null::Never {
@@ -1639,7 +1617,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// A type that values of all these types have. Without a single best one, it is not known.
+    /// Return the unique best common type or `Unknown`.
     pub(super) fn join(&self, types: impl IntoIterator<Item = Ty>) -> Ty {
         let mut joined = Ty::Nothing;
         for ty in types {
@@ -1669,7 +1647,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Everything that two classes both are.
+    /// Common supertypes of two classes.
     fn shared(&self, one: &Ty, other: &Ty) -> Ty {
         if one == other {
             return one.clone();
@@ -1699,8 +1677,8 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
 
     // Statements.
 
-    /// Follows statements, and returns the type of the last one. A jump among them means that
-    /// nothing comes after it. `Ty::Void` tells an expression that nobody asks for its type.
+    /// Only the last statement gets the expected type. A jump anywhere in the sequence
+    /// makes the block non-returning even though later statements still need links.
     fn statements(&mut self, parts: &[ExprId], expected: &Ty) -> Ty {
         let mut last = Ty::Void;
         let mut has_jump = false;
@@ -1716,7 +1694,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     fn if_else(&mut self, branches: &If, expected: &Ty) -> Value {
         let outer = self.enter();
         let mut values = Vec::new();
-        // What is true when no branch was taken, as long as all of them leave the code.
+        // Negative conditions survive only when all matching branches exit.
         let mut after = Vec::new();
         let mut all_leave = true;
         for (condition, then) in &branches.branches {
@@ -1757,7 +1735,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// A value that is one of these.
     fn either(&self, values: Vec<Value>) -> Value {
         use Primitive::{Byte, Char, Int, Short};
         if let ([one, other], false) = (&*values, self.view.is_kotlin())
@@ -1806,7 +1783,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let has_subject = when.subject.is_some();
         let is_kotlin = self.view.is_kotlin();
         let mut values = Vec::new();
-        // What is true when no entry was taken, as long as all of them leave the code.
+        // Negative conditions survive only when all matching entries exit.
         let mut after = Vec::new();
         let mut all_leave = true;
         let mut group = self.enter();
@@ -1854,7 +1831,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 }
                 let is_name = |hint: &Hint| matches!(hint, Hint::Known(..));
                 known.extend(found.extract_if(.., |hint| is_name(hint)));
-                // Any of them can be the one that holds.
+                // Only hints shared by all alternatives hold in the branch.
                 hints = match index {
                     0 => found,
                     _ => self.one_of(&hints, &found),
@@ -1902,8 +1879,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// `case NAME:` in Java can name a constant of an enum without the enum. Returns whether the value
-    /// can be `null`, or is.
+    /// Java enum case labels can omit the enum qualifier. Return the case value's nullability.
     fn case(&mut self, subject: &Value, value: ExprId) -> Null {
         let code = self.code;
         if let (false, Some(Expr::Name(name))) = (self.view.is_kotlin(), code.exprs.get(value.at()))
@@ -1994,7 +1970,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.leave(&mark);
     }
 
-    /// The type of what a loop gets out of something.
+    /// Element type supplied to a loop variable.
     pub(super) fn element(&mut self, values: &Ty) -> Ty {
         if let Ty::Array(element) = values {
             return element.get(0).cloned().unwrap_or_default();
@@ -2051,7 +2027,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Notes what a variable says about other things, because it always has the same value.
+    /// Preserve implications and aliases of immutable bindings.
     fn remember(&mut self, number: u32, value: Value, has_type: bool) {
         let mut implied = value.implied.map(|implied| *implied).unwrap_or_default();
         let is_fixed = |stable: &Stable| match stable.first() {
@@ -2074,7 +2050,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// The value of a variable, as far as the code before says something about it.
+    /// Recover the flow facts recorded for a local variable.
     pub(super) fn recall(&self, number: u32, ty: Ty, null: Null) -> Value {
         let own = Rc::new([Step::Local(number)]) as Stable;
         let index = self
@@ -2087,14 +2063,14 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let mut value = self.narrowed(ty, null, Some(known.same.clone().unwrap_or(own)));
         let implied = &known.implied;
         let count = implied.when_true.len() + implied.when_false.len() + implied.when_present.len();
-        // `val c = b && b` has twice as many as `b`, and the next one can go on like that.
+        // Repeated `val c = b && b` can double the number of hints at each step.
         if count > 0 && self.view.spend(count * size_of::<Hint>()) {
             value.implied = Some(Box::new(implied.clone()));
         }
         value
     }
 
-    /// The type of a property that `by` hands to another object.
+    /// Type of a delegated Kotlin property.
     fn delegated(&mut self, delegate: &Ty) -> Ty {
         let values = [Value::default(), Value::default()];
         let provided = self.own_operator("provideDelegate", Span::NONE, delegate, &values);
@@ -2102,7 +2078,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.operator("getValue", Span::NONE, delegate, &[], &values)
     }
 
-    /// Declares the variables in a pattern for a value of a type.
     fn pattern(&mut self, pattern: &Pattern, ty: &Ty, null: Null, is_parameter: bool) {
         let is_done = deeper(self.view.budget(), || match pattern {
             Pattern::Any => {}
@@ -2157,7 +2132,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// The type of a part of an object that is taken apart.
+    /// Infer a destructured component's type.
     fn component(&mut self, ty: &Ty, index: usize) -> Ty {
         if let Ty::Class(class, args) = ty
             && let Some(info) = self.view.info(*class)
@@ -2183,8 +2158,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.operator(&format!("component{}", index + 1), Span::NONE, ty, &[], &[])
     }
 
-    /// `is Some` and `is Some<*>` in Kotlin say nothing about type arguments, which are those that
-    /// the value has.
+    /// Kotlin `is Some` and `is Some<*>` preserve the value's existing type arguments.
     fn with_args_of(&self, ty: Ty, value: &Ty) -> Ty {
         let (Ty::Class(class, args), true) = (&ty, self.view.is_kotlin()) else {
             return ty;
@@ -2217,7 +2191,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         Ty::class(*class, known)
     }
 
-    /// What is known when a value fits a pattern.
+    /// Flow facts established by a successful pattern match.
     fn matched(&mut self, value: &Value, pattern: &Pattern) -> Vec<Hint> {
         let budget = self.view.budget();
         let hints = deeper(budget, || match pattern {
@@ -2257,7 +2231,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     fn local_function(&mut self, index: MemberIndex) {
         let key = self.view.keys.members[index.at()];
         let name = self.facts.members[index.at()].name.name;
-        // It can call itself.
+        // Make the local function visible in its own body for recursive calls.
         let scope = self.scope;
         self.add(name, Local::Function { key, scope });
         self.member(index);
@@ -2286,7 +2260,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// The types that a lambda writes for its parameters.
     pub(super) fn written_types(&self, lambda: &Lambda) -> Vec<Option<Ty>> {
         let written = lambda.parameters.iter().map(|parameter| match parameter {
             Pattern::Name { ty: Some(ty), .. } => {
@@ -2298,7 +2271,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         written.collect()
     }
 
-    /// Follows a lambda or an anonymous function, and returns its type.
     pub(super) fn lambda(&mut self, id: ExprId, shape: &Shape, label: Option<Name>) -> Ty {
         let code = self.code;
         let (lambda, label) = match code.exprs.get(id.at()) {
@@ -2312,7 +2284,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             Some(Expr::Lambda(lambda)) => (lambda, label),
             _ => return self.expr(id, &Ty::Unknown).ty,
         };
-        // What the names in it mean says nothing about the function that takes it.
+        // Links inside the lambda must not replace the enclosing call's target.
         let said = self.last;
         let mark = self.enter();
         if self.view.is_kotlin() && !self.casts.is_empty() {
@@ -2427,7 +2399,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.expr(lambda.body, expected).ty
     }
 
-    /// Returns the type of the whole, which is a value only in Java.
+    /// Assignments produce a value only in Java.
     fn assign(
         &mut self,
         operator: Option<Operator>,
@@ -2495,7 +2467,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     _ => {
                         let right = self.expr(right, &left.ty);
                         self.forget(left.stable.as_ref());
-                        // Kotlin knows that a variable now has what it was given.
+                        // Kotlin narrows a variable to its assigned non-null value.
                         if let (Some(stable), Null::Never) = (&left.stable, right.null)
                             && is_kotlin
                             && operator.is_none()
@@ -2525,12 +2497,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         Ty::Void
     }
 
-    /// Forgets what is known about something that gets another value.
     fn forget(&mut self, stable: Option<&Stable>) {
         if let Some(stable) = stable
             && self.view.spend(self.casts.len())
         {
-            // Scopes remember how many there are, so none is taken out.
+            // Invalidate in place: scope marks store indices into this list.
             for cast in &mut self.casts {
                 if cast.of.starts_with(stable) {
                     cast.of = Rc::new([]);
@@ -2550,7 +2521,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Forgets what is known about the variables that some code gives another value.
+    /// Invalidate smart casts for locals assigned in this expression range.
     fn forget_assigned(&mut self, first: ExprId, last: ExprId) {
         let code = self.code;
         let Some(exprs) = code.exprs.get(first.at()..last.at()) else {
@@ -2568,8 +2539,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Notes that a lambda assigns something to variables around it. Nobody knows when it runs, so
-    /// what conditions say about them later is not certain.
+    /// A captured write can recur whenever the lambda runs, invalidating later smart casts.
     fn share_assigned(&mut self, body: ExprId) {
         let code = self.code;
         let Some(Expr::Block(parts)) = code.exprs.get(body.at()) else {
@@ -2594,8 +2564,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Makes what is known about variables uncertain in a lambda that starts here, if something is
-    /// assigned to them behind it.
+    /// A lambda may run after later assignments invalidate captured smart casts.
     fn doubt_assigned(&mut self, lambda: ExprId) {
         let code = self.code;
         let is_changing = |cast: &&Cast| match cast.of.first() {
@@ -2671,12 +2640,10 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.narrowed(level.ty.clone(), level.null, stable)
     }
 
-    /// The class that code is in, and everything about it.
     pub(super) fn class_level(&self) -> Option<Key> {
         self.levels.iter().rev().find_map(|level| level.class)
     }
 
-    /// What `super` has.
     fn super_type(&mut self, written: Option<Ty>, label: Option<Ident>) -> Ty {
         if let Some(written) = written {
             return written;
@@ -2747,7 +2714,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 Owner::Member(member) => owner = self.facts.members[member.at()].owner,
             }
         }
-        // Many of them are at members of the same class.
+        // Reuse the enclosing class scopes for adjacent annotations.
         if classes != self.around {
             self.levels.clear();
             for class in classes.iter().rev() {
@@ -2767,7 +2734,6 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     }
 }
 
-/// The variable that gets a value here.
 fn assigned(code: &Code, expr: &Expr) -> Option<Name> {
     match expr {
         Expr::Assign { left, .. } => match code.exprs.get(left.at())? {
@@ -2788,7 +2754,6 @@ fn is_complete(when: &When, is_kotlin: bool) -> bool {
     })
 }
 
-/// The type of a calculation with numbers.
 fn number(one: Option<Primitive>, other: Option<Primitive>) -> Ty {
     let rank = |primitive: Primitive| match primitive {
         Primitive::Double => 3,

@@ -1,4 +1,4 @@
-//! Regression tests for per-language symbol extraction, PHP evidence edges, and tree-sitter definition metadata.
+//! Language-specific definition, extraction limit and PHP relation tests.
 
 use crate::languages::resolve_php_target_evidence_edges;
 
@@ -453,7 +453,7 @@ fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
     Ok(())
 }
 
-/// Neither of them occurs in a real project, and their symbols can fill the memory of a server.
+/// Generated Blood sources exercise independent symbol-count and input-size limits.
 #[test]
 fn symbols_blood_leaves_out_what_no_project_contains() -> FriggResult<()> {
     let count = |source: &str| -> FriggResult<usize> {
@@ -468,7 +468,6 @@ fn symbols_blood_leaves_out_what_no_project_contains() -> FriggResult<()> {
         count(&format!("enum E {{ {}B }}", "A,".repeat(65_535)))?,
         65_536
     );
-    // The parser reads no file that is larger than what Frigg indexes.
     let larger = "fn f() {}\n".repeat(crate::settings::DEFAULT_MAX_FILE_BYTES / 10 + 1);
     assert_eq!(count(&larger)?, 0);
     Ok(())
@@ -557,7 +556,7 @@ fn symbols_roc_extracts_definition_metadata() -> FriggResult<()> {
         "expected Roc function value symbol"
     );
 
-    // The platform implements `print!`, and `$m = ` changes a variable that is there already.
+    // Platform-provided `print!` has only a signature. Reassignment does not redeclare `$m`.
     let methods = concat!(
         "Console := [].{\n",
         "    print! : Str => {}\n",

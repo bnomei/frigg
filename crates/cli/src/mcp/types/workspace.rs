@@ -219,7 +219,7 @@ pub struct WorkspaceFreshnessCompatibilityProjection {
 }
 
 impl WorkspaceFreshnessSummary {
-    /// Projects compatibility fields retained during the workspace freshness migration.
+    /// Derives legacy gate fields from the post-edit strategy and fully fresh tools.
     pub fn compatibility_projection(&self) -> WorkspaceFreshnessCompatibilityProjection {
         let recommended_action = match self.post_edit.strategy {
             WorkspacePostEditStrategy::UseSnapshot => WorkspaceGateAction::Ready,
@@ -1290,9 +1290,7 @@ mod tests {
 
     #[test]
     fn workspace_response_compatibility_fields_are_sourced_from_the_single_projector() {
-        // This source-visible boundary prevents a future response constructor from inventing a
-        // legacy value that contradicts the authoritative freshness axes. Precise-generation
-        // `recommended_action` fields are a different type and intentionally out of scope.
+        // Limit the check to workspace construction: precise generation has its own `recommended_action`.
         let server_source = include_str!("../server.rs");
         let response_start = server_source
             .find("fn workspace_response(&self) -> WorkspaceResponse")

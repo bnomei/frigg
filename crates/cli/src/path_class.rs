@@ -1,7 +1,4 @@
-//! Repository-relative path classification for runtime, support, and project surfaces.
-//!
-//! Maps normalized repository-relative paths into `PathClass` tiers shared by hybrid ranking,
-//! path-witness recall, and diversification guardrails across language ecosystems.
+//! Repository path tiers for hybrid ranking, path witnesses, and result diversification.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -12,8 +9,7 @@ use crate::languages::{
     is_goose_test_path, supported_language_for_path,
 };
 
-/// The path without a leading `./`. The path predicates ask for this many times per file, and
-/// `trim_start_matches` prepares a text search each time.
+/// Strip repeated `./` prefixes without setting up a substring search for each predicate.
 pub(crate) fn without_current_folder(mut path: &str) -> &str {
     while let Some(rest) = path.strip_prefix("./") {
         path = rest;
@@ -21,11 +17,10 @@ pub(crate) fn without_current_folder(mut path: &str) -> &str {
     path
 }
 
-/// The path without a leading `./` and in lower case. Borrows a path that is so already, because
-/// the path predicates call each other and each one starts with this.
+/// Strip `./` prefixes and borrow the remainder unless ASCII case folding is needed.
 pub(crate) fn lower_path(path: &str) -> Cow<'_, str> {
     let path = without_current_folder(path);
-    // Looks at all bytes, because the compiler turns that into a few vector instructions.
+    // The non-short-circuiting fold permits vectorization.
     let has_uppercase = path
         .bytes()
         .fold(false, |found, byte| found | byte.is_ascii_uppercase());
@@ -36,10 +31,7 @@ pub(crate) fn lower_path(path: &str) -> Cow<'_, str> {
     }
 }
 
-/// Classify a repository-relative path into runtime / project / support for ranking and witnesses.
-///
-/// Prefers support for tests/examples/vendor-like boundaries, runtime for `src/`, app/routes,
-/// and first-party language roots, and project for remaining non-support surfaces.
+/// Tests and examples count as support before `src/`; vendor and build boundaries always do.
 pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     let normalized = without_current_folder(relative_path);
     let components = normalized

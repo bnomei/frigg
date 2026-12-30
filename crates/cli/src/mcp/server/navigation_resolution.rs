@@ -1,7 +1,4 @@
-//! Symbol and cursor target resolution for navigation tools across corpora and source evidence.
-//!
-//! Resolves cursor and symbol targets across corpora, source evidence, and precise graph when
-//! multiple candidates compete.
+//! Resolve issued targets, names, and cursor locations against symbol corpora, source, and SCIP.
 
 use super::*;
 use crate::indexer::StoredSourceFacts;
@@ -20,17 +17,14 @@ use std::ops::RangeInclusive;
 use std::path::Component;
 
 impl FriggMcpServer {
-    /// Symbols listed when a name fits several. Their number is in the answer, and one file can
-    /// repeat a name a million times.
+    /// Cap disambiguation rows without truncating the reported candidate count.
     pub(super) const MAX_LISTED_CANDIDATES: usize = 10_000;
 
-    /// Longer names of containers and longer signatures are left out, because every symbol in a
-    /// module would repeat its name.
+    /// Omit oversized context because many symbols can repeat the same container name.
     const MAX_SYMBOL_CONTEXT_BYTES: usize = 4096;
 
-    /// Resolve either an issued target reference or legacy direct navigation inputs.
-    /// Target references are exclusive with direct identity fields and never fall back to name
-    /// ranking. A top-level repository id remains legal only as an equality assertion.
+    /// Issued targets exclude direct identity fields and never fall back to name ranking.
+    /// A top-level repository ID may only assert equality with the target's repository.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::mcp::server) fn resolve_navigation_request(
         &self,
@@ -125,9 +119,8 @@ impl FriggMcpServer {
         Ok(())
     }
 
-    /// Derive the only repository that an issued target is allowed to address. This preflight is
-    /// used before corpus/freshness collection so a target without a redundant repository
-    /// assertion cannot accidentally inherit the session default repository.
+    /// Determine the target repository before collecting corpora or freshness data.
+    /// Omitting a repository assertion must not select the session default.
     pub(in crate::mcp::server) fn navigation_target_repository_hint(
         &self,
         target: Option<&TargetRef>,
@@ -222,10 +215,8 @@ impl FriggMcpServer {
         )
     }
 
-    /// Resolve an issued target without falling back to name ranking.  This is the single
-    /// target path used by navigation consumers: result handles are checked for session scope
-    /// before the cache is consulted, while stable symbols are looked up directly in the adopted
-    /// corpus snapshot.
+    /// Check result handles against session scope before cache lookup. Resolve stable symbols
+    /// directly against the adopted corpus snapshot, never by name.
     pub(in crate::mcp::server) fn resolve_target_ref(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -386,9 +377,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Whether [`Self::resolve_target_ref`] will find the symbol of a result that this session just
-    /// got. `corpora` are the ones the request already has, and `databases` the ones it opened for
-    /// repositories without a corpus.
+    /// Check whether a session result can resolve to a symbol. Reuse the request's storage
+    /// sessions for repositories without a loaded corpus.
     pub(super) fn target_names_symbol(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -421,7 +411,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Like [`Self::anchor_symbol_index`], with the symbols that a corpus would have for the file.
+    /// Validate the anchor against current file facts without building a full corpus.
     fn anchor_file_has_symbol(
         &self,
         databases: &mut BTreeMap<String, Option<StorageSession>>,
@@ -450,7 +440,7 @@ impl FriggMcpServer {
                         }
                         (None, None) => false,
                     };
-                    // Search also finds some configuration files that Git ignores.
+                    // Text search can return Git-ignored configuration files absent from the index.
                     named && ManifestBuilder::default().lists_file(&workspace.root, &path)
                 })
             })
@@ -483,8 +473,7 @@ impl FriggMcpServer {
         Self::unique_symbol_at(symbols, line, column?)
     }
 
-    /// Of the symbols of one file, the only one that starts at this position. If none does, the
-    /// only smallest one that contains it.
+    /// Prefer a unique exact start, then the smallest enclosing span. Reject ties at either step.
     fn unique_symbol_at<'a>(
         symbols: impl Iterator<Item = (usize, &'a SymbolDefinition)> + Clone,
         line: usize,
@@ -609,7 +598,6 @@ impl FriggMcpServer {
             .unwrap_or((None, None))
     }
 
-    /// Rank one corpus symbol for navigation/search.
     pub(in crate::mcp::server) fn build_ranked_symbol_match<'a>(
         files: &mut RankedFiles,
         corpus: &'a RepositorySymbolCorpus,
@@ -661,8 +649,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// `column` is set only for real 1-based spans (`start_column > 0`); never invents column 1 as a
-    /// dense-line disambiguator.
+    /// Omit unknown columns. Substituting column 1 could select the wrong symbol on a shared line.
     pub(in crate::mcp::server) fn symbol_match(ranked: RankedSymbolMatch<'_>) -> SymbolMatch {
         let corpus = ranked.corpus;
         let symbol = &corpus.symbols[ranked.symbol_index];
@@ -686,8 +673,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Blood and Goose symbols that a query such as `View.spring` or `image::blur` names, best fit
-    /// first.
+    /// Rank qualified Blood and Goose names such as `View.spring` and `image::blur`.
     pub(in crate::mcp::server) fn ranked_full_name_matches<'a>(
         files: &mut RankedFiles,
         corpus: &'a RepositorySymbolCorpus,
@@ -739,11 +725,8 @@ impl FriggMcpServer {
         ranked_matches.dedup_by(|left, right| left.row_key() == right.row_key());
     }
 
-    /// Without `require_disambiguation`, the symbol that a name most likely means. With it, only a
-    /// symbol that no other one fits as well.
-    ///
-    /// The name stands in the file at `location_relative_path`, or is asked for together with it, and
-    /// most likely means a symbol of the language of that file.
+    /// Prefer the requested file's language. With `require_disambiguation`, report tied
+    /// top candidates instead of selecting the first.
     fn resolve_navigation_symbol_target(
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol_query: &str,
@@ -755,7 +738,7 @@ impl FriggMcpServer {
     ) -> Result<NavigationTargetSelection, ErrorData> {
         let mut files = RankedFiles::default();
         let mut ranked = Vec::new();
-        // By repository and language, the first symbol that has exactly this name.
+        // One exact match per repository and language suffices to check cross-language coverage.
         let mut namesakes = BTreeMap::new();
         let query_looks_canonical = symbol_query.contains('\\')
             || symbol_query.contains("::")
@@ -823,7 +806,7 @@ impl FriggMcpServer {
         let fit = |candidate: &RankedSymbolMatch<'_>| {
             let is_other_language = language.is_some()
                 && SymbolLanguage::of_names_in(&candidate.symbol().path) != language;
-            // A file that is asked for together with a name means its own symbol.
+            // A file hint breaks ties between otherwise equal name matches.
             let is_elsewhere = require_disambiguation
                 && location_relative_path.is_some_and(|location| *candidate.path != *location);
             (is_other_language, candidate.rank, is_elsewhere)
@@ -964,7 +947,6 @@ impl FriggMcpServer {
     }
 
     fn normalize_relative_input_path(raw_path: &str) -> String {
-        // Nearly every path is clean already: no backslash, and no empty, `.` or `..` part.
         if !raw_path.contains('\\')
             && raw_path
                 .split('/')
@@ -1139,7 +1121,7 @@ impl FriggMcpServer {
         3
     }
 
-    /// The files that a request names, each with the root of its repository.
+    /// Pair each matching file with its repository root, excluding paths outside that root.
     fn navigation_location_files<'a>(
         corpora: &'a [Arc<RepositorySymbolCorpus>],
         raw_path: &str,
@@ -1162,8 +1144,7 @@ impl FriggMcpServer {
             .collect()
     }
 
-    /// The file that is asked for together with a symbol. Anything else, such as a directory, says
-    /// nothing about the symbol.
+    /// Only an existing file can supply a language hint for a symbol query.
     pub(in crate::mcp::server) fn file_beside_symbol(
         corpora: &[Arc<RepositorySymbolCorpus>],
         path: Option<&str>,
@@ -1177,10 +1158,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// The symbol that is asked for, or `None` if the request also has a place at which this name
-    /// stands, and the line and column of the place. A place says more than the name, so all tools
-    /// answer as they do for the place alone. For `Self` in Rust it is the name of the type or trait
-    /// that it stands for.
+    /// Drop the name when the cursor identifies its occurrence, so all tools resolve by location.
+    /// Redirect Rust `Self` to the enclosing type or trait name when known.
     pub(in crate::mcp::server) fn symbol_or_place<'a>(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1219,9 +1198,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Whether an index knows that a macro makes the same of a block as if there was no macro. Then
-    /// the member that it defines at a place belongs to the type with the name in the head of the
-    /// block, or it defines the type or trait itself there.
+    /// Trust `Self` inside a macro only if the expansion defines the type or trait at the
+    /// block head, or assigns the member to the named type.
     fn is_made_by_macro(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1245,7 +1223,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// A macro can omit an item, or expand it more than once with different types.
+    /// Require at least one definition and agreement across all expansions. A macro can
+    /// omit an item or emit it more than once with different types.
     pub(in crate::mcp::server) fn macro_definitions_match(
         corpus: &RepositorySymbolCorpus,
         precise_graph: &CachedPreciseGraph,
@@ -1262,7 +1241,7 @@ impl FriggMcpServer {
         made.peek().is_some() && made.all(|made| matches(&made.symbol))
     }
 
-    /// What `Self` at a place in a Rust file stands for, if that is what is there.
+    /// Resolve Rust `Self` only when the path identifies exactly one source file.
     pub(in crate::mcp::server) fn rust_self_at_place(
         corpora: &[Arc<RepositorySymbolCorpus>],
         (path, line, column): (&str, usize, usize),
@@ -1278,9 +1257,7 @@ impl FriggMcpServer {
         rust_self_at(file, &read_text(root, file)?, line, column)
     }
 
-    /// Whether a line has nothing with the name that is asked for together with it: neither the name
-    /// itself, nor a symbol that has its place there without it, such as a module at the start of its
-    /// file.
+    /// A line can identify a symbol without spelling its name, as with a file-level module.
     pub(in crate::mcp::server) fn is_name_off_line(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1312,7 +1289,7 @@ impl FriggMcpServer {
             || Self::file_beside_symbol(corpora, Some(path), repository_id_hint) != Some(own_file)
     }
 
-    /// Like [`Self::outside_target_at`], for a name that leads outside wherever it stands in a line.
+    /// Treat a name as external only if every occurrence on the line is external.
     fn outside_target_in_line(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1331,7 +1308,6 @@ impl FriggMcpServer {
         Self::outside_target_at(corpora, Some(&precise_graph), (path, line, &columns))
     }
 
-    /// Where the name that is asked for stands in the line that is asked for.
     fn columns_beside_symbol(
         corpora: &[Arc<RepositorySymbolCorpus>],
         name: &str,
@@ -1345,8 +1321,8 @@ impl FriggMcpServer {
         columns.unwrap_or_default()
     }
 
-    /// How many different names a line has. Where precise data knows the line, only names count that
-    /// it knows, so keywords and words of comments do not.
+    /// Count distinct names for line disambiguation. Prefer indexed ranges to avoid counting
+    /// keywords and comments as names.
     pub(in crate::mcp::server) fn count_names_in_line(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1381,7 +1357,7 @@ impl FriggMcpServer {
         names.len()
     }
 
-    /// Where a name stands in a line, with the column behind it, which editors count to the name.
+    /// Include the cursor position immediately after each whole name, as editors do.
     fn columns_of_name(
         root: &Path,
         file: &Path,
@@ -1404,8 +1380,7 @@ impl FriggMcpServer {
         found.collect()
     }
 
-    /// The outlined symbol that has its own name at a place. A use of the name can follow in the same
-    /// line.
+    /// Match the declaration's name, not a later use on the same line.
     fn symbol_with_name_at(
         corpora: &[Arc<RepositorySymbolCorpus>],
         name: &str,
@@ -1426,7 +1401,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Selects a symbol that nothing else competes with, without what an index knows about it.
+    /// A unique corpus selection does not imply a precise index match.
     pub(in crate::mcp::server) fn selection_of_only(
         corpus: &Arc<RepositorySymbolCorpus>,
         candidate: SymbolCandidate,
@@ -1587,7 +1562,7 @@ impl FriggMcpServer {
             })
     }
 
-    /// While the index is being written, the same symbol can still turn up.
+    /// A miss is retryable while any searched corpus is incomplete.
     fn symbol_not_found(
         corpora: &[Arc<RepositorySymbolCorpus>],
         message: &str,
@@ -1759,7 +1734,7 @@ impl FriggMcpServer {
         None
     }
 
-    /// Full name of the symbol that the dotted path at a Blood location refers to.
+    /// Resolve a dotted Blood path to its qualified declaration name.
     fn blood_name_at(
         corpus: &RepositorySymbolCorpus,
         relative_path: &str,
@@ -1777,7 +1752,7 @@ impl FriggMcpServer {
             file_symbols.iter().map(|index| &corpus.symbols[*index]),
             line,
         );
-        // The order in which the compiler looks: here, as written, then the `std` prelude.
+        // Follow compiler lookup order: current namespace, literal path, then `std` prelude.
         let declared_name = |written: &str| {
             [
                 format!("{namespace}.{written}"),
@@ -1797,7 +1772,7 @@ impl FriggMcpServer {
             })
         };
         declared_name(written).or_else(|| {
-            // `cart.total` is a method of the type that the source writes for `cart`.
+            // For `cart.total`, try `total` on the declared receiver type.
             let (_, method) = written.rsplit_once('.')?;
             let method_start = line_start + line_source[..offset - line_start].rfind('.')? + 1;
             let owner = blood_path_prefix(blood_receiver_type(&source[..method_start])?);
@@ -2122,8 +2097,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// Resolve a legacy symbol request using the same path-class boundary as `search_symbol`.
-    /// This keeps target selection and the visible candidate rows in one filtered universe.
+    /// Apply the same path-class filter as `search_symbol` so selection cannot hide its target.
     pub(in crate::mcp::server) fn resolve_navigation_symbol_request_with_path_class(
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol: &str,

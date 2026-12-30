@@ -1,4 +1,4 @@
-//! Unit tests for post-selection guardrails that rescue runtime witnesses, diversify surfaces, and enforce result limits.
+//! Post-selection repairs must preserve witness coverage and respect the result limit.
 
 use super::*;
 use crate::domain::{EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, EvidenceDocumentRef};

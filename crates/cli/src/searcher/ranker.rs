@@ -133,8 +133,7 @@ pub(super) fn blend_hybrid_evidence(
     Ok(ranked.iter().map(RankedAnchor::to_evidence).collect())
 }
 
-/// A found place with its scores. Most of the thousands that a question finds take no part in the
-/// selection, so only those that do become evidence of their own.
+/// Borrow candidate data until the bounded anchor pool needs owned evidence.
 pub(super) struct RankedAnchor<'a> {
     pub(super) document: &'a HybridDocumentRef,
     anchor: &'a EvidenceAnchor,
@@ -149,7 +148,7 @@ impl RankedAnchor<'_> {
     }
 }
 
-/// The hits of the text search and those of paths count as one channel.
+/// Text hits and path witnesses share the lexical channel weight.
 pub(super) fn blend_hybrid_anchors<'a>(
     lexical_hits: [&'a [HybridChannelHit]; 2],
     graph_hits: &'a [HybridChannelHit],
@@ -229,7 +228,7 @@ pub(super) fn group_all_hybrid_ranked_evidence(
         corroborating_anchor_count: usize,
     }
 
-    // Counted once per excerpt, because a minified line can be megabytes long with thousands of anchors.
+    // Anchors on a minified line share the excerpt; tokenize it once.
     let mut excerpt_tokens = FxHashMap::<*const str, usize>::default();
     let mut anchor_priority = |entry: &HybridRankedEvidence| {
         let token_count = *excerpt_tokens

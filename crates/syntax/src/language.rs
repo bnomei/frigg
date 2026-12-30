@@ -20,7 +20,7 @@ pub(crate) const ERROR_COST_PER_SKIPPED_CHAR: u32 = 1;
 
 const LANGUAGE_VERSION_WITH_RESERVED_WORDS: u32 = 15;
 
-/// A grammar. It comes from a grammar crate and lives as long as the process.
+/// A grammar identified by the address of its process-wide tables.
 #[derive(Clone, Copy)]
 pub struct Language {
     pub(crate) tables: &'static LanguageTables,
@@ -105,15 +105,10 @@ pub(crate) struct TableEntry {
     pub(crate) is_reusable: bool,
 }
 
-/// The parse table of a grammar, and the entries of it that a parser read last.
-///
-/// The table is compressed, so finding an entry takes longer than all that the parser does with it,
-/// and most of a file uses the same few hundred entries. Each entry has one place in the cache, which
-/// it shares with others.
+/// Direct-mapped cache for repeated state and symbol lookups in the compressed parse table.
 pub(crate) struct ParseTable {
     language: &'static LanguageTables,
-    /// The entries in the lower half of each number, and what tells their states and symbols apart in
-    /// the upper half.
+    /// Low 16 bits: table entry. High 16 bits: tag distinguishing keys that share a slot.
     cache: Box<[u32; Self::PLACES]>,
 }
 
@@ -218,8 +213,7 @@ pub(crate) fn for_each_lookahead(
     }
 }
 
-/// Lists the tokens that can follow in `state` by their symbols, with their entries. The end of the
-/// file is not one of them. This takes less time than a [`lookup`] for each token of the grammar.
+/// Collects valid tokens and their entries in one pass over `state`, excluding end of input.
 pub(crate) fn valid_tokens(
     language: &LanguageTables,
     state: StateId,

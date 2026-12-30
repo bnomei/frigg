@@ -1,6 +1,6 @@
-//! Closing the gaps in an array after some of its entries went out of use.
+//! Stable compaction of parser arrays using a bitmap and prefix counts.
 
-/// Where the used entries of an array go. They keep their order.
+/// Maps each live index to the number of live entries before it.
 pub(crate) struct Moves {
     /// A bit for each entry in use.
     used: Vec<u64>,
@@ -44,7 +44,6 @@ impl Moves {
         self.before = before.collect();
     }
 
-    /// Where a used entry goes.
     #[inline]
     pub(crate) fn new_place(&self, place: u32) -> u32 {
         let (word, bit) = (place as usize / 64, place % 64);

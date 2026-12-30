@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! CLI integration tests for project-local Frigg adoption writes.
+//! Managed project files and host-specific skill installs through `frigg adopt`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -377,8 +377,7 @@ fn files_below(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// The skill comes from the binary, so a repository without `skills/` gets it too. Every file of
-/// the skill is for all hosts unless it is listed here.
+// New bundled files are shared by all hosts unless listed as exceptions below.
 #[test]
 fn adopt_cli_installs_the_skill_of_the_binary_for_every_host() {
     const CLAUDE_ONLY: &[&str] = &[
@@ -451,9 +450,7 @@ fn adopt_cli_installs_the_skill_of_the_binary_for_every_host() {
     }
 }
 
-/// The Claude skills-directory plugin already carries an MCP server and a PreToolUse hook.
-/// Combining it with the standalone project targets double-registers both, so adopt must say so —
-/// and must stay quiet when there is no overlap.
+// The Claude plugin registers both an MCP server and a PreToolUse hook.
 #[test]
 fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
     let root = temp_workspace_root("claude-plugin-overlap");
@@ -471,7 +468,6 @@ fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
 
     const WARNING: &str = "claude-duplicate-wiring";
 
-    // Plugin only: nothing to collide with.
     let plugin_only = run(&[
         "adopt",
         "--target",
@@ -486,7 +482,6 @@ fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
         stdout(&plugin_only)
     );
 
-    // Plugin plus the targets it already provides: warn.
     let overlapping = run(&[
         "adopt",
         "--target",
@@ -507,8 +502,7 @@ fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
         "warning should name the overlapping targets\nstdout:\n{overlap_output}"
     );
 
-    // Wiring left by an EARLIER run, with no target passed now. `hook` is excluded from marker
-    // detection, so this is invisible to the plan and must be detected on disk instead.
+    // Marker detection skips hooks, so the plugin-only run must also inspect existing settings.
     fs::remove_dir_all(home.join(".claude/skills/frigg-first-code-search"))
         .expect("remove installed plugin");
     let hook_first = run(&["adopt", "--target", "hook"]);
@@ -521,7 +515,6 @@ fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
         "a hook adopted by an earlier run must still be reported\nstdout:\n{after_hook_output}"
     );
 
-    // Same targets without the plugin: nothing to collide with.
     let _ = fs::remove_dir_all(home.join(".claude/skills/frigg-first-code-search"));
     let targets_only = run(&["adopt", "--target", "mcp-project", "--target", "hook"]);
     assert_success(&targets_only);

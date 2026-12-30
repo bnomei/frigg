@@ -1,7 +1,5 @@
-//! Retrieval projection persistence.
-//!
-//! `bundle` replaces and checks the projections of a snapshot, `blocks` stores and loads their rows,
-//! `rows` holds loaded rows.
+//! Retrieval projections are published as snapshot bundles and shared as blocks
+//! both in SQLite and in memory.
 
 #[path = "projection_store/blocks.rs"]
 mod blocks;

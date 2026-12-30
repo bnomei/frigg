@@ -1,9 +1,5 @@
-//! Which files cannot contain a searched text, without reading them.
-//!
-//! Most searches look for a word that few files have. For every searched file a bit set of its
-//! three-byte pieces is kept, ignoring case. A search reads a file only if all pieces of the text may
-//! be in it, or if the file has changed. A large file has such a set for each block of lines, and only
-//! the blocks that may match are read.
+//! Conservative trigram prefilter for literal and regex scans. Case-folded three-byte pieces
+//! can rule out unchanged files or line blocks; hash collisions only cause extra reads.
 
 use memchr::memmem;
 use regex_syntax::hir::{Class, Hir, HirKind};
@@ -12,25 +8,22 @@ mod store;
 
 pub(super) use store::{FilePiecesStore, KeptPieces, Known, KnownBlocks, settled_before};
 
-/// Bits of the largest set.
 const MAX_BITS: usize = 1 << 16;
-/// A set is halved while less than one bit in this many is set, so that few pieces are in it by
-/// accident.
+/// Limit bit density when folding sparse sets to control false positives.
 const BITS_PER_PIECE: usize = 2;
 
-/// What a text needs that matches a pattern.
+/// Necessary, not sufficient, conditions for a pattern match.
 #[derive(Debug, Clone)]
 pub(super) enum Needed {
-    /// Numbers of pieces, all of them.
+    /// Every listed trigram hash must be present.
     Pieces(Box<[u16]>),
     All(Vec<Needed>),
     Any(Vec<Needed>),
 }
 
 impl Needed {
-    /// `None` when a file without any known piece can match.
+    /// `None` disables pruning for short literals or lossy decoding artifacts.
     pub(super) fn by_text(text: &str) -> Option<Self> {
-        // Decoding puts this character in place of bytes that are not UTF-8.
         if text.contains('\u{fffd}') {
             return None;
         }
@@ -41,7 +34,7 @@ impl Needed {
         (!pieces.is_empty()).then(|| Self::Pieces(pieces.into()))
     }
 
-    /// `None` when a file without any known piece can match.
+    /// An unconstrained alternative disables pruning for the entire alternation.
     pub(super) fn by_regex(hir: &Hir) -> Option<Self> {
         match hir.kind() {
             HirKind::Capture(capture) => Self::by_regex(&capture.sub),
@@ -59,7 +52,7 @@ impl Needed {
                     if push_text(part, &mut text) {
                         continue;
                     }
-                    // The end of a line or word is between two characters, not one itself.
+                    // Zero-width assertions do not interrupt a literal run.
                     if !matches!(part.kind(), HirKind::Look(_)) {
                         needed.extend(Self::by_text(&std::mem::take(&mut text)));
                     }
@@ -88,7 +81,7 @@ impl Needed {
     }
 }
 
-/// Adds the text that a part of a regex stands for, if it is one text in any case.
+/// Extend a literal run only when the regex fragment has a single folded spelling.
 fn push_text(part: &Hir, text: &mut String) -> bool {
     match part.kind() {
         HirKind::Literal(literal) => {
@@ -148,7 +141,7 @@ fn for_each_piece(text: &[u8], mut visit: impl FnMut(u16)) {
     }
 }
 
-/// Memory to collect the pieces of one text after the other.
+/// Reusable scratch bitset for building file and block filters.
 pub(super) struct PieceSet(Box<[u64; MAX_BITS / 64]>);
 
 impl PieceSet {
@@ -156,7 +149,7 @@ impl PieceSet {
         Self(Box::new([0; MAX_BITS / 64]))
     }
 
-    /// Returns the pieces of a text in as few words as they need.
+    /// Fold into a power-of-two bitset so lookups can mask the original hash.
     pub(super) fn of(&mut self, text: &[u8]) -> Box<[u64]> {
         let mut add = |text: &[u8]| {
             for_each_piece(text, |piece| {

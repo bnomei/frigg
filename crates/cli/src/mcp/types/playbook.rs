@@ -1,4 +1,4 @@
-//! Playbook MCP wire types for playbook run, replay, and citation composition tools.
+//! MCP wire types and deep-search harness conversions for playbooks, traces, and citations.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -158,7 +158,7 @@ impl From<InternalDeepSearchTraceArtifact> for PlaybookRunResponse {
 }
 
 impl PlaybookReplayParams {
-    /// Converts public wire params into the deep-search harness playbook + expected trace.
+    /// Pairs the playbook with the trace that replay must match.
     pub fn into_internal(self) -> (InternalDeepSearchPlaybook, InternalDeepSearchTraceArtifact) {
         (self.playbook.into(), self.expected_trace_artifact.into())
     }

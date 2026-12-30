@@ -1,7 +1,4 @@
-//! Go language adapter for tree-sitter symbol extraction.
-//!
-//! Registered through the language registry for indexer symbol corpora and MCP structural tools;
-//! extension-gated parsing skips unrelated paths.
+//! Go symbol extraction treats packages as modules and distinguishes methods from functions.
 
 use std::path::Path;
 
@@ -15,7 +12,6 @@ pub(crate) fn is_go_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("go"))
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "package_clause" => {

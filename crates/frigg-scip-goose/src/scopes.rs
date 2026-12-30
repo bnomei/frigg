@@ -1,4 +1,4 @@
-//! What names mean inside of a function.
+//! Lexical scope and shadowing rules for Goose locals and nested overloads.
 
 use std::rc::Rc;
 
@@ -14,9 +14,9 @@ pub enum Kind {
     TypeParameter,
     /// Stands for a field or variant in `const for`.
     Accessor,
-    /// `it`, which no code declares.
+    /// Implicit block parameter `it`.
     Implicit,
-    /// `it` in a block, where nobody knows whether it is a variable around that block.
+    /// `it` could denote an enclosing variable rather than a block parameter.
     Unclear,
 }
 
@@ -27,13 +27,12 @@ pub struct Local {
     pub ty: Type,
 }
 
-/// A function in a block of another one.
 #[derive(Debug, Clone)]
 pub struct Nested {
     pub number: u32,
     pub signature: Rc<Signature>,
     pub start: usize,
-    /// Number of the block, and how many functions are around it.
+    /// Block ID and enclosing function depth.
     pub block: u32,
     pub level: u32,
 }
@@ -42,7 +41,7 @@ pub struct Nested {
 pub struct Scopes<'a> {
     locals: FxHashMap<&'a str, Vec<Local>>,
     functions: FxHashMap<&'a str, Vec<Nested>>,
-    /// The names in the order in which they were added, and whether they are functions.
+    /// Insertion log for rollback; the flag distinguishes functions from locals.
     added: Vec<(&'a str, bool)>,
 }
 
@@ -57,7 +56,7 @@ impl<'a> Scopes<'a> {
         self.added.push((name, true));
     }
 
-    /// A place to go back to with [`close`](Self::close).
+    /// Returns a checkpoint for [`close`](Self::close).
     pub fn open(&self) -> usize {
         self.added.len()
     }
@@ -76,7 +75,6 @@ impl<'a> Scopes<'a> {
         self.local(name).is_some() || self.functions.get(name).is_some_and(|all| !all.is_empty())
     }
 
-    /// The innermost variable or type parameter with a name.
     pub fn local(&self, name: &str) -> Option<&Local> {
         self.locals.get(name)?.last()
     }
@@ -87,8 +85,8 @@ impl<'a> Scopes<'a> {
         all.find(|local| matches!(local.kind, Kind::TypeParameter | Kind::Accessor))
     }
 
-    /// The functions with a name in the innermost block that has any. The code of the block sees
-    /// them after their declaration, and the functions in it see all of them.
+    /// Selects overloads from the innermost matching block. Nested functions see forward
+    /// declarations; the block itself sees only preceding declarations.
     pub fn functions(&self, name: &str, at: usize, level: u32, budget: &Budget) -> Vec<&Nested> {
         let all = self.functions.get(name).map_or(&[][..], Vec::as_slice);
         if !budget.spend(all.len()) {
@@ -101,7 +99,7 @@ impl<'a> Scopes<'a> {
         };
         let mut found = Vec::<&Nested>::new();
         for function in seen.take_while(|function| function.block == block) {
-            // One with the same parameters hides the earlier one.
+            // At the declaration level, a later identical signature shadows an earlier one.
             let is_hidden = |later: &&Nested| {
                 budget.spend(function.signature.parameters.len())
                     && later.signature.takes_the_same(&function.signature)

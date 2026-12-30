@@ -1,7 +1,4 @@
-//! CLI hooks that plan and run synchronous SCIP precise-artifact generation after index or init.
-//!
-//! Reuses the MCP server's generator selection and external-tool execution paths, then emits
-//! structured progress events and aggregate counters for operator-facing command summaries.
+//! Finish MCP server SCIP generation runs and report progress for `index` and `init`.
 
 use std::path::Path;
 
@@ -25,7 +22,6 @@ pub(crate) struct CliPreciseGenerationCounters {
 }
 
 impl CliPreciseGenerationCounters {
-    /// Merges counters from one repository run into a command-level roll-up.
     pub(crate) fn add(&mut self, other: Self) {
         self.generators += other.generators;
         self.succeeded += other.succeeded;
@@ -61,10 +57,8 @@ pub(crate) fn precise_counter_fields(counters: CliPreciseGenerationCounters) -> 
     ]
 }
 
-/// Finishes and reports the SCIP generation that has begun for one repository.
-///
-/// A failure is reported as a progress warning and returns zeroed counters so `index` and `init`
-/// can finish without treating generator errors as command failures.
+/// Planning errors produce a warning and zero counts. Individual generator failures count
+/// toward the summary without failing the command.
 pub(crate) fn run_cli_precise_generation(
     server: &FriggMcpServer,
     output: CliOutput,

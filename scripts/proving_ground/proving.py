@@ -27,7 +27,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SHOWCASES = HERE.parent.parent / "showcases"
 HOME = pathlib.Path(os.environ.get("FRIGG_PROVING_HOME", "~/frigg-corpora")).expanduser()
 ALL_PHASES = ("warm", "concurrent", "precise", "native", "edited")
-# Repeating every question on a large repository would take hours on the base commit.
+# Limit repeat passes on large corpora; every tier runs the fresh plan.
 LARGE_PHASES = ("precise", "edited", "semantic")
 
 
@@ -72,6 +72,7 @@ def git(root: pathlib.Path, *command: str) -> str:
 
 
 def prepare_corpus(corpus: dict) -> str:
+    """Prepare a disposable clone, forcing checkout when HEAD differs from the pinned commit."""
     root = checkout(corpus)
     if not (root / ".git").is_dir():
         root.mkdir(parents=True, exist_ok=True)
@@ -93,7 +94,7 @@ def prepare_corpus(corpus: dict) -> str:
 
 
 def planned(corpus: dict) -> tuple[pathlib.Path, list[dict]]:
-    """Return the clone and its questions, read while no other run has edited the files."""
+    """Load the plan under the corpus lock so another run's edits cannot affect the queries."""
     prepare_corpus(corpus)
     root = checkout(corpus)
     with golden.corpus_lock(root):
@@ -123,6 +124,7 @@ def scip_files(args) -> int:
 
 def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phases,
                fallback: pathlib.Path | None = None) -> None:
+    """Record corpora concurrently, leaving `.unfinished` markers for interrupted work."""
     binary = binary.expanduser().resolve(strict=True)
 
     def unfinished(corpus) -> pathlib.Path:
@@ -143,11 +145,11 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
             progress.unlink()
         return corpus["slug"], recording, started
 
-    # However this run ends, `compare` learns from these files what it still had to record.
+    # Mark every corpus before starting workers, including jobs that may never start.
     out.mkdir(parents=True, exist_ok=True)
     for corpus in corpora:
         unfinished(corpus).touch()
-    # Longest first, so one large repository does not run alone at the end.
+    # Start large corpora first to overlap them with shorter jobs.
     ordered = sorted(corpora, key=lambda c: -c["files"])
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         futures = [pool.submit(one, corpus) for corpus in ordered]
@@ -179,14 +181,18 @@ def phases_of(args) -> tuple[str, ...]:
 
 
 def recordings(folder: pathlib.Path) -> tuple[dict[str, pathlib.Path], set[str]]:
-    """The recordings in a directory by repository, and the repositories that a run did not finish."""
+    """Return recording paths and unfinished markers keyed by corpus directory name."""
     files = {p.name.removesuffix(".json.gz"): p for p in folder.glob("*.json.gz")}
     return files, {p.name.removesuffix(".unfinished") for p in folder.glob("*.unfinished")}
 
 
 def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift: bool,
                         chosen: set[str] | None = None) -> int:
-    """Compare all repositories that one of the two recordings has, or only the chosen ones."""
+    """Compare selected corpora, defaulting to the union of both recording directories.
+
+    Return 0 for a match, 1 for differences or missing recordings, and 2 for
+    incompatible inputs or insufficient baseline evidence. Drift alone passes.
+    """
     old_files, old_unfinished = recordings(old_dir)
     new_files, new_unfinished = recordings(new_dir)
     if not old_files:
@@ -200,7 +206,7 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
             (old_dir, old_files, old_unfinished),
             (new_dir, new_files, new_unfinished),
         ):
-            # A file of an unfinished repository is left from an earlier run.
+            # An unfinished marker takes precedence over any stale recording.
             if name in unfinished or name not in files:
                 state = "cut short" if name in unfinished else "missing"
                 print(f"{name.replace('__', '/', 1)}\n  recording {state} in {folder}")
@@ -291,7 +297,7 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
                     label = "drift" if entry["diagnostic"] else entry["kind"]
                     print(f"    {label:<8} {entry['where']}  {entry['detail']}")
             totals["failed"] += bool(strict)
-        # An answer that changes on repetition is a failure only when the base did not do it too.
+        # Only newly unstable answers fail the repeatability check.
         for query in sorted({*new["unstable"]} - {*old["unstable"]}):
             print(f"{slug}  {query}\n  the candidate contradicts its own first answer")
             for entry in new["unstable"][query]:
@@ -343,7 +349,7 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
 
 
 def accepted_reason(slug: str, query: str, strict: list[dict]) -> str | None:
-    """Return why this answer may differ, but only when it differs in exactly the listed way."""
+    """Require an exact match to the accepted difference list or its digest for this answer."""
     for entry in json.loads((HERE / "accepted.json").read_text()):
         if (entry["corpus"], entry["answer"]) == (slug, query):
             if entry["differences"] in (listed(strict), digest(strict)):
@@ -375,7 +381,7 @@ def check(args) -> int:
 
 
 def ask_at_once(args) -> int:
-    """Let many sessions ask one server while files change, with and without SCIP files."""
+    """Stress a shared server during edits, with and without available SCIP artifacts."""
     binary = args.binary.expanduser().resolve(strict=True)
     with_scip = [c for c in manifest() if c["slug"] in scip.INDEXERS and c["tier"] != "large"]
     failed = False
@@ -410,7 +416,7 @@ def ask_at_once(args) -> int:
 
 
 def ask_places(args) -> int:
-    """The navigation tools must agree with each other, with and without SCIP files."""
+    """Check navigation consistency in prepared clones with and without available SCIP artifacts."""
     binary = args.binary.expanduser().resolve(strict=True)
     failed = False
     for corpus in select(args):
@@ -438,6 +444,7 @@ def ask_places(args) -> int:
 
 
 def benchmark(args) -> int:
+    """Resume per-corpus timings only when the saved digest matches the requested binary."""
     binary = args.binary.expanduser().resolve(strict=True)
     busy = os.getloadavg()[0]
     if busy > 1.5:
@@ -468,7 +475,7 @@ def bench_report(args) -> int:
 
 
 def gate(args) -> int:
-    """Run every merge check on the working tree and stop at nothing, so one report has it all."""
+    """Collect merge-check logs and verdicts. Golden comparisons require a release build."""
     repository = HERE.parent.parent
     out = (args.out or HOME / "gates" / time.strftime("%Y%m%d-%H%M%S")).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -487,13 +494,13 @@ def gate(args) -> int:
         ("places", [sys.executable, str(HERE / "proving.py"), "places", "--binary",
                     str(repository / "target/release/frigg")], 1800),
     ]
-    # Cargo 1.92 sets this only at compile time, and the CLI tests read it while they run.
+    # CLI tests need the binary path at runtime; Cargo 1.92 sets it only at compile time.
     env = {**os.environ, "CARGO_BIN_EXE_frigg": str(repository / "target/debug/frigg")}
     results = []
     for name, command, limit in steps:
         log = out / f"{name.replace(' ', '-')}.log"
         with open(log, "w") as handle:
-            # A new session lets a timeout stop the hung test binary and not only cargo.
+            # Kill the whole process group on timeout, including Cargo's test binaries.
             process = subprocess.Popen(
                 command, cwd=repository, env=env, stdout=handle, stderr=subprocess.STDOUT,
                 start_new_session=True,
@@ -525,7 +532,7 @@ def gate(args) -> int:
 
 
 def recorded_corpora(directory_path: pathlib.Path) -> tuple[list[dict], set[str]]:
-    """The base recording decides which corpora and phases a gate needs."""
+    """Derive the gate's corpus selection and union of phases from the base recordings."""
     files = {path.name.removesuffix(".json.gz"): path for path in directory_path.glob("*.json.gz")}
     if not files:
         raise SystemExit(f"no recordings in {directory_path}")

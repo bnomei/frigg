@@ -1,7 +1,5 @@
-//! Reads annotations such as `---@param name type`, as LuaCATS describes them.
-//!
-//! <https://luals.github.io/wiki/annotations/> lists all of them. The ones that say nothing about
-//! the meaning of a name are left out.
+//! Parses the [LuaCATS annotations](https://luals.github.io/wiki/annotations/) that
+//! affect name resolution, including generics, overloads and inline casts.
 
 use frigg_syntax::Node;
 use rustc_hash::FxHashMap;
@@ -10,21 +8,19 @@ use crate::facts::{ANY, Alias, Class, Expr, List, NONE, Name, Set, SetKind, Type
 use crate::lower::{Lower, MAX_RESULTS};
 use crate::syntax::{Kind, NodeExt, Span};
 
-/// What the comments right before a statement, or behind it, say about it.
+/// Leading or trailing annotations associated with one statement.
 #[derive(Debug, Default)]
 pub(crate) struct Notes {
-    /// The last class or enum, as its number in the file.
+    /// File-local ID of the last annotated class or enum.
     pub class: Option<u32>,
     pub parameters: Vec<(Name, Span, TypeId)>,
     returns: Vec<TypeId>,
-    /// Other ways to call the function.
     overloads: Vec<TypeId>,
-    /// What `returns` and `overloads` say together, for all functions that the notes are about.
+    /// Shared result list for functions covered by this annotation block.
     pub results: List,
     /// From `@type`, one for each variable.
     pub types: Vec<TypeId>,
     generics: Vec<Name>,
-    /// From `@module`.
     pub module: Option<Name>,
 }
 
@@ -37,7 +33,7 @@ impl Notes {
             && self.module.is_none()
     }
 
-    /// Puts the results together when all lines are read. Returns `None` if the notes say nothing.
+    /// Unions overload results by position when a base return annotation is present.
     fn finish(mut self, lower: &mut Lower<'_>) -> Option<Self> {
         if self.is_empty() {
             return None;
@@ -71,18 +67,18 @@ impl Notes {
     }
 }
 
-/// The notes of a file by the row of the code that they are about.
+/// Pending annotations indexed by the row of the statement they describe.
 #[derive(Debug, Default)]
 pub(crate) struct AllNotes {
     before: FxHashMap<usize, Notes>,
-    /// With the place of the comment.
+    /// Trailing annotations include the comment's start offset.
     behind: FxHashMap<usize, (usize, Notes)>,
-    /// The types that `--[[@as type]]` gives to the expressions that end at these places.
+    /// `--[[@as type]]` casts indexed by the preceding expression's end offset.
     casts: FxHashMap<usize, TypeId>,
 }
 
 impl AllNotes {
-    /// Takes the notes for a node, so that nothing inside of it gets them again.
+    /// Consume annotations once so nested nodes cannot inherit the same notes.
     pub(crate) fn take(&mut self, node: Node<'_>, text: &str) -> Option<Notes> {
         if self.before.is_empty() && self.behind.is_empty() {
             return None;
@@ -92,13 +88,12 @@ impl AllNotes {
             return Some(notes);
         }
         let (start, _) = self.behind.get(&row)?;
-        // A comment inside of the node is about a part of it, and another node can follow.
+        // A nested or intervening statement may own this trailing annotation instead.
         let between = text.get(node.end_byte()..*start)?;
         let is_next = between.bytes().all(|byte| b" \t,;".contains(&byte));
         is_next.then(|| self.behind.remove(&row).map(|(_, notes)| notes))?
     }
 
-    /// Takes the type that a comment gives to the expression right before it.
     pub(crate) fn take_cast(&mut self, node: Node<'_>) -> Option<TypeId> {
         match self.casts.is_empty() {
             true => None,
@@ -107,7 +102,6 @@ impl AllNotes {
     }
 }
 
-/// Reads all annotations of a file.
 pub(crate) fn read_notes(lower: &mut Lower<'_>, root: Node<'_>) {
     let mut run = Notes::default();
     // The row after the last comment of the run.
@@ -119,7 +113,6 @@ pub(crate) fn read_notes(lower: &mut Lower<'_>, root: Node<'_>) {
         let start = comment.start_byte();
         let row = comment.start_position().row;
         if let Some(inner) = text.strip_prefix("--[") {
-            // `--[[@as type]]`.
             let inner = inner.trim_start_matches('=');
             let Some(inner) = inner
                 .strip_prefix('[')
@@ -153,7 +146,7 @@ pub(crate) fn read_notes(lower: &mut Lower<'_>, root: Node<'_>) {
     }
 }
 
-/// Reads a comment at `start` that has code before it in the same row.
+/// A trailing annotation applies only to code on the same line.
 fn read_behind(lower: &mut Lower<'_>, text: &str, place: usize, start: usize, row: usize) {
     let mut notes = Notes::default();
     read_line(lower, text, place, &mut notes, &mut None);
@@ -166,9 +159,8 @@ fn read_behind(lower: &mut Lower<'_>, text: &str, place: usize, start: usize, ro
     }
 }
 
-/// The class or function that the lines before were about.
+/// Declaration context shared by consecutive annotation lines.
 struct Around {
-    /// The class as the target of its fields.
     class: crate::facts::ExprId,
     generics: Vec<Name>,
 }
@@ -284,7 +276,6 @@ fn read_line(
         "return" => loop {
             let ty = reader.ty();
             notes.returns.push(ty);
-            // A name can follow.
             if !reader.has_comma_after_name() {
                 break;
             }
@@ -340,14 +331,13 @@ fn read_line(
     }
 }
 
-/// Reads the types in a line.
 struct Reader<'r, 'a> {
     text: &'r str,
-    /// The place of `text` in the file.
+    /// File offset corresponding to the start of `text`.
     start: usize,
     at: usize,
     lower: &'r mut Lower<'a>,
-    /// Whether something is nested too deep. Then nothing is known about the type around it.
+    /// Exceeding the nesting limit invalidates the entire enclosing type.
     is_cut: bool,
     generics: &'r [Name],
     class_generics: &'r [Name],
@@ -372,7 +362,6 @@ impl Reader<'_, '_> {
         found
     }
 
-    /// Skips a word that is followed by a space.
     fn word(&mut self, word: &str) {
         self.space();
         let after = self.rest().strip_prefix(word);
@@ -381,7 +370,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// Skips `(exact)`.
+    /// Class modifiers such as `(exact)` do not affect lookup.
     fn skip_group(&mut self) {
         if self.eat('(') {
             self.at += self.rest().find(')').map_or(self.rest().len(), |at| at + 1);
@@ -412,7 +401,7 @@ impl Reader<'_, '_> {
         Some((name, self.span(start, end)))
     }
 
-    /// A text between quotes, and its place without them.
+    /// Returns the contents and source span excluding the quotes.
     fn quoted(&mut self) -> Option<(Name, Span)> {
         let rest = self.rest();
         let quote = rest
@@ -438,7 +427,6 @@ impl Reader<'_, '_> {
         false
     }
 
-    /// Reads a whole type.
     fn ty(&mut self) -> TypeId {
         let ty = self.union(0);
         match self.is_cut {
@@ -447,7 +435,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// Goes to the end of the line. All names there are open.
+    /// Abandons the type and marks remaining identifiers open within the work budget.
     fn skip(&mut self) {
         self.is_cut = true;
         while self.at < self.text.len() && self.lower.budget.spend(1) {
@@ -463,7 +451,7 @@ impl Reader<'_, '_> {
     }
 
     fn union(&mut self, depth: u32) -> TypeId {
-        // `|` can stand before the first one.
+        // LuaCATS permits a leading `|` before the first union member.
         self.eat('|');
         let first = self.postfix(depth);
         let mut all = Vec::new();
@@ -668,7 +656,6 @@ impl Reader<'_, '_> {
     }
 }
 
-/// Adds a field that an annotation declares.
 impl Lower<'_> {
     fn add_typed_set(&mut self, table: u32, name: Name, span: Span, ty: TypeId) {
         let value = self.add_expr(Expr::Typed(ty));

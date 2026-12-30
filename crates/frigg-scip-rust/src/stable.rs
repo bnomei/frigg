@@ -1,8 +1,6 @@
-//! What stays the same from one run to the next.
-//!
-//! Numbers of definitions change with every edit. [`Ids`] names definitions by their symbol, and
-//! [`answers`] says for every [`Question`] about the project what the answer looks like. A file has
-//! to be resolved again only when an answer that it used is another one now.
+//! Stable question keys and answer fingerprints for incremental Rust resolution.
+//! Run-local definition numbers can shift after edits; persisted dependencies use
+//! symbol keys and name spellings instead.
 
 use frigg_scip::{Key, Mixer, Symbols};
 use rayon::prelude::*;
@@ -34,31 +32,31 @@ fn hash_text(text: &str) -> u64 {
     mixer.finish()
 }
 
-/// What a file can want to know about the rest of the project.
+/// Dependencies recorded during resolution, before conversion to stable keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Question {
-    /// What a definition says, with its types and the names of its members.
+    /// Signature, members and resolution-relevant attributes.
     Def(DefId),
-    /// Whether a module is a file, and whether it can have names that are not known.
+    /// File presence and possible foreign imports.
     Module(ModuleId),
-    /// What a name means in every scope that has it.
+    /// Bindings of one spelling across all scopes.
     Scope(Name),
-    /// Whether anything in the project has this name.
+    /// Project-wide name presence.
     Declared(Name),
-    /// Members with a name in the impls of a type.
+    /// Inherent members by receiver head and name.
     Inherent(Head, Name),
-    /// Traits that have a member with a name.
+    /// Traits declaring this member name.
     TraitsWith(Name),
-    /// Impls of a trait for a type, or those for all types.
+    /// Trait impls for a receiver head or the blanket impl bucket.
     Impls(DefId, Option<Head>),
 }
 
-/// The symbols of everything in a project.
+/// Maps run-local IDs to stable SCIP keys.
 #[derive(Debug, Default)]
 pub(crate) struct Ids {
     defs: Vec<Option<Key>>,
     modules: Vec<Option<Key>>,
-    /// Variants, fields with a name, and type parameters.
+    /// Variants, named fields and type parameters.
     parts: FxHashMap<Target, Key>,
 }
 
@@ -93,7 +91,6 @@ impl Ids {
         builder.ids
     }
 
-    /// The symbol that a target has, if it is known what declares it.
     pub(crate) fn symbol(&self, target: Target) -> Option<frigg_scip::Target> {
         let key = match target {
             Target::Def(def) => self.defs[def.0 as usize],
@@ -138,7 +135,7 @@ impl Ids {
         mixer.finish()
     }
 
-    /// A number for a question that a later run understands. `text` gives the text of a name.
+    /// Replace run-local IDs with stable symbol and spelling hashes.
     pub(crate) fn key<'t>(&self, question: Question, text: impl Fn(Name) -> &'t str) -> u64 {
         let name = |name: Name| hash_text(text(name));
         let (kind, one, other) = match question {
@@ -183,7 +180,7 @@ impl IdBuilder<'_> {
         }
         let module = self.project.module(id);
         let key = match module.def {
-            // Symbols do not mention blocks, so all blocks of a function count as one.
+            // Blocks have no separate scope descriptor in the enclosing function's symbol.
             Some(def) if module.is_block => match self.project.around(def) {
                 Around::Def(around) => self.def(around),
                 Around::Module(around) => self.module(around),
@@ -196,7 +193,7 @@ impl IdBuilder<'_> {
     }
 }
 
-/// What the symbol of a definition starts with.
+/// Enclosing symbol for a definition.
 pub(crate) enum Around {
     Def(DefId),
     Module(ModuleId),
@@ -208,7 +205,6 @@ impl Project {
         if let Some(container) = def.container {
             return Around::Def(container);
         }
-        // A block belongs to the function that it is in.
         match self.owner(id) {
             Some(owner) if matches!(self.item(id).data, ItemData::Block) => Around::Def(owner),
             _ => Around::Module(def.module),
@@ -216,7 +212,6 @@ impl Project {
     }
 }
 
-/// Fingerprints of everything that a question can be about.
 struct Prints<'p> {
     project: &'p Project,
     ids: &'p Ids,
@@ -344,7 +339,7 @@ impl Prints<'_> {
         self.reach(mixer, self.project.reach_of(visibility, id, scope));
     }
 
-    /// Everything about a definition that code elsewhere can depend on.
+    /// Include every definition property visible to another file's resolver.
     fn def(&self, id: DefId, derived: &[u64]) -> u64 {
         let project = self.project;
         let item: &Item = project.item(id);
@@ -395,7 +390,7 @@ impl Prints<'_> {
                 ..
             } => {
                 mix_flag(to, *is_negative);
-                // Traits from outside have nothing but their name.
+                // External traits lack local definition IDs; include their final path names.
                 let bounds = item.generics.bounds();
                 let bounds = bounds.flat_map(|list| &project.ast(id).bounds[list.range()]);
                 for path in bounds.chain(implemented) {
@@ -421,7 +416,7 @@ impl Prints<'_> {
             ItemData::MacroRules { rules, is_exported } => {
                 mix_text(to, &rules.text);
                 mix_flag(to, *is_exported);
-                // It decides what some rules match.
+                // Fragment matching uses the defining crate's edition.
                 to.number(u64::from(project.crate_at(project.def(id).module).edition));
             }
             ItemData::MacroCall { arguments, .. } => mix_text(to, &arguments.text),
@@ -490,15 +485,14 @@ impl Prints<'_> {
     }
 }
 
-/// The key of the question what a file depends on without asking.
+/// Implicit dependency on a file's crate context and work allowance.
 pub(crate) fn key_of_file(path: &str) -> u64 {
     let mut mixer = Mixer::new(7);
     mixer.bytes(path.as_bytes());
     mixer.finish()
 }
 
-/// The fingerprint of every answer, by [`Ids::key`] or [`key_of_file`]. A question that is not here
-/// has no answer.
+/// Precompute fingerprints by stable question or file key. Missing keys represent misses.
 pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     let prints = Prints { project, ids };
     let key = |question| ids.key(question, |name| project.names.text(name));
@@ -517,8 +511,8 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     });
     let mut answers = FxHashMap::from_iter(defs.collect::<Vec<_>>());
 
-    // The modules inside each scope with macros, in the order of the text. Which macros the files of
-    // a module can see depends on what comes before it.
+    // Textual macro scope depends on which child modules precede each macro.
+    // Hash ordered prefixes so movement across a module boundary invalidates callers.
     let mut inside = FxHashMap::<ModuleId, Vec<(TextPlace, u64)>>::default();
     for number in 0..project.modules.len() as u32 {
         let module = project.module(ModuleId(number));
@@ -544,7 +538,6 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
         .map(ModuleId);
     let modules = modules.map(|id| {
         let module = project.module(id);
-        // What the scope says about names.
         let mut said = Vec::new();
         let mut add = |name: Name, mixer: Mixer| said.push((name, mixer.finish()));
         let mut mixer = Mixer::new(0);
@@ -568,7 +561,7 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
             mix_removal(&mut mixer, entry.removal);
             mix_removal(&mut mixer, entry.disputed_by);
             add(name, mixer);
-            // Methods of a trait can be called where the trait has another name.
+            // Importing a trait under an alias also exposes methods under its original identity.
             if let (Space::Types, Res::Def(def)) = (space, entry.res)
                 && project.is_trait(def)
                 && project.item(def).name != name
@@ -598,10 +591,10 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
         }
         (answer, said)
     });
-    // Scopes have no order, so what they say about a name is added up.
+    // Wrapping sums make per-name fingerprints independent of scope order.
     let mut scopes = FxHashMap::<Name, u64>::default();
     for ((key, answer), said) in modules.collect::<Vec<_>>() {
-        // Blocks share their question with others.
+        // Multiple blocks can contribute to the same module key.
         let sum: &mut u64 = answers.entry(key).or_default();
         *sum = sum.wrapping_add(answer);
         for (name, print) in said {
@@ -634,7 +627,7 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
         answers.insert(key(Question::Impls(*implemented, *head)), mixer.finish());
     }
     for (path, module) in project.files.iter().zip(&project.module_of_file) {
-        // A file can need more than a smaller share of the work allows.
+        // A smaller per-file allowance can change which references remain open.
         let mut mixer = Mixer::new(min_work(project.files.len()) as u64);
         mix_flag(&mut mixer, project.unread.any);
         mix_flag(&mut mixer, project.unread.manifests);
@@ -646,7 +639,7 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     answers
 }
 
-/// Mixes in the crate that a file is in and its place there.
+/// Include module identity, crate settings and visible dependencies in file invalidation.
 fn surroundings(mixer: &mut Mixer, project: &Project, ids: &Ids, module: ModuleId) {
     let krate = project.crate_at(module);
     mixer.number(ids.module(module));

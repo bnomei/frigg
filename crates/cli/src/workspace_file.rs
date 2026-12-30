@@ -1,17 +1,14 @@
-//! Opens the files of a workspace, and only those.
-//!
-//! A path can turn into a link that leads out of the workspace at any time, also right after a check
-//! of the path. So the check is part of opening: no link is followed on the way to the file. All text
-//! and facts that Frigg shows of a file have to come from here.
+//! Workspace reads with open-time symlink checks on Linux and macOS 11+.
+//! A containment check alone cannot prevent a symlink swap before the file opens.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-/// Opens a file that is inside of `root` at this moment. Links are fine if they lead to such a file.
+/// Accepts symlinks that resolve inside `root` and opens the resolved path without following links.
 ///
-/// A hard link is no different from the file itself. Systems other than Linux and macOS open the file
-/// without a check, so there the path has to be checked before.
+/// Hard links are ordinary files. Outside Linux and macOS, callers must check containment
+/// themselves because this delegates directly to [`File::open`].
 pub(crate) fn open(root: &Path, path: &Path) -> io::Result<File> {
     if cfg!(not(any(target_os = "linux", target_os = "macos"))) {
         return File::open(path);
@@ -31,26 +28,25 @@ pub(crate) fn open(root: &Path, path: &Path) -> io::Result<File> {
     open_without_links(&target)
 }
 
-/// Like [`std::fs::read`], for a file inside of `root`.
+/// Reads bytes with the platform-specific checks of [`open`].
 pub(crate) fn read(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
     let mut content = Vec::new();
     open(root, path)?.read_to_end(&mut content)?;
     Ok(content)
 }
 
-/// Like [`std::fs::read_to_string`], for a file inside of `root`.
+/// Reads UTF-8 with the platform-specific checks of [`open`].
 pub(crate) fn read_to_string(root: &Path, path: &Path) -> io::Result<String> {
     let mut text = String::new();
     open(root, path)?.read_to_string(&mut text)?;
     Ok(text)
 }
 
-/// Whether an error of [`open`] says that there is no such file inside of the workspace. It can be
-/// that the file went away, or that something on the way to it is a link to the outside.
+/// Treat missing paths and containment failures as absent from the workspace.
 pub(crate) fn is_not_inside(error: &io::Error) -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if error.raw_os_error() == Some(libc::ELOOP) {
-        // It turned into a link again.
+        // A symlink may have replaced a component after canonicalization.
         return true;
     }
     error.raw_os_error().is_none()
@@ -60,8 +56,7 @@ pub(crate) fn is_not_inside(error: &io::Error) -> bool {
         )
 }
 
-/// Every opened file pays for this check, so it only compares bytes. A path that is written in another
-/// way is no error: [`open`] then finds out where it leads.
+/// A byte-prefix mismatch or `..` requires canonicalization, not immediate rejection.
 fn is_written_below(root: &Path, path: &Path) -> bool {
     let path = path.as_os_str().as_encoded_bytes();
     path.strip_prefix(root.as_os_str().as_encoded_bytes())
@@ -73,7 +68,7 @@ fn is_written_below(root: &Path, path: &Path) -> bool {
 #[cfg(target_os = "linux")]
 fn open_without_links(path: &Path) -> io::Result<File> {
     use std::sync::OnceLock;
-    // Linux has the call since 5.6, and some containers forbid it.
+    // Probe once: pre-5.6 kernels lack openat2 and some containers block it.
     static HAS_CALL: OnceLock<bool> = OnceLock::new();
     let has_call = HAS_CALL.get_or_init(|| {
         let tried = linux::open_without_links(Path::new("/"));
@@ -132,7 +127,7 @@ mod linux {
         })
     }
 
-    /// Opens every directory on the way from the one before.
+    /// Resolve each component relative to its open parent with `O_NOFOLLOW`.
     pub(super) fn open_step_by_step(path: &Path) -> io::Result<File> {
         let mut parts = path.components();
         if parts.next() != Some(Component::RootDir) {

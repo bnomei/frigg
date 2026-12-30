@@ -1,7 +1,7 @@
-//! Tests that every language needs.
+//! Shared resolver checks for incremental equivalence, incomplete input and depth limits.
 //!
 //! ```ignore
-//! // Every part of a file has some variants, and an edit exchanges or removes one.
+//! // Each edit replaces or removes one part.
 //! check::edits(&Go, &[
 //!     ("go.mod", &[&["module example.com/app\n"]]),
 //!     ("a.go", &[
@@ -15,12 +15,8 @@
 //! ], 50);
 //! ```
 //!
-//! Then give a project to [`moves`], [`unreadable_files`], [`broken_code`] and [`broken_states`], and
-//! nested code to [`nesting`].
-//!
-//! Give [`edits`] parts for everything that one file can learn from another. It is the test that
-//! finds what the design of this crate cannot rule out, such as an order that changes from run to
-//! run.
+//! Vary each cross-file dependency in [`edits`] to expose missing invalidations and
+//! order-dependent results.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,10 +24,10 @@ use crate::budget::MAX_DEPTH;
 use crate::stored::hash_bytes;
 use crate::{Document, File, Language, OPEN_PREFIX, OUTSIDE_PREFIX, Place, Summary, update};
 
-/// The texts of a project by their paths.
+/// In-memory project in repository path order.
 pub type Texts = BTreeMap<String, String>;
 
-/// A run and everything that it said.
+/// Complete test snapshot, including documents reused from the previous run.
 #[derive(Debug, Clone, Default)]
 pub struct Run {
     pub documents: BTreeMap<String, Document>,
@@ -50,13 +46,12 @@ impl Random {
     }
 }
 
-/// Resolves the names of a project, and continues from an earlier run if there is one.
+/// Indexes in-memory sources from scratch or from a previous snapshot.
 pub fn run<L: Language>(language: &L, texts: &Texts, earlier: Option<&Run>) -> Run {
     run_at(language, texts, earlier, 0, None)
 }
 
-/// Another `time` makes all files look as if they were written again. A file that is `unreadable` is
-/// listed all the same.
+/// Vary signatures independently of text. Unreadable paths remain in the file list.
 fn run_at<L: Language>(
     language: &L,
     texts: &Texts,
@@ -111,15 +106,14 @@ fn assert_same(next: &Run, fresh: &Run, what: &str) {
     assert!(next.state == fresh.state, "the state, {what}");
 }
 
-/// Continuing after an edit has to say the same as starting again.
+/// Checks incremental documents and state against fresh runs and requires some reuse.
 ///
-/// `files` are paths with the parts of the file. Of every part the file has one of the variants,
-/// or none. `projects` is how many are put together from them; the variable `EDITS_PROJECTS` sets
-/// another number.
+/// Each path has ordered parts, each omitted or selected from a nonempty list of
+/// variants. `EDITS_PROJECTS` overrides the number of generated projects.
 pub fn edits<L: Language>(language: &L, files: &[(&str, &[&[&str]])], projects: u64) {
     let from_outside = std::env::var("EDITS_PROJECTS").ok();
     let from_outside = from_outside.and_then(|count| count.parse().ok());
-    // Reading the library takes long for some languages.
+    // Reuse only bundled declarations for the fresh baseline.
     let empty = run(language, &Texts::new(), None);
     let parts = files.iter();
     let parts = parts.flat_map(|(path, parts)| parts.iter().map(move |part| (*path, *part)));
@@ -127,7 +121,7 @@ pub fn edits<L: Language>(language: &L, files: &[(&str, &[&[&str]])], projects: 
     let mut kept = 0;
     for seed in 0..from_outside.unwrap_or(projects) {
         let mut random = Random(seed);
-        // Every part has one more choice, which is to be left out.
+        // One past the last variant means omission.
         let choices = parts.iter().map(|(_, variants)| match random.below(8) {
             0 => variants.len(),
             _ => random.below(variants.len()),
@@ -163,8 +157,8 @@ pub fn edits<L: Language>(language: &L, files: &[(&str, &[&[&str]])], projects: 
     assert!(kept > 0, "every edit resolved every file again");
 }
 
-/// An empty line at the start of a file leads to no work in other files, and the same texts with
-/// other times lead to none at all.
+/// Checks that a leading newline invalidates only its file and changed timestamps
+/// alone invalidate nothing.
 pub fn moves<L: Language>(language: &L, texts: &Texts) {
     let first = run(language, texts, None);
     let again = run_at(language, texts, Some(&first), 1, None);
@@ -186,13 +180,11 @@ pub fn moves<L: Language>(language: &L, texts: &Texts) {
     }
 }
 
-/// A file that is listed but cannot be read, because it is too large for example, could contain
-/// anything. Without it, a name can only be linked to what it is linked to with it, or be open. It
-/// can only be missing if nothing has that name any more, and only be from outside if it is with the
-/// file too. When the file can be read later, it is as if it always could, and when it is deleted, as
-/// if it was never there.
+/// Checks that losing access to a listed file can open references but cannot
+/// redirect them or introduce outside targets. Uses of remaining project names
+/// must stay visible. Recovery and deletion must match fresh runs.
 ///
-/// Say in a comment why a language cannot keep to this for the files in `except`.
+/// Document the reason for each excluded path in `except` at the call site.
 pub fn unreadable_files<L: Language>(language: &L, texts: &Texts, except: &[&str]) {
     let empty = run(language, &Texts::new(), None);
     let complete = run(language, texts, Some(&empty));
@@ -207,7 +199,7 @@ pub fn unreadable_files<L: Language>(language: &L, texts: &Texts, except: &[&str
         assert_same(&again, &complete, &format!("after {path} could be read"));
         let mut others = texts.clone();
         others.remove(path);
-        // A run in which another text changed too looks for what is still true in its own way.
+        // Exercise deletion alone and alongside an edit to another document.
         for edited in [None, without.documents.keys().rfind(|other| *other != path)] {
             if let Some(text) = edited.and_then(|other| others.get_mut(other)) {
                 text.insert(0, '\n');
@@ -221,7 +213,6 @@ pub fn unreadable_files<L: Language>(language: &L, texts: &Texts, except: &[&str
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// What a run says about names that it cannot know without `unreadable`.
 fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str) -> Vec<String> {
     let lines = lines_of(texts);
     let [known, less] = [complete, without].map(|run| {
@@ -237,7 +228,7 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
     });
     let mut names = BTreeSet::new();
     for (path, document) in &without.documents {
-        // Nobody takes a local variable for what is in another file.
+        // Local definitions cannot satisfy cross-file references.
         let is_local = |symbol: u32| document.symbols[symbol as usize].starts_with("local ");
         let defined = document.occurrences.iter();
         let defined = defined.filter(|one| one.is_definition && !is_local(one.symbol));
@@ -270,7 +261,7 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
         let mentioned = mentioned.collect::<BTreeSet<_>>();
         let (expected, found) = (links(document), links(found));
         for (place, symbols) in &expected {
-            // Paths in strings are no names, so there is no way to say that they are open.
+            // String paths cannot be represented as open identifiers.
             let name = name_at(&lines, path, *place);
             let is_link = symbols
                 .iter()
@@ -287,7 +278,7 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
             let expected = expected.collect::<Vec<_>>();
             for symbol in symbols {
                 let places = less.get(&unique(path, symbol));
-                // The name of a symbol can depend on other files.
+                // Symbol spelling can change while definition sites remain stable.
                 let is_same = |other: &&String| {
                     *other == symbol
                         || places.is_some() && known.get(&unique(path, other)) == places
@@ -305,8 +296,7 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
     wrong
 }
 
-/// Broken code ends no run, and continuing after it says the same as starting again. `count` is
-/// how often a file is broken.
+/// Checks incremental equivalence after `count` random source mutations.
 pub fn broken_code<L: Language>(language: &L, texts: &Texts, count: u64) {
     let empty = run(language, &Texts::new(), None);
     let intact = run(language, texts, Some(&empty));
@@ -341,12 +331,12 @@ pub fn broken_code<L: Language>(language: &L, texts: &Texts, count: u64) {
     }
 }
 
-/// What a run says about the names in a project.
+/// Reference coverage and targets for comparison across nesting depths.
 #[derive(Default)]
 struct Names {
-    /// How many places of a name are mentioned.
+    /// Occurrence counts by spelling.
     mentioned: BTreeMap<String, usize>,
-    /// Names with the code that declares what they are linked to.
+    /// Targets identified by declaration text rather than shifting offsets.
     links: BTreeSet<(String, String)>,
 }
 
@@ -378,7 +368,7 @@ fn name_at<'t>(lines: &BTreeMap<&str, Vec<&'t str>>, path: &str, place: Place) -
     }
 }
 
-/// Numbers of local symbols mean something else in every file.
+/// Local symbol numbers are unique only within a file.
 fn unique<'r>(path: &'r str, symbol: &'r str) -> (&'r str, &'r str) {
     match symbol.starts_with("local ") {
         true => (path, symbol),
@@ -430,7 +420,6 @@ impl Names {
     }
 }
 
-/// How often a name is written in the files of a project.
 fn count(texts: &Texts, name: &str) -> usize {
     let is_part =
         |sign: Option<char>| sign.is_some_and(|sign| sign.is_alphanumeric() || sign == '_');
@@ -444,20 +433,11 @@ fn count(texts: &Texts, name: &str) -> usize {
     all.sum()
 }
 
-/// Code that is nested too deep is not known, and must not look like something else.
+/// Checks that depth cutoffs open references rather than redirecting or hiding them.
 ///
-/// `nested` gives a project in which something is nested as often as the number says, such as
-/// `f(f(f(x)))` for 3. The number must not change what a name means. Then every name that is linked
-/// has to be linked to the same at every depth or be open, and none can be missing.
-///
-/// Let a name at every level depend on what is inside, as in `((x.y).y).y`. The wrong link is next
-/// to the place where a language stops, and further outside nothing shows it.
-///
-/// Things count as the same if the code looks the same where they are declared, up to the end of
-/// the line. So give another line to what a wrong link could lead to.
-///
-/// Call this for everything that a language follows with [`Budget::deeper`](crate::Budget::deeper):
-/// expressions, types, blocks, and declarations inside of others.
+/// `nested(depth)` must preserve name meanings. Make each level depend on the inner
+/// result, as in `((x.y).y).y`, to expose errors near the [`crate::Budget::deeper`] limit.
+/// Distinguish competing declarations by their text from the name to the line end.
 pub fn nesting<L: Language>(language: &L, nested: impl Fn(usize) -> Texts) {
     let empty = run(language, &Texts::new(), None);
     let names_at = |depth: usize| {
@@ -468,18 +448,18 @@ pub fn nesting<L: Language>(language: &L, nested: impl Fn(usize) -> Texts) {
     };
     let (texts, _, few) = names_at(3);
     assert!(!few.links.is_empty(), "no name is linked");
-    // Others are also written where they are no names, for example in comments.
+    // Exclude spellings also found in comments or other non-name contexts.
     let complete = few.mentioned.iter();
     let complete = complete.filter(|(name, mentioned)| count(&texts, name) == **mentioned);
     let complete = complete.map(|(name, _)| name).collect::<Vec<_>>();
-    // A language can go several levels deeper for each that is written, and some around all.
+    // One syntax level can require several recursive calls.
     let limit = MAX_DEPTH as usize;
     let depths = (1..=8).flat_map(|levels| (limit - 12) / levels..=limit / levels + 1);
     for depth in depths.chain([1_000, 10_000]) {
         let (texts, summary, deep) = names_at(depth);
         let wrong = deep.links.difference(&few.links).next();
         assert_eq!(wrong, None, "a wrong link at a depth of {depth}");
-        // The summary tells about files that are not complete.
+        // Incomplete documents may omit occurrences but must not introduce wrong links.
         if summary.unfinished > 0 {
             continue;
         }
@@ -491,11 +471,11 @@ pub fn nesting<L: Language>(language: &L, nested: impl Fn(usize) -> Texts) {
     }
 }
 
-/// A damaged state is not used, and one that somebody forged ends no run and does not make it
-/// long. `count` is how many are tried of each.
+/// Checks version rejection and `count` cases each of corruption and resealed mutations.
+/// Corrupt state must rebuild cleanly; resealed state must not prevent completion.
 pub fn broken_states<L: Language>(language: &L, texts: &Texts, count: u64) {
     let fresh = run(language, texts, None);
-    // Something to do that uses the rest of the state.
+    // Force resolution past the unchanged-text fast path.
     let mut edited = texts.clone();
     if let Some(text) = fresh
         .documents
@@ -531,7 +511,7 @@ pub fn broken_states<L: Language>(language: &L, texts: &Texts, count: u64) {
         let mut forged = fresh.clone();
         forged.state.truncate(intact);
         for _ in 0..=random.below(4) {
-            // The version at the start stays, because without it nothing else is read.
+            // Keep the version to exercise decoding past the header.
             let at = 8 + random.below(forged.state.len() - 8);
             let end = (at + 1 + random.below(12)).min(forged.state.len());
             match random.below(4) {
@@ -546,7 +526,7 @@ pub fn broken_states<L: Language>(language: &L, texts: &Texts, count: u64) {
             }
         }
         seal(&mut forged.state);
-        // What it says about files that did not change cannot be checked. It only has to end.
+        // Checksums do not authenticate cached facts for unchanged files.
         run(language, &edited, Some(&forged));
     }
 }

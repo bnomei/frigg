@@ -1,4 +1,4 @@
-//! Unit tests for search-intent rule activation across docs, contract, runtime-config, and test-witness query shapes.
+//! Intent rules distinguish witness goals from incidental path and language tokens.
 
 use crate::domain::{
     ArtifactBias, FrameworkHint, PlannerStrictness, PlaybookReferencePolicy, SearchGoal,

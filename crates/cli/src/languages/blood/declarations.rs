@@ -1,8 +1,6 @@
-//! What the resolver knows about every declaration: its name, its types, and where it is.
-//!
-//! Each file is parsed on its own and only [`FileDeclarations`] stays in memory. Names in types can
-//! only be looked up once all files are read, which [`Project::new`] does. Files then ask through a
-//! [`ProjectView`], which remembers what their answers depend on.
+//! Blood declaration index and lookup dependencies. [`FileDeclarations`] retains names,
+//! types and positions without syntax trees. [`Project::new`] resolves type names across
+//! files; [`ProjectView`] records the lookups needed for incremental invalidation.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -24,18 +22,18 @@ use super::{MAX_DECLARATIONS, MAX_NAME_BYTES, last_segment, path_prefix, starts_
 
 pub(super) type ItemId = u32;
 
-/// Marks items of the standard library, which are in no file of the project.
+/// File ID reserved for standard library declarations outside the project.
 pub(super) const OUTSIDE: u32 = u32::MAX;
 
-/// Name of a type that is written as a keyword.
+/// Built-in type keyword.
 type Scalar = &'static str;
 
 const SCALARS: [Scalar; 13] = [
     "bool", "str", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "f32", "f64",
 ];
 
-/// `std` items that need no path, apart from those directly in `std`. Follows the prelude in
-/// `compiler/resolve/names.blood` of the Blood compiler.
+/// Nested `std` items available unqualified via the Blood compiler's prelude
+/// (`compiler/resolve/names.blood`).
 const NESTED_PRELUDE: [&str; 4] = [
     "std.mem.Arena",
     "std.sync.Shared",
@@ -43,26 +41,26 @@ const NESTED_PRELUDE: [&str; 4] = [
     "std.sync.Atomic",
 ];
 
-/// Types nest at most this deep, and have fewer than [`MAX_TYPE_PARTS`] parts. What is deeper, and
-/// all of a larger type, reads as [`TypeExpr::Unknown`].
+/// Excess nesting yields [`TypeExpr::Unknown`] for that subtree; exhausting
+/// [`MAX_TYPE_PARTS`] makes the entire type unknown.
 const MAX_TYPE_DEPTH: u32 = 32;
 pub(super) const MAX_TYPE_PARTS: u32 = 200;
-/// Of a declaration with more type parameters only the name is known.
+/// Retain only the declaration name when its type parameter list exceeds this limit.
 const MAX_TYPE_PARAMETERS: usize = 64;
-/// A layer provides one or two services.
+/// Maximum number of service types retained per layer.
 const MAX_SERVICES: usize = 32;
-/// Declarations nest deeper than this only in broken sources.
+/// Bounds recursive collection of malformed nested declarations.
 const MAX_ITEM_DEPTH: u32 = 64;
-/// More items than this with one name are not told apart by their directory.
+/// Skip directory-based disambiguation above this many same-name declarations.
 const MAX_SAME_NAMES: usize = 64;
 
-/// A type as the source writes it.
+/// Declared type before substitution of generic arguments.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) enum TypeExpr {
     Unknown,
-    /// A type parameter, or a type that is not declared in the project or in `std`.
+    /// A type parameter or a path not yet resolved to an item.
     Name(Box<str>, Box<[TypeExpr]>),
-    /// Only in a [`Project`], because the number means nothing in another run.
+    /// Item IDs are local to one [`Project`] and must not enter persisted state.
     #[serde(skip)]
     Item(ItemId, Box<[TypeExpr]>),
     Scalar(#[serde(deserialize_with = "scalar")] Scalar),
@@ -74,8 +72,7 @@ pub(super) enum TypeExpr {
 }
 
 impl TypeExpr {
-    /// Whether it has at most [`MAX_TYPE_PARTS`] parts. All types that a [`FileDeclarations`] reads
-    /// from a source do, but a state can hold others if someone else wrote it.
+    /// Rechecks the part budget for types restored from state rather than parsed from source.
     pub(super) fn is_small(&self) -> bool {
         self.fits(&mut MAX_TYPE_PARTS.clone())
     }
@@ -104,7 +101,7 @@ fn scalar<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Scalar, D::Error
     scalar.ok_or_else(|| serde::de::Error::custom("unknown scalar type"))
 }
 
-/// Where a name is. Lines and columns count from zero, and columns count bytes.
+/// Zero-based source position with column and length in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(from = "[u32; 3]", into = "[u32; 3]")]
 pub(super) struct Position {
@@ -154,7 +151,7 @@ pub(super) enum ItemKind {
     Layer,
 }
 
-/// Which files can use a declaration.
+/// File and package restrictions on declaration lookup.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) enum Visibility {
     #[default]
@@ -170,7 +167,7 @@ impl Visibility {
     }
 }
 
-/// Where a name is written, which decides what it can leave out.
+/// Implicit qualifiers available at a reference site.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Scope<'a> {
     pub namespace: &'a str,
@@ -178,12 +175,12 @@ pub(super) struct Scope<'a> {
     pub owner: &'a str,
 }
 
-/// What a name declares, seen from one place.
+/// Only `Nothing` permits fallback to a lower-priority scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Found {
     Nothing,
     One(ItemId),
-    /// Several declarations, and nothing tells which one is meant.
+    /// Ambiguous or over-budget lookup.
     Unclear,
 }
 
@@ -200,8 +197,7 @@ impl Found {
     }
 }
 
-/// The state of a run holds one for each declaration of a project. So here and in what it consists
-/// of, the state has short names for the fields, and only those that are not empty.
+/// One declaration in incremental state. Short field keys and omitted defaults limit state size.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Item {
     #[serde(rename = "k")]
@@ -221,7 +217,7 @@ pub(super) struct Item {
     pub position: Position,
     #[serde(rename = "v", default, skip_serializing_if = "Visibility::is_default")]
     pub visibility: Visibility,
-    /// Without those in `shared`.
+    /// Excludes inherited parameters in `shared`.
     #[serde(rename = "t", default, skip_serializing_if = "<[_]>::is_empty")]
     pub type_parameters: Box<[TypeParameter]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,8 +229,8 @@ pub(super) struct Item {
     pub implements: Box<[TypeExpr]>,
 }
 
-/// Number of the type parameters of a trait, service, layer or impl. The functions in it have them
-/// too, and there can be thousands of both, so they are stored once.
+/// Index of an enclosing trait, service, layer or impl's type parameter list.
+/// Member functions share the list instead of duplicating its bounds.
 pub(super) type SharedParameters = u32;
 
 fn no_name() -> Arc<str> {
@@ -322,12 +318,12 @@ pub(super) struct FileDeclarations {
     impls: Vec<Impl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shared: Vec<Box<[TypeParameter]>>,
-    /// Last names of what goes over a limit. The project declares them, but not where.
+    /// Unqualified names retained when limits prevent full declaration lookup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     left_out: Vec<Box<str>>,
 }
 
-/// The kind of type that an `impl` is for.
+/// Lookup key for impls by implementing type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum TypeHead {
     Item(ItemId),
@@ -335,7 +331,7 @@ pub(super) enum TypeHead {
     List,
 }
 
-/// A source file of a project.
+/// Repository path and package boundary for visibility checks.
 #[derive(Debug)]
 pub(super) struct ProjectFile {
     /// Relative to the root of the project.
@@ -344,7 +340,7 @@ pub(super) struct ProjectFile {
     pub package: Arc<str>,
 }
 
-/// All declarations of a project, with the names in their types looked up.
+/// Joined declarations with project-local IDs, resolved types and lookup fingerprints.
 #[derive(Debug)]
 pub(super) struct Project {
     items: Vec<Item>,
@@ -354,29 +350,26 @@ pub(super) struct Project {
     items_by_file: Vec<Range<ItemId>>,
     impls_by_file: Vec<Range<usize>>,
     impls_by_type: FxHashMap<TypeHead, Vec<u32>>,
-    /// Last names of the items and variants of the project.
+    /// Unqualified item and variant names.
     declared_names: HashSet<Box<str>>,
-    /// Those of the declarations that a file has and `items` lacks.
+    /// Names omitted by per-declaration limits.
     left_out: HashSet<Box<str>>,
     namespaces: HashSet<Arc<str>>,
-    /// Whether there is a file that nobody could read. It can declare every name that nothing else
-    /// declares.
+    /// An unread file prevents ruling out a project declaration for any missing name.
     has_unread_file: bool,
-    /// Fingerprint of the answer to each question that has one.
     answers: FxHashMap<Question, u64>,
 }
 
-/// Finds items by their dotted name. Here and in all maps with names as keys, the hash is one for
-/// which nobody can choose names that collide. 66,000 of them would take a minute.
+/// Dotted-name index. Use randomized hashing for source-controlled names to avoid
+/// pathological collision costs.
 #[derive(Debug, Default)]
 struct Names {
     items: HashMap<Arc<str>, SmallVec<[Named; 1]>>,
-    /// Names with several declarations.
     repeated: HashMap<Arc<str>, Repeated>,
     files: Vec<ProjectFile>,
 }
 
-/// What a name means in files that do not declare it.
+/// Precomputed lookup results outside the files declaring a repeated name.
 #[derive(Debug)]
 struct Repeated {
     by_package: HashMap<Arc<str>, Found>,
@@ -391,7 +384,6 @@ struct Named {
 }
 
 impl Names {
-    /// Adds the names that a file declares, and counts what is in it.
     fn add(&mut self, file: u32, declarations: &FileDeclarations, before: &mut Before) {
         for (id, item) in (before.items..).zip(&declarations.items) {
             if item.kind != ItemKind::Implementation {
@@ -408,8 +400,8 @@ impl Names {
         before.shared += declarations.shared.len() as SharedParameters;
     }
 
-    /// The declaration of `name` that `from_file` sees. A package declares a name once, but a
-    /// repository can hold several packages and programs that are built alone.
+    /// Prefer same-file declarations, then the current package, then visible declarations
+    /// from other packages. A repository may contain independently built programs.
     fn choose(&self, name: &str, from_file: u32) -> Found {
         let Some(declared) = self.items.get(name) else {
             return Found::Nothing;
@@ -432,7 +424,7 @@ impl Names {
         let Some(package) = package(from_file) else {
             return repeated.elsewhere;
         };
-        // They are in the order of files.
+        // Entries are ordered by file ID, so same-file declarations form a contiguous range.
         let first = declared.partition_point(|item| item.file < from_file);
         let is_in_file = |item: &&Named| item.file == from_file;
         let mut in_file = declared[first..].iter().take_while(is_in_file);
@@ -446,8 +438,7 @@ impl Names {
         }
     }
 
-    /// Looks at the names with several declarations once. There can be thousands of both these
-    /// declarations and files that use the name.
+    /// Resolve repeated names once per package rather than rescanning them for every file.
     fn find_repeated(&mut self) {
         let add = |found: &mut Found, id| {
             *found = match found {
@@ -479,10 +470,8 @@ impl Names {
     }
 }
 
-/// Finds names for one file, each only once.
-///
-/// It does not keep the names that nothing declares. A long path asks for hundreds of them, which
-/// can take hundreds of times the memory of the file.
+/// Per-file lookup cache. Do not retain misses: storing every undeclared prefix of
+/// a long dotted path would require quadratic space.
 #[derive(Debug)]
 struct FileNames<'a> {
     names: &'a Names,
@@ -499,7 +488,7 @@ impl<'a> FileNames<'a> {
         }
     }
 
-    /// Calls `look_up` before it looks for a new name.
+    /// Records the dependency on a cache miss, even when no declaration exists.
     fn find(&self, name: &str, look_up: impl FnOnce()) -> Found {
         if let Some(found) = self.found.borrow().get(name) {
             return *found;
@@ -513,8 +502,8 @@ impl<'a> FileNames<'a> {
     }
 }
 
-/// Tries the containing namespace, then the owner, the whole path and the prelude. Follows the lookup
-/// in `compiler/resolve/names.blood` of the Blood compiler.
+/// Blood compiler lookup order (`compiler/resolve/names.blood`): namespace, owner,
+/// full path, then prelude. Explicit `std.` paths skip implicit qualifiers.
 fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found {
     if path.len().max(scope.namespace.len()) > MAX_NAME_BYTES {
         return Found::Unclear;
@@ -546,7 +535,7 @@ fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found 
     if !starts_uppercase(path) {
         return Found::Nothing;
     }
-    // `Vec.sum` is nothing in `std` where the project has its own `Vec`.
+    // A project-defined `Vec` blocks prelude fallback for `Vec.sum`.
     if first != path && find_declared(first) != Found::Nothing {
         return Found::Nothing;
     }
@@ -559,7 +548,7 @@ fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found 
     })
 }
 
-/// How many items, impls and shared lists come before those of a file.
+/// Base offsets for converting file-local IDs into project IDs.
 #[derive(Clone, Copy, Default)]
 struct Before {
     items: ItemId,
@@ -642,13 +631,13 @@ impl Project {
         project
     }
 
-    /// Frees the items on all threads. There are hundreds of thousands, with many small parts.
+    /// Drops items in parallel to distribute the cost of freeing their many small allocations.
     pub(super) fn free(self) {
         let Self { items, .. } = self;
         items.into_par_iter().for_each(drop);
     }
 
-    /// Type parameters of a declaration: its `own` ones and those it shares.
+    /// Own parameters precede inherited parameters in substitution order.
     fn type_parameters<'p>(
         &'p self,
         own: &'p [TypeParameter],
@@ -662,7 +651,7 @@ impl Project {
         &self.names.files[file as usize]
     }
 
-    /// Fingerprint of the answers that a file gets to its questions.
+    /// Includes package membership and unread-file status even if no lookup answers changed.
     pub(super) fn fingerprint_for(&self, file: u32, questions: &[Question]) -> u64 {
         let mut hasher = DefaultHasher::new();
         (&self.file(file).package, self.has_unread_file).hash(&mut hasher);
@@ -673,9 +662,8 @@ impl Project {
     }
 }
 
-/// Something that a file can ask a project: what a name declares, whether a last name or a namespace
-/// occurs, which impls a type has or which ones a file holds. Two questions that share a number share
-/// the fingerprint of their answers too, so the worst that comes of it is resolving a file in vain.
+/// Dependency key for a name, namespace or impl lookup. Colliding keys combine their
+/// answers into one fingerprint, potentially invalidating extra files.
 pub(super) type Question = u32;
 
 #[derive(Clone, Copy)]
@@ -693,8 +681,7 @@ fn question(topic: Topic, about: &str) -> Question {
     hasher.finish() as Question
 }
 
-/// Fingerprints of the answers. They leave out positions, which matter only to the file that they
-/// are in, and item numbers, which change with every new item.
+/// Cross-file fingerprints exclude file-local positions and unstable project item IDs.
 impl Project {
     fn fingerprints(&self) -> FxHashMap<Question, u64> {
         let fingerprint = |hash: &dyn Fn(&mut DefaultHasher)| {
@@ -743,13 +730,12 @@ impl Project {
         let names = last_names.chain(left_out).chain(namespaces);
         for (question, fingerprint) in items.into_iter().chain(names).chain(impls) {
             let answer = answers.entry(question).or_default();
-            // The first of several impls can win, so their order counts.
+            // Preserve impl order because lookup can select the first match.
             *answer = answer.rotate_left(5).wrapping_add(fingerprint);
         }
         answers
     }
 
-    /// Name of the type that an `impl` is for.
     fn name_of(&self, implementing: &TypeExpr) -> Option<&str> {
         match implementing {
             TypeExpr::Item(id, _) => Some(&self.items[*id as usize].name),
@@ -835,10 +821,8 @@ impl Project {
     }
 }
 
-/// A project as one of its files sees it.
-///
-/// It notes every question, because the names of the file have to be resolved again when one of the
-/// answers changes. Nothing else of a project can be read from here.
+/// Dependency-tracking access to project declarations for one file. Cross-file lookups
+/// must pass through this view so a changed answer invalidates the file's resolution.
 pub(super) struct ProjectView<'a> {
     project: &'a Project,
     pub file: u32,
@@ -860,7 +844,7 @@ impl<'a> ProjectView<'a> {
         self.questions.borrow_mut().insert(question(topic, about));
     }
 
-    /// All questions, and the fingerprint of the answers.
+    /// Returns sorted, distinct dependency keys and their combined fingerprint.
     pub(super) fn into_questions(self) -> (Vec<Question>, u64) {
         let mut questions = self.questions.into_inner().into_iter().collect::<Vec<_>>();
         questions.sort_unstable();
@@ -898,7 +882,7 @@ impl<'a> ProjectView<'a> {
         &self.project.impls[self.project.impls_by_file[self.file as usize].clone()]
     }
 
-    /// The item of this file whose name is at `position`.
+    /// Looks up a declaration by the exact position of its name in this file.
     pub(super) fn item_at(&self, position: Position) -> Option<ItemId> {
         let ids = self.items_in_file();
         let items = &self.project.items[ids.start as usize..ids.end as usize];
@@ -906,12 +890,12 @@ impl<'a> ProjectView<'a> {
         Some(ids.start + index.ok()? as ItemId)
     }
 
-    /// The item with exactly this dotted name.
+    /// Looks up an exact dotted name without adding implicit qualifiers.
     pub(super) fn find(&self, name: &str) -> Found {
         self.names.find(name, || self.ask(Topic::Name, name))
     }
 
-    /// The only item with exactly this dotted name below a directory of the package.
+    /// Requires a unique exact match below a package-relative directory.
     pub(super) fn find_below(&self, directory: &str, name: &str) -> Option<ItemId> {
         self.ask(Topic::Name, name);
         let package = &*self.project.file(self.file).package;
@@ -926,7 +910,7 @@ impl<'a> ProjectView<'a> {
         below.next().is_none().then_some(first.id)
     }
 
-    /// What `path` means in `scope`.
+    /// Applies namespace, owner and prelude fallback in compiler order.
     pub(super) fn resolve(&self, scope: Scope<'_>, path: &str) -> Found {
         resolve(scope, path, |name| self.find(name))
     }
@@ -941,7 +925,7 @@ impl<'a> ProjectView<'a> {
             .is_some()
     }
 
-    /// Whether any declaration or namespace could be what `path` means in `scope`.
+    /// Checks for a declaration or namespace without requiring an unambiguous match.
     pub(super) fn has_path(&self, scope: Scope<'_>, path: &str) -> bool {
         let is_declared = |name: &str| {
             self.ask(Topic::Name, name);
@@ -953,12 +937,12 @@ impl<'a> ProjectView<'a> {
         is_declared(path) || around.any(|around| is_declared(&format!("{around}.{path}")))
     }
 
-    /// Whether an item or variant of the project has this name, or could have it.
+    /// Includes possible declarations in unread files or omitted items.
     pub(super) fn declares(&self, name: &str) -> bool {
         self.can_miss(name) || self.project.declared_names.contains(name)
     }
 
-    /// Whether the project can declare this name somewhere without the resolver knowing about it.
+    /// Whether incomplete indexing prevents ruling out a declaration of `name`.
     pub(super) fn can_miss(&self, name: &str) -> bool {
         self.ask(Topic::LastName, name);
         self.project.has_unread_file || self.project.left_out.contains(name)
@@ -982,19 +966,18 @@ impl<'a> ProjectView<'a> {
 }
 
 impl ItemKind {
-    /// Whether it shares its type parameters with the functions in it.
     fn has_functions(self) -> bool {
         matches!(self, Self::Trait | Self::Service | Self::Layer)
     }
 
-    /// Whether a type or a list such as `needs { Clock }` can name it.
+    /// Accepts declarations usable in type positions or clauses such as `needs { Clock }`.
     pub(super) fn is_type(self) -> bool {
         !matches!(self, Self::Function | Self::Implementation | Self::Const)
     }
 }
 
 impl Item {
-    /// The last names that it declares: its own, and those of its variants.
+    /// Unqualified names include enum variants as well as the item itself.
     fn last_names(&self) -> impl Iterator<Item = &str> {
         let variants = match &self.shape {
             Shape::Variants(variants) => &**variants,
@@ -1047,7 +1030,7 @@ fn shared_list(
     number.map_or(&mut [], |number| &mut shared[number as usize])
 }
 
-/// Finds the item that a type names, unless it is one of the type `parameters`.
+/// Type parameters shadow project declarations with the same name.
 fn find_type(
     names: &FileNames<'_>,
     scope: Scope<'_>,
@@ -1071,7 +1054,7 @@ fn look_up_bounds(parameters: &mut [TypeParameter], names: &FileNames<'_>, scope
     }
 }
 
-/// Replaces the names in a type with the items that `find` gives for them.
+/// Replaces resolvable paths in a type with project-local item IDs.
 pub(super) fn look_up(written: &mut TypeExpr, find: &dyn Fn(&str) -> Option<ItemId>) {
     match written {
         TypeExpr::Name(path, arguments) => {
@@ -1094,11 +1077,8 @@ pub(super) fn look_up(written: &mut TypeExpr, find: &dyn Fn(&str) -> Option<Item
 
 const SOURCE_PART_BYTES: usize = 32 << 10;
 
-/// Rewrites `std.sig`, which lists one declaration per line, so that the Blood grammar reads it.
-///
-/// Its names are complete, and its types are relative to the namespace of the declaration. An
-/// `impl` line has no name and belongs to the namespace of the line before it. The result comes in
-/// parts that can be parsed at the same time.
+/// Converts `std.sig` into independently parseable chunks. Each line names a declaration
+/// in full but uses namespace-relative types; `impl` lines inherit the previous namespace.
 pub(super) fn standard_library_sources(signatures: &str) -> Vec<String> {
     let mut sources = Vec::new();
     let mut source = String::new();
@@ -1144,14 +1124,13 @@ fn namespace_of(name: &str) -> &str {
 }
 
 impl FileDeclarations {
-    /// Reads declarations from the state of an earlier run. Numbers in them can be wrong if someone else
-    /// wrote it.
+    /// Rejects malformed or out-of-bounds cached declarations before project assembly.
     pub(super) fn from_state(written: &str) -> Option<Self> {
         let read: Self = serde_json::from_str(written).ok()?;
         read.is_sound().then_some(read)
     }
 
-    /// Whether there are more declarations than the resolver takes from a file.
+    /// The per-file declaration budget includes impls, variants and fields.
     pub(super) fn are_too_many(&self) -> bool {
         let parts = self.items.iter().map(|item| match &item.shape {
             Shape::Fields(fields) => fields.len(),
@@ -1164,8 +1143,7 @@ impl FileDeclarations {
         self.items.len() + self.impls.len() + parts.sum::<usize>() > MAX_DECLARATIONS
     }
 
-    /// Whether [`Self::collect`] can have made it. Only what would cost time, memory or a panic is
-    /// checked.
+    /// Checks index and resource bounds, not semantic equivalence to [`Self::collect`].
     fn is_sound(&self) -> bool {
         let is_shared = |shared: Option<SharedParameters>| {
             shared.is_none_or(|number| (number as usize) < self.shared.len())
@@ -1196,11 +1174,11 @@ impl FileDeclarations {
                     && is_name(&declared.written)
                     && declared.functions.end as usize <= self.items.len()
             })
-            // An impl can be inside others.
+            // Nested impls can count the same function at multiple depths.
             && functions.sum::<usize>() <= MAX_ITEM_DEPTH as usize * self.items.len()
     }
 
-    /// Looks up the names in all types, and turns the numbers in this file into those of the project.
+    /// Resolves declared types and rebases file-local IDs onto project offsets.
     fn join_project(&mut self, names: &FileNames<'_>, before: Before) {
         for item in &mut self.items {
             item.file = names.file;
@@ -1239,13 +1217,13 @@ impl FileDeclarations {
         let mut declarations = collector.declarations;
         declarations.items.shrink_to_fit();
         declarations.impls.shrink_to_fit();
-        // In a broken source one can be inside another.
+        // Error recovery can nest impls, so collection order need not match source order.
         declarations.impls.sort_by_key(|declared| declared.position);
         declarations
     }
 }
 
-/// What is around a function: a trait, service, layer or impl.
+/// Enclosing trait, service, layer or impl for a member declaration.
 #[derive(Clone, Copy)]
 struct Container<'a> {
     /// Full name of the trait, service, layer or implementing type.
@@ -1253,7 +1231,7 @@ struct Container<'a> {
     /// See [`Item::owner`].
     owner: &'a Arc<str>,
     shared: Option<SharedParameters>,
-    /// Whether its functions can only be called through the trait or service.
+    /// Implementation functions are callable only through their trait or service.
     hides_functions: bool,
 }
 
@@ -1292,9 +1270,9 @@ impl Collector<'_> {
         self.namespace = Arc::from("");
     }
 
-    /// `shop.Line.total` for `Line.total` in the namespace `shop`. A path that starts with a
-    /// lowercase name is complete, unless it starts with a type of this file. Follows
-    /// `declared_binding` in `compiler/syntax/surface.blood` of the Blood compiler.
+    /// Blood's `declared_binding` (`compiler/syntax/surface.blood`) qualifies `Line.total`
+    /// as `shop.Line.total` in `shop`. Lowercase dotted paths are absolute unless their
+    /// owner is a type declared in this file and namespace.
     fn full_name(&self, written: &str) -> String {
         let owner = written.rsplit_once('.').map(|(owner, _)| owner);
         let is_complete = !starts_uppercase(written)
@@ -1327,7 +1305,7 @@ impl Collector<'_> {
 
     fn collect_item(&mut self, node: Node<'_>, container: Option<Container<'_>>) {
         let source = self.source;
-        // Where a brace is missing, the next declarations look as if they were inside.
+        // A missing brace can make later top-level declarations look like members.
         let container = container.filter(|_| matches!(node.kind(), "fn_item" | "const_item"));
         let kind = match node.kind() {
             "fn_item" if container.is_some_and(|container| container.hides_functions) => {
@@ -1486,14 +1464,12 @@ impl Collector<'_> {
     }
 }
 
-/// The dotted name in a `namespace` line.
 pub(super) fn namespace_name(node: Node<'_>, source: &str) -> Arc<str> {
     let path = path_of(node.children(), source);
     path.map_or_else(no_name, |(path, _)| path.into())
 }
 
-/// Whether a declaration or an impl has more than [`MAX_TYPE_PARAMETERS`], or one with too long a
-/// name. Those in `where` count again.
+/// Rejects oversized parameter names or lists. Repeated `where` parameters count again.
 pub(super) fn has_too_many_type_parameters(declaration: Node<'_>) -> bool {
     let lists = declaration
         .children()
@@ -1515,7 +1491,7 @@ pub(super) fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
         .unwrap_or_default()
 }
 
-/// The text of a name, without the `r#` that lets it be a keyword.
+/// Strips the raw identifier prefix `r#` from keyword names.
 pub(super) fn name_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     let written = text(node, source);
     written.strip_prefix("r#").unwrap_or(written)
@@ -1529,7 +1505,7 @@ pub(super) fn child_of_kind<'tree>(node: Node<'tree>, kind: &str) -> Option<Node
     node.children().find(|child| child.kind() == kind)
 }
 
-/// Joins names with dots, and gives the position of the last one.
+/// Returns a dotted path and the source position of its final identifier.
 fn path_of<'tree>(
     nodes: impl Iterator<Item = Node<'tree>>,
     source: &str,
@@ -1692,12 +1668,12 @@ fn field_type(node: Node<'_>, field: &str, source: &str) -> TypeExpr {
     TypeReader::read_whole(source, |reader| reader.field(node, field, MAX_TYPE_DEPTH))
 }
 
-/// The type after `->`, which is `()` when nothing is written.
+/// An omitted return type defaults to `()`.
 fn result_type(node: Node<'_>, source: &str) -> TypeExpr {
     TypeReader::read_whole(source, |reader| reader.result(node, MAX_TYPE_DEPTH))
 }
 
-/// Reads a type. `view T` and `dyn T` count as `T`, because they have its members.
+/// Treats `view T` and `dyn T` as `T` for member lookup.
 pub(super) fn type_expr(node: Node<'_>, source: &str) -> TypeExpr {
     TypeReader::read_whole(source, |reader| reader.read(node, MAX_TYPE_DEPTH))
 }

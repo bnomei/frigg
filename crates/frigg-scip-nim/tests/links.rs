@@ -18,9 +18,8 @@ fn resolve(files: &[(&str, &str)]) -> Run {
     run
 }
 
-/// Every name in some lines of a file that refers to something, by line. An open name has a
-/// question mark, and one that the repository does not declare is left out. A local variable is
-/// written as the line and column of its declaration.
+/// References by line, excluding external symbols. `?` marks open references;
+/// locals use their declaration's line and column.
 fn names(run: &Run, path: &str, lines: impl std::ops::RangeBounds<u32>) -> String {
     let document = &run.documents[path];
     let mut out = String::new();
@@ -91,7 +90,7 @@ fn imports_lead_to_their_modules() {
 8: src/app/colors.nim/blue().
 9: ?hidden"
     );
-    // The names of an included file are those of the module around it.
+    // Included declarations belong to the enclosing module.
     assert_eq!(
         names(&run, "src/app/more.nim", ..),
         "2: src/app/more.nim/extra().\n3: src/app/both.nim/inner()."
@@ -239,8 +238,8 @@ var child: Child; var leaf: Leaf
     }
 }
 
-/// Small projects in which the compiler says where the last name on a line leads that has the name
-/// after `#=` or `#?`. After `#?` it can also be open.
+/// `#=` requires the compiler's target for the last occurrence of the marked name.
+/// `#?` also permits an open reference.
 #[test]
 fn a_name_means_what_the_compiler_takes_it_for() {
     let empty = run(&Nim, &Texts::new(), None);
@@ -276,7 +275,7 @@ fn a_name_means_what_the_compiler_takes_it_for() {
                     assert!(!is_certain, "{title}, {path}: {code} is open");
                     continue;
                 }
-                // Others know a symbol by where it is declared, and a file its own variables.
+                // Look in the current file first because local symbol IDs are file-scoped.
                 let mut paths = std::iter::once(path).chain(texts.keys());
                 let found = paths.find_map(|path| declared.get(&(path, symbol)));
                 assert_eq!(
@@ -289,7 +288,6 @@ fn a_name_means_what_the_compiler_takes_it_for() {
     }
 }
 
-/// Resolves a project in which some files cannot be read.
 fn resolve_without(files: &[(&str, &str)], unreadable: &[&str]) -> Run {
     let texts = texts(files);
     let files = texts.iter().map(|(path, text)| File {
@@ -474,7 +472,7 @@ const port = 1
 echo own.port, vals.show(2), vals.show(\"b\")
 ";
     let run = resolve(&[("vals.nim", vals), ("config.nim", config), ("own.nim", own)]);
-    // The name of an imported value does not hide that of the module, but one of its own does.
+    // A local value shadows a module name; an imported value does not.
     assert_eq!(
         names(&run, "config.nim", 7..).replace("config.nim/", "c/"),
         "7: c/ c/Here#\n8: c/ c/port. c/ c/run(). c/ c/run(+1)."
@@ -522,7 +520,7 @@ proc five[usual](x: usual, y = usual) = discard
     );
 }
 
-/// Another package could have a routine that fits better, and either alternative can be compiled.
+/// External overloads and platform-specific imports can both leave references open.
 #[test]
 fn what_other_modules_could_have_stays_open() {
     let place = "type Place* = object\n  port*: int\n";
@@ -553,7 +551,7 @@ echo Place(port: 1), place.port
     );
 }
 
-/// Everything that a file can learn from another one.
+/// Alternate file contents for incremental dependency checks.
 const PARTS: &[(&str, &[&[&str]])] = &[
     (
         "app.nimble",
@@ -713,7 +711,7 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&Nim, &project(), 8);
 }
 
-/// Each comment could be looked at again for every name, so all of that has to count as work.
+/// Repeated scans over comments must consume budget even when they find no names.
 #[test]
 fn many_names_between_many_comments_reach_the_limit() {
     let (names, comments) = ("a,".repeat(12_000), "#[]#".repeat(6_000));
@@ -727,7 +725,6 @@ fn many_names_between_many_comments_reach_the_limit() {
     }
 }
 
-/// Something is nested `depth` times between a start and an end.
 fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth: usize) -> Texts {
     let code = format!(
         "{before}{}{inner}{}{after}",
@@ -737,7 +734,7 @@ fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth
     texts(&[("other.nim", OTHER), ("nested.nim", &code)])
 }
 
-/// What a wrong link could lead to.
+/// Competing targets expose false links when resolution hits the nesting limit.
 const OTHER: &str = "\
 type Point* = object
   x*: ref Point
@@ -769,7 +766,7 @@ fn what_is_nested_too_deep_stays_open() {
             nested(&before, open, inner, close, after, depth)
         });
     };
-    // Expressions, where every level takes its type from the one inside.
+    // Each expression depends on the innermost type.
     check("discard w(", "id(", "a", ")", ").y\n");
     check("discard a", ".x[]", "", "", ".y\n");
     check("discard ", "w a.", "id", "", "\n");
@@ -777,18 +774,15 @@ fn what_is_nested_too_deep_stays_open() {
     check("let c =\n  ", "(b, ", "a", ")", "\nc[1].y\n");
     check("let c =\n  ", "a & ", "a", "", "\nc.y\n");
     check("let c =\n  ", "(if true: ", "a", " else: a)", "\nc.y\n");
-    // Types.
     check("var c:\n  ", "seq[", "Point", "]", "\nc.id\n");
     check("var c:\n  ", "tuple[a: ", "Point", "]", "\nc.id\n");
-    // Code that a macro of the library or a pragma gets.
     let head = "import std/[sugar, with]\nvar c = a\n";
     check(&format!("{head}discard "), "dup(c, ", "id", ")", "\n");
     check(head, "with(c, ", "id", ")", "\n");
     check("proc late() {.", "id(", "a", ")", ".} = discard\n");
 }
 
-/// What macros of the library and pragmas get is code too, and can be nested as deep. Types can
-/// lead back to themselves.
+/// Macro and pragma arguments can nest arbitrarily, and type references can cycle.
 #[test]
 fn no_recursion_ends_the_process() {
     let depth = 150_000;

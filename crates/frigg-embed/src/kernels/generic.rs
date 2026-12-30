@@ -1,16 +1,14 @@
-//! The algorithms, written against vectors of any length.
-//!
-//! Every function here is inlined into a function that enables the instruction set, because only
-//! then do the operations of [`Simd`] become single instructions.
+//! SIMD kernels inlined into target-feature wrappers so the compiler can emit
+//! instructions for the selected CPU.
 
 use super::Rows;
 
-/// One vector register.
+/// SIMD operations shared by the register kernels.
 ///
 /// # Safety
 ///
-/// Callers of the functions must run on a CPU with the instruction set. `load` and `store` access
-/// `LANES` values at any alignment.
+/// The CPU must support the selected instruction set. `load` and `store` require
+/// `LANES` readable or writable `f32` values, with no extra vector alignment.
 pub(super) trait Simd {
     type Vector: Copy;
     const LANES: usize;
@@ -21,7 +19,7 @@ pub(super) trait Simd {
     unsafe fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector;
     unsafe fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector;
     unsafe fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector;
-    /// a · b + c, rounded once where the CPU can do that.
+    /// `a * b + c` with a single rounding on fused implementations.
     unsafe fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector;
     unsafe fn min(a: Self::Vector, b: Self::Vector) -> Self::Vector;
     unsafe fn max(a: Self::Vector, b: Self::Vector) -> Self::Vector;
@@ -43,7 +41,7 @@ pub(super) unsafe fn multiply<S: Simd, const ROWS: usize, const VECTORS: usize>(
     let panel = VECTORS * S::LANES;
     let tiles = rows.div_ceil(ROWS);
     for column in (0..columns).step_by(panel) {
-        // Tiles of equal height, because one with few rows leaves the CPU idle.
+        // Distribute leftover rows across tiles to avoid a short final tile.
         for number in 0..tiles {
             let row = number * rows / tiles;
             let height = (number + 1) * rows / tiles - row;
@@ -71,7 +69,7 @@ pub(super) unsafe fn multiply<S: Simd, const ROWS: usize, const VECTORS: usize>(
     }
 }
 
-/// The part of a product that fits into the registers.
+/// Accumulate one register-sized tile of the matrix product.
 #[inline(always)]
 unsafe fn tile<S: Simd, const ROWS: usize, const VECTORS: usize>(
     depth: usize,
@@ -108,10 +106,9 @@ unsafe fn tile<S: Simd, const ROWS: usize, const VECTORS: usize>(
     }
 }
 
-/// e to the power of x, for x from -87 to 0, with a relative error below 2e-7.
-///
-/// x is split into n · ln 2 + r. The polynomial for e^r on |r| ≤ ln 2 / 2 is our own least-maximum
-/// fit of degree 5, and n goes into the exponent bits of the result.
+/// Approximates exp(x) on [-87, 0] with relative error below 2e-7.
+/// For x = n · ln 2 + r, use a degree-5 minimax fit on |r| ≤ ln 2 / 2
+/// and encode the factor 2ⁿ directly in the exponent bits.
 #[inline(always)]
 unsafe fn exp<S: Simd>(x: S::Vector) -> S::Vector {
     // Adding this rounds to an integer and leaves n + 127, a float's exponent, in the lowest bits.
@@ -139,7 +136,7 @@ unsafe fn exp<S: Simd>(x: S::Vector) -> S::Vector {
     }
 }
 
-/// The polynomial with these coefficients, the constant one first.
+/// Coefficients are in ascending order of degree.
 #[inline(always)]
 unsafe fn polynomial<S: Simd, const N: usize>(x: S::Vector, coefficients: [f32; N]) -> S::Vector {
     unsafe {
@@ -151,7 +148,6 @@ unsafe fn polynomial<S: Simd, const N: usize>(x: S::Vector, coefficients: [f32; 
     }
 }
 
-/// See [`super::Kernels::softmax`].
 #[inline(always)]
 pub(super) unsafe fn softmax<S: Simd>(values: &mut [f32], scale: f32) {
     let start = values.as_mut_ptr();
@@ -175,7 +171,6 @@ pub(super) unsafe fn softmax<S: Simd>(values: &mut [f32], scale: f32) {
     }
 }
 
-/// The values of a vector, in order.
 #[inline(always)]
 unsafe fn lanes<S: Simd>(vector: S::Vector) -> impl Iterator<Item = f32> {
     let mut values = [0.0; 16];
@@ -185,11 +180,8 @@ unsafe fn lanes<S: Simd>(vector: S::Vector) -> impl Iterator<Item = f32> {
     values.into_iter().take(S::LANES)
 }
 
-/// See [`super::Kernels::gelu`].
-///
-/// With a = |x| and q the probability of a normal variable above a, the result is max(x, 0) - a·q.
-/// q is e^(-a²/2) times a polynomial, our own least-maximum fit for a up to 6. Beyond, a·q is below
-/// the last digit of any result.
+/// GELU(x) = max(x, 0) − a·Q(a), where a = |x| and Q is the standard normal tail.
+/// Approximate Q(a) by exp(−a²/2) times a minimax polynomial, clamping a to 6.
 #[inline(always)]
 pub(super) unsafe fn gelu<S: Simd>(values: &mut [f32]) {
     let start = values.as_mut_ptr();
@@ -224,7 +216,6 @@ pub(super) unsafe fn gelu<S: Simd>(values: &mut [f32]) {
     }
 }
 
-/// See [`super::Kernels::add_and_normalize`].
 #[inline(always)]
 pub(super) unsafe fn add_and_normalize<S: Simd>(
     row: &mut [f32],
@@ -232,7 +223,7 @@ pub(super) unsafe fn add_and_normalize<S: Simd>(
     scale: &[f32],
     bias: &[f32],
 ) {
-    /// The model's smallest variance.
+    /// LayerNorm adds this to the variance even for constant rows.
     const EPSILON: f32 = 1e-12;
     let count = row.len() as f32;
     let start = row.as_mut_ptr();

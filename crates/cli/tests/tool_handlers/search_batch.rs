@@ -1,4 +1,4 @@
-//! Integration tests for `search_batch` multi-probe merge.
+//! `search_batch` result ordering and evidence across merged probes.
 
 use super::*;
 use frigg::mcp::types::{
@@ -773,8 +773,7 @@ async fn search_batch_preserves_all_probe_kinds_and_order_across_response_profil
                 == matched.evidence.len()
     }));
 
-    // A second fresh execution is the public regression anchor for stable ordering, rather than
-    // relying on a continuation token or cached response identity.
+    // A fresh request checks ordering independently of continuation state.
     let repeat = server
         .search_batch(Parameters(SearchBatchParams {
             response_mode: Some(ResponseMode::Compact),

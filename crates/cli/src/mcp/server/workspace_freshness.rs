@@ -1,8 +1,5 @@
-//! Pure workspace-freshness state derivation.
-//!
-//! This module intentionally receives an already-captured view of runtime state.  It does not
-//! inspect storage, acquire a watch lease, or otherwise touch process state, so callers can use
-//! the same transition table for `workspace` and zero-hit diagnostics.
+//! Shared freshness rules for `workspace` and zero-hit diagnostics. All storage, watch, and
+//! router inputs come from the caller's snapshot.
 
 use crate::mcp::types::{
     WatchStatusReason, WatchStatusSummary, WorkspaceContinuousFreshnessState,
@@ -24,8 +21,7 @@ pub(crate) struct WorkspaceFreshnessInput {
     pub(crate) runtime_profile: RuntimeProfile,
     pub(crate) configured_watch_mode: WatchMode,
     pub(crate) watch_status: WatchStatusSummary,
-    /// The live router surface captured with the rest of the response. Capability projection is
-    /// added by the follow-up integration task; retaining it here prevents a second state input.
+    /// Only tools exposed by the active router receive capability rows.
     pub(crate) live_tool_names: Vec<String>,
 }
 
@@ -34,9 +30,7 @@ pub(crate) fn derive_workspace_freshness(
     input: &WorkspaceFreshnessInput,
 ) -> WorkspaceFreshnessSummary {
     let continuous_state = continuous_state(input.watch_status.reason);
-    // The captured transport/profile/mode and router list deliberately travel with this input.
-    // The watch snapshot is authoritative for the current continuous state; these values are
-    // consumed by handler integration when it captures that snapshot and capabilities.
+    // Configured watch mode alone does not establish that a leased watcher is making progress.
     let _runtime_context = (
         input.transport,
         input.runtime_profile,
@@ -92,7 +86,7 @@ pub(crate) fn derive_workspace_freshness(
     }
 }
 
-/// For the time in which the first index is written: tools that need it can answer, but lack results.
+/// Marks index-dependent tools as potentially incomplete during initial indexing.
 pub(crate) fn expect_gaps_until_index_is_written(freshness: &mut WorkspaceFreshnessSummary) {
     for capability in &mut freshness.tool_capabilities {
         if matches!(
@@ -106,8 +100,7 @@ pub(crate) fn expect_gaps_until_index_is_written(freshness: &mut WorkspaceFreshn
     }
 }
 
-/// Classifies the source consulted by each public tool. Keep this registry keyed by tool name:
-/// response rows are intentionally driven by the live router, never by this table.
+/// Source of evidence for a tool, independent of whether the router exposes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolFreshnessClass {
     SnapshotIndex,
@@ -136,8 +129,7 @@ fn classify_tool(tool_name: &str) -> Option<ToolFreshnessClass> {
         "list_files" => ToolFreshnessClass::LiveManifest,
         "read_file" | "explore" => ToolFreshnessClass::LiveFile,
         "read_match" => ToolFreshnessClass::HandleBoundLiveContent,
-        // These paths combine source parsing with index-backed resolution; report the more
-        // conservative mixed basis rather than claiming an index-only or live-only guarantee.
+        // Source parsing alone does not establish freshness for index-backed resolution.
         "document_symbols" | "inspect_syntax_tree" | "search_structural" | "impact_bundle" => {
             ToolFreshnessClass::Mixed
         }
@@ -173,7 +165,7 @@ fn capability_for_tool(
     tool_name: String,
 ) -> WorkspaceToolFreshnessCapability {
     let Some(class) = classify_tool(&tool_name) else {
-        // A router/registry mismatch must not silently make a new tool look trustworthy.
+        // Unknown tools have no freshness guarantee.
         tracing::warn!(
             tool_name = %bounded_unknown_tool_name(&tool_name),
             "workspace freshness registry has no classification for a live tool; failing closed"
@@ -241,8 +233,7 @@ fn capability_for_tool(
         ToolFreshnessClass::HandleBoundLiveContent => WorkspaceToolFreshnessCapability {
             tool_name,
             source_basis,
-            // The bytes are read live, but the anchor belongs to a previous producer result.
-            // Never let the legacy full-fresh projection include this replay-sensitive tool.
+            // Live bytes cannot establish freshness of an anchor from a previous result.
             availability: WorkspaceToolFreshnessAvailability::StalePossible,
             path_scope: WorkspaceToolFreshnessPathScope::HandleGenerationBound,
             required_recovery: (input.dirty_scope != WorkspaceDirtyScope::Clean)

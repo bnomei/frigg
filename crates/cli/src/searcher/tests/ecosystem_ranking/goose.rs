@@ -1,9 +1,8 @@
-//! Regression tests for Goose hybrid ranking that finds `main.goose` among prose and scripts.
+//! Goose entrypoint ranking in a flat CLI package.
 
 use super::*;
 
-/// The layout of a small Goose command line program: a flat package next to guides and Python
-/// scripts that repeat the words of the question more often than the source does.
+/// Guides and Python scripts deliberately repeat more query terms than `main.goose`.
 const CLI_FILES: &[(&str, &str)] = &[
     (
         "main.goose",

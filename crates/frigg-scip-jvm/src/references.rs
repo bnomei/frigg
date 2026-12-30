@@ -9,41 +9,40 @@ use crate::names::{extends, is_value, takes_null};
 use crate::types::{Args, Likely, Null, Ty};
 use crate::view::{Candidate, Meaning, Reach};
 
-/// What a name can mean at one distance from the code.
+/// Callable reference candidates at one lookup priority.
 #[derive(Default)]
 struct Group<'p> {
     found: Vec<Candidate<'p>>,
-    /// The class with the name, if they are its constructors.
+    /// Constructed class for a constructor group.
     class: Option<Key>,
-    /// How doubtful they are, because something nearer is not known completely.
+    /// Shadowing risk from nearer scopes.
     doubt: Doubt,
-    /// Whether nobody knows what is meant here.
+    /// Lookup in this group is inconclusive.
     is_open: bool,
-    /// Whether there can be more that nobody knows.
+    /// The candidate list may be incomplete.
     has_more: bool,
-    /// Whether the name is imported from something that the project does not declare.
+    /// The import names an external declaration.
     is_outside: bool,
-    /// Whether something further outside is meant if there is any, because the object that they
-    /// need can be `null`.
+    /// A nullable receiver may give an outer candidate priority.
     can_be_null: bool,
-    /// The object around the code that they extend.
+    /// Implicit extension receiver.
     on: Option<Front>,
 }
 
-/// What is in front of `::`.
+/// Qualifier of a callable reference.
 struct Front {
     ty: Ty,
-    /// Whether an object of the type is the first thing that is passed.
+    /// The first argument supplies the receiver.
     is_unbound: bool,
 }
 
-/// Something that a reference can mean.
+/// Candidate signature for a callable reference.
 #[derive(Debug)]
 pub(super) struct Behind {
-    /// How many values have to be passed to it.
+    /// Minimum argument count.
     needed: usize,
     has_vararg: bool,
-    /// With the object in front, if that is passed too.
+    /// Parameter types including the receiver for an unbound reference.
     values: Vec<Ty>,
     result: Ty,
 }
@@ -53,7 +52,6 @@ fn is_static(found: &Candidate<'_>) -> bool {
 }
 
 impl<'p> Coder<'_, '_, 'p> {
-    /// Follows `on::name` somewhere in an argument.
     pub(super) fn expr_reference(&mut self, id: ExprId, shape: &Shape) -> On {
         let code = self.code();
         let Some(Expr::Reference { on, .. }) = code.exprs.get(id.at()) else {
@@ -96,7 +94,7 @@ impl<'p> Coder<'_, '_, 'p> {
         self.refer(name, Some(&front), &groups, shape)
     }
 
-    /// Members of what is in front come first, and the extensions of Kotlin after them.
+    /// Receiver members take precedence over Kotlin extensions.
     fn groups_on(&self, on: On, name: Name, is_for_null: bool) -> (Front, Vec<Group<'p>>) {
         let view = self.view;
         let mut null = Null::Never;
@@ -178,7 +176,7 @@ impl<'p> Coder<'_, '_, 'p> {
             is_open,
             ..Group::default()
         }));
-        // Without all of that, the name of a class is its companion.
+        // Fall back to the class's companion as the receiver.
         let companion = on_class.and_then(|class| view.companion(class));
         if let Some(companion) = companion {
             let companion = Ty::Class(companion, Args::NONE);
@@ -208,7 +206,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// What a name without anything in front can mean, from the nearest place outwards.
+    /// Search unqualified references from the innermost scope outward.
     fn groups_around(&self, name: Name, shape: &Shape) -> Vec<Group<'p>> {
         let view = self.view;
         let plain = |found: Vec<Candidate<'p>>| {
@@ -349,7 +347,7 @@ impl<'p> Coder<'_, '_, 'p> {
         groups
     }
 
-    /// What a reference in Kotlin can be. `None` if not all of it is known.
+    /// Possible Kotlin callable signatures, or `None` for an incomplete candidate set.
     pub(super) fn behind(&self, id: ExprId) -> Option<Vec<Behind>> {
         let code = self.code();
         let (Some(Expr::Reference { on, name, .. }), true) =
@@ -415,7 +413,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if values.iter().any(|value| value.is_context) {
             return None;
         }
-        // Nobody knows yet what stands for the type parameters.
+        // Generic arguments are still unknown before overload selection.
         let own = |ty: &Ty| {
             let ty = ty.with(found.parameters, &found.args);
             ty.replace(&|_| Some(Ty::Unknown))
@@ -444,7 +442,6 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// The class that is in front of `::`, if it is only a name.
     fn class_named(&self, on: ExprId) -> Option<Key> {
         let code = self.code();
         let meaning = match code.exprs.get(on.at())? {
@@ -468,8 +465,8 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether something that is behind `::` can have the type of functions that is wanted. With
-    /// `is_exact`, it leaves out no value of its own and does not lose its result.
+    /// Match callable signatures to the expected type. Exact matches cannot omit arguments
+    /// or discard the return value.
     pub(super) fn can_be_like(
         &self,
         behind: &[Behind],
@@ -493,7 +490,6 @@ impl<'p> Coder<'_, '_, 'p> {
             }
             own.resize(count, Ty::Unknown);
             own.push(match result {
-                // What comes back is not used then.
                 Ty::Void => Ty::Void,
                 _ => one.result.clone(),
             });
@@ -503,7 +499,6 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether a class has constructors that others can use.
     fn can_be_made(&self, class: Key) -> bool {
         let info = self.view.info(class);
         !info.is_some_and(|info| {
@@ -514,7 +509,6 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// The constructors of a class.
     fn group_of(&self, meaning: &Meaning) -> Group<'p> {
         match meaning {
             Meaning::Class(class) if !self.can_be_made(*class) => Group::default(),
@@ -535,7 +529,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The types that are passed to something behind `::`, without the object in front.
+    /// Expected argument types after removing the unbound receiver.
     fn passed_to<'s>(
         &self,
         front: Option<&Front>,
@@ -550,7 +544,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The types that are passed to the constructor of a class.
     fn passed_to_new<'s>(&self, front: Option<&Front>, class: Key, shape: &'s Shape) -> &'s [Ty] {
         let is_inner = self.view.is_kotlin() && self.view.flags_of(class).has(Flags::INNER);
         Self::behind_object(front, is_inner, shape)
@@ -565,7 +558,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether something has another result than the one that is wanted.
     fn has_other_result(&self, found: &Candidate<'p>, shape: &Shape) -> bool {
         // Java converts numbers.
         if !self.view.is_kotlin() || matches!(shape.result, Ty::Unknown | Ty::Void) {
@@ -575,7 +567,6 @@ impl<'p> Coder<'_, '_, 'p> {
         self.view.is_subtype(&result, &shape.result) == Likely::No
     }
 
-    /// Whether something has the type that is wanted.
     fn refers(&self, found: &Candidate<'p>, front: Option<&Front>, shape: &Shape) -> Likely {
         let accepts = match front {
             Some(front) if extends(found) => self.accepts(found, &front.ty),
@@ -591,7 +582,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if is_value(found.info.kind) {
             return accepts.and(Likely::when(values.is_empty()));
         }
-        // Only a call makes an object of an interface from a function.
+        // Functional interface conversion applies to calls, not references.
         let own = found.types.map_or(&[][..], |types| &types.values);
         let mut pairs = own.iter().zip(values);
         if pairs.any(|(own, value)| {
@@ -601,15 +592,14 @@ impl<'p> Coder<'_, '_, 'p> {
             return Likely::No;
         }
         let fits = self.fits(found, &self.with_values(Ident::default(), values));
-        // What has a value of its own can be left out in some places.
+        // Adapted references may omit default arguments.
         let is_exact = values.len() == found.info.values.len();
         let most = Likely::when(is_exact).or(Likely::Maybe);
         accepts.and(fits).and(most)
     }
 
-    /// Whether the compiler can pass over something that has the type that is wanted: a function
-    /// with `vararg` where that type depends on the reference, one that comes last, or a value whose
-    /// own type depends on the reference.
+    /// Kotlin may skip a type-compatible vararg or low-priority overload, or a value
+    /// whose own type still depends on inference.
     fn is_odd(&self, found: &Candidate<'p>) -> bool {
         match is_value(found.info.kind) {
             _ if !self.view.is_kotlin() => false,
@@ -621,7 +611,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Says what a name behind `::` means. It is the nearest thing with the type that is wanted.
+    /// Select the nearest target compatible with the expected function type.
     fn refer(
         &mut self,
         name: Ident,
@@ -635,7 +625,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return Ty::Unknown;
         }
         let around = front;
-        // The same thing can be there twice, as with two imports.
+        // Multiple imports may identify the same target.
         let could_be = |coder: &Self, group: &Group<'p>, but: &[Candidate<'p>]| {
             let front = group.on.as_ref().or(around);
             let is_new = |found: &&Candidate<'p>| but.iter().all(|other| other.key != found.key);
@@ -727,7 +717,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             };
         }
-        // The code is right, so the only thing with the name is meant, whatever its type is here.
+        // Assume valid source: a unique complete group can resolve despite a type mismatch.
         let has_any = |group: &&Group<'p>| !group.found.is_empty() || group.class.is_some();
         let mut all = groups.iter().filter(has_any);
         let only = all.next().filter(|_| all.next().is_none());
@@ -783,7 +773,7 @@ impl<'p> Coder<'_, '_, 'p> {
         self.function_like(shape, is_first.then_some(receiver), only, result)
     }
 
-    /// `::Type` makes an object.
+    /// Kotlin `::Type` references a constructor.
     fn class_reference(
         &mut self,
         name: Ident,
@@ -817,7 +807,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// A call with values of these types.
     fn with_values(&self, name: Ident, values: &[Ty]) -> Calling {
         let passed = values.iter().map(|ty| Passed {
             name: None,
@@ -834,7 +823,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The type of a reference to a function.
     fn function_like(
         &self,
         shape: &Shape,
@@ -851,7 +839,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if !shape.is_known {
             return Ty::function(false, values.chain([result]));
         }
-        // What nobody wants says that nothing is known about it.
+        // Fill unknown expected inputs from the referenced declaration.
         let wanted = shape.values.iter().map(|wanted| {
             let own = values.next();
             match wanted {
@@ -871,7 +859,6 @@ impl<'p> Coder<'_, '_, 'p> {
         self.constructor_like(class, &calling, shape)
     }
 
-    /// The type of a reference to a constructor.
     fn constructor_like(&mut self, class: Key, calling: &Calling, shape: &Shape) -> Ty {
         let found = self.constructors(class);
         let mut result = Ty::Class(class, Args::NONE);

@@ -1,3 +1,4 @@
+# Verify the ZIP checksum before exercising the extracted CLI, not the build tree.
 param(
   [Parameter(Mandatory = $true)][string]$Target,
   [string]$Version = '',

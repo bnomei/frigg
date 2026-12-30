@@ -1,7 +1,4 @@
-//! Selection rules for Laravel blade, Livewire, layout, and view-component diversification.
-//!
-//! Diversifies blade, Livewire, layout, and view-component witnesses so Laravel UI recall does
-//! not collapse to one path.
+//! Laravel UI selection distinguishes specific Blade, Livewire, and layout matches from generic components.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

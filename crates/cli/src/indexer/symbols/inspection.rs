@@ -1,7 +1,4 @@
-//! Structural queries, syntax-tree inspection, and generated follow-up suggestions.
-//!
-//! Runs capture-based structural searches and emits low-noise follow-up query hints that MCP
-//! structural tools and indexer diagnostics can replay without re-parsing sources.
+//! Structural search and syntax inspection with follow-up queries scoped to the source file.
 
 use super::syntax::{Captured, StructuralQuery, SyntaxNode, SyntaxQuery, SyntaxTree};
 use super::*;
@@ -43,28 +40,25 @@ const LOW_SIGNAL_STRUCTURAL_NODE_KINDS: &[&str] = &[
     "ERROR",
 ];
 
-/// The file that generated follow-up suggestions name.
 pub(crate) struct StructuralFollowUpContext<'a> {
     pub(crate) display_path: &'a str,
     pub(crate) repository_id: &'a str,
 }
 
-/// What a structural search wants from each file.
 pub(crate) struct StructuralSearch<'a> {
     pub(crate) query: &'a StructuralQuery,
     pub(crate) result_mode: StructuralQueryResultMode,
-    /// The capture that stands for a match, where the match has it.
+    /// Preferred anchor when the named capture is present in a match.
     pub(crate) primary_capture: Option<&'a str>,
 }
 
-/// The first rows of a file, in the order of the file.
+/// A source-ordered page with counts for the entire file.
 #[derive(Default)]
 pub(crate) struct StructuralFileRows {
     pub(crate) rows: Vec<StructuralQueryMatch>,
     pub(crate) counts: StructuralRowCounts,
 }
 
-/// How many rows a file has in all.
 #[derive(Default)]
 pub(crate) struct StructuralRowCounts {
     pub(crate) rows: usize,
@@ -72,17 +66,15 @@ pub(crate) struct StructuralRowCounts {
     pub(crate) rows_with_several_captures: usize,
 }
 
-/// A row before its texts are read. A broad query finds millions, and a page shows a hundred.
+/// Keep capture positions rather than allocating excerpt strings for every match.
 struct FoundRow {
-    /// Where the captures of the row start in [`FoundRows::captures`].
+    /// Offset into the shared [`FoundRows::captures`] array.
     first_capture: usize,
     capture_count: u32,
-    /// The capture that stands for the row.
     anchor: Captured,
     anchor_selection: StructuralQueryAnchorSelection,
 }
 
-/// All rows of a file.
 struct FoundRows<'a> {
     tree: &'a SyntaxTree,
     query: &'a SyntaxQuery,
@@ -97,7 +89,6 @@ impl<'a> FoundRows<'a> {
         (range.start, range.end)
     }
 
-    /// The text of a captured node. A node without one is no result.
     fn excerpt(&self, capture: Captured) -> Option<&'a str> {
         let (start, end) = self.range(capture);
         let excerpt = self.source.get(start..end)?.trim();
@@ -146,7 +137,7 @@ impl<'a> FoundRows<'a> {
         });
     }
 
-    /// Whether two rows look the same. Their captures can be other nodes with the same text.
+    /// Compare capture names and byte ranges, not syntax node identity.
     fn is_same_row(&self, left: &FoundRow, right: &FoundRow) -> bool {
         let is_same = |left: Captured, right: Captured| {
             left.name == right.name && self.range(left) == self.range(right)
@@ -210,7 +201,6 @@ pub fn inspect_syntax_tree_with_follow_up_in_source(
     )
 }
 
-/// Test helper: build structural follow-up queries from a focus node and its ancestors.
 #[cfg(test)]
 pub fn generated_follow_up_structural_for_focus(
     language: SymbolLanguage,
@@ -246,7 +236,7 @@ pub fn generated_follow_up_structural_for_focus(
     )
 }
 
-/// A parsed file for which structural searches are suggested.
+/// Reuses one parse tree across follow-up suggestions for multiple locations.
 pub(crate) struct StructuralFollowUpFile {
     language: SymbolLanguage,
     source: String,
@@ -267,7 +257,7 @@ impl StructuralFollowUpFile {
         })
     }
 
-    /// The suggestions for one location, none if it is outside the file.
+    /// Missing lines yield no suggestions; columns past the line clamp to its end.
     pub(crate) fn suggestions_at(
         &self,
         display_path: &str,
@@ -287,8 +277,7 @@ impl StructuralFollowUpFile {
     }
 }
 
-/// Runs a structural query on a file. It counts all rows and returns the first `max_rows`. With a
-/// context, they suggest further searches.
+/// Counts distinct result rows before truncating to `max_rows` and building excerpts.
 pub(crate) fn search_structural_in_source(
     search: &StructuralSearch<'_>,
     language: SymbolLanguage,
@@ -471,7 +460,7 @@ fn build_syntax_tree_inspection(
     }
 }
 
-/// The capture that stands for a match, from its captures in the order of the file.
+/// Requires nonempty captures in source order. Explicit and generated anchors take priority.
 fn select_structural_anchor(
     tree: &SyntaxTree,
     query: &SyntaxQuery,

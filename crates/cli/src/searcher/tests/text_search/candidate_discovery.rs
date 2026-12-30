@@ -1,4 +1,4 @@
-//! Regression tests for validated manifest snapshots and live candidate fallback.
+//! Validated manifest intake, ignore rules, root supplements, and live walk fallback.
 
 use super::*;
 

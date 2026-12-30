@@ -17,9 +17,8 @@ fn resolve(files: &[(&str, &str)]) -> Run {
     run
 }
 
-/// Every name in a file that is a declaration or refers to something other than a variable of the
-/// file, by line. A declaration has `=` before its symbol, and an open name has a question mark. One
-/// that the repository does not declare is left out.
+/// Groups nonlocal project links by line. `=` marks definitions and `?` marks open names;
+/// external symbols are omitted.
 fn names(run: &Run, path: &str) -> String {
     let document = &run.documents[path];
     let mut out = String::new();
@@ -180,7 +179,6 @@ end
     );
 }
 
-/// Two tables, two files or an unknown value: the code does not say which one is meant.
 #[test]
 fn what_the_code_does_not_settle_stays_open() {
     let run = resolve(&[
@@ -230,7 +228,7 @@ print(sizes.state, sizes.only)
     );
 }
 
-/// What the last mention of a name in `main.lua` leads to.
+/// Symbol at the last occurrence of `name` in `main.lua`.
 fn last(files: &[(&str, &str)], name: &str) -> String {
     let run = run(&Lua, &texts(files), None);
     let (_, text) = files
@@ -251,7 +249,7 @@ fn last(files: &[(&str, &str)], name: &str) -> String {
     symbol.trim_start_matches("frigg lua . . ").replace('`', "")
 }
 
-/// Real Lua calls something else than the first candidate in each of these.
+/// The first candidate need not be the runtime target.
 #[test]
 fn one_of_several_candidates_is_not_certain() {
     let cases = [
@@ -389,7 +387,6 @@ new():run()
     }
 }
 
-/// The same for what several files say.
 #[test]
 fn what_files_say_differently_is_not_certain() {
     let open = |name: &str, files: &[(&str, &str)]| {
@@ -400,14 +397,14 @@ fn what_files_say_differently_is_not_certain() {
     let main = "---@alias Shape { size: string }\n---@type Shape\nlocal it\nprint(it.size)\n";
     open("size", &[("a.lua", shapes), ("main.lua", main)]);
 
-    // A program can load the other file before it reads its own function.
+    // `original` may capture another module's hook before the local replacement.
     let hook = "local original = hook\nfunction hook() end\noriginal()\n";
     let main = format!("{hook}hook()\n");
     open(
         "hook",
         &[("a.lua", "function hook() end\n"), ("main.lua", &main)],
     );
-    // Numbers are what files share in a global variable.
+    // A shared scalar is not a competing function definition.
     let main = "score = 1\nscore = score + 1\n";
     let files = [("a.lua", "score = 2\n"), ("main.lua", main)];
     assert_eq!(last(&files, "score"), "main.lua/_G#score.");
@@ -416,7 +413,7 @@ fn what_files_say_differently_is_not_certain() {
     let main = "local M = require('a')\nM.it = { run = 2 }\nprint(M.it.run)\n";
     open("run", &[("a.lua", logger), ("main.lua", main)]);
 
-    // These functions are fields of another table.
+    // Environment changes redirect apparent globals into another table.
     for start in [
         "local M = {}\nsetfenv(1, M)\n",
         "local setfenv = setfenv\nlocal M = {}\nsetfenv(1, M)\n",
@@ -458,7 +455,6 @@ print(text.name)
     assert_eq!(last(&[("main.lua", cast)], "name"), "@class/Text#name.");
 }
 
-/// The name by which `require` loads a file, and the directories in which it searches.
 #[test]
 fn a_module_is_certain_only_if_no_other_file_can_be_meant() {
     let open = "frigg open lua . size.";
@@ -474,7 +470,7 @@ fn a_module_is_certain_only_if_no_other_file_can_be_meant() {
         open
     );
 
-    // Every directory of a long search path counts, as far as there is one.
+    // A late search root can invalidate an otherwise unique match.
     let mut files = vec![("main.lua".to_owned(), ask.to_owned())];
     for number in 0..80 {
         let path = format!("package.path = 'd{number:02}/?.lua;' .. package.path\n");
@@ -490,7 +486,7 @@ fn a_module_is_certain_only_if_no_other_file_can_be_meant() {
     files.push(("d79/util.lua".to_owned(), util.to_owned()));
     borrowed(&files, open);
 
-    // The paths in a manifest start at its package.
+    // Rockspec paths are relative to the package, not necessarily the manifest directory.
     let manifest = "build = { modules = { util = 'src/util.lua' } }\n";
     let run = resolve(&[
         ("packages/a/a-1.rockspec", manifest),
@@ -504,8 +500,8 @@ fn a_module_is_certain_only_if_no_other_file_can_be_meant() {
     );
 }
 
-/// A file of which nothing is known could set anything. This one takes too many steps, because each
-/// parameter is looked up in as many lines.
+/// Matching each parameter against all annotations exhausts the file budget.
+/// The missing facts must not make declarations in other files appear unique.
 #[test]
 fn an_unreadable_file_leaves_open_what_it_could_say() {
     let count = 6_000;
@@ -570,14 +566,13 @@ print(shape.size)
     );
 }
 
-/// Code that asks for more work, memory or recursion than there is.
 #[test]
 fn hostile_code_ends() {
     let resolve_all = |text: String| {
         let files = [("a.lua", "function first() end\n"), ("main.lua", &*text)];
         run(&Lua, &texts(&files), None).summary.unfinished
     };
-    // `self` that leads back to itself, or to that of the next function and so on.
+    // Cyclic and transitive `self` references must terminate.
     let chain = |number| format!("function t{}:f() t{number} = self end\n", number + 1);
     for text in [
         "function Window:OnLoad() Window = self end\nlocal w = Window:new()\nw:Show()\n".to_owned(),
@@ -587,7 +582,7 @@ fn hostile_code_ends() {
     ] {
         assert_eq!(resolve_all(text), 0);
     }
-    // Lists that every function of a chain has, and calls that change every parameter.
+    // Repeated list expansion and parameter substitution stress the work budget.
     let returns = format!("---@return {}A\nlocal x = ", "A,".repeat(40_000));
     resolve_all(returns + &["function() end"; 5_000].join(" or ") + "\n");
     let parameters = (0..3_000)
@@ -601,11 +596,9 @@ fn hostile_code_ends() {
         parameters.join(",")
     );
     let text = function + &links.collect::<String>() + "end\n" + &"x = f()\n".repeat(5_000);
-    // Nothing is certain in a file that ran out of steps.
     assert_eq!(resolve_all(text), 1);
 }
 
-/// Everything that a file can learn from another one.
 const PARTS: &[(&str, &[&[&str]])] = &[
     (
         "pack-1.rockspec",
@@ -760,7 +753,6 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&Lua, &project(), 300);
 }
 
-/// Something is nested `depth` times between a start and an end.
 fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth: usize) -> Texts {
     let text = format!(
         "{before}{}{inner}{}{after}",
@@ -770,7 +762,7 @@ fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth
     texts(&[("other.lua", OTHER), ("nested.lua", &text)])
 }
 
-/// What a wrong link could lead to.
+/// Competing declarations expose accidental links after a depth cutoff.
 const OTHER: &str = "\
 ---@class Point
 ---@field x Point
@@ -798,8 +790,7 @@ fn what_is_nested_too_deep_stays_open() {
             nested(&before, open, inner, close, after, depth)
         });
     };
-    // Expressions: calls, chains, tables, operators and functions. What is declared has a line of
-    // its own.
+    // Separate declarations by line so a misplaced link is observable.
     check("a.y(", "a.id(", "a", ").x()", ").x()\n");
     check("local b =\n", "(", "a", ".x())", "\nb.y()\nb.x()\n");
     check("local b =\na", ".x()", "", "", "\nb.x()\n");
@@ -818,7 +809,7 @@ fn what_is_nested_too_deep_stays_open() {
         " end",
         ")\nb.x()\n",
     );
-    // What is inside changes something that is used around it.
+    // Nested assignments can affect names outside the depth cutoff.
     check(
         "local b =\na\n",
         "do b.x() ",
@@ -847,7 +838,6 @@ fn what_is_nested_too_deep_stays_open() {
         " return b end",
         "\nf(a).x()\n",
     );
-    // Types.
     check("---@type ", "(", "Point", ")[]", "\nlocal b\nb[1].x.y()\n");
     check(
         "---@type ",

@@ -1,4 +1,4 @@
-//! Freshness and ignore-truth integration tests.
+//! Search visibility and completeness for ignored, dirty, and unreadable paths.
 
 use super::*;
 use frigg::mcp::types::{
@@ -9,7 +9,6 @@ use frigg::mcp::types::{
 #[tokio::test]
 async fn gitignored_tmp_content_absent_from_search_text_but_on_disk() {
     let workspace_root = fresh_fixture_root("tool-handlers-gitignore-search");
-    // Fixture seeds src/ignored.tmp with "temporary artifact" and .gitignore "*.tmp".
     assert!(
         workspace_root.join("src/ignored.tmp").is_file(),
         "fixture must keep ignored.tmp on disk"
@@ -62,7 +61,6 @@ async fn gitignored_tmp_content_absent_from_search_text_but_on_disk() {
         response.matches
     );
 
-    // Direct read of an indexed path still works (live disk path for known files).
     let read = server
         .read_file(Parameters(ReadFileParams {
             path: "src/lib.rs".to_owned(),
@@ -207,7 +205,6 @@ async fn search_symbol_and_hybrid_emit_latency_class() {
     cleanup_workspace_root(&workspace_root);
 }
 
-/// Whether each tool that looks at all files calls its answer complete.
 #[cfg(unix)]
 async fn tools_with_complete_answers(server: &FriggMcpServer) -> Vec<&'static str> {
     fn parameters<T: DeserializeOwned>(json: serde_json::Value) -> Parameters<T> {
@@ -258,7 +255,7 @@ async fn answers_are_not_complete_while_something_cannot_be_read() {
     let close = |path: &Path, mode| {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("rights");
     };
-    // The names in an unreadable folder are not known, but the one of an unreadable file is.
+    // `list_files` can name an unreadable file but cannot enumerate an unreadable directory.
     for (closed, mode, complete) in [(&file, 0o644, &["list_files"][..]), (&folder, 0o755, &[])] {
         index();
         let server = server_for_workspace_root(&root).await;
@@ -271,7 +268,7 @@ async fn answers_are_not_complete_while_something_cannot_be_read() {
             fs::write(&file, "pub fn greeting() {}\n").expect("new file");
         }
         close(closed, 0);
-        // Root can read everything.
+        // Privileged processes may bypass the permission bits.
         let is_closed = fs::read_dir(closed).is_err() && fs::read(closed).is_err();
         for state in [
             "not indexed",

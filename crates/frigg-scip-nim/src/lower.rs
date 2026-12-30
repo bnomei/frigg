@@ -1,4 +1,4 @@
-//! Turns the syntax tree of a file into [`Facts`].
+//! Extracts unresolved Nim declarations and module search paths into [`Facts`].
 
 use std::path::{Component, Path};
 
@@ -134,7 +134,7 @@ pub(crate) const PRAGMAS: &[&str] = &[
     "warnings",
 ];
 
-/// Longer code is not read again to find out which type a value has.
+/// Byte limit for source fragments retained for type inference.
 pub(crate) const MAX_CODE: usize = 1_000;
 
 pub(crate) struct Lower<'a> {
@@ -142,15 +142,15 @@ pub(crate) struct Lower<'a> {
     pub budget: &'a Budget,
     whens: u32,
     branches: Vec<Branch>,
-    /// What `using` says about parameters without a type, and how long the code for it is.
+    /// Implicit parameter types from `using`, with source lengths for copy budgeting.
     using: FxHashMap<Name, (TypeCode, usize)>,
-    /// Whether something was nested too deep.
+    /// Nesting exceeded the limit, so the declaration set may be incomplete.
     is_cut: bool,
-    /// Whether the current place is in a block after a call.
+    /// Inside a trailing block supplied to a call.
     is_block: bool,
 }
 
-/// Whether a type with a word before it is a choice without parentheses.
+/// Detects an unparenthesized union after a type modifier.
 fn is_open_choice(node: Node<'_>, text: &str) -> bool {
     let mut inner = node.parts().next();
     while let Some(node) = inner.filter(|node| node.k() == Kind::TypeExpression) {
@@ -162,7 +162,7 @@ fn is_open_choice(node: Node<'_>, text: &str) -> bool {
     sign.is_some_and(|sign| matches!(sign.text(text), "|" | "or"))
 }
 
-/// Whether a name stands where a value can, so code could give it to a template.
+/// Only names in value position can be passed to a template as arguments.
 pub(crate) fn can_be_given(name: Node<'_>) -> bool {
     let around = name.parent();
     let is_type = around.is_some_and(|around| around.k() == Kind::TypeExpression);
@@ -174,7 +174,6 @@ pub(crate) fn can_be_given(name: Node<'_>) -> bool {
     }
 }
 
-/// Reads a file. Returns `None` if it is not known what it declares.
 pub(crate) fn declare(path: &str, text: &str, budget: &Budget) -> Option<Facts> {
     if path.ends_with(".cfg") {
         return Some(Facts {
@@ -185,7 +184,6 @@ pub(crate) fn declare(path: &str, text: &str, budget: &Budget) -> Option<Facts> 
     declare_tree(path, text, &parse(text)?, budget)
 }
 
-/// Reads a file that is code.
 pub(crate) fn declare_tree(path: &str, text: &str, tree: &Tree, budget: &Budget) -> Option<Facts> {
     let mut lower = Lower::new(text, budget);
     let mut facts = Facts::default();
@@ -199,8 +197,7 @@ pub(crate) fn declare_tree(path: &str, text: &str, tree: &Tree, budget: &Budget)
     (!lower.is_cut).then_some(facts)
 }
 
-/// The values of the setting `path` in a configuration, and `srcDir` in the manifest of a package.
-/// `$projectDir` stands for the directory of the configuration.
+/// Read `path` and Nimble `srcDir` relative to the configuration directory (`$projectDir`).
 fn configured_paths(text: &str) -> Vec<Box<str>> {
     let mut found = Vec::new();
     for line in text.lines() {
@@ -234,7 +231,7 @@ fn configured_paths(text: &str) -> Vec<Box<str>> {
     found
 }
 
-/// Puts a relative path after a directory, and returns `None` if it leaves the repository.
+/// Reject paths that escape the repository root.
 pub(crate) fn join(directory: &str, path: &str) -> Option<String> {
     let mut parts = directory
         .split('/')
@@ -262,7 +259,6 @@ fn literal_type(node: Node<'_>, text: &str) -> Option<TypeCode> {
     Some(name_code(name))
 }
 
-/// Whether it is `type(value)` or `typeof(value)`.
 fn is_typeof(call: Node<'_>, text: &str) -> bool {
     let function = call
         .field("function")
@@ -273,7 +269,6 @@ fn is_typeof(call: Node<'_>, text: &str) -> bool {
     matches!(function, "type" | "typeof") && list.starts_with('(')
 }
 
-/// The value of a number without a suffix.
 pub(crate) fn number(written: &str) -> Option<i64> {
     let digits = written.replace('_', "").to_ascii_lowercase();
     let (sign, digits) = match digits.strip_prefix('-') {
@@ -289,7 +284,7 @@ pub(crate) fn number(written: &str) -> Option<i64> {
     Some(sign * value.ok()?)
 }
 
-/// The name of the type of a literal, and whether the literal says it.
+/// Literal type and whether the source explicitly specifies it.
 pub(crate) fn literal(node: Node<'_>, text: &str) -> Option<(&'static str, bool)> {
     let number = |default: &'static str| {
         let written = node.text(text).to_ascii_lowercase();
@@ -317,7 +312,7 @@ pub(crate) fn literal(node: Node<'_>, text: &str) -> Option<(&'static str, bool)
             "u64" => "uint64",
             "f" | "f32" => "float32",
             "d" | "f64" => "float64",
-            // A routine of the project reads the number.
+            // A user-defined literal suffix delegates parsing to a routine.
             _ => return None,
         };
         Some((name, true))
@@ -345,7 +340,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Reads what a module declares.
     fn block(&mut self, node: Node<'_>, facts: &mut Facts) {
         let budget = self.budget;
         for child in node.parts() {
@@ -387,8 +381,7 @@ impl<'a> Lower<'a> {
                         self.branches.pop();
                     }
                 }
-                // Only what belongs to the module can be exported, so a block for a template is
-                // part of it then.
+                // An exported declaration in a template argument belongs to the module.
                 Kind::Call => {
                     let arguments = child.part(Kind::Arguments);
                     let blocks = arguments.into_iter().flat_map(NodeExt::parts);
@@ -409,7 +402,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The names that are declared inside of something that the module declares, or in a block.
     fn locals(&self, root: Node<'_>, items: &[Item]) -> Vec<(Name, bool)> {
         let all = root.descendants();
         if !self.budget.spend(all.len() / 4 + items.len()) {
@@ -418,7 +410,7 @@ impl<'a> Lower<'a> {
         let items = items.iter().map(|item| item.name.at.start);
         let items = items.collect::<FxHashSet<_>>();
         let mut found = FxHashSet::default();
-        // Fields and the values of enumerations are not local.
+        // Fields and enum values are members, not local bindings.
         let mut types_end = 0;
         for node in all {
             if node.k() == Kind::Infix {
@@ -448,9 +440,7 @@ impl<'a> Lower<'a> {
         found
     }
 
-    /// The names that `(a, b) => code` and `except Type as name` declare.
-    ///
-    /// Returns whether they are the parameters in `x => code`.
+    /// Collect arrow parameters and `except Type as name` bindings. Returns true for arrows.
     pub(crate) fn given_names(&self, node: Node<'_>, found: &mut FxHashSet<(Name, bool)>) -> bool {
         let sign = node.field("operator").map(|sign| sign.text(self.text));
         let is_arrow = sign == Some("=>");
@@ -472,13 +462,11 @@ impl<'a> Lower<'a> {
         is_arrow
     }
 
-    /// Counts one more copy of what so many bytes of code say. False says to stop.
+    /// Charge for each copy of lowered data, which can exceed its source length.
     fn copy(&self, length: usize) -> bool {
-        // A type takes up to forty times the memory of its code.
         self.budget.spend(32 * length)
     }
 
-    /// Reads a statement that declares something.
     pub(crate) fn items(&mut self, node: Node<'_>, items: &mut Vec<Item>) {
         match node.k() {
             Kind::TypeSection => {
@@ -516,7 +504,6 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// Whether a list of pragmas is there and has this one.
     pub(crate) fn has_pragma(&self, node: Node<'_>, name: &str) -> bool {
         let mut lists = node.children().filter(|child| child.k() == Kind::Pragmas);
         lists.any(|list| has_pragma(list, name, self.text))
@@ -689,7 +676,7 @@ impl<'a> Lower<'a> {
                 .field("value")
                 .map(|value| literal_type(value, self.text).unwrap_or(TypeCode::Unknown));
             let names = part.part(Kind::Symbols);
-            // In `a, b = value` neither is known in the value, unlike in `a: int, b = value`.
+            // Unlike `a: int, b = value`, `a, b = value` exposes neither name to the default.
             let is_single = names.is_some_and(|names| names.parts().nth(1).is_none());
             let code = part.field("value").filter(|value| {
                 is_single
@@ -764,7 +751,6 @@ impl<'a> Lower<'a> {
         self.item(name, generics, What::Routine(routine.into()))
     }
 
-    /// The pragmas of a routine that can be macros.
     pub(crate) fn macros(&self, node: Node<'_>) -> Vec<Name> {
         let lists = node.children().filter(|child| child.k() == Kind::Pragmas);
         let names = lists
@@ -787,7 +773,7 @@ impl<'a> Lower<'a> {
             let written = node.field("type");
             let ty = written.map(|ty| self.type_code(ty));
             let ty = ty.or_else(|| match self.number_type(value?) {
-                // A constant fits wherever the number itself does.
+                // Numeric constants retain literal overload matching.
                 TypeCode::Number(number) if keyword == Keyword::Const => {
                     Some(TypeCode::Number(number))
                 }
@@ -796,7 +782,7 @@ impl<'a> Lower<'a> {
             let code = value.filter(|value| ty.is_none() && value.byte_range().len() <= MAX_CODE);
             let code = code.map(|value| Box::<str>::from(value.text(self.text)));
             if let Some(names) = node.part(Kind::Symbols) {
-                // Every further name repeats the type or the value, which the project reads again.
+                // Each binding duplicates the type or initializer in project facts.
                 let code_length = code.as_ref().map_or(0, |code| 2 * code.len());
                 let mut copied = 0;
                 self.variable_names(names, &mut Vec::new(), &mut |lower, name, path| {
@@ -819,7 +805,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The names in a list, with the part of a tuple that each gets.
+    /// Pair destructured names with their tuple index paths.
     pub(crate) fn variable_names<'t>(
         &mut self,
         names: Node<'t>,
@@ -829,7 +815,6 @@ impl<'a> Lower<'a> {
         let budget = self.budget;
         let is_pattern = names.k() == Kind::TuplePattern;
         for (position, part) in (0..).zip(names.parts()) {
-            // Every name repeats the path, and the value too.
             if !budget.spend(path.len() + 1) {
                 return;
             }
@@ -898,7 +883,7 @@ impl<'a> Lower<'a> {
                 }
                 _ => TypeCode::Unknown,
             },
-            // What a value is made of, and not a type for `T: type Foo`.
+            // Distinguish the type of a value from the constraint in `T: type Foo`.
             Kind::Call if is_typeof(node, text) => TypeCode::Unknown,
             Kind::Bracket | Kind::Call => {
                 let (base, arguments) = match node.k() {
@@ -959,7 +944,7 @@ impl<'a> Lower<'a> {
                         is_iterator: false,
                     }
                 }
-                // The type of the numbers is all that matters of a range.
+                // Only the range's base type is retained.
                 Some("..") | Some("..<") => {
                     let ends = [node.field("left"), node.field("right")]
                         .into_iter()
@@ -1009,7 +994,7 @@ impl<'a> Lower<'a> {
                     is_iterator,
                 }
             }
-            // `string{lit}` takes only some values of the type.
+            // `string{lit}` restricts the accepted values without changing their type.
             Kind::Curly => {
                 let ty = node.field("left").map(|ty| self.type_code(ty));
                 ty.unwrap_or(TypeCode::Unknown)
@@ -1129,8 +1114,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The modules that a path in an `import` stands for. They are given as their path, what the
-    /// file calls them, and whether everything in them can be seen.
+    /// Expand grouped imports into paths, local aliases and private visibility flags.
     pub(crate) fn paths(
         &self,
         node: Node<'_>,
@@ -1167,7 +1151,7 @@ impl<'a> Lower<'a> {
             if node.k() == Kind::Infix {
                 directory += operator(node);
             }
-            // A list can contain others, and each repeats the directory.
+            // Each nested group duplicates the path prefix.
             for part in list.parts() {
                 if !self.budget.spend(1 + directory.len()) {
                     return;
@@ -1183,7 +1167,6 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// Whether a list of pragmas has this one.
 pub(crate) fn has_pragma(list: Node<'_>, name: &str, text: &str) -> bool {
     let mut pragmas = list
         .parts()
@@ -1191,7 +1174,6 @@ pub(crate) fn has_pragma(list: Node<'_>, name: &str, text: &str) -> bool {
     pragmas.any(|pragma| pragma.is_name() && *normalized(pragma.text(text)) == *name)
 }
 
-/// How long the code of a type is.
 fn length(node: Option<Node<'_>>) -> usize {
     node.map_or(0, |node| node.byte_range().len())
 }
@@ -1203,14 +1185,13 @@ fn size(choice: &Choice) -> usize {
     }
 }
 
-/// The code of a path without quotes, spaces and the ending of the file.
+/// Strip quotes, spaces and the file extension from module paths.
 pub(crate) fn plain_path(code: &str) -> String {
     let path = code.replace(['"', ' ', '\n', '\r', '\t', '`'], "");
     path.strip_suffix(".nim")
         .map_or(path.clone(), str::to_owned)
 }
 
-/// The parts of a list, or the node itself.
 pub(crate) fn list(node: Node<'_>) -> Vec<Node<'_>> {
     match node.k() {
         Kind::List => node.parts().collect(),
@@ -1226,7 +1207,7 @@ pub(crate) fn count_of_all(node: Node<'_>) -> u32 {
     }
 }
 
-/// The code of all alternatives of a `when` or `if`, in order.
+/// Branch bodies in source order, including the initial `when` or `if` body.
 pub(crate) fn alternatives(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     node.parts().filter_map(|part| match part.k() {
         Kind::ElifBranch | Kind::ElseBranch => part.field("consequence"),

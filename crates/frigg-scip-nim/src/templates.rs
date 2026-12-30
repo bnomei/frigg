@@ -1,7 +1,7 @@
-//! What a template declares in the code around its call, and which of the code that it gets sees it.
+//! Tracks which names a Nim template injects and where its arguments can see them.
 //!
 //! In `template with(name, value, body: untyped) = (let name = value; body)` the first argument
-//! becomes a variable. The third one can use it, and the second one cannot.
+//! declares a variable visible in `body` but not in `value`.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -15,16 +15,15 @@ use crate::lower::{Lower, alternatives, can_be_given, count_of_all, routine_kind
 use crate::syntax::{Kind, NodeExt};
 use crate::types::MAX_INJECTS;
 
-/// Where the code of a template sees something that it declares.
+/// Visibility of a single declaration within a template.
 struct Reach {
-    /// From the declaration to the end of the scope, or of the alternative of a `when`.
+    /// From the declaration to the end of its scope or `when` branch.
     seen: Range<usize>,
-    /// The scope that it is in, unless that is the one of the call.
+    /// `None` denotes the caller's scope.
     scope: Option<Range<usize>>,
-    /// The alternatives of every `when` around it in this scope.
+    /// Enclosing `when` branches within this scope.
     branches: Vec<Branch>,
-    /// Where the outermost of these `when` ends. If each alternative declares it, it is seen
-    /// from there on too.
+    /// Visibility resumes after the outermost `when` if every branch declares the name.
     rest: usize,
 }
 
@@ -32,14 +31,12 @@ struct Reach {
 type Whens = FxHashMap<usize, (u32, Vec<usize>)>;
 
 impl Lower<'_> {
-    /// Finds what a template declares in the code around its call.
     pub(crate) fn injected(&mut self, node: Node<'_>, body: Node<'_>, routine: &mut Routine) {
         let is_dirty = self.has_pragma(node, "dirty");
         let all = body.descendants();
         if !self.budget.spend(all.len()) {
             return;
         }
-        // The first one with a name takes its place.
         let mut parameters = FxHashMap::default();
         for (position, parameter) in (0..).zip(&routine.parameters) {
             parameters.entry(parameter.name.name()).or_insert(position);
@@ -67,7 +64,7 @@ impl Lower<'_> {
                             found.insert(name);
                             declared.push((*position, self.reach(symbol, body, &mut whens)));
                         }
-                        // The code that the template puts after `=>` sees them in any case.
+                        // Arrow parameters are visible after `=>` even in hygienic templates.
                         None if (is_dirty || is_arrow) && found.insert(name) => {
                             routine.injects.push(name);
                         }
@@ -84,7 +81,7 @@ impl Lower<'_> {
                 continue;
             };
             own.insert(name);
-            // A template in this one can make names of what it gets too.
+            // Nested templates can turn forwarded arguments into declarations.
             let list = symbol.parent().and_then(|symbols| symbols.parent());
             match list.filter(|list| list.k() == Kind::Parameter) {
                 Some(list) => {
@@ -100,7 +97,7 @@ impl Lower<'_> {
                 Some(position) => {
                     found.insert(name);
                     match routine_kind(symbol.k()) {
-                        // What had the name before can still be meant.
+                        // A new overload does not rule out an existing binding.
                         Some(_) => routine.hides.push(*position),
                         None => declared.push((*position, self.reach(symbol, body, &mut whens))),
                     }
@@ -132,8 +129,7 @@ impl Lower<'_> {
         }
     }
 
-    /// Says which arguments become names, and which of the code that the template gets does not see
-    /// all of them wherever the template uses it.
+    /// Mark arguments used at least once outside the scope of an injected parameter.
     fn find_blind(
         &self,
         declared: &[(u32, Option<Reach>)],
@@ -168,7 +164,7 @@ impl Lower<'_> {
                 }
             }
         }
-        // Goes through the text once, and counts how many of the names are seen.
+        // Sweep visibility intervals in source order; ranges for one name can overlap.
         seen.retain(|(_, range)| !range.is_empty());
         let starts = seen.iter().map(|(name, range)| (range.start, *name, true));
         let ends = seen.iter().map(|(name, range)| (range.end, *name, false));
@@ -196,7 +192,6 @@ impl Lower<'_> {
         routine.declares = is_inner.into_iter().collect();
     }
 
-    /// Where a template sees what it declares at a node. `None` says that this takes too long.
     fn reach(&self, declared: Node<'_>, body: Node<'_>, whens: &mut Whens) -> Option<Reach> {
         let mut from = declared.end_byte();
         let mut scope = None;
@@ -207,7 +202,7 @@ impl Lower<'_> {
                 scope = Some(from..declared.end_byte());
             }
         } else if self.has_pragma(declared, "gensym") {
-            // Nobody else sees a name that is made for the template alone.
+            // `gensym` names are private to the template.
             scope = Some(from..from);
         }
         let (mut end, mut rest) = (None, None);
@@ -218,7 +213,7 @@ impl Lower<'_> {
             let is_code = matches!(node.field_name(), Some("body" | "consequence"));
             let is_when = |node: Node<'_>| node.k() == Kind::When;
             scope = match parent.k() {
-                // The value of a variable does not see it.
+                // A binding is not visible in its own initializer.
                 Kind::Variable => {
                     from = parent.end_byte();
                     None
@@ -239,13 +234,12 @@ impl Lower<'_> {
                     None
                 }
                 Kind::ElifBranch | Kind::ElseBranch if parent.parent().is_some_and(is_when) => None,
-                // Code gets to a field only through its object.
+                // Fields are not standalone bindings.
                 Kind::Fields => Some(from..from),
                 Kind::For if !is_code => Some(self.child(parent, "body")?.byte_range()),
                 Kind::ExceptBranch if !is_code => {
                     Some(self.child(parent, "consequence")?.byte_range())
                 }
-                // The parameters of a type.
                 Kind::TypeDeclaration if node != declared => Some(parent.byte_range()),
                 Kind::ProcValue
                 | Kind::FuncValue
@@ -286,9 +280,7 @@ impl Lower<'_> {
         })
     }
 
-    /// The child in a field. Unlike [`NodeExt::field`] it does not look at the children of
-    /// children, of which each can be something that the template declares. It counts all that it
-    /// looks at, because there can be as many comments before it.
+    /// Search direct children only. Repeated field lookups must charge for skipped comments.
     fn child<'t>(&self, node: Node<'t>, name: &str) -> Option<Node<'t>> {
         let mut children = node.children().take_while(|_| self.budget.spend(1));
         children.find(|child| child.field_name() == Some(name))

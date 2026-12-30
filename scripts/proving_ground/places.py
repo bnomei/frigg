@@ -1,7 +1,7 @@
-"""Ask every navigation tool at the same places and check the answers against each other.
+"""Cross-check navigation tools at sampled source positions without a baseline recording.
 
-Recorded answers show only that a tool still says what it said before. These rules also find a tool
-that has always been wrong at a kind of place that no recorded question asks about.
+Use `go_to_definition` as the reference for symbol selection. Check precision
+claims separately against language families and available SCIP ranges.
 """
 
 import collections
@@ -13,7 +13,7 @@ import golden
 import plan
 import scip
 
-# Files of one family use each other's names, so a precise answer may lead from one to the other.
+# Cross-file navigation can stay precise within the PHP/Blade and TypeScript/JavaScript families.
 FAMILY = {"blade": "php"}
 JAVASCRIPT = {".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
 
@@ -28,7 +28,7 @@ RULES = {
 
 
 def names_in(files: dict[str, str], count: int) -> list[tuple[str, int, int, str]]:
-    """Pick `count` names from anywhere in the code: uses and definitions, locals and fields."""
+    """Sample up to `count` words with one-based lines and UTF-8 byte columns."""
     found = []
     for path in plan._pick(files, count):
         spots = [
@@ -65,7 +65,7 @@ def shown(lines) -> str:
 
 
 class Asker:
-    """Asks one server and keeps where each chosen symbol is defined."""
+    """Check navigation results using a definition cache scoped to one server."""
 
     def __init__(self, server, sources: dict[str, dict[str, str]], names: dict):
         self.server = server
@@ -89,9 +89,7 @@ class Asker:
         return self.defined.get(symbol, [])
 
     def is_among(self, row: dict, rows: list[dict]) -> bool:
-        """Whether `rows` has this definition. For Frigg's own symbols a PHP class starts at its
-        attributes, for an index at its name.
-        """
+        """Match definition lines, allowing PHP class attributes to precede the indexed name."""
         path, line = row["path"], row["line"]
         text = self.files.get(path, "").split("\n")[line - 1 : line]
         has_attribute = "".join(text).lstrip().startswith("#[")
@@ -107,10 +105,10 @@ class Asker:
         )
 
     def is_uncovered(self, path: str, line: int, column: int) -> bool:
-        """Whether the SCIP files know the language of this file, but no name at this place."""
+        """Detect a missing name range in a language family represented in the SCIP files."""
         if path not in self.names:
             return family(path) in {family(other) for other in self.names}
-        # Indexes count columns in different units, which are equal only on an ASCII line.
+        # Only ASCII guarantees agreement between byte and character offsets.
         text = self.files[path].split("\n")[line - 1]
         if not text.isascii():
             return False
@@ -118,7 +116,7 @@ class Asker:
         return not any(start < column <= end for start, end in names)
 
     def faults_at(self, path: str, answers: dict[str, dict]) -> dict[str, list[str]]:
-        """Return per broken rule what the tools say at one place in `path`."""
+        """Group disagreements at one source position by the rule they violate."""
         faults = collections.defaultdict(list)
         definition = answers["go_to_definition"]
         lines = lines_named(definition)
@@ -127,9 +125,8 @@ class Asker:
             faults["lines"] = [f"find_declarations: {shown(declared)}"]
         named = definition.get("matches") or []
         for tool, answer in answers.items():
-            # The same symbol can have an ID of an index and one of Frigg, so its lines decide. They
-            # need not be all lines: at `Server { port }` go_to_definition names the field and the
-            # variable, and the other tools stay with the field.
+            # Frigg and SCIP IDs may differ. Accept a subset of the definition lines:
+            # `Server { port }` can resolve to the field alone or to both field and local.
             symbol = self.chosen(answer)
             is_other = symbol != self.chosen(definition)
             about = self.definitions_of(symbol) if is_other else []
@@ -152,9 +149,7 @@ class Asker:
         return faults
 
     def faults_of_name(self, name: str, language: str) -> list[str]:
-        """Return the tools that call an answer about `name` precise and complete, if `language`,
-        which has no precise data, has a symbol with this name.
-        """
+        """Flag precise, complete answers for names shared with a language lacking precise hits."""
         answers = self.everywhere({"symbol": name})
         sure = [tool for tool, a in answers.items() if is_precise(a) and is_complete(a)]
         if not sure:
@@ -169,7 +164,7 @@ class Asker:
 
 
 def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
-    """Return per language how many questions were asked, and per broken rule what was said."""
+    """Index a disposable corpus and collect coverage and rule violations by language."""
     env = client.sealed_environment(home)
     found = {}
     with golden.corpus_lock(root):
@@ -211,8 +206,7 @@ def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
                             result["faults"][rule].append((f"{path}:{line}:{column} {name}", said))
                 if result["precise"]:
                     continue
-                # No place has a precise answer, so nothing precise is known about this language.
-                # Only a name that another language defines too can tempt a tool to say otherwise.
+                # A precise match in another language can hide a local definition.
                 others = [
                     set(names)
                     for other, names in definitions.items()

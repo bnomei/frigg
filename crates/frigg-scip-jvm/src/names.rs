@@ -1,8 +1,8 @@
-//! Finds what a name in code refers to.
+//! Resolves qualified and unqualified Java and Kotlin names.
 //!
-//! Java goes through the classes around the code from the inside outwards, and then through the
-//! imports. Kotlin looks at variables first, then at each receiver with its members and extensions,
-//! and last at what is at the top of files, where imports come before the own package.
+//! Java searches enclosing classes before imports. Kotlin searches locals, then members
+//! and extensions of each implicit receiver, then top-level declarations. Explicit imports
+//! precede the current package.
 
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -19,36 +19,35 @@ use crate::view::{
     BUILTIN, Builtin, Candidate, Candidates, Link, Meaning, More, Reach, View, path_of,
 };
 
-/// What every enum has, although nothing declares it.
+/// Implicit enum method names.
 static OF_ENUMS: LazyLock<[Name; 2]> = LazyLock::new(|| ["values", "valueOf"].map(Name::of));
 
-/// Names at the top of files that have the same rank.
+/// Top-level candidates with equal lookup priority.
 #[derive(Default)]
 pub(super) struct Tier<'p> {
     pub found: Vec<Candidate<'p>>,
-    /// Whether the name is imported from something that the project does not declare.
+    /// The import names an external declaration.
     pub is_outside: bool,
     /// Whether this is an import of exactly this name.
     pub is_import: bool,
     pub is_open: bool,
 }
 
-/// All of them for a name, from the most exact one on.
+/// Lookup tiers in decreasing priority.
 pub(super) type Tiers<'p> = Rc<[Rc<Tier<'p>>]>;
 
-/// The extensions with a name that are there for some code, from the nearest one on.
+/// Visible extensions in receiver and import order.
 #[derive(Clone, Default)]
 pub(super) struct Extensions<'p> {
-    /// What is written as an extension here, but is a member for Kotlin.
+    /// Library extensions modeled as members by Kotlin.
     members: Vec<Candidate<'p>>,
     pub tiers: Vec<Rc<Tier<'p>>>,
-    /// How many of them come before an object around the code whose members are not all known.
+    /// Number of tiers preceding the first incompletely known implicit receiver.
     certain: Option<usize>,
-    /// What this object could have.
+    /// Candidates that may be supplied by that receiver.
     possible: Vec<Candidate<'p>>,
 }
 
-/// The packages that only Java code is in.
 static OF_JAVA: LazyLock<[Name; 3]> = LazyLock::new(|| ["java", "javax", "android"].map(Name::of));
 
 pub(super) fn is_value(kind: MemberKind) -> bool {
@@ -62,18 +61,16 @@ fn is_static(candidate: &Candidate<'_>) -> bool {
     candidate.info.flags.has(Flags::STATIC)
 }
 
-/// Whether something is a getter of a property, if one of Java.
+/// Potential Java getter for a Kotlin property.
 fn could_get(info: &MemberInfo, name: Name) -> bool {
     info.kind == MemberKind::Method && info.is_known_as(name) && info.values.is_empty()
 }
 
-/// Whether a class of Java has it without an object.
 fn is_java_static(candidate: &Candidate<'_>) -> bool {
     is_static(candidate) && candidate.info.language == Language::Java
 }
 
-/// Whether an operator can stand for a function. Java has no word for that, and what overrides such
-/// a function does not have to repeat it.
+/// Java methods and overrides can implement operators without the Kotlin `operator` modifier.
 fn is_operator(found: &Candidate<'_>) -> bool {
     let info = found.info;
     info.is_std
@@ -82,12 +79,11 @@ fn is_operator(found: &Candidate<'_>) -> bool {
         || info.flags.has(Flags::OVERRIDE)
 }
 
-/// Whether something is an extension, and needs a value in front of it.
 pub(super) fn extends(found: &Candidate<'_>) -> bool {
     found.types.is_some_and(|types| types.receiver.is_some())
 }
 
-/// Whether it extends values that can be `null` too.
+/// Nullable receiver compatibility.
 pub(super) fn takes_null(found: &Candidate<'_>) -> Likely {
     let types = found.types.filter(|types| types.receiver.is_some());
     match types.map_or(Null::Never, |types| types.receiver_null) {
@@ -97,8 +93,7 @@ pub(super) fn takes_null(found: &Candidate<'_>) -> Likely {
     }
 }
 
-/// Whether the value of something is always the same, so that the compiler believes what a condition
-/// said about it.
+/// Property stability required for Kotlin smart casts.
 fn is_fixed(view: &View<'_, '_>, info: &MemberInfo) -> bool {
     let flags = info.flags;
     let changing = [Flags::VAR, Flags::DELEGATED, Flags::GETTER, Flags::EXPECT];
@@ -120,7 +115,7 @@ fn is_fixed(view: &View<'_, '_>, info: &MemberInfo) -> bool {
 }
 
 impl<'p> Coder<'_, '_, 'p> {
-    /// Extends a way through properties that always have the same value.
+    /// Extend a stable path only through properties eligible for smart casts.
     fn step(&self, stable: Option<&Stable>, member: Key) -> Option<Stable> {
         let stable = stable.filter(|stable| self.view.is_kotlin() && stable.len() < 6)?;
         let (info, _) = self.view.member(member)?;
@@ -131,7 +126,6 @@ impl<'p> Coder<'_, '_, 'p> {
         Some(steps.collect::<Rc<[Step]>>())
     }
 
-    /// Says that a name is a member of something, and returns its value.
     fn link_value(&mut self, name: Ident, found: &Candidate<'p>, on: Option<&Stable>) -> Value {
         self.say_member(name, found);
         if self.last == Link::Open {
@@ -143,11 +137,9 @@ impl<'p> Coder<'_, '_, 'p> {
         self.narrowed(ty, null, self.step(on, found.key))
     }
 
-    /// The one of some members that has a value, or that Kotlin sees as a property. They come from
-    /// the class itself upwards.
+    /// Look for a value or Java getter in subclass-first order.
     pub(super) fn value_among(&self, found: &[Candidate<'p>], name: Name) -> Option<Candidate<'p>> {
         let is_kotlin = self.view.is_kotlin();
-        // Extensions need something else in front of them.
         let is_own = |found: &&Candidate<'p>| {
             !extends(found) && is_value(found.info.kind) && (is_kotlin || found.info.name == name)
         };
@@ -180,8 +172,7 @@ impl<'p> Coder<'_, '_, 'p> {
         Some(best)
     }
 
-    /// Whether a function of Kotlin overrides a getter of Java. Of the methods of libraries, not all
-    /// are known.
+    /// Check for a Kotlin override of a Java getter, allowing for incomplete library signatures.
     fn gets_for_java(&self, own: &MemberInfo, name: Name) -> bool {
         let Some(class) = own.owner else {
             return false;
@@ -230,13 +221,13 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Something of a library is meant, as far as that is known.
+    /// Treat the result as external for subsequent lookup, but keep possible project links open.
     fn say_veiled(&mut self, at: Ident) {
         self.not_found(at, true);
         self.last = Link::Outside;
     }
 
-    /// Whether a class of the project that is not known could have what every object has.
+    /// Could an unknown project class override an Object method?
     fn veils(&self, receiver: &Ty) -> bool {
         match receiver {
             Ty::Unknown => true,
@@ -245,7 +236,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// How doubtful names are that mean nothing in a class or object around the code.
+    /// Shadowing risk after a failed lookup on an implicit receiver.
     pub(super) fn doubt_of(&self, level: usize, is_open: bool) -> Doubt {
         let level = &self.levels[level];
         if level.is_foreign {
@@ -259,7 +250,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// What can be among the members of a type that are not known.
+    /// Estimate whether unindexed members could change lookup on this type.
     pub(super) fn doubt_in(&self, ty: &Ty) -> Doubt {
         let is_from_library = match ty {
             Ty::Class(class, _) => {
@@ -275,8 +266,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether an object around the code can have a member that is not known, because somebody edits
-    /// its class. It would come before everything that is imported.
+    /// An incomplete enclosing class may declare a member that shadows imports.
     pub(super) fn is_unfinished(&self, level: &Level) -> bool {
         match &level.ty {
             Ty::Class(class, _) => self.view.above(*class).is_cut,
@@ -302,7 +292,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    // Names without anything in front of them.
+    // Unqualified names.
 
     /// `is_type_allowed` says whether it can also be a class or package.
     pub(super) fn name(&mut self, name: Ident, is_type_allowed: bool) -> On {
@@ -376,7 +366,7 @@ impl<'p> Coder<'_, '_, 'p> {
         self.type_name(name, true)
     }
 
-    /// The members with a name that static imports add. Those that name it come before the others.
+    /// Explicit static imports precede wildcard imports.
     fn static_imports(&self, name: Name) -> Tier<'p> {
         let view = self.view;
         let members = |path: &[Name], name: Name| match view.class_at_path(path) {
@@ -389,7 +379,7 @@ impl<'p> Coder<'_, '_, 'p> {
             },
             _ => Candidates::default(),
         };
-        // A value hides those with the name in classes further up.
+        // A nearer value hides inherited values of the same name.
         let nearest = |found: Vec<Candidate<'p>>| {
             let mut has_value = false;
             let mut found = found;
@@ -427,7 +417,6 @@ impl<'p> Coder<'_, '_, 'p> {
         all
     }
 
-    /// The name of a class or package in front of a dot, or that of an object.
     fn type_name(&mut self, name: Ident, is_type_allowed: bool) -> On {
         let has_object = |found: &Meaning| match self.on_type(found.clone()) {
             On::Class(class) => {
@@ -540,7 +529,7 @@ impl<'p> Coder<'_, '_, 'p> {
             });
             let mut plain = plain.cloned();
             if let Some(found) = plain.next() {
-                // The same one can come from two imports.
+                // Duplicate imports can name the same declaration.
                 if tier.is_open || plain.any(|other| other.key != found.key) {
                     self.not_found(name, true);
                     return On::Open;
@@ -567,7 +556,6 @@ impl<'p> Coder<'_, '_, 'p> {
         self.type_name(name, is_type_allowed)
     }
 
-    /// Whether a name can be a value of something further outside than an object around the code.
     fn has_outer_value(&self, level: usize, name: Name) -> bool {
         let is_outer = |found: &Candidate<'p>| is_value(found.info.kind) && !extends(found);
         let mut levels = self.levels[..level].iter();
@@ -584,12 +572,12 @@ impl<'p> Coder<'_, '_, 'p> {
         found.info.name != name && found.info.values.is_empty()
     }
 
-    /// The companion of a class and of those above it, whose members need no name in front.
+    /// Companions available to unqualified lookup.
     pub(super) fn companions(&self, own: Key) -> Vec<Ty> {
         let above = self.view.above(own);
         let companions = above.classes.iter().filter_map(|(class, _)| {
             let info = self.view.info(*class)?;
-            // Nobody inherits that of an interface.
+            // Interface companions are not inherited.
             let is_there = *class == own || info.kind != ClassKind::Interface;
             let companion = self.view.companion(*class).filter(|_| is_there)?;
             Some(Ty::Class(companion, Args::NONE))
@@ -597,15 +585,14 @@ impl<'p> Coder<'_, '_, 'p> {
         companions.collect()
     }
 
-    /// What is at the top of files under a name, from the most exact import on.
     pub(super) fn tiers(&self, name: Name) -> Tiers<'p> {
         let _ = self.view.spend(4);
         if let Some(known) = self.tiers.borrow().get(&name) {
             return known.clone();
         }
-        // While something is still being found out, the next answer can be another one.
+        // A miss during construction makes the result unsafe to cache.
         let misses = self.view.misses();
-        // They are the same for the whole file.
+        // Top-level lookup is file-wide, independent of the current declaration.
         let here = self.view.here.replace(Owner::File);
         let tiers = self.find_tiers(name).into_iter().map(Rc::new);
         let tiers = tiers.collect::<Tiers<'p>>();
@@ -707,7 +694,6 @@ impl<'p> Coder<'_, '_, 'p> {
         tiers
     }
 
-    /// Whether a function or property is for values of a type.
     pub(super) fn accepts(&self, found: &Candidate<'p>, receiver: &Ty) -> Likely {
         let limits = self.limits(found);
         let is_within = match found.types.and_then(|types| types.receiver.as_deref()) {
@@ -717,7 +703,7 @@ impl<'p> Coder<'_, '_, 'p> {
         self.is_for(found, receiver).and(is_within)
     }
 
-    /// Like `accepts`, but without what its type parameters have to extend.
+    /// Receiver compatibility without checking type parameter bounds.
     fn is_for(&self, found: &Candidate<'p>, receiver: &Ty) -> Likely {
         let Some(wanted) = found.types.and_then(|types| types.receiver.as_deref()) else {
             return Likely::No;
@@ -729,7 +715,6 @@ impl<'p> Coder<'_, '_, 'p> {
         self.view.is_subtype(receiver, &wanted)
     }
 
-    /// An extension property for a value.
     fn extension_value(
         &mut self,
         name: Ident,
@@ -800,9 +785,8 @@ impl<'p> Coder<'_, '_, 'p> {
         None
     }
 
-    /// Whether the project has a function or property with a name that this code can see. If none
-    /// seems to fit, more likely something is not understood than that a library is meant. But if
-    /// the file imports the name from outside, that is what it is for.
+    /// Visible project candidates keep a failed lookup open unless an explicit external
+    /// import accounts for the name.
     fn is_visible(&self, name: Name, is_behind: bool) -> bool {
         let tiers = self.tiers(name);
         let is_own = |found: &Candidate<'p>| !found.info.is_std && extends(found) == is_behind;
@@ -900,7 +884,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// The members of a value. In Kotlin it has nothing static.
+    /// Kotlin excludes static members from value-qualified access.
     fn members_behind(&self, ty: &Ty, name: Name, reach: Reach) -> Candidates<'p> {
         let mut members = self.view.members_on(ty, name, reach);
         if self.view.is_kotlin() {
@@ -909,7 +893,7 @@ impl<'p> Coder<'_, '_, 'p> {
         members
     }
 
-    /// What the name of a class can have behind it. Classes of Kotlin hand on nothing static.
+    /// Kotlin classes do not inherit static members for qualified access.
     pub(super) fn members_of(&self, class: Key, name: Name) -> Candidates<'p> {
         let mut members = self.view.members_of(class, name);
         let info = self.view.info(class);
@@ -919,9 +903,8 @@ impl<'p> Coder<'_, '_, 'p> {
         members
     }
 
-    /// The members of an object around Kotlin code, and what is static in its class. That comes
-    /// after all extensions, and what a class of Java above has also after the companion. Only the
-    /// code of the class has it, and not that of a function that extends it.
+    /// Separate static candidates for lookup after extensions. Only class scopes expose
+    /// statics, and companion members shadow inherited Java statics.
     pub(super) fn members_at(
         &self,
         level: usize,
@@ -987,10 +970,9 @@ impl<'p> Coder<'_, '_, 'p> {
         Value::default()
     }
 
-    /// Whether a value should have something with a name, as nothing says that a library adds it.
-    /// Then it has another type than it seems to have, as a variable of the type `Any` after
-    /// something was assigned to it. Of the classes in libraries, only the members of `Any` are all
-    /// known.
+    /// A missing member can indicate a lost smart cast, as after assigning to `Any`.
+    /// Exclude explicit external imports and library types other than `Any`, whose
+    /// member lists may be incomplete.
     pub(super) fn is_lost(&self, ty: &Ty, name: Name) -> bool {
         let is_added = |tier: &Rc<Tier<'p>>| tier.is_import && tier.is_outside;
         let is_known = |class: Key| class == self.view.known.object || !self.view.is_std(class);
@@ -998,8 +980,7 @@ impl<'p> Coder<'_, '_, 'p> {
             && !(self.view.is_kotlin() && self.tiers(name).iter().any(is_added))
     }
 
-    /// The objects around the code from the nearest one on, and whether the code only has what is
-    /// static in one of them.
+    /// Implicit receivers from innermost out, with static-only access where required.
     pub(super) fn around(&self) -> impl Iterator<Item = (&Level, bool)> {
         let mut is_static_only = false;
         self.levels.iter().rev().map(move |level| {
@@ -1009,8 +990,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Extensions that are members of the objects around the code come first, then those at the
-    /// top of files.
+    /// Member extensions of implicit receivers precede top-level extensions.
     pub(super) fn extensions(&self, name: Name) -> Extensions<'p> {
         let members = self.view.functions_in(&path_of(BUILTIN), name).near;
         let members = members.iter().filter_map(|key| self.view.plain(*key));
@@ -1068,8 +1048,7 @@ impl<'p> Coder<'_, '_, 'p> {
         all
     }
 
-    /// Whether an object around the code, whose members are not all known, can have an extension
-    /// that comes before some others.
+    /// An incomplete nearer receiver can hide a lower-priority extension.
     fn is_doubtful(
         &self,
         all: &Extensions<'p>,
@@ -1090,7 +1069,6 @@ impl<'p> Coder<'_, '_, 'p> {
             || possible.any(|other| !found.contains(&known(other)) && fits(other))
     }
 
-    /// The value of `on.name` where something is assigned to it.
     pub(super) fn assigned_field(&mut self, on: On, name: Ident) -> Value {
         if let On::Value(value) = &on {
             let view = self.view;
@@ -1198,7 +1176,7 @@ impl<'p> Coder<'_, '_, 'p> {
         });
         let mut all = all.cloned().collect::<Vec<_>>();
         if all.len() > 1 && all.iter().any(|found| found.info.is_component()) {
-            // The method of a part can be written too.
+            // A data class can explicitly declare a component method.
             let is_written = |found: &Candidate<'p>| {
                 found.info.kind == MemberKind::Method && found.info.values.is_empty()
             };
@@ -1264,7 +1242,6 @@ impl<'p> Coder<'_, '_, 'p> {
         Ty::Unknown
     }
 
-    /// Whether something that is not known could fit better to a call.
     fn can_be_other(&self, found: &Candidate<'p>, calling: &Calling, more: More) -> bool {
         match more {
             More::Nothing => false,
@@ -1273,8 +1250,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether this is only called if nothing else fits, and something else could. `among` is what
-    /// is in the same place.
+    /// A low-priority overload must yield to other applicable candidates in the same scope.
     fn is_last(
         &self,
         found: &Candidate<'p>,
@@ -1303,7 +1279,6 @@ impl<'p> Coder<'_, '_, 'p> {
             })
     }
 
-    /// Calls the one of these that fits best, or says that this is not certain.
     fn call_one_of(
         &mut self,
         found: Vec<Candidate<'p>>,
@@ -1324,7 +1299,7 @@ impl<'p> Coder<'_, '_, 'p> {
         more: More,
     ) -> Ty {
         match choice {
-            // Something that is not known can have a function that fits better.
+            // An unknown overload can still be more specific.
             Choice::One(only)
                 if self.can_be_other(&only, calling, more)
                     || self.is_last(&only, found, receiver, calling) =>
@@ -1353,7 +1328,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 self.apply_any(&among, calling)
             }
             Choice::None => {
-                // All of them could be from outside of the project, and one that is not described.
+                // Bundled signatures can omit library overloads.
                 let is_std = found.iter().all(|found| found.info.is_std);
                 self.not_found(calling.name, !is_std || more != More::Nothing);
                 self.loose(calling);
@@ -1362,7 +1337,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Calls the best of some functions if there is one. Returns `None` if none of them fits.
     fn try_call(
         &mut self,
         found: Vec<Candidate<'p>>,
@@ -1379,7 +1353,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Calls a function or variable of the code around, if one fits.
     fn call_local(&mut self, calling: &Calling) -> Option<Ty> {
         let name = calling.name;
         let locals = self.locals_named(name.name);
@@ -1435,7 +1408,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 Likely::Maybe => match self.has_function(name.name) {
                     _ if has_more() => None,
                     Likely::No => Some(true),
-                    // Something from a library is rarely called, but nothing is known here.
+                    // Prefer a known function to a value with no known function signature.
                     Likely::Yes if !matches!(ty, Ty::Unknown | Ty::Function { .. }) => Some(false),
                     _ => None,
                 },
@@ -1457,13 +1430,13 @@ impl<'p> Coder<'_, '_, 'p> {
         None
     }
 
-    /// Those of some functions of the code around that extend nothing.
+    /// Local functions without extension receivers.
     fn plain_functions(&self, keys: impl Iterator<Item = Key>) -> Vec<Candidate<'p>> {
         let found = keys.filter_map(|key| self.view.plain(key));
         found.filter(|found| !extends(found)).collect()
     }
 
-    /// Everything with a name that a call can mean, without anything in front of it.
+    /// Candidates for an unqualified call.
     fn all_functions(&self, name: Name) -> Candidates<'p> {
         let mut all = self.constructors_named(name);
         all.found.extend(Self::callable_in(&self.tiers(name), name));
@@ -1497,7 +1470,6 @@ impl<'p> Coder<'_, '_, 'p> {
             if !is_static_here && let Some(ty) = self.call_data(&receiver, &found, calling) {
                 return ty;
             }
-            // Everything that is looked at later.
             let later = |coder: &mut Self| {
                 let mut others = coder.constructors_named(name.name);
                 others
@@ -1727,7 +1699,6 @@ impl<'p> Coder<'_, '_, 'p> {
         Self::callable(tiers.iter().flat_map(|tier| &tier.found), name, true)
     }
 
-    /// Whether the name of a class with some arguments can be a call that makes one.
     fn can_make(&self, found: &Meaning, calling: &Calling) -> bool {
         let On::Class(class) = self.on_type(found.clone()) else {
             return true;
@@ -1737,7 +1708,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return true;
         };
         let invoke = Name::of("invoke");
-        // It takes an object of the class around it to make one of an inner class.
+        // An inner class requires an enclosing instance.
         let mut levels = self.levels.iter();
         if info.flags.has(Flags::INNER)
             && let Some(outer) = info.owner
@@ -1776,7 +1747,7 @@ impl<'p> Coder<'_, '_, 'p> {
             }
     }
 
-    /// Whether a lambda can be made into an object of an interface by its name.
+    /// Check whether a lambda can construct a functional interface.
     fn is_functional(&self, class: Key) -> bool {
         self.view.info(class).is_some_and(|info| {
             info.kind == ClassKind::Interface
@@ -1794,8 +1765,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether a class has as many type parameters as a call has types for them. An alias can need
-    /// others than its class.
+    /// Check explicit type argument count against the alias, which can differ from its class.
     fn takes_types(&self, found: &Meaning, class: Key, calling: &Calling) -> bool {
         let info = self.view.info(class);
         calling.types.is_empty()
@@ -1803,7 +1773,6 @@ impl<'p> Coder<'_, '_, 'p> {
             || info.is_none_or(|info| calling.types.len() == info.parameters.len())
     }
 
-    /// The constructors of the class that a name means.
     fn constructors_named(&self, name: Name) -> Candidates<'p> {
         match self.on_type(self.view.find_type(self.place, name)) {
             On::Class(class) => self.constructors(class),
@@ -1811,8 +1780,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether the types of the arguments are not known well enough to say that one of these
-    /// functions is called, and not one that is only looked at if they do not fit.
+    /// Incomplete argument types may allow a candidate in a later scope to win.
     fn is_unclear(
         &mut self,
         found: &[Candidate<'p>],
@@ -1846,8 +1814,7 @@ impl<'p> Coder<'_, '_, 'p> {
             })
     }
 
-    /// Whether one of some functions can be called as well as a value with the same name in the
-    /// same class.
+    /// Check for a callable value competing with methods in the same class.
     fn is_rivaled(
         &self,
         found: &[Candidate<'p>],
@@ -1860,7 +1827,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return false;
         };
         let ty = self.type_of(value.key);
-        // What is not known is rarely something that can be called.
+        // Do not assume an unknown or external value is callable.
         !matches!(ty, Ty::Unknown | Ty::Outside(..))
             && self.can_invoke(&ty, calling) != Likely::No
             && (!self.view.spend(found.len() * calling.steps())
@@ -1869,9 +1836,8 @@ impl<'p> Coder<'_, '_, 'p> {
                     .any(|found| self.fits(found, calling) != Likely::No))
     }
 
-    /// Whether something with a value that can be `null` means an extension that takes `null`, and
-    /// not one of the things that were found and need a value. Without a declared type for the
-    /// value, it is hardly one from a library, as `toString` has.
+    /// Check for competing nullable-receiver extensions. Library candidates such as
+    /// `toString` compete only when the receiver is known to be nullable.
     pub(super) fn is_rivaled_for_null(
         &self,
         found: &[Candidate<'p>],
@@ -1895,8 +1861,8 @@ impl<'p> Coder<'_, '_, 'p> {
         others.any(|other| !self.view.spend(8) || fits(self, other))
     }
 
-    /// Leaves out the extensions that cannot be called on a value that can be `null`, if there are
-    /// others. Returns `false` if nobody knows which of them can.
+    /// Prefer extensions accepting nullable receivers. Return `false` if nullability
+    /// cannot distinguish competing project links.
     pub(super) fn keep_for_null<T>(
         found: &mut Vec<T>,
         null: Null,
@@ -1911,7 +1877,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if null == Null::Never || least == most && least != Likely::Maybe || found.len() < 2 {
             return true;
         }
-        // Nobody links to a library, and there the first ones are as good as others.
+        // No project link depends on distinguishing library-only candidates.
         if found.iter().all(|found| candidate(found).info.is_std) {
             return true;
         }
@@ -1922,8 +1888,7 @@ impl<'p> Coder<'_, '_, 'p> {
         true
     }
 
-    /// Calls what a property holds. A function further outside can come before it, if the value is
-    /// only called through an extension.
+    /// An outer function may outrank a property callable only through an `invoke` extension.
     fn invoke_value(&mut self, value: &Candidate<'p>, is_invoked: Likely, calling: &Calling) -> Ty {
         let null = value.types.map_or(Null::Unknown, |types| types.null);
         let is_rivaled = is_invoked == Likely::Maybe
@@ -1941,8 +1906,7 @@ impl<'p> Coder<'_, '_, 'p> {
         self.invoke(&value.ty, calling)
     }
 
-    /// Whether the code around says what a property is, and nothing else does. In
-    /// `val text = text("")`, something else is called.
+    /// In `val text = text("")`, the initializer cannot call the property being inferred.
     fn is_itself(&self, found: &Candidate<'p>) -> bool {
         let Owner::Member(index) = self.place.owner else {
             return false;
@@ -1952,12 +1916,11 @@ impl<'p> Coder<'_, '_, 'p> {
             && found.types.is_none_or(|types| types.ty.is_none())
     }
 
-    /// Whether a function is called and not a value with its name, because that can be `null`.
+    /// A nullable callable value can lose to a function of the same name.
     fn is_rivaled_as_null(&self, null: Null, name: Name) -> bool {
         null == Null::Can && self.has_function(name) != Likely::No
     }
 
-    /// Whether there is a function with a name that needs nothing in front of it.
     fn has_function(&self, name: Name) -> Likely {
         let is_callable = |found: &[Candidate<'p>]| !Self::callable(found, name, true).is_empty();
         let mut has_function = Likely::when(!Self::callable_in(&self.tiers(name), name).is_empty());
@@ -1975,8 +1938,7 @@ impl<'p> Coder<'_, '_, 'p> {
         has_function
     }
 
-    /// Whether a value can be called with some arguments. Otherwise there is a function with the same
-    /// name.
+    /// Check whether a value can compete with a same-named function.
     fn can_invoke(&self, ty: &Ty, calling: &Calling) -> Likely {
         match ty {
             // The classes of Java have no `invoke`.
@@ -2007,9 +1969,8 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Calls an extension for a value. Returns `None` if there is none. `is_open` says whether the
-    /// value can have an unknown member with the name. It is `None` for an object around the code,
-    /// where `self.doubt` says so.
+    /// Resolve an extension, returning `None` if none applies. `is_open` accounts for
+    /// missing members on explicit receivers; implicit receivers use `self.doubt`.
     fn call_extension(
         &mut self,
         receiver: &Ty,
@@ -2073,12 +2034,12 @@ impl<'p> Coder<'_, '_, 'p> {
                 self.loose(calling);
                 return Some(Ty::Unknown);
             }
-            // One that only could be for the value does not come before others that could, too.
+            // Uncertain applicability does not give this tier priority over later tiers.
             if !found.iter().any(accepts) {
                 let later = &all.tiers[index + 1..];
                 let mut others = Self::callable_in(later, calling.name.name);
                 if is_open.is_none() {
-                    // Without anything in front, it can also be a function that extends nothing.
+                    // Unqualified calls can also resolve to ordinary functions.
                     others.extend(Self::callable(&tier.found, calling.name.name, true));
                 }
                 others.retain(|other| found.iter().all(|found| found.key != other.key));
@@ -2112,8 +2073,7 @@ impl<'p> Coder<'_, '_, 'p> {
                     continue;
                 }
                 self.not_found(calling.name, true);
-                // It can also be a member of something unknown. But the object that `run` and
-                // `apply` hand on is as unknown as this one.
+                // An unknown member can shadow `run` or `apply`; neither establishes a receiver type.
                 let shape = Shape {
                     is_known: false,
                     ..Self::shape_among(&found, calling)
@@ -2318,7 +2278,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 let value = self.link_value(name, &value, None);
                 return self.invoke(&value.ty, calling);
             }
-            // The nearer one is called, and not all of them say where they are.
+            // Unknown declaration distances prevent selecting the nearest candidate.
             self.not_found(name, true);
             self.loose(calling);
             return Ty::Unknown;
@@ -2363,7 +2323,6 @@ impl<'p> Coder<'_, '_, 'p> {
         Ty::Unknown
     }
 
-    /// Whether an extension can be called for a value, or is from a library.
     pub(super) fn has_extension(&self, receiver: &Ty, calling: &Calling) -> bool {
         let all = self.extensions(calling.name.name);
         let mut tiers = all.tiers.iter();
@@ -2399,7 +2358,7 @@ impl<'p> Coder<'_, '_, 'p> {
         found.cloned()
     }
 
-    /// The class in that of a value, whose objects belong to the value.
+    /// Resolve an inner class through its enclosing instance.
     pub(super) fn inner_class(&self, on: &Ty, name: Name) -> Option<Key> {
         let Ty::Class(class, _) = on else {
             return None;
@@ -2485,8 +2444,7 @@ impl<'p> Coder<'_, '_, 'p> {
         Ty::Unknown
     }
 
-    /// `values()` and `valueOf(name)` of an enum, which nothing declares. The enum can have other
-    /// functions with the second name, for something that is no text.
+    /// Implicit enum `values()` and `valueOf(String)` coexist with explicit non-string overloads.
     fn call_enum(&mut self, class: Key, calling: &Calling) -> Option<Ty> {
         let name = calling.name;
         let is_value_of = match calling.count() {
@@ -2544,8 +2502,8 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// Whether an enum has functions of its own with a name that all enums have, for a reference
-    /// such as `E::valueOf`. Without a class in front, the ones around the code are meant.
+    /// Check for explicit overloads of implicit enum methods such as `E::valueOf`.
+    /// Unqualified references search enclosing classes.
     pub(super) fn has_own_of_enum(&self, on: Option<&On>, name: Name) -> bool {
         if !OF_ENUMS.contains(&name) {
             return false;
@@ -2565,7 +2523,6 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether a class or its companion can have a function with a name.
     fn has_own(&self, class: Key, name: Name) -> bool {
         let has_one = |members: &Candidates<'p>| {
             members.more() == More::Project || members.found.iter().any(|found| !found.info.is_std)
@@ -2586,7 +2543,7 @@ impl<'p> Coder<'_, '_, 'p> {
             })
     }
 
-    /// `entries` of an enum in Kotlin, which nothing declares.
+    /// Implicit Kotlin enum `entries` property.
     fn entries(&mut self, class: Key, name: Ident) -> Option<Ty> {
         if name.name != Name::of("entries") || self.view.info(class)?.kind != ClassKind::Enum {
             return None;

@@ -1,4 +1,4 @@
-//! Anchors of files, as questions read them.
+//! Ranked anchor sketches by path, with lazy live replacements for changed files.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -8,17 +8,16 @@ use crate::storage::{PathAnchorSketchProjection, ProjectionRows};
 use super::changed_files::ChangedFiles;
 use super::texts::Texts;
 
-/// The anchors of the files of one stored block.
+/// A stored block groups contiguous anchors by sorted path.
 #[derive(Debug)]
 pub(crate) struct AnchorBlock {
-    /// Sorted.
     paths: Texts,
-    /// Where the anchors of each file end. They start where those of the file before it end.
+    /// Exclusive end of each file's range in `anchors`.
     file_ends: Box<[u32]>,
     anchors: Box<[KeptAnchor]>,
-    /// One for each anchor.
+    /// Indexed in parallel with `anchors`.
     excerpts: Texts,
-    /// Terms of all anchors, one anchor after the other.
+    /// Concatenated term ranges in anchor order.
     terms: Texts,
 }
 
@@ -30,7 +29,7 @@ struct KeptAnchor {
     terms: Range<u32>,
 }
 
-/// A line of a file that says what the file is about.
+/// Borrowed line, excerpt, and terms for scoring a path-witness anchor.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::searcher) struct Anchor<'a> {
     block: &'a AnchorBlock,
@@ -108,7 +107,6 @@ impl From<Vec<PathAnchorSketchProjection>> for AnchorBlock {
     }
 }
 
-/// Anchors by path, those of changed files as they are now.
 #[derive(Clone)]
 pub(in crate::searcher) struct AnchorsByPath {
     changed: Arc<ChangedFiles>,

@@ -1,4 +1,4 @@
-//! Reads Java files with the Tree-sitter grammar.
+//! Lowers Tree-sitter Java syntax into the shared JVM AST.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -152,7 +152,7 @@ node_kinds! {
     Yield = "yield_statement",
 }
 
-/// The kinds by the number that a node has for its kind.
+/// Map grammar node IDs to reader kinds.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -202,7 +202,7 @@ fn parse(text: &str) -> Option<Tree> {
     PARSER.with_borrow_mut(|parser| parser.parse(text))
 }
 
-/// The words that are never names.
+/// Reserved words excluded from recovered identifiers.
 const KEYWORDS: &[&str] = &[
     "abstract",
     "assert",
@@ -262,7 +262,7 @@ pub(crate) fn read(text: &str, budget: &Budget) -> Ast {
         text,
         lombok: Lombok::new(text),
     };
-    // The parser looks for the end of a comment at each of its signs.
+    // Unterminated comments can trigger repeated scans to EOF during recovery.
     let tree = lexer::is_java_closed(text).then(|| parse(text)).flatten();
     let tree = match tree {
         Some(tree)
@@ -286,14 +286,13 @@ pub(crate) fn read(text: &str, budget: &Budget) -> Ast {
     reader.b.ast
 }
 
-/// The longest text in bytes that is parsed a second time. Damaged text takes the parser seconds
-/// for a megabyte.
+/// Limit reparsing of malformed input by byte length.
 const MAX_REPAIRED: usize = 1 << 19;
 
 struct Reader<'s> {
     b: Builder<'s>,
     breaks: Breaks<'s>,
-    /// That of the loop that is read next.
+    /// Label for the next loop.
     label: Option<&'s str>,
     text: &'s str,
     lombok: Lombok,
@@ -316,7 +315,6 @@ impl<'s> Reader<'s> {
         self.b.ident(text, place)
     }
 
-    /// The name of a declaration.
     fn word(&self, ident: Ident) -> Word {
         let range = ident.span.start as usize..ident.span.end as usize;
         Word::new(self.text.get(range).unwrap_or_default(), ident.span)
@@ -329,7 +327,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Goes one level deeper, or leaves out what is there.
+    /// Exceeding the recursion budget invalidates the file's declarations.
     fn deeper<T: Default>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let budget = self.b.budget;
         if let Some(value) = budget.deeper(|| read(self)) {
@@ -339,7 +337,7 @@ impl<'s> Reader<'s> {
         T::default()
     }
 
-    /// Reads something for [`Ast::facts`], or not.
+    /// Route nested expressions to shared facts or file-local bodies for this read.
     fn placed<T>(&mut self, is_fact: bool, read: impl FnOnce(&mut Self) -> T) -> T {
         let before = std::mem::replace(&mut self.b.is_fact, is_fact);
         let value = read(self);
@@ -376,7 +374,7 @@ impl<'s> Reader<'s> {
             }
         }
         if !loose.is_empty() {
-            // Where something is wrong, methods can seem to be outside of their class.
+            // Recovery can misclassify ordinary methods as top-level declarations.
             self.b.ast.is_cut |= root.has_error();
             // Java 25 has files without a class around their methods.
             let class = Class {
@@ -411,7 +409,6 @@ impl<'s> Reader<'s> {
         self.b.leave(around);
     }
 
-    /// Adds a member. `read` fills in the rest and gets its number.
     fn member(&mut self, member: Member, read: impl FnOnce(&mut Reader<'s>, MemberIndex)) {
         let index = self.b.member(member);
         self.within(index, |reader| read(reader, index));
@@ -447,7 +444,7 @@ impl<'s> Reader<'s> {
         let path = self.path(path);
         let first = path.first();
         self.lombok.is_imported |= first.is_some_and(|first| first.name == Name::of("lombok"));
-        // A module has a package with its name, and many others that nobody knows here.
+        // Approximate a module import as a wildcard on its namesake package only.
         let is_star = is_module || part(node, Kind::Asterisk).is_some();
         self.b
             .import(&path, None, is_star, has_token(node, "static"), self.text);
@@ -464,7 +461,7 @@ impl<'s> Reader<'s> {
         };
         let is_access = |node: &Node<'_>| matches!(node.kind(), "public" | "protected" | "private");
         if modifiers.children().filter(is_access).count() > 1 {
-            // The first one belongs to something that is not there yet.
+            // Duplicate visibility modifiers can indicate an incomplete preceding declaration.
             self.b.broken();
         }
         for modifier in modifiers.children() {
@@ -669,7 +666,7 @@ impl<'s> Reader<'s> {
         TypeRef::Array(element)
     }
 
-    /// The type of something that can have brackets of its own, as in `int a[]`.
+    /// Include array dimensions on the declarator, as in `int a[]`.
     fn declared_type(&mut self, ty: Node<'_>, declarator: Node<'_>, more: usize) -> TypeId {
         let element = self.ty(ty);
         let dimensions = declarator.child_by_field_name("dimensions");
@@ -713,7 +710,6 @@ impl<'s> Reader<'s> {
 
     // Declarations.
 
-    /// Reads a node if it declares something.
     fn declaration(&mut self, node: Node<'_>) -> bool {
         match kind(node) {
             Kind::ClassDeclaration
@@ -740,7 +736,6 @@ impl<'s> Reader<'s> {
         true
     }
 
-    /// Whether what is declared here belongs to an interface or annotation.
     fn is_in_interface(&self) -> bool {
         match self.b.owner {
             Owner::Class(class) => matches!(
@@ -796,7 +791,7 @@ impl<'s> Reader<'s> {
                             part(list, Kind::TypeList)
                         }
                         Kind::Permits => {
-                            // They are the opposite of supertypes, and only their names matter.
+                            // `permits` names subtypes, not supertypes. Record references only.
                             reader.placed(false, |reader| {
                                 let types = part(list, Kind::TypeList);
                                 let types = types.into_iter().flat_map(parts);
@@ -837,7 +832,6 @@ impl<'s> Reader<'s> {
         })
     }
 
-    /// Reads the code of a member.
     fn code(&mut self, member: MemberIndex, code: Option<Node<'_>>) {
         let broken = code.filter(|code| code.has_error());
         let is_block = |node: Node<'_>| matches!(kind(node), Kind::Block | Kind::ConstructorBody);
@@ -846,7 +840,7 @@ impl<'s> Reader<'s> {
                 !is_block(code) || lexer::count_java_blocks(self.text(code)) != Some(1)
             })
         {
-            // It can contain the next declarations, too.
+            // A malformed body may absorb subsequent declarations.
             self.b.broken();
         }
         let around = self.b.enter_code(member);
@@ -917,7 +911,7 @@ impl<'s> Reader<'s> {
         self.b.member(constructor);
     }
 
-    /// The name and the type of a parameter, and whether it is the rest of them.
+    /// Parameter name, type and varargs flag.
     fn parameter_parts<'t>(&mut self, node: Node<'t>) -> Option<(Ident, Node<'t>, bool)> {
         match kind(node) {
             Kind::FormalParameter => {
@@ -1222,15 +1216,14 @@ impl<'s> Reader<'s> {
         arguments.into()
     }
 
-    /// Reads an expression or statement. Long chains go to the left, so this follows them without
-    /// recursion.
-    /// What is behind a label. Its patterns are there for the code after it.
+    /// Patterns in a labeled statement may remain in scope after the label.
     fn unlabeled(&mut self, body: Node<'_>) -> Expr {
         let mut expr = Expr::Missing;
         self.deeper(|reader| expr = reader.single_expr(body));
         expr
     }
 
+    /// Walk left-associated chains iteratively to bound recursion depth.
     fn expr(&mut self, node: Node<'_>) -> ExprId {
         let mut links = Vec::new();
         let mut at = node;
@@ -1267,7 +1260,6 @@ impl<'s> Reader<'s> {
         found.unwrap_or_else(|| self.b.expr(Expr::Missing))
     }
 
-    /// An expression that goes on to the right of another one.
     fn link(&mut self, node: Node<'_>, on: ExprId) -> Expr {
         match kind(node) {
             Kind::MethodInvocation => {
@@ -1385,7 +1377,7 @@ impl<'s> Reader<'s> {
         if let (None, Some(name)) = (on, node.child_by_field_name("name"))
             && matches!(self.text(name), "super" | "this")
         {
-            // One that a repair made a call.
+            // Repair disguises constructor delegation as a method call.
             return self.construct(node, name, None);
         }
         let call = Call {
@@ -2029,12 +2021,12 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// Whether something is wrong right here, and not only somewhere in it.
+/// Unlike `has_error`, this tests only the node itself.
 fn is_broken(node: Node<'_>) -> bool {
     node.is_error() || node.is_missing()
 }
 
-/// Whether something in a declaration is wrong that does not belong to its code.
+/// Check the declaration separately from errors in its body.
 fn has_error_outside(node: Node<'_>, code: Option<Node<'_>>) -> bool {
     let mut parts = node.children().filter(|part| Some(*part) != code);
     node.has_error() && parts.any(|part| part.has_error())
@@ -2069,7 +2061,6 @@ fn node_type(node: Node<'_>) -> Option<Node<'_>> {
     node.child_by_field_name("type")
 }
 
-/// How many pairs of brackets there are.
 fn dimension_count(node: Node<'_>) -> usize {
     let brackets = node.children().filter(|child| child.kind() == "[");
     brackets.count()

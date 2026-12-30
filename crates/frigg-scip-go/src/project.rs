@@ -1,8 +1,6 @@
-//! What all files of a repository declare, by package and name.
-//!
-//! A file asks a [`Question`] about it and gets an [`Answer`]. Which declaration of a name counts
-//! can depend on the system that a file is for, so questions about names say for which [`Build`]
-//! they are.
+//! Repository-wide index of Go packages, declarations and interface candidates.
+//! Build-dependent queries include the requesting file's constraints and test visibility
+//! so incremental answers distinguish declarations selected by different builds.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -21,56 +19,52 @@ use crate::constraint::{Constraint, World, name_tags};
 use crate::modules::{Location, Manifest, Modules, below, likely_names, parent, prefixes, steps};
 use crate::names::Name;
 
-/// A path or something else that is no name of Go.
+/// Hash for paths and constraints, distinct from classified Go identifiers.
 pub type Text = frigg_scip::Name;
 
 stored! {
-    /// What a file declares.
+    /// Stored declarations or manifest directives for one source.
     #[derive(Debug)]
     pub enum Facts {
         File(File),
         Manifest(Manifest),
     }
 
-    /// For which files a declaration is looked up.
+    /// Visibility context for a package or method lookup.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Build {
-        /// The build constraint of the file that asks.
         pub(crate) constraint: Text,
-        /// Whether it can use what tests of the package declare.
+        /// Includes test-only declarations in this package.
         pub(crate) has_tests: bool,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// What a file has to know about itself, by its path.
+        /// File metadata keyed by path.
         File(Text),
-        /// What a name in front of a `.` means, if it is a package.
+        /// Potential package qualifier in a selector.
         Import { file: Text, name: Name },
-        /// Which packages could declare a name, of those that a file can use all names of directly.
+        /// Dot imports that could supply an unqualified name.
         Dots { file: Text, name: Name },
-        /// What a name means in a package.
         Scope { package: Key, name: Name, build: Build },
         Method { package: Key, ty: Name, name: Name, build: Build },
-        /// The names of all methods of a type, sorted.
+        /// Sorted across builds.
         MethodNames { package: Key, ty: Name },
-        /// What a declaration says.
         Declared(Key),
-        /// Whether anything has a field or method with a name.
+        /// Whether any project field or method has this name.
         Member(Name),
-        /// Whether any interface has a method with a name.
+        /// Whether an interface requires this method.
         Required(Name),
-        /// Interfaces to look at for a type with this method.
+        /// Candidate interfaces indexed by a required method.
         ByMethod(Name),
-        /// Types to look at once a type implements an interface with this name: interfaces that
-        /// embed it and have no methods of their own, and types that are made from it.
+        /// Interfaces with no direct methods and types derived from the named interface.
         ByEmbedded(Name),
-        /// Types that embed a type, or that are made from it in another way.
+        /// Reverse dependencies through embedding or type definitions.
         Embedders { package: Key, name: Name },
     }
 }
 
-/// A type by its package and name. Which declaration it means depends on the build.
+/// Build-independent lookup key, not a unique declaration.
 pub type TypeName = (Package, Name);
 
 written! {
@@ -79,10 +73,9 @@ written! {
         File(&'p FileInfo),
         Import(Import),
         Dots(Dots),
-        /// What a name means, and how many steps it took to find out. They are rounded, so that a
-        /// little more work is no other answer.
+        /// Round work to powers of two so small cost changes need not invalidate callers.
         Picked { picked: Picked, steps: u32 },
-        /// Names, and whether there can be no others.
+        /// Sorted method names and a completeness flag.
         Names { names: &'p [Name], is_whole: bool },
         Types(&'p [TypeName]),
         Declared(Declared<'p>),
@@ -92,13 +85,12 @@ written! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Imported {
         Package(Package),
-        /// A package that the repository should have but does not, by its path.
+        /// Expected local package missing from the repository.
         Missing(Text),
         Outside(Text),
-        /// One of several packages that are not in the repository. If one is missing, its types
-        /// can have to do with those of the project.
+        /// Multiple unavailable packages. `is_own` tracks possible project types.
         Unnamed { is_own: bool },
-        /// It could be a package of the repository, but it is not certain which one.
+        /// Possibly local, but not uniquely identifiable.
         Unclear,
     }
 
@@ -111,30 +103,28 @@ written! {
     #[derive(Debug, Clone, Copy, Default)]
     pub struct Dots {
         pub(crate) packages: (Option<Package>, Option<Package>),
-        /// Whether there are more than two.
+        /// More than two candidate packages make the result ambiguous.
         pub(crate) has_more: bool,
-        /// Whether there is a package that nobody can look at.
+        /// At least one dot import has unknown contents.
         pub(crate) has_unknown: bool,
-        /// Whether such a one should be in the repository.
+        /// An unknown import may refer to project code.
         pub(crate) has_missing: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Import {
         Known(Imported),
-        /// Nobody can look at the package to see what it calls itself, but its path fits. So this
-        /// is what a name means if nothing declares it.
+        /// Inferred from the path; a known declaration takes precedence.
         Likely(Imported),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Picked {
         One(Found),
-        /// Several could be meant.
         Unclear,
-        /// It is only declared where the file that asks is not built.
+        /// Declared only in other builds.
         Elsewhere,
-        /// Nothing declares it, except maybe some text of the package that could not be read.
+        /// Only unreadable package text could supply this declaration.
         Unread,
     }
 
@@ -142,19 +132,16 @@ written! {
     pub struct Found {
         pub(crate) key: Key,
         pub(crate) kind: Kind,
-        /// Whether it has type parameters.
         pub(crate) is_generic: bool,
         pub(crate) is_std: bool,
     }
 
-    /// What a declaration declares.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Kind {
         Function,
         Method,
         Struct,
         Interface,
-        /// Any other type.
         Type,
         Alias,
         Var,
@@ -168,45 +155,43 @@ written! {
         pub(crate) file: Text,
         pub(crate) name: Name,
         pub(crate) kind: Kind,
-        /// Which of the names of the declaration it is.
+        /// Name index within the declaration.
         pub(crate) at: u32,
-        /// The value of `iota`.
         pub(crate) iota: u32,
-        /// For a constant without a value the one that has it.
+        /// For repeated constants, the declaration supplying the initializer.
         pub(crate) decl: &'p Decl,
         pub(crate) literals: &'p [Members],
     }
 
-    /// The fields or methods of a struct or interface type, as they are written.
+    /// Direct struct fields or interface methods in source order.
     #[derive(Debug, Default)]
     pub struct Members {
-        /// Nothing for a `_`.
+        /// Blank identifiers have no symbol.
         pub(crate) keys: Vec<Option<Key>>,
     }
 
     #[derive(Debug)]
     pub struct FileInfo {
         pub(crate) package: Package,
-        /// The package that the tests in this file are for, if they are in another one.
+        /// Target package of an external test file.
         pub(crate) tested: Option<Key>,
-        /// Whether this file stands for the whole package.
+        /// Only this file emits the package definition.
         pub(crate) is_first: bool,
         pub(crate) is_test: bool,
         pub(crate) constraint: Text,
-        /// Names that other files of the package declare, too, for this build or another one.
+        /// Also declared in another package file, possibly in another build.
         pub(crate) shared: Vec<Name>,
-        /// What the imports mean, as they are written.
+        /// Import targets in source order.
         pub(crate) imports: Vec<Imported>,
-        /// For all names of all declarations in a row, and nothing for a `_`.
+        /// Flattened declaration keys in source order, with placeholders for blank names.
         keys: Vec<Option<Key>>,
-        /// The struct and interface types in a declaration, by their number. Most have none.
+        /// Struct and interface literals grouped by declaration index.
         literals: Vec<(u32, Vec<Members>)>,
-        /// The type that a method belongs to, also if the code has another name for it.
+        /// Method receiver names after resolving unambiguous aliases.
         receivers: Vec<(u32, Name)>,
     }
 }
 
-/// What the project says about a declaration.
 #[derive(Debug, Clone, Copy)]
 pub struct DeclInfo<'p> {
     pub(crate) keys: &'p [Option<Key>],
@@ -215,12 +200,12 @@ pub struct DeclInfo<'p> {
 }
 
 impl FileInfo {
-    /// Whether the project knows as many names as the file declares.
+    /// Checks name counts before pairing current syntax with stored keys.
     pub(crate) fn is_of(&self, file: &File) -> bool {
         self.keys.len() == count_names(file)
     }
 
-    /// The declarations of the file with what the project says about them.
+    /// Aligns parsed declarations with stored metadata in source order.
     pub(crate) fn decls<'p>(
         &'p self,
         file: &'p File,
@@ -247,7 +232,6 @@ fn count_names(file: &File) -> usize {
     file.decls.iter().map(|decl| decl.names.len()).sum()
 }
 
-/// What a list that is sorted by declaration has for one.
 fn of_decl<T>(list: &[(u32, T)], decl: u32) -> Option<&T> {
     let found = list.binary_search_by_key(&decl, |(decl, _)| *decl);
     found.ok().map(|found| &list[found].1)
@@ -291,7 +275,6 @@ impl Kind {
 }
 
 impl Imported {
-    /// What a name means that two imports can have.
     fn or(self, other: Self) -> Self {
         let is_own = |one| match one {
             Self::Missing(_) => Some(true),
@@ -327,11 +310,10 @@ fn type_name(ty: &Expr) -> Option<(Option<Name>, Name)> {
     }
 }
 
-/// How many steps it can take to choose the declaration that a build has. With more, a name stays
-/// open. Real projects need up to a few thousand.
+/// Per-lookup cap; an over-budget selection stays open.
 const MAX_PICK: usize = 50_000;
 
-/// Counts the steps for an answer. The file that asks has a limit for them, too.
+/// Charges lookup work to the project and reports it to the requesting file.
 struct Work<'b> {
     budget: &'b Budget,
     steps: Cell<usize>,
@@ -357,7 +339,6 @@ impl<'b> Work<'b> {
 }
 
 impl Decl {
-    /// The struct type that it declares.
     fn as_struct(&self) -> Option<&Struct> {
         match &self.data {
             DeclData::Type { ty, .. } => match &ty.inner().first {
@@ -379,22 +360,20 @@ impl DeclData {
     }
 }
 
-/// A file that declares something, with its path.
 type Code = (String, File);
 
-/// What a file imports.
 #[derive(Debug, Default)]
 struct FileImports {
-    /// Names under which something is imported, sorted.
+    /// Sorted explicit and known package names.
     names: Vec<(Name, Imported)>,
-    /// Names under which a package that nobody can look at is probably used, sorted.
+    /// Sorted names inferred from external import paths.
     likely: Vec<(Name, Imported)>,
-    /// What other names of such packages mean.
+    /// Fallback for packages with no matching path-derived name.
     unnamed: Option<Imported>,
     dots: Vec<Imported>,
 }
 
-/// Puts entries for the same name together. They are sorted after that.
+/// Merge duplicate import names without discarding ambiguity.
 fn join_names(names: &mut Vec<(Name, Imported)>) {
     names.sort_by_key(|(name, _)| *name);
     names.dedup_by(|(name, next), (kept, imported)| {
@@ -406,7 +385,6 @@ fn join_names(names: &mut Vec<(Name, Imported)>) {
     });
 }
 
-/// A declaration of a name in one of the files.
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     key: Key,
@@ -415,14 +393,13 @@ struct Candidate {
 
 type Candidates = SmallVec<[Candidate; 1]>;
 
-/// Where a name is declared.
 #[derive(Debug, Clone, Copy)]
 struct Place {
     file: u32,
     decl: u32,
-    /// Which of the names of the declaration it is.
+    /// Name index within a multi-name declaration.
     at: u32,
-    /// The declaration with the value of a constant.
+    /// Initializer source for a repeated constant.
     source: u32,
 }
 
@@ -432,36 +409,31 @@ pub struct Project {
     files: Vec<FileInfo>,
     imports: Vec<FileImports>,
     by_path: FxHashMap<Text, u32>,
-    /// With the build that files with a constraint are looked at in, if there is one.
     constraints: Constraints,
     scopes: FxHashMap<(Key, Name), Candidates>,
-    /// By package, type and name.
+    /// Keyed by package, receiver type and method name.
     methods: FxHashMap<(Key, Name, Name), Candidates>,
     method_names: FxHashMap<(Key, Name), Vec<Name>>,
-    /// Methods with the name of a field that the same type has, maybe in another build.
+    /// Potential field/method collisions across all builds.
     repeated: FxHashSet<(Key, Name, Name)>,
     places: FxHashMap<Key, Place>,
-    /// Packages with text that could not be read, so that nobody knows what it declares.
+    /// Packages with possible unparsed declarations.
     unread: FxHashSet<Key>,
-    /// Whether there is a whole file that could not be read.
     has_unread_file: bool,
-    /// Names of fields and methods.
     members: FxHashSet<Name>,
-    /// Names of methods in interfaces.
+    /// Method names required by interfaces.
     required: FxHashSet<Name>,
-    /// Interfaces that list a method. Each is only here for the method that the fewest types have.
+    /// Index each interface by its rarest declared method to narrow candidate searches.
     by_method: FxHashMap<Name, Vec<TypeName>>,
     by_embedded: FxHashMap<Name, Vec<TypeName>>,
-    /// Types that embed a type, or that are made from it in another way.
     embedders: FxHashMap<(Key, Name), Vec<TypeName>>,
 }
 
-/// Which package a file belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PackageKey<'a> {
     dir: &'a str,
     name: Name,
-    /// Set for a file that is a program of its own.
+    /// Isolates standalone programs in the same directory.
     file: Option<&'a str>,
     is_std: bool,
 }
@@ -471,17 +443,15 @@ struct PackageInfo<'a> {
     name: Name,
     dir: &'a str,
     files: Vec<u32>,
-    /// Whether an import of the directory means it.
+    /// Directory import target, distinct from a Go `main` package.
     is_main: bool,
-    /// Whether another package in the directory could be it just as well. Go does not allow that,
-    /// so somebody is changing the name of the package.
+    /// Equally ranked packages make the directory ambiguous.
     is_doubtful: bool,
-    /// Whether it is a file that is a program of its own.
     is_alone: bool,
 }
 
 impl PackageInfo<'_> {
-    /// The file that stands for the package: one that readers would open first.
+    /// Prefer `doc.go`, then a namesake file, then non-test files for package navigation.
     fn first(&self, code: &[Code]) -> Option<u32> {
         let rank = |file: &u32| {
             let (path, _) = &code[*file as usize];
@@ -494,10 +464,9 @@ impl PackageInfo<'_> {
     }
 }
 
-/// Build constraints by their hashes, with the build that their files are looked at in.
+/// Each distinct constraint shares a build selection, including failed searches.
 type Constraints = FxHashMap<Text, (Constraint, Option<World>)>;
 
-/// The constraint of each file, and all of them.
 fn constraints(code: &[Code]) -> (Vec<Text>, Constraints) {
     let mut hashes = FxHashMap::default();
     let mut all = Vec::new();
@@ -519,8 +488,7 @@ fn constraints(code: &[Code]) -> (Vec<Text>, Constraints) {
     (of_files, all.collect())
 }
 
-/// Finds the packages. `world` tells where a file is looked at, and `module` to which one a
-/// directory belongs.
+/// Groups files by directory and declared package, isolating standalone programs.
 fn packages<'a, 'w>(
     code: &'a [Code],
     library: usize,
@@ -535,7 +503,7 @@ fn packages<'a, 'w>(
         let is_std = number < library;
         let name = file.package.as_ref();
         let key = PackageKey {
-            // The path of a file of the standard library is that of its package.
+            // Bundled source paths are package paths, not filenames.
             dir: if is_std { path } else { parent(path) },
             name: name.map_or_else(Name::none, |name| name.ident.name),
             file: world(number).is_some_and(World::is_ignored).then_some(path),
@@ -548,8 +516,7 @@ fn packages<'a, 'w>(
         packages[package].2.push(number as u32);
     }
 
-    // The package that an import of a directory means: the only one that a usual build has there.
-    // Nobody can import a program, or what only tests have.
+    // Prefer an ordinary package in the default build over commands and test-only packages.
     let mut mains = FxHashMap::<&str, (u32, Option<usize>)>::default();
     for (number, (key, name, files)) in packages.iter().enumerate() {
         if key.is_std || key.file.is_some() || name.is_empty() {
@@ -585,7 +552,7 @@ fn packages<'a, 'w>(
             dir: key.dir,
             files,
             is_main: is_main && !key.is_std,
-            // Tests have two packages, and `documentation` can be anywhere.
+            // External test packages and `documentation` may coexist with a package.
             is_doubtful: main == Some(usize::MAX) && rank > 1 && !key.is_std,
             is_alone: key.file.is_some(),
         };
@@ -597,7 +564,7 @@ fn packages<'a, 'w>(
         let module = module.filter(|module| !module.path.is_empty());
         let vendored = key.dir.rsplit_once("vendor/");
         let vendored = vendored.filter(|(dir, _)| dir.is_empty() || dir.ends_with('/'));
-        // The path of the module comes before it in every symbol, so it is not repeated.
+        // The symbol already includes the module prefix.
         let path = match (vendored, module) {
             (Some((_, path)), _) => path,
             (None, Some(module)) => module.place_of(key.dir),
@@ -614,7 +581,7 @@ fn packages<'a, 'w>(
             path = format!("{path} [{name}]");
         }
         let module = symbols.package(module.map_or("", |module| &module.path));
-        // Two modules can have the same path.
+        // Disambiguate modules sharing an import path by repository directory.
         if !seen.insert((module, path.clone())) {
             path = format!("{path} [{}]", key.dir);
         }
@@ -626,7 +593,6 @@ fn packages<'a, 'w>(
     packages.collect()
 }
 
-/// What the imports of each file mean.
 fn imports(
     code: &[Code],
     library: usize,
@@ -639,7 +605,7 @@ fn imports(
     let std = packages.iter().filter(|package| package.package.is_std);
     let std = std.map(|package| (package.dir, package));
     let std = std.collect::<FxHashMap<_, _>>();
-    // `None` for a directory with several packages, or with files that nobody can read.
+    // `None` denotes conflicting packages or a directory with only unreadable files.
     let mains = unread.iter().map(|dir| (dir.as_str(), None));
     let mut mains = mains.collect::<FxHashMap<&str, Option<&PackageInfo<'_>>>>();
     for package in packages.iter().filter(|package| !package.package.is_std) {
@@ -654,7 +620,7 @@ fn imports(
         Entry::Vacant(entry) => {
             let spend = |steps| budget.spend(steps);
             let is_package = |dir: &str| mains.contains_key(dir);
-            // In the repository of Go itself, the standard library is a module like others.
+            // In the Go repository, prefer standard library source over bundled declarations.
             let own = modules
                 .standard_library()
                 .filter(|_| spend(path.len() / 16));
@@ -672,7 +638,7 @@ fn imports(
             };
             let other = match location {
                 Location::Missing => Imported::Missing(Text::of(path)),
-                // It could be in a module whose path nobody knows.
+                // A nameless module may own this import.
                 Location::Outside
                     if package.is_none()
                         && !nameless.is_empty()
@@ -717,7 +683,7 @@ fn imports(
     files.collect()
 }
 
-/// Gives keys to the struct and interface types in a declaration.
+/// Assigns stable member keys to struct and interface literals.
 struct Literals<'a> {
     symbols: &'a mut Symbols,
     budget: &'a Budget,
@@ -726,14 +692,14 @@ struct Literals<'a> {
     found: Vec<Members>,
 }
 
-/// What a literal is in, and how many others are there before it.
+/// Enclosing symbol and next sibling literal index.
 struct Around {
     key: Key,
     count: u32,
 }
 
 impl Literals<'_> {
-    /// Goes through a declaration in the order of the text, as the parser does.
+    /// Traversal order must match the parser's literal numbering.
     fn decl(&mut self, decl: &Decl, key: Key) {
         let around = &mut Around { key, count: 0 };
         self.params(decl.data.type_params(), around);
@@ -760,7 +726,7 @@ impl Literals<'_> {
     }
 
     fn expr(&mut self, expr: &Expr, around: &mut Around) {
-        // Where it ends too early, literals have no keys, and names in them stay open.
+        // Truncated traversal leaves unvisited literals unkeyed and their members open.
         let budget = self.budget;
         budget.deeper(|| {
             match &expr.first {
@@ -805,7 +771,7 @@ impl Literals<'_> {
         }
     }
 
-    /// The place for the members of a literal, and its key, if it has the number that it says.
+    /// Allocate member keys only if the literal index agrees with the parser.
     fn start(
         &mut self,
         literal: Option<u32>,
@@ -850,7 +816,7 @@ impl Literals<'_> {
             }
             let mut around = Around {
                 key: key.unwrap_or(own),
-                // Nothing but the place tells these from the literal around them.
+                // Only position distinguishes these nested literals from their parent.
                 count: u32::from(key.is_none()) * (number as u32 + 1),
             };
             self.expr(&fields.ty, &mut around);
@@ -880,20 +846,16 @@ impl Literals<'_> {
     }
 }
 
-/// The declarations of all packages by name, as far as they are known.
 struct Known<'a> {
     code: &'a [Code],
     scopes: &'a FxHashMap<(Key, Name), Candidates>,
-    /// Names with an alias among their declarations.
     aliases: &'a FxHashSet<(Key, Name)>,
     places: &'a FxHashMap<Key, Place>,
 }
 
 impl<'a> Known<'a> {
-    /// The type that `func (name) …` declares a method for. The name can be an alias.
-    ///
-    /// An alias with several declarations keeps the method for itself, because the build decides
-    /// which type it stands for. Then nothing finds the method, and its name is open.
+    /// Follows unambiguous receiver aliases. When the alias varies by build, retaining
+    /// the alias as owner leaves the method open rather than attaching it to the wrong type.
     fn method_owner(&self, package: Key, name: &'a Named) -> &'a Named {
         let mut base = name;
         for _ in 0..10 {
@@ -916,7 +878,7 @@ impl<'a> Known<'a> {
         name
     }
 
-    /// The fields that any declaration of a type has.
+    /// Union of direct fields across build variants.
     fn fields(&self, package: Key, ty: Name) -> FxHashSet<Name> {
         let candidates = self.scopes.get(&(package, ty)).into_iter().flatten();
         let structs = candidates.filter_map(|candidate| self.decl(*candidate).0.as_struct());
@@ -926,7 +888,6 @@ impl<'a> Known<'a> {
         fields.map(|name| name.ident.name).collect()
     }
 
-    /// The declaration of a candidate, and which of its names that is.
     fn decl(&self, candidate: Candidate) -> (&'a Decl, usize) {
         let place = self.places[&candidate.key];
         let (_, file) = &self.code[place.file as usize];
@@ -935,7 +896,7 @@ impl<'a> Known<'a> {
 }
 
 impl Project {
-    /// `library` is how many of the sources belong to the standard library.
+    /// The first `library` sources are bundled standard library packages.
     pub(crate) fn new(
         sources: Vec<Source<Facts>>,
         library: usize,
@@ -944,10 +905,9 @@ impl Project {
     ) -> Self {
         let mut code = Vec::new();
         let mut manifests = Vec::new();
-        // Directories with a file that nobody can read, so it could be the only one of a package.
+        // An unreadable file may be the directory's only package source.
         let mut unread = FxHashSet::default();
-        // Directories with a file that does not name its package, as while somebody starts to write
-        // it. What it declares belongs to the package of the others.
+        // Files without a package clause can still contribute declarations to a sibling package.
         let mut unnamed = FxHashSet::default();
         let mut has_unread_file = false;
         let mut in_library = 0;
@@ -1054,10 +1014,9 @@ impl Project {
             required,
             ..
         } = self;
-        // Go declares the interface with it by itself.
+        // The predeclared `error` interface requires Error even without a source declaration.
         required.insert(Name::of("Error"));
         let mut aliases = FxHashSet::default();
-        // The fields of types with methods.
         let mut fields = FxHashMap::<(Key, Name), FxHashSet<Name>>::default();
         for (number, (_, file)) in code.iter().enumerate() {
             let package = files[number].package.key;
@@ -1071,7 +1030,7 @@ impl Project {
                     DeclData::Function { receiver, .. } => receiver.as_ref(),
                     _ => None,
                 };
-                // Methods come after all types, so that a type keeps its name for itself.
+                // Allocate type symbols before their methods to avoid naming collisions.
                 for (nth, name) in decl.names.iter().enumerate() {
                     if !budget.spend(4 + name.text.len() / 16) {
                         return;
@@ -1084,7 +1043,7 @@ impl Project {
                             key,
                             file: number as u32,
                         };
-                        // Nothing can refer to `init`.
+                        // Go forbids references to `init` functions.
                         let is_init = kind == Kind::Function && &*name.text == "init";
                         if !is_init {
                             scopes.entry((package, ident)).or_default().push(candidate);
@@ -1172,7 +1131,7 @@ impl Project {
                     found: Vec::new(),
                 };
                 let own = info.keys[start..end].iter().flatten().next();
-                // Something for the literals in `var _ = …`.
+                // Even `var _ = …` needs an owner for nested literals.
                 literals.decl(decl, *own.unwrap_or(&package));
                 if !literals.found.is_empty() {
                     literals.found.shrink_to_fit();
@@ -1203,9 +1162,7 @@ impl Project {
                     (First::Interface(ty), Kind::Interface) => {
                         let methods = ty.methods.iter().map(|method| method.name.ident.name);
                         parts.extend(&ty.elements);
-                        // A type can also get a method from outside of the repository, by embedding
-                        // one that has it. So a method that no own type has does not rule out
-                        // anything.
+                        // Zero local declarations do not rule out promotion from an external type.
                         let rarest = methods.min_by_key(|name| (counts.get(name), *name));
                         match rarest {
                             Some(method) => self.by_method.entry(method).or_default().push(own),
@@ -1358,7 +1315,7 @@ impl Project {
         Some(found)
     }
 
-    /// Whether the package of a file declares a name for this file. `None` without budget.
+    /// Tests visibility in the importing file's build. `None` signals budget exhaustion.
     fn is_declared(&self, file: usize, name: Name, budget: &Budget) -> Option<bool> {
         let info = &self.files[file];
         let package = info.package.key;
@@ -1373,7 +1330,7 @@ impl Project {
         Some(matches!(picked, Picked::One(_) | Picked::Unclear))
     }
 
-    /// Whether a struct type has a field with a name itself. `None` without budget.
+    /// Tests direct fields only; `None` signals an unavailable answer.
     fn has_field(
         &self,
         ty: (Key, Name),
@@ -1402,9 +1359,8 @@ impl Project {
         if let Some(found) = find(&imports.names) {
             return Some(Import::Known(found));
         }
-        // Go would not allow an import whose name nobody uses. So a name without a declaration is
-        // one of the packages that nobody can look at, whatever their paths are. But names of
-        // packages are not exported.
+        // Go disallows unused imports. An unbound qualifier may name an unknown package
+        // even without a matching path; avoid this fallback for exported names.
         let is_possible = |other: &Imported| !name.is_exported() || *other == Imported::Unclear;
         let other = || imports.unnamed.filter(is_possible);
         find(&imports.likely).or_else(other).map(Import::Likely)
@@ -1436,7 +1392,7 @@ impl Project {
         })
     }
 
-    /// Chooses the declaration that a build has.
+    /// Selects the unique visible declaration for the requesting build.
     fn pick(
         &self,
         candidates: Option<&Candidates>,
@@ -1452,7 +1408,7 @@ impl Project {
             return Some(Picked::Unclear);
         };
         let usual = World::USUAL;
-        // Without a build, only what is always there together with the file is certain.
+        // With no build, disambiguate multiple candidates only by guaranteed co-inclusion.
         let is_guess = world.is_none() && candidates.len() > 1;
         let world = world.as_ref().unwrap_or(&usual);
         let mut found = None;
@@ -1474,7 +1430,7 @@ impl Project {
                 return Some(Picked::Unclear);
             }
         }
-        // The one for this build can be in the text that could not be read.
+        // Unread text can supply the declaration missing from this build.
         if found.is_none() && (is_unread || is_guess) {
             return Some(Picked::Unclear);
         }

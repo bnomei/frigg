@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Integration smoke tests for RMCP's service/protocol layer around Frigg's server handler.
+//! MCP discovery, resource errors, and workspace freshness through RMCP clients.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -261,9 +261,7 @@ async fn bundled_amp_skill_filter_exposes_the_live_core_surface() {
     );
 }
 
-/// Prove against actual RMCP descriptors that workspace keeps the additive freshness contract
-/// while preserving the compatibility fields. The router surface, rather than a hand-maintained
-/// list, remains the authority for capability membership.
+// Derive capability membership from live router descriptors, not a second tool inventory.
 #[tokio::test]
 async fn workspace_freshness_schema_and_live_surface_are_read_only_and_complete() {
     assert!(
@@ -774,7 +772,7 @@ async fn every_call_sees_the_changes_before_it_without_a_watcher() {
                 "{tool} misses the edit {when}: {answer}"
             );
         }
-        // No line of this file has the words of the question, so it shows one that the index knows.
+        // A path-only hit exercises the indexed excerpt rather than a matching source line.
         let answer = call(
             "search_hybrid",
             json!({ "query": "the entry point of file0" }),
@@ -816,8 +814,7 @@ async fn every_call_sees_the_changes_before_it_without_a_watcher() {
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
-/// The fake generator runs until the test creates `finish`, or for 20 seconds, so the first answers
-/// can only come from a server that does not wait for it.
+// Hold the generator at `finish` to distinguish early responses from completed indexing.
 #[cfg(unix)]
 #[tokio::test]
 async fn workspace_answers_while_precise_data_is_generated_and_says_so() {
@@ -885,7 +882,7 @@ async fn workspace_answers_while_precise_data_is_generated_and_says_so() {
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
-/// The fake provider holds back the vectors of the source file until the test opens the gate.
+// Hold source embeddings until after the first workspace response.
 #[tokio::test]
 async fn workspace_answers_before_the_embeddings_and_search_uses_them_once_they_exist() {
     use std::sync::Arc;
@@ -986,8 +983,7 @@ async fn workspace_answers_before_the_embeddings_and_search_uses_them_once_they_
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
-/// Frigg writes nothing into a repository that nobody asked it to index, so an answer that lacks
-/// results has to name the call that indexes it.
+// A read can propose indexing a repository but must not start the write itself.
 #[tokio::test]
 async fn answers_without_an_index_propose_the_call_that_writes_one() {
     let root = std::env::temp_dir().join(format!("frigg-unindexed-{}", uuid::Uuid::now_v7()));
@@ -1117,8 +1113,7 @@ async fn rmcp_clients_get_an_error_from_a_tool_that_panics_and_can_go_on() {
 
 #[tokio::test]
 async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
-    // Version 2026-07-28 has another code, but `initialize` cannot negotiate it: a client that asks
-    // for it there talks 2025-11-25.
+    // `initialize` negotiates 2025-11-25 even when a client requests sessionless 2026-07-28.
     for requested in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
         let (negotiated, error) = read_missing_policy_resource_error(requested.clone()).await;
         assert_eq!(negotiated, ProtocolVersion::V_2025_11_25, "{requested}");
@@ -1131,7 +1126,7 @@ async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
     }
 }
 
-/// Files of the skill in the repository that agents read, without those for plugins and hosts.
+/// The MCP skill contains agent-facing Markdown, not host-specific plugin files.
 fn skill_files_in_repository() -> BTreeMap<String, Vec<u8>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../skills/frigg-first-code-search");
@@ -1258,7 +1253,7 @@ async fn rmcp_client_of_2026_07_28_keeps_its_default_repository_over_stdio() {
     let tools = client.list_all_tools().await.expect("tools should list");
     assert!(tools.is_sorted_by_key(|tool| tool.name.clone()));
 
-    // Two repositories are open, but one process serves one client, which has chosen one of them.
+    // A stdio process serves one client, so its default remains unambiguous across repositories.
     for root in &roots {
         for (tool, arguments) in [
             ("workspace", json!({ "path": root })),
@@ -1381,9 +1376,7 @@ fn assert_tools_list_descriptions_are_concise(tools: &[Tool]) {
     }
 }
 
-/// Keep the public `tools/list` contract aligned with the canonical completeness envelope.
-/// This covers the schema projection, the v2 continuation input surface, and the concise
-/// descriptions agents receive before issuing a bounded collection request.
+/// Clients must discover completeness and continuation fields from `tools/list` alone.
 fn assert_collection_contracts_are_discoverable(tools: &[Tool]) {
     const PAGED_COLLECTIONS: &[&str] = &[
         "list_files",

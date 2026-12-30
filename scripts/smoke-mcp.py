@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise init, index, and exact MCP searches against a packaged Frigg command."""
+"""Smoke-test a packaged Frigg command against a workspace containing ReleaseSmokeSymbol.
+
+Run init and index before checking exact searches over MCP stdio. The optional
+loopback embedding stub tests semantic search without external API credentials.
+"""
 
 import argparse
 import contextlib
@@ -56,6 +60,8 @@ def call_tool(process: subprocess.Popen[str], request_id: int, name: str, argume
 
 
 class SemanticStubHandler(BaseHTTPRequestHandler):
+    """Return a fixed vector per input to test provider integration, not ranking quality."""
+
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("content-length", "0"))
         if length <= 0 or length > 1024 * 1024:

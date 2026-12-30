@@ -1,7 +1,4 @@
 //! Shared field lookup and quoting rules for CLI structured events.
-//!
-//! `FieldBag` lets human formatters inspect emitted fields without cloning them, while
-//! `format_field_value` preserves the one-line machine event grammar for shell consumers.
 
 use super::OutputField;
 

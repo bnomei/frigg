@@ -1,7 +1,5 @@
-//! Reads the code of values: which names it declares, and what the others mean.
-//!
-//! Every expression gets the type that is expected of it, which can be an open one, and says what
-//! it knows about that type.
+//! Resolves local names and collects type constraints from Roc expressions and patterns.
+//! Expressions without an expected type start with a fresh inference variable.
 
 use std::rc::Rc;
 
@@ -18,7 +16,7 @@ use crate::syntax::{Kind, NodeExt};
 use crate::types::{Definition, Id, PART, Scheme, Scope, Ty};
 
 impl<'p, 't> Reader<'_, 'p, 't> {
-    /// Reads code whose value has this type.
+    /// Checks an expression against `ty`, marking excessively deep subtrees unresolved.
     pub(crate) fn expression(&mut self, node: Node<'t>, ty: &Ty) {
         let budget = self.budget;
         if budget.deeper(|| self.read_expression(node, ty)).is_none() {
@@ -26,14 +24,12 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// Reads code about whose value nothing is expected.
     fn any(&mut self, node: Node<'t>) -> Ty {
         let ty = self.fresh();
         self.expression(node, &ty);
         ty
     }
 
-    /// Reads all code in a node, and expects the type from the last.
     fn inner(&mut self, node: Node<'t>, ty: &Ty) {
         if let Some(inner) = node.parts().last() {
             self.expression(inner, ty);
@@ -226,7 +222,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             if !self.budget.spend(1) {
                 return None;
             }
-            // The digits are in front of it, and `0x1F` starts with one.
+            // A leading digit distinguishes `0x1F` from a type suffix.
             if word.starts_with(char::is_uppercase) {
                 path.push((Name::of(word), (at as u32, (at + word.len()) as u32)));
             }
@@ -239,7 +235,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         Some(self.type_of(named, Vec::new()))
     }
 
-    /// `value?` makes the function around it return the error, besides others.
+    /// Propagate the error from `value?` into the enclosing function's return type.
     fn returns_error(&mut self, error: &Ty) {
         let Some(result) = self.place.returns.last().cloned() else {
             return;
@@ -248,7 +244,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let returned = self.builtin("Try", vec![any, all.clone()]);
         self.unify(&result, &returned);
         match (self.known(error), self.known(&all)) {
-            // What this can be does not say what else the function can return.
+            // Other return paths can introduce more error tags.
             (Ty::Tags(union), all @ Ty::Open(_)) => {
                 for tag in &union.tags {
                     if let Some(Id::Site(site)) = tag.id {
@@ -310,7 +306,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// The type in front of the name of a value, and what the project says about the value.
+    /// Resolves a qualified value and its type prefix together.
     fn type_before(&mut self, path: &[(Name, At)], name: Name) -> (Named, Option<Answer<'p>>) {
         let before = self.said.len();
         let named = self.type_path(path, true);
@@ -324,7 +320,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         };
         match self.view.ask(question) {
             Some(Answer::Type(_)) => {
-                // What is not said stays open.
+                // An ambiguous qualifier invalidates the tentative path links.
                 self.said.truncate(before);
                 (Named::Unknown, None)
             }
@@ -346,7 +342,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             self.say(at, Mention::Open);
             return None;
         };
-        // A function does not see the variables around it.
+        // `$` variables cannot cross function boundaries.
         if node.text(self.text).starts_with('$')
             && local.functions != self.place.returns.len() as u32
         {
@@ -366,7 +362,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         if !path.is_empty() {
             let named = self.type_path(&path, true);
             let of = self.any_of(named);
-            // Without its values it can be a function.
+            // An unapplied tag constructor can be passed as a function.
             let (ty, values) = match self.known(ty) {
                 Ty::Function(signature) if values.is_empty() => {
                     (signature.result.clone(), signature.parameters.clone())
@@ -381,7 +377,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         self.apply(ty, Use::Tag { name, values, site });
     }
 
-    /// The type of a field, and whether it could be missing. `a.?b.c` is missing if `b` is.
+    /// Optionality propagates through a chain: `a.?b.c` is missing if `b` is.
     fn field_access(&mut self, node: Node<'t>) -> (Ty, bool) {
         let ty = self.fresh();
         let (Some(target), Some(name)) = (node.field("target"), node.parts().last()) else {
@@ -398,7 +394,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             },
             _ => (self.any(target), false),
         };
-        // In `value., name` the name has nothing to do with the value.
+        // Parser recovery may attach an unrelated name, e.g. `value., name`.
         if node.children().any(|part| part.is_error()) {
             return (Ty::Unknown, false);
         }
@@ -456,7 +452,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             }
             _ => self.expression(caller, &Ty::function(parameters, ty.clone())),
         }
-        // Functions come last: what they get depends on the others.
+        // Infer callback parameter types from the other arguments first.
         let is_function = |node: &Node<'t>| node.k() == Kind::Lambda;
         for is_turn in [false, true] {
             for (value, ty) in values.iter().zip(&types) {
@@ -525,7 +521,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     // ---- operators ----
 
-    /// Operands with the operators between them. Those that bind loosest are looked for first.
+    /// Split at the lowest-precedence operator first.
     fn operators(&mut self, parts: &[Node<'t>], ty: &Ty) {
         const LEVELS: [&[&str]; 6] = [
             &["..<", "..="],
@@ -642,7 +638,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             };
             self.expression(call, &result);
             value = result;
-            // A method that changes a variable can return something besides its new value.
+            // For tuple results of mutating methods, the updated receiver comes first.
             if !is_pipe && let Ty::Tuple(parts) = self.known(&value) {
                 value = parts.first().cloned().unwrap_or(Ty::Unknown);
                 if is_last {
@@ -738,8 +734,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// `{ a: one, b: two }.Type` calls `Type.map2(one, two, |a, b| { a, b })`, and so on for more
-    /// fields. Puts the types of the values in the place of those that the record has.
+    /// Record builders combine fields through `map2`: `{ a: one, b: two }.Type`
+    /// expands to `Type.map2(one, two, |a, b| { a, b })`.
     fn build(&mut self, builder: &Ty, fields: &mut [(Node<'t>, Ty)], made: &Ty, built: &Ty) {
         let count = fields.len();
         if !self.budget.spend(PART * count) {
@@ -766,7 +762,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// The record that `{ name }` is there.
+    /// In `{ name }`, one token denotes both a value and a record field.
     fn record_of_one(&mut self, name: Node<'t>, ty: &Ty) {
         let (word, place) = (self.name(name), at(name));
         let found = self.single_value(word, place, name);
@@ -823,7 +819,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             return;
         };
         let word = self.name(name);
-        // `$name = value` changes a variable that is there.
+        // `$name = value` reassigns an existing variable.
         if node.k() == Kind::Value && name.text(self.text).starts_with('$') {
             let ty = self.single_value(word, at(name), name);
             let ty = ty.unwrap_or(Ty::Unknown);
@@ -879,7 +875,6 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         self.define_at(at(name), Id::Local(symbol), kind, Some(ty));
     }
 
-    /// A type that is declared in a function.
     fn local_type(&mut self, node: Node<'t>) {
         let item = Lower::new(self.text, self.budget).type_item(node);
         let Some(Item::Type(item)) = item else {
@@ -893,7 +888,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             _ => SymbolKind::Struct,
         };
         self.define_at(place, Id::Local(number), kind, None);
-        // `Thing : thing` gives a variable a name that has methods.
+        // `Thing : thing` lets a type variable carry named methods.
         if let (TypeKind::Alias, TypeCode::Variable(variable)) = (item.kind, &item.backing) {
             self.scoped(|reader| reader.type_head(node));
             if let Some(variable) = self.variable(*variable) {
@@ -920,7 +915,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             },
             members: FxHashMap::default(),
         };
-        // What is in the type can be of the type itself.
+        // Members can refer to their enclosing type.
         self.local_types.insert(number, local);
         let backing = self.outer(&self.ty(&item.backing), &item.parameters);
         if let Some(local) = self.local_types.get_mut(&number) {
@@ -934,8 +929,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// The values in a type of a function. All see each other, but this is rare enough that the
-    /// types of those that come later stay unknown.
+    /// Local type members can refer to later members by name, but forward references
+    /// have unknown types.
     fn local_members(&mut self, number: u32, members: Node<'t>) {
         self.scoped(|reader| {
             let mut ids: FxHashMap<Name, Option<u32>> = FxHashMap::default();
@@ -995,7 +990,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         });
     }
 
-    /// Notes what a value in a type of a function is, for its name alone and for the type.
+    /// Registers both unqualified and type-qualified access to a local member.
     fn member(&mut self, of: u32, name: Name, (id, at): (Option<u32>, u32), scheme: &Scheme) {
         self.add_name(
             name,
@@ -1019,7 +1014,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let has_else = node.part(Kind::Else).is_some();
         let result = match has_else {
             true => ty.clone(),
-            // Without an `else` it has no value.
+            // Without `else`, the branch type does not constrain the result.
             false => self.fresh(),
         };
         for part in node.parts() {
@@ -1094,7 +1089,6 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     // ---- patterns ----
 
-    /// Declares the names in a pattern for values of this type.
     fn pattern(&mut self, node: Node<'t>, ty: &Ty, kind: SymbolKind) {
         self.patterns += 1;
         self.pattern_part(node, ty, kind);
@@ -1108,11 +1102,10 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// Notes code that cannot be read, but can declare names. What is called like something in it
-    /// can be that from here on, whatever else has the name.
+    /// Treat words in unreadable patterns as possible bindings that shadow earlier names.
     fn unread(&mut self, node: Node<'t>) {
         self.cut.push(at(node));
-        // The tree does not have all words of what the parser could not read.
+        // Scan text directly because error nodes can omit identifiers.
         for (name, at) in self.words(node) {
             if !self.budget.spend(1) {
                 return;
@@ -1267,7 +1260,6 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// A name in a pattern.
     fn declare(&mut self, node: Node<'t>, ty: &Ty, kind: SymbolKind, is_new: bool) {
         let place = at(node);
         if let Some(Id::Key(key)) = self.idents.get(&place.0) {
@@ -1297,7 +1289,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     }
 }
 
-/// The name in `{ name }`, which looks like a block. As the value of a field it is a record.
+/// The parser treats `{ name }` as a block even in a field's record literal.
 fn record_in_braces(body: Node<'_>) -> Option<Node<'_>> {
     fn only(node: Node<'_>, kind: Kind) -> Option<Node<'_>> {
         let mut parts = node.parts();
@@ -1315,7 +1307,7 @@ fn is_declaration(node: Node<'_>) -> bool {
     )
 }
 
-/// The call that gets what is in front of `|>` or `->`: the first of `f(a).b(c)?`.
+/// `|>` and `->` supply their argument to the innermost call, e.g. `f` in `f(a).b(c)?`.
 fn innermost(mut node: Node<'_>) -> Node<'_> {
     loop {
         let next = match node.k() {

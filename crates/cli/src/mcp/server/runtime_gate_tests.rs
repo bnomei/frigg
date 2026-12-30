@@ -1,4 +1,4 @@
-//! Integration tests that gate MCP runtime behavior across workspace, cache, navigation, and freshness.
+//! Shared workspace, storage, and generator fixtures for MCP runtime tests.
 
 use std::collections::BTreeSet;
 use std::fs;

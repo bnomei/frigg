@@ -1,4 +1,4 @@
-"""Time indexing and every MCP tool on real corpora, with peak RSS and database size."""
+"""Measure indexing, cold and warm MCP latency, peak RSS and database size on pinned corpora."""
 
 import json
 import os
@@ -14,9 +14,9 @@ RUNS = 10
 MIN_RUNS = 3
 QUERIES_PER_TOOL = 6
 LARGE_QUERIES_PER_TOOL = 1
-# One call on a large repository can take minutes. Every navigation tool builds the same symbol
-# corpus first, so one of them stands for all.
+# On large corpora, go_to_definition samples the symbol setup shared by navigation tools.
 LARGE_TOOLS = ("search_text", "search_symbol", "search_hybrid", "go_to_definition")
+# Stop warm repetitions once the server holds more than half of physical memory.
 MEMORY_LIMIT_KB = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2048
 
 
@@ -36,10 +36,10 @@ def summary(samples: list[float]) -> dict:
 
 
 def repeat(action, budget: float, exhausted=lambda: False) -> list:
-    """Run ten times. Past the time budget three runs are enough, and past four budgets one is.
+    """Collect up to ten samples, checking elapsed time between runs.
 
-    `exhausted` ends the runs early: a server that grows with every call would get this process killed
-    together with all its results.
+    Stop after three or more samples if the budget expires. Exceeding four times
+    the budget or hitting the memory limit can stop sampling after one run.
     """
     results, started = [], time.monotonic()
     while len(results) < RUNS:
@@ -54,7 +54,7 @@ def repeat(action, budget: float, exhausted=lambda: False) -> list:
 
 def index_summary(runs: list[dict]) -> dict:
     def reported(fields: dict) -> int:
-        # Without precise generators, which older builds left out of `duration_ms`.
+        # Compare timings without precise generators, as in older builds' duration_ms.
         return int(fields.get("without_precise_ms", fields["duration_ms"]))
 
     return {
@@ -70,6 +70,12 @@ def storage_bytes(root: pathlib.Path) -> int:
 
 
 def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
+    """Benchmark one disposable checkout under the corpus lock.
+
+    Cold timings exclude process startup. Warm timings reuse a server after
+    priming it with the selected queries, with a separate server per tool on
+    large corpora to bound retained memory.
+    """
     env = client.sealed_environment(home)
     result = {}
     with golden.corpus_lock(root):
@@ -87,7 +93,7 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
                 for query in queries
                 if query["tool"] == "document_symbols" and not query["id"].endswith("/missing")
             ]
-            # The thinned plan of a large repository may lack the file of median size.
+            # Reduced plans may omit the median-size file; fall back to another outline.
             outlined.sort(key=lambda query: not query["id"].endswith(":median"))
             target = root / outlined[0]["args"]["path"]
             original = target.read_bytes()
@@ -139,7 +145,6 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
             result["start_s"] = summary(starts)
 
             warm: dict[str, list[list[float]]] = {}
-            # On 0.11.0 one server that answered every tool on Symfony grew past 14 GB and was killed.
             for tools in [[tool] for tool in by_tool] if large else [list(by_tool)]:
                 with client.StdioServer(binary, root, env) as server:
                     note(rss_start_kb=server.memory()["rss_kb"])
@@ -148,7 +153,7 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
                             ask(server, query)
                     note(rss_after_plan_kb=server.memory()["rss_kb"])
                     for tool in tools:
-                        # Rows are rounds and columns are queries, so two binaries can be paired.
+                        # Keep query order across rounds for per-query medians.
                         asked = by_tool[tool]
                         warm[tool] = repeat(
                             lambda: [ask(server, q) for q in asked],

@@ -1,10 +1,6 @@
-//! Rows of files that changed since the last index run, read from the files themselves.
-//!
-//! What a file contributes on its own (terms, anchors, path classes) depends only on its path and
-//! bytes, so it can be read at query time and is the same as an index run would store. A file is
-//! read when a question first needs it, because a branch switch can change thousands. Relations
-//! that follow from file names are rebuilt when files were added or removed. Relations that follow
-//! from the content of files stay as the last index run stored them.
+//! Live projection overlay for changes since the indexed snapshot. Derive file-local terms,
+//! anchors, and classes lazily from current bytes and paths. Additions and removals rebuild
+//! path-based links; content-derived relations still come from the snapshot.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -37,20 +33,19 @@ use super::anchors::AnchorBlock;
 use super::relations::{PathRelations, with_relations_from};
 use super::test_subjects::{TestSubjectBlock, TestSubjects};
 
-/// A syntax tree takes many times the memory of its file. When every thread parses a large file, the
-/// trees add up to hundreds of megabytes, so only a few threads do.
+/// Limit concurrent large parses because syntax trees can dwarf the source buffers.
 const LARGE_FILE_BYTES: u64 = 200_000;
 const LARGE_FILES_AT_ONCE: usize = 3;
-/// Reading this many files leaves enough freed memory behind to be worth 10 ms for returning it.
+/// Reserve allocator trimming for bulk reads.
 const TRIM_AFTER_FILES: usize = 500;
 
-/// How the files of a repository differ from the snapshot in use.
+/// Snapshot-relative cache identity, including content hashes and any path-set change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileChanges {
     pub(crate) snapshot_id: String,
-    /// New files and files with other content, with the hash of what they contain now.
+    /// New and edited paths paired with their current content hashes.
     pub(crate) changed: Vec<(String, String)>,
-    /// Every file of the repository, when files were added or removed.
+    /// Current readable paths, present only after additions or removals.
     pub(crate) all_paths: Option<Vec<String>>,
 }
 
@@ -60,11 +55,11 @@ pub(crate) struct ChangedFiles {
     repository_id: String,
     root: PathBuf,
     changes: FileChanges,
-    /// Rows of each changed file, once a question needed them.
+    /// Load each changed file only on first use.
     files: BTreeMap<String, OnceLock<ChangedFile>>,
     /// A bulk read loads the saved parses before the per-file locks can share the rows.
     bulk_read: Mutex<()>,
-    /// Only row ids, so a question does not keep the parse results of files it never reads.
+    /// Retain only row IDs for reusable parses until a query needs the file.
     kept: OnceLock<FxHashMap<String, i64>>,
     scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
     links: OnceLock<FileLinks>,
@@ -78,7 +73,7 @@ pub(super) struct ChangedFile {
     symbol_names: Vec<String>,
 }
 
-/// The rows follow from the changes.
+/// Lazy initialization of derived rows does not affect change-set identity.
 impl PartialEq for ChangedFiles {
     fn eq(&self, other: &Self) -> bool {
         self.changes == other.changes
@@ -87,14 +82,14 @@ impl PartialEq for ChangedFiles {
 
 impl Eq for ChangedFiles {}
 
-/// Rows of the snapshot in use, from which the links between the files that exist now are made.
+/// Snapshot inputs for rebuilding links after additions or removals.
 pub(super) struct StoredLinks {
     pub(super) path_witness: Arc<ProjectionRows<StoredPathWitnessProjection>>,
     pub(super) test_subjects: Arc<TestSubjects>,
     pub(super) relations: Arc<PathRelations>,
 }
 
-/// Rows about several files, for the files that exist now.
+/// Cross-file projections for the live path set.
 #[derive(Debug)]
 pub(super) struct FileLinks {
     pub(super) test_subjects: Arc<TestSubjects>,
@@ -117,16 +112,14 @@ impl ChangedFiles {
         }
     }
 
-    /// Whether files were added or removed and nobody has rebuilt the links yet.
     pub(super) fn needs_links(&self) -> bool {
         self.changes.all_paths.is_some() && self.links.get().is_none()
     }
 
-    /// Returns `None` when the snapshot has the same files, so its own rows are right.
+    /// Content-only edits reuse snapshot links. A failed load leaves initialization retryable.
     pub(super) fn links(&self, stored: impl FnOnce() -> Option<StoredLinks>) -> Option<&FileLinks> {
         let all_paths = self.changes.all_paths.as_ref()?;
         if self.links.get().is_none() {
-            // Later questions try again when the rows cannot be loaded.
             let stored = stored()?;
             self.links
                 .get_or_init(|| build_file_links(all_paths, &stored));
@@ -134,8 +127,7 @@ impl ChangedFiles {
         self.links.get()
     }
 
-    /// Reads the changed files whose terms can match one of `words`, on all threads, and returns the
-    /// others that nobody has read yet.
+    /// Parse possible term matches in parallel and return the unread paths skipped by the prefilter.
     pub(super) fn read_matching(&self, words: &[&str]) -> HashSet<String> {
         let unread = self.files.iter().filter(|(_, rows)| rows.get().is_none());
         let unread = unread.collect::<Vec<_>>();
@@ -157,14 +149,12 @@ impl ChangedFiles {
     }
 
     fn read_files(&self, mut files: Vec<(&String, &OnceLock<ChangedFile>)>) {
-        // Concurrent searches can select the same thousands of unread files. Let the first
-        // batch finish before loading more from SQLite. Rayon workers must never wait here:
-        // the reader needs them to fill the rows.
+        // Serialize bulk SQLite loads across requests, but never block the Rayon workers
+        // that the lock holder needs to populate rows.
         let _bulk = (files.len() >= MANY_CHANGED_FILES && rayon::current_thread_index().is_none())
             .then(|| lock(&self.bulk_read));
         files.retain(|(_, rows)| rows.get().is_none());
-        // A narrow question can need just one file even after a big switch. Reading the keys
-        // of older branches only pays when this question would parse many files at once.
+        // Only bulk parses justify looking up saved facts from earlier branches.
         let kept = if files.len() >= MANY_CHANGED_FILES {
             self.kept_facts(files.iter().map(|(path, _)| path.as_str()))
         } else {
@@ -183,9 +173,8 @@ impl ChangedFiles {
         if large.is_empty() && others.is_empty() {
             return;
         }
-        // The anchors must be there before rayon gets the files. Whoever loads them holds a lock and
-        // needs rayon for it. If all workers waited for that lock in `read`, nobody could do that
-        // work, and every search in the process would hang.
+        // Initialize SCIP anchors before dispatch: the initializer needs Rayon and would
+        // deadlock if all workers waited on its lock inside `read`.
         self.scip_anchors();
         let is_heavy = large.len() + others.len() >= TRIM_AFTER_FILES;
         if is_heavy {
@@ -217,8 +206,7 @@ impl ChangedFiles {
         }
     }
 
-    /// The files among `paths` that define a symbol with exactly this name now. All of them have
-    /// changed.
+    /// Exact symbol definitions in the live content of changed paths.
     pub(crate) fn files_that_define<'p>(
         &self,
         name: &str,
@@ -306,9 +294,7 @@ impl ChangedFiles {
 }
 
 impl ProjectionStoreService {
-    /// Returns `changes` with the rows that earlier questions read, if nothing changed since.
-    ///
-    /// A branch switch can change thousands of files, and reading them takes seconds.
+    /// Reuse lazy rows only for the same repository, base snapshot, and change set.
     pub(crate) fn share_changed_files(
         &self,
         repository_id: &str,
@@ -327,20 +313,19 @@ impl ProjectionStoreService {
         current
     }
 
-    /// Whether files had changed when the last question looked.
+    /// Hint for checking live changes before attempting full manifest validation.
     pub(crate) fn has_changed_files(&self, repository_id: &str) -> bool {
         lock(&self.changed_files).contains_key(repository_id)
     }
 
-    /// The files of a repository in the order of an answer. Every question starts from this list, so it
-    /// is made anew only when files were added or removed.
+    /// Share a sorted listing across requests while digest paths and positions still agree.
     pub(in crate::searcher) fn listed_files(
         &self,
         repository_id: &str,
         root: &Path,
         files: &Arc<Vec<FileMetadataDigest>>,
     ) -> Arc<ListedFiles> {
-        // Held while a list is made, so that questions asked at once share it.
+        // Hold the lock through construction to avoid duplicate listings on concurrent misses.
         let mut lists = lock(&self.listed_files);
         let made_from = Arc::downgrade(files);
         let listed = match lists.remove(repository_id) {
@@ -380,8 +365,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Makes the links between the files that exist now from those of the snapshot in use. Most files keep
-/// their relations, so most blocks of them are shared.
+/// Rebuild affected sources while sharing untouched relation blocks with the snapshot.
 fn build_file_links(paths: &[String], stored: &StoredLinks) -> FileLinks {
     let existing = paths.iter().map(String::as_str).collect::<FxHashSet<_>>();
     let (others, removed) = stored
@@ -407,7 +391,7 @@ fn build_file_links(paths: &[String], stored: &StoredLinks) -> FileLinks {
         |link| &link.test_path,
         &mut sources,
     );
-    // A file that loses a relation has room for another one.
+    // Losing a target can admit another relation under the per-source cap.
     for block in stored.relations.iter() {
         let is_gone = |path: &str| !existing.contains(path);
         sources.extend(block.sources_with_an_end(is_gone).map(str::to_owned));
@@ -449,7 +433,7 @@ mod tests {
     fn questions_that_load_scip_anchors_at_once_do_not_wait_for_each_other_forever() {
         let root = std::env::temp_dir().join(format!("frigg-scip-anchors-{}", std::process::id()));
         fs::create_dir_all(root.join(".frigg/scip")).expect("the directory should be created");
-        // Loading takes a few milliseconds, so that all workers can arrive in the meantime.
+        // Make anchor loading overlap concurrent reads.
         let symbols = (0..4_000)
             .map(|n| format!(r#"{{"symbol": "pkg step_{n}().", "display_name": "step_{n}"}}"#))
             .collect::<Vec<_>>()
@@ -483,8 +467,8 @@ mod tests {
             }
             for _ in 0..4 {
                 if finished.recv_timeout(Duration::from_secs(60)).is_err() {
-                    // The workers never come back, so every other test that needs them would hang.
-                    // The test runner holds back what `eprintln!` prints, and the abort drops it.
+                    // A deadlocked pool blocks unrelated tests. Write directly to stderr because
+                    // abort discards the test harness's captured output.
                     let _ = writeln!(io::stderr(), "questions about changed files hang");
                     std::process::abort();
                 }

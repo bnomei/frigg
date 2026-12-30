@@ -1,7 +1,4 @@
-//! CLI `context` command: compact summaries for local context-efficiency JSONL logs.
-//!
-//! Summarizes local context-efficiency JSONL logs for operator review without mutating workspace
-//! index state.
+//! `frigg context` summarizes local JSONL logs without changing the workspace index.
 
 use std::error::Error;
 
@@ -14,7 +11,7 @@ use serde_json::to_string_pretty;
 
 use crate::cli_runtime::output::format_context_saved_percent;
 
-/// Loads context-efficiency JSONL logs for configured roots and prints a compact summary window.
+/// Print a single savings estimate or the full per-root JSON report.
 pub(crate) fn run_context_summary_command(
     config: &FriggConfig,
     since: Option<&str>,

@@ -1,6 +1,4 @@
-//! Path-witness recall rules for Laravel UI, entrypoint, and form-action surfaces.
-//!
-//! Laravel UI, entrypoint, and form-action recall when Laravel surface predicates are active.
+//! Path-witness scoring for Laravel entrypoints, Blade views, Livewire, and form actions.
 
 use super::*;
 

@@ -1,7 +1,4 @@
-//! Low-level terminal block rendering for Frigg's human CLI output.
-//!
-//! Width budgeting, color accents, badges, continuation lines, and row cleanup live here so
-//! command-specific formatters can pass semantic rows instead of terminal layout details.
+//! Terminal layout for CLI event cards, session badges, and continuation lines.
 
 use std::fmt::Display;
 

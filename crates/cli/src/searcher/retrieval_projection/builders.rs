@@ -29,12 +29,11 @@ use super::{RETRIEVAL_PROJECTION_INPUT_MODE_PATH, Sources, insert_bounded};
 const MAX_RELATIONS_PER_SOURCE: usize = 8;
 const MAX_SHARED_TERMS: usize = 8;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
-/// What a term of the path and the file stem add to the score of a line.
+/// The stem bonus stacks with the path-term score when both match.
 const TERM_SCORE: usize = 6;
 const FILE_STEM_SCORE: usize = 10;
 
-/// Builds the relations from `sources` that follow from paths. `test_subject` has the links from those
-/// of them that are tests.
+/// Combine path-derived relations with test-subject links for the requested sources.
 pub(crate) fn build_path_relation_projection_records(
     sources: Sources<'_>,
     path_witness: &[&StoredPathWitnessProjection],
@@ -101,8 +100,7 @@ pub(crate) fn build_path_relation_projection_records(
     rows
 }
 
-/// Finds the files that paths relate to other files after some were added or removed. The links of
-/// tests do not count.
+/// Find sources affected by path additions and removals. Test-subject changes are tracked separately.
 pub(crate) fn sources_with_other_path_relations(
     others: &[&StoredPathWitnessProjection],
     removed: &[&StoredPathWitnessProjection],
@@ -120,8 +118,7 @@ pub(crate) fn sources_with_other_path_relations(
     let first_added = files.len();
     files.extend(files_in_subtrees(added, &subtrees));
 
-    // Most files are nobody's companion. When one of these comes or goes, only its own relations and
-    // those from entrypoints can change.
+    // A non-companion changes only its own relations and links from entrypoints.
     let changes_companions = files[first_removed..].iter().any(|file| is_companion(file));
     let sources = files.iter().enumerate().filter(|(index, file)| {
         changes_companions || *index >= first_removed || file.flags.is_entrypoint_runtime
@@ -159,14 +156,11 @@ fn files_in_subtrees<'a>(
     files.iter().filter(is_in_subtrees).copied().collect()
 }
 
-/// A relation that follows from the paths of two files: their positions in a list, its kind and its
-/// score.
+/// Source and target indices, relation kind, and score.
 type PathPair = (usize, usize, &'static str, usize);
 
-/// Finds what paths relate to those of `files` that are sources. Only the files that `exist` count.
-///
-/// Whole subtrees relate to each other, so the pairs stay integers, and each file gets only the
-/// strongest.
+/// Rank links between existing files by index, materializing only the strongest pairs per
+/// source rather than allocating rows for every possible pair in a subtree.
 fn pairs_by_path(
     files: &[&StoredPathWitnessProjection],
     terms: &[RelationTerms],
@@ -417,11 +411,8 @@ pub(super) fn line_anchors(
         .collect()
 }
 
-/// The lines with the best scores, best first and then in the order of the file, as score, offset and
-/// text. The first line counts even without a word of the path.
-///
-/// Most lines cannot get among the best. So this does not score every line, but looks for the words
-/// in the whole text and goes on to the next line that has enough of them.
+/// Rank anchor lines by descending score, breaking ties by byte offset. A nonempty first
+/// line qualifies even without path overlap. Skip lines that cannot beat the retained cutoff.
 fn strongest_lines<'a>(
     contents: &'a str,
     terms: &[String],
@@ -461,7 +452,6 @@ fn strongest_lines<'a>(
             );
         }
 
-        // Of two lines with the same score the first one stays.
         let score_to_beat = match strongest.get(MAX_ANCHOR_SKETCHES_PER_PATH - 1) {
             Some((Reverse(score), ..)) => *score,
             None => 0,
@@ -476,12 +466,11 @@ fn strongest_lines<'a>(
     }
 }
 
-/// A term or the file stem, and where it is next in a text.
+/// Next occurrence of a weighted path term or file stem.
 struct AnchorWord<'a> {
     finder: Finder<'a>,
-    /// What the word adds to the score of a line.
     score: usize,
-    /// `usize::MAX` after the last one.
+    /// Byte offset, or `usize::MAX` once exhausted.
     next: usize,
 }
 
@@ -495,8 +484,7 @@ impl<'a> AnchorWord<'a> {
     }
 }
 
-/// The start of the next line whose words may add up to more than `score`, from the line at `start`
-/// on.
+/// Find the next line whose possible term weights strictly exceed `score`.
 fn next_line_above(
     score: usize,
     text: &[u8],
@@ -788,7 +776,7 @@ mod tests {
             (score, line, excerpt.to_owned(), terms)
         };
 
-        // The first line counts without a word. The file stem adds 10 to the 6 of its term.
+        // The first line needs no overlap; a stem match earns both contributions.
         let text = "a\r\n\n  json\njson std\njson\nJSON; std Parser\nstd json\nstd parse\n";
         assert_eq!(
             anchors_of(text),

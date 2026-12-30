@@ -1,10 +1,7 @@
-//! Precise graph discovery, ingest, and process-wide cache reuse.
+//! SCIP discovery and ingest into a byte-bounded, process-wide graph cache.
 //!
-//! SCIP data depends on the SCIP files and the precise config only, so it stays cached while source
-//! files change. Concurrent requests share one load, and the cache has a byte budget.
-//!
-//! An index that Frigg makes itself counts only as long as it fits the sources, and is written again
-//! after most edits. So it is a part of its own, and the other SCIP files stay loaded meanwhile.
+//! External artifacts stay cached across source edits. Each built-in index occupies a
+//! separate part of the repository graph so edits invalidate only the affected languages.
 
 use std::collections::HashMap;
 use std::io;
@@ -116,7 +113,7 @@ impl FriggMcpServer {
             .unwrap_or(false)
     }
 
-    /// Also returns the hashes of the documents in an index that Frigg makes itself.
+    /// Return document hashes for incremental updates of built-in indexes.
     fn ingest_precise_artifacts_for_repository(
         graph: &mut SymbolGraph,
         workspace_root: &Path,
@@ -233,7 +230,8 @@ impl FriggMcpServer {
                 break;
             }
 
-            // Of an own index, only a part may count. It has its turn when the file is open.
+            // Built-in indexes include obsolete documents. Apply the per-file limit to
+            // the live payload after opening, not to the file size on disk.
             let own = OwnIndex::at(workspace_root, &artifact_digest.path);
             if own.is_none() && artifact_digest.size_bytes > max_artifact_bytes {
                 warn!(
@@ -421,7 +419,7 @@ impl FriggMcpServer {
         ))
     }
 
-    /// The SCIP files that Frigg did not make itself.
+    /// External artifacts and the configuration that controls their ingest.
     pub(super) fn other_scip_files(root: &Path) -> ScipFileSet {
         ScipFileSet {
             resolver: None,
@@ -430,8 +428,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// The SCIP files that a request can use now, in the sets that are loaded together, and what is
-    /// just being written, see [`PreciseIngestStats::being_written`].
+    /// Group usable files by cache lifetime and report pending built-in indexes separately.
     fn scip_file_sets(
         &self,
         repository_id: &str,
@@ -443,7 +440,7 @@ impl FriggMcpServer {
         (std::iter::once(others).chain(own).collect(), being_written)
     }
 
-    /// Every SCIP file that a request can use now.
+    /// Inspect available artifacts without scheduling generation.
     pub(in crate::mcp::server) fn usable_scip_files(
         &self,
         workspace: &AttachedWorkspace,
@@ -469,7 +466,7 @@ impl FriggMcpServer {
         all
     }
 
-    /// Returns the cached SCIP data if it is what a request would load now.
+    /// Reuse the graph only if all file sets still match, including their configuration.
     pub(in crate::mcp::server) fn cached_precise_graph(
         &self,
         repository_id: &str,
@@ -501,12 +498,9 @@ impl FriggMcpServer {
         self.load_precise_graph(&corpus.repository_id, &corpus.root, lookup, budgets)
     }
 
-    /// The SCIP data for a question about a name in a file.
-    ///
-    /// For a file of a language that an index does not have, it is no coverage, and does not tell why
-    /// precise data is missing. Nobody knows which languages a broken index has, and an index of another
-    /// tool can have some that Frigg does not know. If there is none of another tool, the data tells
-    /// where Frigg looked for it.
+    /// Scope coverage and diagnostics to the file's language without filtering the graph.
+    /// Keep external discovery paths and failures when coverage is unknown: a failed artifact
+    /// or an unrecognized language cannot rule out a match.
     pub(in crate::mcp::server) fn precise_graph_for_file(
         mut data: CachedPreciseGraph,
         path: &str,
@@ -553,10 +547,8 @@ impl FriggMcpServer {
         self.load_precise_graph(repository_id, root, ScipLookup::Status, budgets)
     }
 
-    /// Returns the SCIP data of a repository, loading it at most once for all waiting requests, and
-    /// only the sets of files that changed.
-    ///
-    /// Decoding a large SCIP file takes about a second and several times the memory of the result.
+    /// Share one load among concurrent requests for the same repository. Recheck file sets
+    /// after acquiring the lock so waiters decode only changes the previous load missed.
     pub(in crate::mcp::server) fn load_precise_graph(
         &self,
         repository_id: &str,
@@ -580,8 +572,8 @@ impl FriggMcpServer {
             return answer(cached, being_written);
         }
 
-        // What is outdated goes before its successor is loaded, except for own indexes. Their next
-        // version takes over most of the last one, so nothing else may hold on to that any more.
+        // Drop stale external data before decoding replacements. Take ownership of built-in
+        // parts so incremental updates can reuse their storage when no readers remain.
         let cached = self.take_cached_precise_graph(repository_id);
         let mut kept = cached.map_or_else(Vec::new, |cached| {
             let CachedPreciseGraph {
@@ -627,8 +619,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// Loads only the documents of an own index that changed since `last` was loaded. Returns `None`
-    /// if everything has to be loaded, because that is not faster or this does not work.
+    /// Replace changed documents and remove deleted ones. `None` requests a full reload.
     pub(super) fn update_own_index(
         repository_id: &str,
         own: &OwnIndex<'_>,
@@ -645,8 +636,8 @@ impl FriggMcpServer {
         let outdated = outdated.filter(|(path, hash)| document_hashes.get(*path) != Some(hash));
         let outdated = outdated.map(|(path, _)| path.clone()).collect();
         let bytes = index.bytes();
-        // Strings that nothing uses any more stay in memory. The index was written anew if its file is
-        // smaller now, so to load all of it then keeps them below the size of what is outdated there.
+        // A smaller file signals compaction. Reload it to release unused interned strings
+        // that incremental updates would retain.
         let size = |files: &ScipFileSet| files.discovery.artifact_digests[0].size_bytes;
         if last.ingest_stats.artifacts_ingested == 0
             || size(files) < size(&last.files)
@@ -733,7 +724,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Puts the parts together, which copies none of their data.
+    /// Assemble the graph without copying live parts. Stale parts count toward memory, not coverage.
     fn cache_scip_data(
         &self,
         repository_id: &str,
@@ -762,13 +753,11 @@ impl FriggMcpServer {
         cached
     }
 
-    /// Drops the loaded version of an own index if it takes more than `room` bytes.
-    ///
-    /// The other parts stay, and with them the sign that the repository is in use, so that the next
-    /// version is loaded as soon as it is written.
+    /// Evict one resolver's live and stale parts if their combined size exceeds `room` bytes.
+    /// Keep the repository entry so generation can prewarm the replacement.
     pub(super) fn unload_own_index_above(&self, repository_id: &str, resolver: &str, room: u64) {
         let builds = self.symbol_corpus_builds(repository_id);
-        // A load that is still going would put it back.
+        // An in-flight load could otherwise repopulate the evicted parts.
         let _no_load = lock(&builds.precise_graph_load);
         let cached = self
             .cache_state
@@ -801,8 +790,7 @@ impl FriggMcpServer {
             .remove(repository_id)
     }
 
-    /// Lets the next request load SCIP files again that failed, for example because the machine
-    /// was too busy to decode them in time.
+    /// Evict only file sets with ingest failures so the next request can retry them.
     pub(in crate::mcp::server) fn retry_failed_precise_artifacts(&self, repository_id: &str) {
         let cached = self
             .cache_state

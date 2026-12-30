@@ -1,4 +1,4 @@
-//! Tests the crate with a small language, which is an example to start from.
+//! Incremental indexing, incomplete inputs and budget cutoffs in the toy language.
 
 #[path = "toy/language.rs"]
 mod language;
@@ -74,7 +74,7 @@ fn a_name_with_another_meaning_is_not_from_outside() {
         "4:10-14 -> frigg outside toy . Text.",
         "5:6-10 -> frigg toy . . `a.toy`/Make().",
         "5:12-16 -> frigg toy . . `a.toy`/Make().",
-        // Frigg lists all uses of something in a known package, so this one stays.
+        // Unlike an unqualified outside marker, a package-qualified use survives overlap.
         "5:12-16 -> frigg outside toy . kit/Make.",
     ];
     assert_eq!(lines, expected);
@@ -158,7 +158,6 @@ fn code_that_only_moves_changes_nothing_elsewhere() {
     check::moves(&Toy, &project());
 }
 
-/// A page can use what the project declares, and declares nothing itself.
 #[test]
 fn files_in_another_language_leave_the_names_of_the_project_open() {
     let mut texts = project();
@@ -180,8 +179,7 @@ fn files_in_another_language_leave_the_names_of_the_project_open() {
     for (path, document) in &without.documents {
         assert_eq!(run_all.documents[path], *document);
     }
-    // Only a name that it has matters to a page. The other two files are the one with the edit, and
-    // one that uses the module.
+    // The edited module and its importer always change. The page depends only on its words.
     let edited = |line: &str| {
         let mut texts = texts.clone();
         if let Some(text) = texts.get_mut("shapes.toy") {
@@ -199,7 +197,7 @@ fn files_in_another_language_leave_the_names_of_the_project_open() {
     check::broken_states(&Toy, &texts, 200);
 }
 
-/// The names of all symbols that a file refers to, with a question mark if they are open.
+/// A trailing `?` marks an open reference.
 fn links(run: &Run, path: &str) -> String {
     let document = &run.documents[path];
     let references = document.occurrences.iter();
@@ -251,14 +249,13 @@ fn a_spent_budget_leaves_names_open() {
         expected("toy Circle start size start? size?", 5, 1)
     );
 
-    // Putting the project together stopped before what the other file declares.
     let in_project = run_with("", "waste project 9000000\n");
     assert_eq!(
         in_project,
         expected("other? Circle? start? size? start? size?", 3, 2)
     );
 
-    // Then a page could mean anything with each of its words.
+    // An incomplete project cannot rule out any page word.
     let page = |other: &str, page: &str| {
         let texts = texts(&[("home.page", page), ("other.toy", other)]);
         let run = run(&Toy, &texts, None);
@@ -269,14 +266,13 @@ fn a_spent_budget_leaves_names_open() {
     let unknown = page("waste project 9000000\ntype Circle\n", "Circle missing");
     assert_eq!(unknown, ("Circle? missing?".to_owned(), 2));
 
-    // Whatever comes from the other file can be something else then.
     let in_declarations = run_with("", "waste declare 3000000\n");
     assert_eq!(
         in_declarations,
         expected("other? Circle? start size? start size?", 3, 1)
     );
 
-    // Nothing has the name, and the types have each other as base.
+    // A missing member forces lookup around the inheritance cycle until exhaustion.
     let app = "use other\nstart() : One\n  do start()\n  do start().size\n  do start()\n";
     let other = "type One : Two\ntype Two : One\n";
     let run = run(
@@ -287,8 +283,7 @@ fn a_spent_budget_leaves_names_open() {
     assert_eq!(links(&run, "app.toy"), "toy One start start size? start?");
 }
 
-/// Thousands of small files could each do a lot. Those that come first can, and the others only have
-/// what every file can take. That does not depend on what an earlier run knew.
+/// Shared work is allocated in path order, independent of prior document reuse.
 #[test]
 fn files_share_what_they_take_beyond_their_text() {
     let project = |heavy: std::ops::Range<usize>| {
@@ -323,13 +318,12 @@ fn files_share_what_they_take_beyond_their_text() {
         let next = run(&Toy, &texts, Some(&last));
         assert!(next.documents == fresh.documents, "{heavy:?}");
         assert!(next.state == fresh.state, "{heavy:?}");
-        // The others need no more than every file can take.
         assert!((0..200).all(|number| heavy.contains(&number) || is_linked(&next, number)));
         last = next;
     }
 }
 
-/// A run in which `read` says what is in a file. The signatures say that nothing ever changes.
+/// Fixed signatures isolate changes in readability from metadata changes.
 fn run_reading(
     texts: &Texts,
     earlier: Option<&Run>,
@@ -358,7 +352,7 @@ fn run_reading(
     run
 }
 
-/// Two files declare the name, and it means what is in the last one.
+/// The last matching module in path order shadows earlier declarations.
 #[test]
 fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
     let texts = texts(&[
@@ -377,7 +371,7 @@ fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
     for earlier in [&first, &without_manifest] {
         assert_eq!((earlier.summary.read, earlier.summary.unfinished), (3, 1));
 
-        // Only the signature says that nothing changed.
+        // A fixed signature must not prevent a retry.
         let next = run_without("", Some(earlier));
         assert_eq!((next.summary.read, next.summary.unfinished), (1, 0));
         let app = document(&next, "app.toy");
@@ -388,8 +382,7 @@ fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
     }
 }
 
-/// The state has no record of a file that nobody could read, or that changed after its declarations
-/// were read. Names in other files depend on it all the same.
+/// Unreadable and concurrently edited files lack records but can still affect other files.
 #[test]
 fn a_file_without_a_record_is_missed_when_it_is_deleted() {
     let texts = texts(&[
@@ -440,7 +433,7 @@ fn code_that_is_nested_too_deep_stays_open() {
 #[test]
 fn an_unreadable_file_could_contain_anything() {
     check::unreadable_files(&Toy, &project(), &[]);
-    // Of two modules with the same name the last one counts. Without it, the first one does.
+    // Deleting the last module reveals its shadowed predecessor; unreadability must not.
     let twins = texts(&[
         ("app.toy", "use shapes\nstart() : Circle\n"),
         ("shapes.toy", "type Circle\n"),

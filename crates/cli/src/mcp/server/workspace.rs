@@ -1,7 +1,4 @@
-//! Workspace lifecycle tools: attach, detach, prepare, index, and index/precise readiness waits.
-//!
-//! Handles attach, detach, prepare, index, and readiness waits; adoption paths establish manifest
-//! snapshots before search serves.
+//! Session workspace visibility, adoption rollback, watch leases, and repository release.
 
 use super::*;
 
@@ -45,14 +42,13 @@ impl FriggMcpSessionState {
 }
 
 impl FriggMcpSessionStateInner {
-    /// Ends this session's use of a repository. The last session also ends the watcher, and with
-    /// it the caches: nobody would report the edits that make them wrong. Freeing them takes a
-    /// while, so this must not run on an async thread.
+    /// Releases a session lease. The last session also discards caches that rely on watch events.
+    /// Use [`Self::release_in_background`] on async threads.
     fn release_repository_id(&self, repository_id: &str) {
         Self::release(&self.runtime_state, &self.cache_state, repository_id);
     }
 
-    /// Does [`Self::release_repository_id`] for a caller that may run on an async thread.
+    /// Offloads cache cleanup when running inside Tokio.
     fn release_in_background(&self, repository_ids: Vec<String>) {
         if repository_ids.is_empty() {
             return;
@@ -85,7 +81,7 @@ impl FriggMcpSessionStateInner {
                 .workspace_by_repository_id(repository_id)
                 .filter(|_| remaining_sessions == 0)
         };
-        // The caches go first, so a session that gets a new watcher from here on finds none.
+        // Invalidate before releasing the lease so a new watcher cannot inherit unwatched data.
         if let Some(workspace) = &released_by_all {
             cache_state.forget_repository(runtime_state, workspace);
         }
@@ -376,8 +372,7 @@ impl FriggMcpServer {
         self.startup_workspaces()
     }
 
-    /// Session-visible repositories: adopted plus still-known startup roots. Without a session, all
-    /// open ones.
+    /// Sessions see adopted and startup roots; sessionless calls see all open repositories.
     pub(super) fn visible_workspaces(&self) -> Vec<AttachedWorkspace> {
         if let Some(call) = &self.session_state.call {
             return call.open_workspaces();
@@ -408,8 +403,7 @@ impl FriggMcpServer {
         visible.into_values().collect()
     }
 
-    /// Repositories this session has adopted (session default may be a subset). Without a session,
-    /// all open ones.
+    /// Excludes unadopted startup roots in a session. Sessionless calls use all open repositories.
     pub(super) fn attached_workspaces(&self) -> Vec<AttachedWorkspace> {
         if let Some(call) = &self.session_state.call {
             return call.open_workspaces();
@@ -494,8 +488,8 @@ impl FriggMcpServer {
         };
 
         if newly_adopted {
-            // The lease comes first. A session that releases the repository in the meantime then
-            // either keeps the watcher running or drops the caches with it.
+            // Acquire the lease before incrementing the session count so a concurrent release
+            // cannot stop the watcher while leaving its caches in use.
             if let Some(watch_runtime) = self.watch_runtime() {
                 match watch_runtime.acquire_lease(workspace) {
                     Ok(false) => {}
@@ -535,7 +529,7 @@ impl FriggMcpServer {
             .clone()
     }
 
-    /// Watches an adopted repository again when its directory was deleted and created again.
+    /// Renews the watch lease if the directory was replaced at the same path.
     pub(super) fn watch_replaced_directory(&self, workspace: &AttachedWorkspace) {
         let Some(watch_runtime) = self.watch_runtime() else {
             return;
@@ -551,7 +545,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Nobody reported what changed between the end of the old watch and the start of the new one.
+    /// Discard state that may have changed during the gap between watchers.
     fn forget_replaced_repository(&self, workspace: &AttachedWorkspace) {
         if let Some(resolvers) = self
             .runtime_state
@@ -647,7 +641,7 @@ impl FriggMcpServer {
         Ok(detached_workspace)
     }
 
-    /// Returns the key that removes a repository opened by path from this session, unless it stays.
+    /// Reuses one close key per session opening. Persistent roots have no close key.
     pub(super) fn close_key_for_session(&self, workspace: &AttachedWorkspace) -> Option<String> {
         if self.stays_open(workspace) {
             return None;

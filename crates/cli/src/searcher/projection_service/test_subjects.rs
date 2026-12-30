@@ -1,4 +1,4 @@
-//! Which files each test is probably about, as ranking reads it.
+//! Block-local test-to-subject links for ranking likely implementation and test companions.
 
 use crate::searcher::overlay_projection::{
     StoredTestSubjectProjection, TestSubjectProjectionFlags,
@@ -57,12 +57,12 @@ impl TestSubjectBlock {
         })
     }
 
-    /// Each term once, in the order of their numbers.
+    /// Unique terms in block-local ID order.
     pub(crate) fn terms(&self) -> impl Iterator<Item = &str> {
         self.terms.iter()
     }
 
-    /// Numbers of the terms that both files have.
+    /// Term IDs shared by the test and its candidate subject.
     pub(crate) fn shared_terms(&self, link: &TestSubjectLink) -> &[u32] {
         let first = link.first_term as usize;
         &self.shared_terms[first..first + link.term_count as usize]

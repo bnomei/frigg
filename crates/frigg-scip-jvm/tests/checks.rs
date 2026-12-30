@@ -1,4 +1,4 @@
-//! The tests that every builder has to pass, with projects of both languages.
+//! Shared resolver contract tests for Java and Kotlin projects.
 
 use frigg_scip::check::{self, Texts};
 use frigg_scip_jvm::Jvm;
@@ -451,7 +451,6 @@ fn an_edit_of_kotlin_leads_to_the_same_as_a_fresh_run() {
     check::edits(&Jvm, KOTLIN, 8);
 }
 
-/// The first variant of everything.
 fn project(files: &[(&str, &[&[&str]])]) -> Texts {
     let files = files.iter().map(|(path, parts)| {
         let text = parts.iter().map(|variants| variants[0]).collect();
@@ -484,9 +483,8 @@ fn broken_states_are_survived() {
     check::broken_states(&Jvm, &project(KOTLIN), 20);
 }
 
-/// What the nested code uses. `@` marks what it can be linked to, and `@@` what only a wrong link
-/// leads to: something in `Around` is found instead of a member of `Circle` when it is not known
-/// what is in front of a name.
+/// `@` marks valid targets, `@@` invalid ones. Losing a receiver in deeply nested code
+/// must not redirect `Circle` members to names in `Around`.
 const JAVA_AROUND: &str = "\
 class Circle { Circle size@; Circle grow@() { return this; } }
 class Box<T> { T item@; }
@@ -580,7 +578,6 @@ const KOTLIN_NESTED: &[&str] = &[
     "val a@: <<(Circle) -> |Circle|>> = null!!; fun run() { a; seed.size }",
 ];
 
-/// Writes out what a line repeats.
 fn repeated(line: &str, depth: usize) -> String {
     let mut text = String::new();
     let mut rest = line;
@@ -603,7 +600,7 @@ fn nested(end: &str, around: &str, lines: &[&str]) {
         let files = lines.iter().enumerate().map(|(number, line)| {
             let line = repeated(line, depth);
             let text = format!("package c{number};\n{around}{line}\n}}\n");
-            // What a name leads to is told apart by the rest of the line.
+            // The nesting check identifies targets by the text following each name.
             let text = text.replace("@@", &format!("/*{number} wrong*/\n"));
             let text = text.replace('@', &format!("/*{number}*/\n"));
             (format!("c{number}{end}"), text)

@@ -1,4 +1,4 @@
-//! Walks through function bodies, finds out types, and reports what the names refer to.
+//! Name resolution in Rust bodies, including pattern bindings and macro expansions.
 
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -17,20 +17,20 @@ use crate::tokens::{
 };
 use crate::types::{Args, Made, NO_VARIANT, Reader, Signature, Start, Target, Ty, View};
 
-/// Text that nodes belong to.
+/// Parsed text with a mapping back to source spans.
 #[derive(Clone, Copy)]
 pub(crate) struct Text<'t> {
     pub text: &'t str,
     pub origin: &'t Origin,
 }
 
-/// What was found in a file.
+/// Per-file references and local definitions in source coordinates.
 #[derive(Debug, Default)]
 pub(crate) struct Links {
     pub links: Vec<(Span, Target)>,
-    /// Places where local variables are introduced.
+    /// Declaration spans indexed by local ID.
     pub locals: Vec<Span>,
-    /// A macro can repeat code, but the variables in it stay the same.
+    /// Repeated macro substitutions of one span share a local ID.
     local_at: FxHashMap<Span, u32>,
 }
 
@@ -41,7 +41,7 @@ impl Links {
         }
     }
 
-    /// Reports the names in an import and returns what it means.
+    /// Link each import segment and give the alias all distinct final targets.
     pub(crate) fn add_import(
         &mut self,
         ast: &Ast,
@@ -95,48 +95,44 @@ impl Links {
 
 struct Variable {
     name: Name,
-    /// Whether the name is in the file. A macro cannot see the variables around its call, and the
-    /// call cannot see those of the macro.
+    /// Distinguishes source bindings (including `self`) from macro-generated bindings.
     is_placed: bool,
     number: u32,
     ty: Ty,
-    /// The type or what it refers to, for a variable of which it is not known whether it is a
-    /// reference. Then `ty` is unknown.
+    /// Underlying `T` if the binding may be by value or reference. `ty` is then unknown.
     behind: Option<Ty>,
     scope: ModuleId,
 }
 
-/// A call of a macro whose expansion is read now.
+/// Hygiene boundary for one nested macro expansion.
 struct Call {
-    /// How many variables there were before it.
+    /// Local stack length before expansion.
     variables: usize,
-    /// Names from an outer expansion that the call passes on. All other names that are not in the
-    /// file come from the macro itself, which does not see the variables of that expansion.
+    /// Forwarded names that can refer to locals in the enclosing expansion.
     passed: FxHashSet<Name>,
 }
 
-/// The variable that a name means.
 enum Found<'v> {
     None,
     One(&'v Variable),
     Open,
 }
 
-/// A method of a trait whose type was not known when it was used.
+/// Trait member awaiting impl selection.
 struct Waiting {
     span: Span,
     member: DefId,
     arguments: Vec<Ty>,
-    /// Whether and why `cfg` removes the code.
+    /// Restore the use site's `cfg` context during deferred lookup.
     removal: Removal,
 }
 
-/// How a name in a pattern binds its part of the value.
+/// Binding mode inherited by subpatterns.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Move,
     Ref(bool),
-    /// One of these. The value is not known, and it can be a reference.
+    /// Match ergonomics depend on an unresolved reference type.
     Unknown,
 }
 
@@ -152,28 +148,27 @@ pub(crate) struct Body<'b, 'p> {
     out: &'b mut Links,
     owner: Option<DefId>,
     scope: ModuleId,
-    /// Items and blocks of the text by where they start. `None` inside of a macro expansion.
+    /// Item and block IDs by start offset. Unavailable in macro snippets.
     items: Option<&'b FxHashMap<u32, DefId>>,
     variables: Vec<Variable>,
-    /// Variables of statements that `cfg` removes. Other code that it removes can mean them.
+    /// Excluded bindings remain candidates under matching `cfg` flags.
     removed_variables: Vec<(Removal, Variable)>,
     calls: Vec<Call>,
-    /// Variables from here on belong to the pattern that is read now.
+    /// First local in the current pattern, shared across or-pattern alternatives.
     pattern_start: usize,
-    /// [`Variable::behind`] of the variable that was read last.
+    /// Possible underlying type of the last local used as a receiver.
     behind: Option<Ty>,
     result: Ty,
     loops: Vec<Loop>,
     waiting: Vec<Waiting>,
-    /// Where the outermost macro call is that is read now, in the text around a definition.
+    /// Outermost macro call's definition and source offset.
     macro_place: (DefId, u32),
     expansions: u8,
-    /// Whether `cfg` removes the code that is read now from what a macro stands for.
+    /// Inside a `cfg`-excluded branch of an expansion.
     is_left_out: bool,
-    /// Whether the macro call that is read next is a statement. What it declares counts for the
-    /// code after it.
+    /// Statement macros can introduce bindings into the surrounding scope.
     is_statement: bool,
-    /// How deep the expressions and patterns are nested that are read now, through all macros.
+    /// Expression and pattern depth across macro boundaries.
     depth: usize,
 }
 
@@ -282,7 +277,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.finish();
     }
 
-    /// The value of a constant or static, or an enum discriminant.
+    /// Resolve a constant, static initializer or enum discriminant against its expected type.
     pub(crate) fn value(&mut self, s: Text<'_>, node: Node<'_>, ty: &Ty) {
         let expected = self.infer.normalize(ty, 0);
         let found = self.expr(s, node, &expected);
@@ -290,7 +285,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.finish();
     }
 
-    /// Reads the expressions inside of types, such as the length of an array.
+    /// Resolve expressions embedded in types, including array lengths and const blocks.
     pub(crate) fn lengths(&mut self, s: Text<'_>, node: Node<'_>) {
         let length = match node.k() {
             Kind::ArrayType => node.field(Field::Length),
@@ -307,6 +302,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
+    /// Retry deferred trait links after settling the body's type constraints.
     pub(crate) fn finish(&mut self) {
         self.infer.settle();
         self.view.forget_made(0);
@@ -324,7 +320,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    // Names
+    // Local bindings and macro hygiene
 
     fn add_variable(&mut self, name: Name, span: Span, ty: Ty) {
         self.add_bound(name, span, ty, Mode::Move);
@@ -334,7 +330,6 @@ impl<'b, 'p> Body<'b, 'p> {
         let (ty, behind) = match mode {
             Mode::Move => (ty, None),
             Mode::Ref(is_mutable) => (Ty::Ref(is_mutable, ty.into()), None),
-            // Nothing is known about these anyway.
             Mode::Unknown if matches!(ty, Ty::Unknown | Ty::Var(_)) => (ty, None),
             Mode::Unknown => (Ty::Unknown, Some(ty)),
         };
@@ -396,13 +391,12 @@ impl<'b, 'p> Body<'b, 'p> {
         known
     }
 
-    /// The position of the variable that a name means, if no item hides it.
+    /// Nearest hygienically visible local, before checking item shadowing.
     fn variable(&self, name: Name, span: Span) -> Option<usize> {
         let is_placed = name == Name::SELF || !span.is_none();
         let mut variables = self.variables.iter().rev();
         let found =
             variables.position(|variable| variable.name == name && variable.is_placed == is_placed);
-        // This is much faster than other steps.
         self.view.spend(found.unwrap_or(self.variables.len()) / 16);
         let passed = found?;
         let found = self.variables.len() - 1 - passed;
@@ -411,7 +405,7 @@ impl<'b, 'p> Body<'b, 'p> {
         (!self.calls.iter().any(is_hidden)).then_some(found)
     }
 
-    /// Code that `cfg` removes can also mean a variable that it removes for the same reason.
+    /// A shared `cfg` exclusion flag makes removed locals candidates, not guaranteed matches.
     fn with_removed<'v>(&'v self, name: Name, found: Found<'v>) -> Found<'v> {
         let code = self.view.removal();
         self.view.spend(self.removed_variables.len() / 4);
@@ -427,9 +421,8 @@ impl<'b, 'p> Body<'b, 'p> {
         found
     }
 
-    // Paths
+    // Value paths and associated items
 
-    /// The type of a path in an expression.
     fn path_value(&mut self, s: Text<'_>, node: Node<'_>) -> Ty {
         let mut ast = Ast::default();
         let Some(path) = self.lower(s, &mut ast).path(node) else {
@@ -452,12 +445,12 @@ impl<'b, 'p> Body<'b, 'p> {
                     );
                     match hidden_by {
                         None => Found::One(variable),
-                        // It hides the variable only if it is a value.
+                        // An unresolved item shadows the local only in the value namespace.
                         Some(Res::External | Res::Unknown) => Found::Open,
                         Some(_) => Found::None,
                     }
                 }
-                // A macro that is declared in this function sees the variables before it.
+                // A locally defined macro may capture a variable at its definition site.
                 None if only.span.is_none()
                     && self.variables.iter().any(|other| other.name == only.name) =>
                 {
@@ -555,7 +548,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// The function or constant that a type has under a name.
     fn associated_value(&mut self, ast: &Ast, own: &Ty, segment: &Segment) -> Ty {
         let own = self.known(own);
         if let Ty::Adt(def, arguments) = &own
@@ -578,7 +570,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Reports a method. Which impl it is from can become clear only later.
+    /// Defer unresolved impl links until argument inference finishes.
     fn add_associated(&mut self, span: Span, found: &Associated) {
         match found.target {
             Some(target) => self.out.add(span, Target::Def(target)),
@@ -602,7 +594,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.infer.call(found.item, found.arguments, &given)
     }
 
-    /// Arguments that `name::<..>` gives to a function itself.
+    /// Explicit function arguments from `::<...>`, excluding enclosing type arguments.
     fn function_arguments(&mut self, ast: &Ast, function: DefId, segment: &Segment) -> Vec<Ty> {
         if !segment.has_arguments {
             return Vec::new();
@@ -643,7 +635,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// `Self` or the name of a struct as a value.
     fn constructor_of(&mut self, ty: &Ty) -> Ty {
         let Ty::Adt(def, arguments) = ty else {
             return Ty::Unknown;
@@ -682,7 +673,6 @@ impl<'b, 'p> Body<'b, 'p> {
         Ty::Function(parts.into())
     }
 
-    /// The struct or variant that a path in a struct expression or pattern means.
     fn struct_path(&mut self, s: Text<'_>, node: Node<'_>) -> Option<(DefId, u16, Args)> {
         let mut ast = Ast::default();
         let path = self.lower(s, &mut ast).path(node)?;
@@ -735,7 +725,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Reports a field of a struct or variant and returns its type.
     fn field_of(
         &mut self,
         def: DefId,
@@ -757,7 +746,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    // Expressions
+    // Expressions and expected types
 
     pub(crate) fn expr(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
         if self.depth == MAX_DEPTH || self.view.is_spent() {
@@ -904,7 +893,7 @@ impl<'b, 'p> Body<'b, 'p> {
                         around.result.clone()
                     }
                     _ => {
-                        // The label can belong to any loop around.
+                        // Unresolved labels may exit any enclosing loop.
                         self.loops
                             .iter_mut()
                             .for_each(|around| around.has_break = true);
@@ -961,7 +950,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// The expected type if a value is coerced to it, or else its own type.
     fn better(&mut self, found: Ty, expected: &Ty) -> Ty {
         let wanted = self.infer.shallow(expected);
         if matches!(
@@ -1016,7 +1004,7 @@ impl<'b, 'p> Body<'b, 'p> {
         result
     }
 
-    /// Reads a block and leaves what it declares.
+    /// Unlike `block`, leaves declarations in scope for statement macros.
     fn statements(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
         let start_byte = node.start_byte() as u32;
         let declared = self.items.and_then(|items| items.get(&start_byte).copied());
@@ -1065,7 +1053,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 result = Ty::unit();
                 continue;
             }
-            // Blocks that `cfg` chooses from can stand where the value of a block does.
+            // A `cfg` alternative can supply the tail value before the syntactic end of the block.
             let is_statement = kind == Kind::ExpressionStatement && part.has_token(";");
             let is_last = index + 1 == count || !is_statement;
             let is_value = is_last && !is_statement;
@@ -1086,8 +1074,7 @@ impl<'b, 'p> Body<'b, 'p> {
         result
     }
 
-    /// Declares the items in a block of a macro expansion. Only of imports it is known what they
-    /// bring in. The names of the others stay open.
+    /// Resolve imports in expanded blocks; other generated items shadow names with open targets.
     fn declare(&mut self, s: Text<'_>, parts: &[Node<'_>]) -> Vec<Made> {
         let variables = self.variables.len();
         let (mut globs, mut names) = (Vec::new(), Vec::new());
@@ -1141,19 +1128,17 @@ impl<'b, 'p> Body<'b, 'p> {
                 variables,
             });
         }
-        // Other names come before those of globs.
+        // Reverse lookup must see explicit names before glob imports.
         globs.extend(names);
         globs
     }
 
-    /// Whether and why an attribute removes the code after it.
     fn removal(&self, s: Text<'_>, node: Node<'_>) -> Removal {
         condition(node, s.text).map_or(Removal::KEPT, |condition| {
             self.view.removal_by(self.scope, Some(&condition))
         })
     }
 
-    /// Whether and why the attributes in front of or inside a part remove it.
     fn removal_of(&self, s: Text<'_>, node: Node<'_>) -> Removal {
         let parts = node.parts().into_iter();
         let attributes = parts.filter(|part| part.k() == Kind::AttributeItem);
@@ -1161,8 +1146,7 @@ impl<'b, 'p> Body<'b, 'p> {
         removals.fold(Removal::KEPT, Removal::and)
     }
 
-    /// Reads code that `cfg` removes. It has no effect on other code, but other code that is
-    /// removed can mean its variables.
+    /// Keep excluded bindings separate from active locals for later `cfg`-sensitive lookup.
     fn removed(&mut self, removal: Removal, read: impl FnOnce(&mut Self)) {
         let start = self.variables.len();
         let outer = (self.view.removal(), self.is_left_out);
@@ -1176,7 +1160,7 @@ impl<'b, 'p> Body<'b, 'p> {
             .extend(removed.map(|variable| (removal, variable)));
     }
 
-    /// Returns whether the statement never ends.
+    /// Reports divergence only for an unannotated `let` with a never-typed initializer.
     fn let_declaration(&mut self, s: Text<'_>, node: Node<'_>) -> bool {
         let written = node.field(Field::Type).map(|ty| self.read_type(s, ty));
         let expected = written.clone().unwrap_or(Ty::Unknown);
@@ -1228,7 +1212,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.call_value(s, &callee, &arguments, 0, expected)
     }
 
-    /// Checks the arguments of a call. `skipped` parameters belong to the receiver.
+    /// `skipped` excludes receiver parameters from positional arguments.
     fn call_value(
         &mut self,
         s: Text<'_>,
@@ -1243,13 +1227,14 @@ impl<'b, 'p> Body<'b, 'p> {
             None => (Args::default(), Ty::Unknown),
         };
         let parameters = parameters.get(skipped..).unwrap_or(&[]);
-        // What the result has to be can tell the types of the arguments.
+        // The expected result can constrain generic arguments before the call is checked.
         if !matches!(expected, Ty::Unknown) {
             let wanted = self.infer.shallow(expected);
             if let (Ty::Adt(..), Ty::Adt(..)) = (&self.infer.shallow(&result), &wanted) {
                 self.expect_result(&result, &wanted);
             }
         }
+        // Other arguments can constrain a closure's parameter types.
         let is_closure = |node: &Node<'_>| node.k() == Kind::ClosureExpression;
         for wants_closures in [false, true] {
             for (index, argument) in arguments.iter().enumerate() {
@@ -1267,7 +1252,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.infer.shallow(&result)
     }
 
-    /// Uses an expected type only where that cannot prevent a coercion.
+    /// Defer reference and `Box` arguments to allow deref and unsizing coercions.
     fn expect_result(&mut self, result: &Ty, wanted: &Ty) {
         if let (Ty::Adt(one, own), Ty::Adt(other, others)) = (self.infer.shallow(result), wanted)
             && one == *other
@@ -1278,7 +1263,6 @@ impl<'b, 'p> Body<'b, 'p> {
                 let is_boxed =
                     matches!(&other, Ty::Adt(def, _) if Some(*def) == self.view.lang.boxed);
                 if is_certain && !is_boxed && matches!(self.infer.shallow(own), Ty::Var(_)) {
-                    // `Ok(&value)` for `Result<&str, _>` is left to the coercion.
                     self.infer.try_unify(own, &other);
                 }
             }
@@ -1346,8 +1330,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// The type of what a method or field belongs to, or what that type refers to if it is not
-    /// certain whether it is a reference.
+    /// `false` means the binding may be `T`, `&T` or `&mut T`; the returned type is `T`.
     fn receiver(&mut self, s: Text<'_>, node: Node<'_>) -> (Ty, bool) {
         self.behind = None;
         let ty = self.part(s, node, Field::Value, &Ty::Unknown);
@@ -1361,7 +1344,7 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 
     fn field(&mut self, s: Text<'_>, node: Node<'_>) -> Ty {
-        // A field is the same one behind a reference.
+        // Borrowing does not change the field target.
         let (value, _) = self.receiver(s, node);
         let Some(name_node) = node.field(Field::Field) else {
             return Ty::Unknown;
@@ -1406,7 +1389,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let is_mutable = node.part(Kind::MutableSpecifier).is_some();
         let wanted = match self.infer.shallow(expected) {
             Ty::Ref(_, inner) => match self.infer.shallow(&inner) {
-                // `&vec![..]` for `&[T]` is dereferenced later.
+                // Allow later deref coercion, e.g. `&vec![..]` to `&[T]`.
                 Ty::Slice(_) | Ty::Dyn(_) => Ty::Unknown,
                 inner => inner,
             },
@@ -1607,7 +1590,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let parts = node.parts();
         let count = match length {
             Some(length) => array_length(s.text, length),
-            // An attribute can be a `cfg` that removes an element.
+            // `cfg` can change the element count.
             None if parts.iter().any(|part| part.k() == Kind::AttributeItem) => None,
             None => u32::try_from(parts.len()).ok(),
         };
@@ -1621,7 +1604,7 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             let found = self.expr(s, part, &element);
             if let (Ty::Var(_), Ty::Function(_)) = (self.infer.shallow(&element), &found) {
-                // Different functions become function pointers of one type.
+                // Distinct function items may coerce to a common function pointer.
                 element = Ty::Unknown;
             }
             self.infer.coerce(&found, &element);
@@ -1651,7 +1634,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// A field in a struct expression, or the value for all others.
     fn initializer(&mut self, s: Text<'_>, part: Node<'_>, found: Option<&(DefId, u16, Args)>) {
         match part.k() {
             Kind::FieldInitializer => {
@@ -1699,7 +1681,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Reads a condition. Its variables stay visible.
+    /// Keep `let` bindings visible to later conditions and the success branch.
     fn condition(&mut self, s: Text<'_>, node: Node<'_>) {
         match node.k() {
             Kind::LetCondition => {
@@ -1717,7 +1699,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// The type of one of several branches that give a value together.
+    /// Coerce later branches toward the first known, non-diverging result.
     fn join(&mut self, joined: Option<Ty>, found: Ty) -> Option<Ty> {
         match joined {
             None | Some(Ty::Never) => Some(found),
@@ -1870,7 +1852,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.infer.add_closure(parameters, result)
     }
 
-    // Patterns
+    // Pattern binding and match ergonomics
 
     fn bind(&mut self, s: Text<'_>, pattern: Node<'_>, ty: &Ty) {
         let outer = std::mem::replace(&mut self.pattern_start, self.variables.len());
@@ -1894,7 +1876,7 @@ impl<'b, 'p> Body<'b, 'p> {
             && !node.has_token(",")
             && only.k() != Kind::RemainingFieldPattern
         {
-            // Just parentheses.
+            // `(x)` groups a pattern; `(x,)` destructures a tuple.
             return self.pattern(s, only, ty, mode);
         }
         let mut ty = self.known(ty);
@@ -2055,7 +2037,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Compares a struct pattern with the type of the value and returns how its parts are bound.
     fn match_struct(&mut self, found: Option<&(DefId, u16, Args)>, ty: &Ty, mode: Mode) -> Mode {
         match (found, ty) {
             (Some((def, _, arguments)), Ty::Adt(own, _)) if own == def => {
@@ -2066,13 +2047,12 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Patterns that stand for the parts of a tuple. `..` can leave some out.
     fn sequence(&mut self, s: Text<'_>, parts: &[Node<'_>], types: &Args, mode: Mode) {
         let mut offset = 0;
         for (index, part) in parts.iter().enumerate() {
             if part.k() == Kind::RemainingFieldPattern {
                 offset = types.len().saturating_sub(parts.len());
-                // Without types there is nothing to skip.
+                // `usize::MAX` encodes -1 when `..` consumes no elements.
                 if types.len() + 1 == parts.len() {
                     offset = usize::MAX;
                 }
@@ -2120,7 +2100,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// A name in a pattern is a constant if there is one, and else a new variable.
+    /// Treat ambiguous uppercase names as paths rather than new bindings.
     fn name_pattern(&mut self, s: Text<'_>, node: Node<'_>, ty: Ty, mode: Mode) {
         let (name, span) = self.name(s, node);
         let meaning = self.view.lookup(self.scope, name).get(Space::Values);
@@ -2170,7 +2150,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.add_bound(name, span, ty, mode);
     }
 
-    // Macros
+    // Macro expansion and argument heuristics
 
     fn macro_snippet(&mut self, s: Text<'_>, node: Node<'_>) -> Option<(Snippet, Ast, PathId)> {
         if self.expansions == 0 {
@@ -2183,7 +2163,6 @@ impl<'b, 'p> Body<'b, 'p> {
         Some((arguments, ast, path))
     }
 
-    /// Reports the name of a macro and returns the macro, if the project declares it.
     pub(crate) fn find_macro(&mut self, ast: &Ast, path: PathId) -> Option<DefId> {
         let found = self
             .view
@@ -2221,14 +2200,14 @@ impl<'b, 'p> Body<'b, 'p> {
         let name = self.names.text(name).to_owned();
         let tokens = tokenize(&arguments.text, &arguments.origin);
         let tokens = inside(&tokens);
-        // The inner calls are read again with every call around them.
+        // Nested tokens are reparsed at each enclosing expansion.
         if self.expansions >= MAX_EXPANSIONS
             || nesting(tokens) > MAX_NESTING
             || !self.view.spend(tokens.len() + 1)
         {
             return Ty::Unknown;
         }
-        // `select!` writes two alternatives for every branch with a `cfg`, and calls itself in both.
+        // Expanding both `cfg` branches of recursive `select!` can double work per level.
         if let Some(def) = found.filter(|_| !self.is_left_out) {
             let mut snippet = None;
             self.view.expand_macro(def, tokens, |tokens| {
@@ -2269,7 +2248,7 @@ impl<'b, 'p> Body<'b, 'p> {
                     if !call.as_ref().is_some_and(is_passed) {
                         continue;
                     }
-                    // The macro can have a variable of its own with this name.
+                    // A macro-local binding may share the forwarded name.
                     variable.ty = Ty::Unknown;
                 }
                 self.variables.push(variable);
@@ -2279,7 +2258,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.known_macro(&name, tokens, expected)
     }
 
-    /// Reads a text like the body of a function. Returns nothing if it has syntax errors.
+    /// Analyze a synthetic function body. Only strict probes reject recovered syntax errors.
     fn snippet(
         &mut self,
         snippet: &Snippet,
@@ -2316,7 +2295,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.snippet(&snippet, expected, true, Self::block)
     }
 
-    /// Reads the arguments of a macro as expressions, where they look like some.
+    /// Infer expression-like arguments without a macro definition.
     fn macro_arguments(&mut self, tokens: &[Token<'_>]) -> Vec<Ty> {
         let parts = split_tokens(tokens, ",").into_iter();
         parts.map(|part| self.macro_argument(part)).collect()
@@ -2340,7 +2319,7 @@ impl<'b, 'p> Body<'b, 'p> {
         // `Some(name) = value` in `let_assert!`.
         if let Some(equals) = position(part, "=")
             && let [first, .., last] = &part[..equals]
-            // Not the `=` in `>=`.
+            // Exclude operators such as `>=`.
             && last.kind == TokenKind::Close
             && first.text.starts_with(char::is_uppercase)
         {
@@ -2365,7 +2344,7 @@ impl<'b, 'p> Body<'b, 'p> {
         Ty::Unknown
     }
 
-    /// Reads a value of `json!`. The keys of an object are expressions like all other values.
+    /// `json!` object keys can contain Rust expressions too.
     fn json(&mut self, tokens: &[Token<'_>]) {
         let group = tokens.first().filter(|open| {
             open.kind == TokenKind::Open && open.length as usize + 1 == tokens.len()
@@ -2378,7 +2357,7 @@ impl<'b, 'p> Body<'b, 'p> {
                     self.json(entry.get(colon + 1..).unwrap_or_default());
                 }
             }
-            // An array without objects is an expression.
+            // Plain arrays already parse as Rust expressions.
             _ if self.token_expression(tokens, &Ty::Unknown).is_some() => {}
             Some("[") => {
                 let values = split_tokens(inside(tokens), ",").into_iter();
@@ -2388,8 +2367,7 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Reads what looks like a pattern in the arguments of an outside macro. The macro could declare
-    /// the variables in it for the code after the call.
+    /// An external macro may introduce pattern bindings that shadow later uses.
     fn open_pattern(&mut self, tokens: &[Token<'_>]) {
         let variables = self.variables.len();
         let mut made = Vec::new();
@@ -2415,13 +2393,13 @@ impl<'b, 'p> Body<'b, 'p> {
         self.view.add_made(made);
     }
 
-    /// Reads the names in the format string of a macro, as in `println!("{name:width$}")`.
+    /// Link implicit format captures, including width and precision arguments.
     fn captures(&mut self, name: &str, tokens: &[Token<'_>]) {
         let parts = split_tokens(tokens, ",");
         let mut index = match name {
             "format" | "format_args" | "print" | "println" | "eprint" | "eprintln" | "todo"
             | "unimplemented" | "unreachable" | "anyhow" | "bail" | "eyre" => 0,
-            // Before 2021, a single argument of `panic!` is not a format string.
+            // Before edition 2021, single-argument `panic!` passes its payload unformatted.
             "panic" if parts.len() == 1 && self.view.crate_at(self.scope).edition < 2021 => return,
             "panic" => 0,
             "write" | "writeln" | "assert" | "debug_assert" | "ensure" => 1,
@@ -2431,7 +2409,7 @@ impl<'b, 'p> Body<'b, 'p> {
         };
         let is_text = |part: &[Token<'_>]| matches!(part, [only] if only.kind == TokenKind::Literal && only.text.ends_with(['"', '#']));
         if index == usize::MAX {
-            // Fields can come before the message.
+            // Structured fields can precede the message.
             index = parts.iter().position(|part| is_text(part)).unwrap_or(index);
         }
         let Some(part) = parts.get(index).filter(|part| is_text(part)) else {
@@ -2456,7 +2434,6 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    /// Reads a name that is a value of its own.
     fn named_value(&mut self, name: &str, span: Span) {
         let mut ast = Ast::default();
         let segment = Segment {
@@ -2473,7 +2450,7 @@ impl<'b, 'p> Body<'b, 'p> {
         self.lowered_path_value(&ast, path);
     }
 
-    /// `pattern = future, if condition => handler`, as the documentation of Tokio describes it.
+    /// Tokio `select!`: `pattern = future, if condition => handler`.
     fn select(&mut self, tokens: &[Token<'_>]) {
         let mut rest = tokens;
         while !rest.is_empty() {
@@ -2481,7 +2458,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 return;
             };
             let (head, tail) = (&rest[..arrow], &rest[arrow + 1..]);
-            // A handler in braces does not need a comma after it.
+            // Braced handlers allow an omitted trailing comma.
             let length = match tail.first() {
                 Some(first) if first.text == "{" => first.length as usize + 1,
                 _ => position(tail, ",").unwrap_or(tail.len()),
@@ -2494,7 +2471,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 rest = after;
             }
             let start = self.variables.len();
-            // `recv(channel) -> pattern => handler`, as the documentation of Crossbeam describes it.
+            // Crossbeam `select!`: `recv(channel) -> pattern => handler`.
             if let Some(result) = position(head, "->") {
                 self.token_expression(inside(head.get(1..result).unwrap_or(&[])), &Ty::Unknown);
                 let mut arm = vec![Token::made("let", TokenKind::Ident)];
@@ -2557,7 +2534,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 let parts = split_tokens(tokens, ",");
                 let value = parts.first().copied().unwrap_or(&[]);
                 let pattern = parts.get(1).copied().unwrap_or(&[]);
-                // A message, which can use what is in the pattern only by accident.
+                // Message arguments are outside the pattern's scope.
                 for part in parts.iter().skip(2) {
                     self.macro_argument(part);
                 }
@@ -2568,7 +2545,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 all.push(Token::made(")", TokenKind::Close));
                 all.push(Token::made("{", TokenKind::Open));
                 all.extend(pattern);
-                // `pattern => code` in the crate `assert_matches`.
+                // `assert_matches` also accepts an explicit `pattern => code` arm.
                 if position(pattern, "=>").is_none() {
                     all.push(Token::made("=>", TokenKind::Punctuation));
                     all.push(Token::made("true", TokenKind::Ident));
@@ -2607,8 +2584,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 self.select(tokens);
                 Ty::Unknown
             }
-            // These make code of their tokens. What a name in them means is up to that code, but
-            // `#name` puts in a value.
+            // Only interpolations such as `#name` refer to values in the caller.
             "quote" | "quote_spanned" | "parse_quote" | "parse_quote_spanned" => {
                 if name.ends_with("_spanned")
                     && let Some(arrow) = position(tokens, "=>")
@@ -2699,7 +2675,7 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 }
 
-/// Named children and `_`, which has no name in the grammar.
+/// Include `_` despite its unnamed grammar token.
 fn pattern_parts(node: Node<'_>) -> Vec<Node<'_>> {
     let children = node.children();
     let children = children.filter(|child| child.is_named() || child.kind() == "_");

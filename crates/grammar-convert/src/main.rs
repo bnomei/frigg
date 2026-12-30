@@ -1,9 +1,6 @@
-//! `frigg-grammar-convert <parser.c> <directory>` turns a parser that Tree-sitter generated into the
-//! `tables.bin` of a `frigg-grammar` crate.
-//!
-//! The rest of such a crate is written by hand: its manifest, its licence, `lib.rs` and, for a grammar
-//! with an external scanner, `scanner.rs`. `crates/grammars/update.sh` fetches the C sources and runs
-//! this program.
+//! `frigg-grammar-convert <parser.c> <directory>` writes Tree-sitter parse and lexer tables
+//! to `<directory>/tables.bin`. `crates/grammars/update.sh` supplies the generated C parser;
+//! external scanners remain handwritten Rust.
 
 mod blob;
 mod grammar;

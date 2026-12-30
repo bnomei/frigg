@@ -1,7 +1,5 @@
-//! Precise-graph-backed navigation when SCIP artifacts provide symbol coverage for a workspace.
-//!
-//! Selects precise-graph symbol coverage when SCIP artifacts are fresh; falls back to heuristic
-//! corpora when precise partial coverage applies.
+//! Match SCIP occurrences to source locations and corpus symbols for navigation.
+//! Keep unresolved names and heuristic matches distinct from indexed targets.
 
 use frigg_scip::Guess;
 
@@ -15,29 +13,28 @@ use crate::languages::{
 };
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit, UndeclaredType};
 
-/// A symbol of a precise index that a name can mean.
+/// A candidate SCIP definition for a name query.
 struct Meaning {
-    /// Whether it has the name only in another case, is not in the file, is a variable of another
-    /// file, or is not in the line. Of all, those with the least count.
+    /// Lexicographic penalties: case mismatch, absent from file, local to another file,
+    /// then absent from the requested line. Keep all candidates tied for the minimum.
     misfit: [bool; 4],
     target: crate::graph::PreciseSymbolRecord,
     definition: crate::graph::PreciseOccurrenceRecord,
 }
 
-/// A symbol of a precise index, and the same for tools that need a symbol of the corpus, which has no
-/// fields, variants, macros or variables of Rust code.
+/// SCIP target and optional corpus counterpart. Rust outlines omit fields, variants,
+/// macros, and local variables.
 pub(in crate::mcp::server) type PreciseTarget = (
     DirectPreciseNavigationTarget,
     Option<ResolvedNavigationTarget>,
 );
 
-/// Source files read to classify occurrences. One file can hold hundreds of thousands of them, so it
-/// is read and split into lines once.
+/// Cache source text and line offsets once per path when classifying occurrences.
 #[derive(Default)]
 pub(in crate::mcp::server) struct OccurrenceSources(BTreeMap<String, Option<OccurrenceSource>>);
 
 impl OccurrenceSources {
-    /// The file of an occurrence, unless it is outside of the repository or not readable.
+    /// Cache failed reads and out-of-repository paths as unavailable.
     fn of(
         &mut self,
         root: &Path,
@@ -67,15 +64,14 @@ struct OccurrenceSource {
     text: String,
     is_lua: bool,
     line_starts: Vec<usize>,
-    /// Names already looked for in the line searched last, and whether it calls them.
+    /// Call checks by name for the most recently searched line.
     searched: (usize, BTreeMap<String, bool>),
-    /// Bytes that may still be searched for names.
+    /// Remaining byte budget for whole-line searches in this file.
     searchable: usize,
 }
 
 impl OccurrenceSource {
-    /// Enough to search a line of a hundred thousand bytes for ten thousand names. Without a limit
-    /// the time grows with the square of the names in one line.
+    /// Bound quadratic work when many distinct names share a long line.
     const SEARCHABLE_BYTES: usize = 1 << 30;
 
     fn new(text: String, is_lua: bool) -> Self {
@@ -91,7 +87,7 @@ impl OccurrenceSource {
         }
     }
 
-    /// The same as `lines().nth(index)`, without a look at the text before or inside the line.
+    /// Match `lines().nth(index)` without rescanning the preceding text.
     fn line(&self, index: usize) -> Option<&str> {
         let start = *self.line_starts.get(index)?;
         let Some(end) = self.line_starts.get(index + 1) else {
@@ -101,7 +97,7 @@ impl OccurrenceSource {
         Some(line.strip_suffix('\r').unwrap_or(line))
     }
 
-    /// What stands in this range of a line.
+    /// Slice a single-line range using one-based byte columns and an exclusive end.
     fn text_at(&self, range: &PreciseRange) -> Option<&str> {
         let columns = range.start_column.checked_sub(1)?..range.end_column.checked_sub(1)?;
         let is_in_line = range.start_line == range.end_line;
@@ -111,7 +107,7 @@ impl OccurrenceSource {
         line.get(columns)
     }
 
-    /// What stands in this range, unless a word goes on before or behind it. Then the file was edited.
+    /// Reject ranges that now cover only part of a word after a source edit.
     fn word_at(&self, range: &PreciseRange) -> Option<&str> {
         let word = self.text_at(range)?;
         let line = self.line(range.start_line - 1)?;
@@ -122,7 +118,6 @@ impl OccurrenceSource {
         (!is_in_word(before) && !is_in_word(behind)).then_some(word)
     }
 
-    /// Whether the text right behind this range calls what stands in it.
     fn calls(&self, range: &PreciseRange) -> bool {
         let Some(line) = self.line(range.start_line.saturating_sub(1)) else {
             return false;
@@ -137,7 +132,7 @@ impl OccurrenceSource {
         })
     }
 
-    /// Whether the line calls this name anywhere. `None` when too much was searched already.
+    /// Check the whole line for calls to `name`. `None` signals an exhausted scan budget.
     fn line_calls(&mut self, line_index: usize, name: &str) -> Option<bool> {
         if self.searched.0 != line_index {
             self.searched = (line_index, BTreeMap::new());
@@ -157,12 +152,11 @@ impl OccurrenceSource {
     }
 }
 
-/// The symbols of one file, ordered so that the few around an occurrence are found without a look
-/// at all others.
+/// Per-file interval index for finding symbols that enclose an occurrence.
 struct FileSymbols<'a> {
-    /// Ordered by start.
+    /// Sorted by start line and column.
     symbols: Vec<&'a SymbolDefinition>,
-    /// The last end within each part that a binary search visits, stored at the middle of the part.
+    /// Each search partition stores its furthest end at its midpoint for subtree pruning.
     last_ends: Vec<(usize, usize)>,
 }
 
@@ -186,7 +180,7 @@ impl<'a> FileSymbols<'a> {
         Self { symbols, last_ends }
     }
 
-    /// Calls `visit` with every symbol that contains the range, in the order of their starts.
+    /// Visit all enclosing symbols in start order, including overlapping spans.
     fn around(
         &self,
         range: &crate::graph::PreciseRange,
@@ -220,7 +214,6 @@ impl<'a> FileSymbols<'a> {
     }
 }
 
-/// Symbols of the files with occurrences, by the path of the occurrence.
 type SymbolsOfFiles<'a> = BTreeMap<String, FileSymbols<'a>>;
 
 impl FriggMcpServer {
@@ -349,13 +342,7 @@ impl FriggMcpServer {
         ))
     }
 
-    /// What a precise index says about the name at a place. It has two meanings if it refers to a field
-    /// and to a variable, as `port` in `Server { port }`. The field comes first.
-    ///
-    /// Frigg's own index always fits the files, but another one can come from a different state of
-    /// them. It counts if it has the name that is there now. Another name can be right too, such as
-    /// `Self` or one that an import gives, as long as all that the index defines in the file is still
-    /// in its place.
+    /// Preserve both meanings of Rust shorthand such as `Server { port }`, field before variable.
     fn precise_symbols_at(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -374,7 +361,9 @@ impl FriggMcpServer {
         }
     }
 
-    /// Whether what an index says about the names at a place can be about what is there now.
+    /// Built-in indexes already passed freshness checks. For an external index, accept a
+    /// matching cursor token or require all checkable definitions in the file to still match.
+    /// The latter allows aliases and `Self` without trusting stale positions.
     fn is_name_there(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -399,16 +388,16 @@ impl FriggMcpServer {
         let is_in_place = |definition: &crate::graph::PreciseOccurrenceRecord| {
             let range = &definition.range;
             let symbol = graph.precise_symbol(repository_id, &definition.symbol);
-            // scip-go names a package after its directory, also if the source says `main`.
+            // scip-go uses the directory name even for a package declared as `main`.
             let symbol = symbol.filter(|symbol| !symbol.symbol.ends_with('/'));
             let name = symbol.map(|symbol| Self::precise_symbol_label(&symbol));
-            // Some symbols have no name.
+            // Only identifier-like labels can be checked against source text.
             let is_name = |name: &String| name.chars().all(|c| c == '_' || c.is_alphanumeric());
             let Some(name) = name.filter(is_name).filter(|_| range.is_name()) else {
                 return true;
             };
             source.text_at(range).is_some_and(|text| {
-                // scip-typescript numbers the keys of objects: `retries0` for `retries`.
+                // scip-typescript appends numbers to object keys: `retries0` for `retries`.
                 let number = name.strip_prefix(text.trim_matches(['"', '\'', '$']));
                 text.contains(&name)
                     || number.is_some_and(|it| it.bytes().all(|byte| byte.is_ascii_digit()))
@@ -419,10 +408,8 @@ impl FriggMcpServer {
         definitions.all(is_in_place)
     }
 
-    /// The precise data for a request that was resolved to a symbol of the corpus, and the symbols in
-    /// it that can be this one, best first. There are none if the target is only a guess.
-    ///
-    /// `loaded` is the data that the target was found with, if it was.
+    /// Rank SCIP matches for a corpus target, reusing the graph that selected it when available.
+    /// A heuristic guess retains coverage metadata but has no precise matches.
     pub(in crate::mcp::server) fn precise_symbols_for_target(
         &self,
         loaded: Option<CachedPreciseGraph>,
@@ -441,7 +428,6 @@ impl FriggMcpServer {
             }
         };
         let path = path.map(|path| Self::canonicalize_navigation_path(&corpus.root, path));
-        // A name means what has exactly this name.
         let own_name = &candidate.symbol.name;
         let is_in_other_case = resolution_source == "symbol"
             && own_name != symbol_query
@@ -462,7 +448,7 @@ impl FriggMcpServer {
             let path = path.as_ref().unwrap_or(&own_path);
             return Ok((Self::precise_graph_for_file(data, path), Vec::new()));
         }
-        // Without precise data for its language, a symbol with the same name can be meant too.
+        // A namesake in an unindexed language prevents a claim of full coverage.
         let is_unknown = |path: &String| {
             let of_file = Self::precise_graph_for_file(data.clone(), path);
             of_file.coverage_mode == PreciseCoverageMode::None
@@ -484,11 +470,9 @@ impl FriggMcpServer {
         Ok((data, symbols))
     }
 
-    /// Whether a target only shares its name with the place in the request, or is around it. No index
-    /// knows the name there then: it is open, comes from outside of the repository, or is in a file or
-    /// language without precise data. So nothing that is known precisely about the target answers the
-    /// request. Without a column the target itself is meant, and in a file of Frigg's own index also at
-    /// the keywords before its name.
+    /// A matching token or enclosing symbol alone cannot establish cursor identity.
+    /// A line-only query can select the target directly. In built-in indexes a cursor
+    /// before the name on its declaration line can also select it.
     fn is_guess_at_place(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -499,7 +483,7 @@ impl FriggMcpServer {
         let repository_id = &corpus.repository_id;
         let is_token = resolution_source.starts_with("location_token");
         let language = SymbolLanguage::of_names_in(Path::new(path));
-        // Beside a name, a file without a language says nothing about what is meant.
+        // An unrecognized file language does not constrain an explicit name query.
         if (is_token || language.is_some()) && language != SymbolLanguage::of_names_in(&target.path)
         {
             return true;
@@ -524,8 +508,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Loads the precise data for a request about a place, and returns it with what a precise index
-    /// says about the name there, unless all of them leave the name open.
+    /// Return the graph even if it cannot resolve the cursor, for use by fallback resolution.
     pub(in crate::mcp::server) fn precise_target_at(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -544,8 +527,8 @@ impl FriggMcpServer {
         (precise_graph, target)
     }
 
-    /// The target of all tools for a place with a name that the repository does not declare, or for
-    /// several places of a name in a line.
+    /// Resolve external names across the requested columns. Only a single identifiable
+    /// external symbol can provide a reference list.
     pub(in crate::mcp::server) fn outside_target_at(
         corpora: &[Arc<RepositorySymbolCorpus>],
         precise_graph: Option<&CachedPreciseGraph>,
@@ -609,10 +592,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// Says that nobody knows what a name means, if the only answer at its place has another name. It
-    /// is about the function around it, or about one word of a name such as `cart.total-price`, which
-    /// stands for a part of a page. `Self` is not in Frigg's own index, but it is no keyword to skip
-    /// either.
+    /// Keep unresolved names from selecting the enclosing function or a single word of
+    /// a compound name like `cart.total-price`. Rust `Self` needs separate type resolution.
     pub(in crate::mcp::server) fn unless_open(
         resolved: Result<ResolvedNavigationTarget, ErrorData>,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -663,7 +644,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// What an answer says about a type that nothing declares.
+    /// Describe an undeclared Rust `Self` type and link its first resolvable component.
     fn undeclared_type(
         own_type: RustSelf,
         corpus: &Arc<RepositorySymbolCorpus>,
@@ -685,7 +666,7 @@ impl FriggMcpServer {
             if !Self::macro_definitions_match(corpus, index, path, expansion.member, same_type) {
                 return None;
             }
-            // Frigg also reads the arguments of an unknown macro as items. Check the rule itself.
+            // Unknown macro arguments can look like items. Verify the macro rule itself.
             let mut sources = OccurrenceSources::default();
             let path = Self::canonicalize_navigation_path(&corpus.root, path);
             let id = &corpus.repository_id;
@@ -715,7 +696,7 @@ impl FriggMcpServer {
         }
         let part = parts.into_iter().find_map(|(line, column)| {
             let found = Self::target_in_precise_index(corpus, precise_graph?, path, line, column);
-            // A type parameter of the block is in no outline.
+            // Block type parameters have no outline entry to link to.
             let declared = found?.1?;
             let question = GoToDefinitionParams {
                 repository_id: Some(corpus.repository_id.clone()),
@@ -732,8 +713,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Whether a file that no index has declares this name in the language of another file. An index
-    /// can be about a part of the repository, and does not know what its other packages are.
+    /// Check same-language declarations outside SCIP coverage before treating a name as external.
     fn is_declared_beside_index(
         corpus: &RepositorySymbolCorpus,
         graph: &SymbolGraph,
@@ -752,7 +732,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// What `go_to_definition` names first, so that all tools answer about the same symbol.
+    /// Use the first symbol with a definition to keep all tools aligned with `go_to_definition`.
     fn target_in_precise_index(
         corpus: &Arc<RepositorySymbolCorpus>,
         precise_graph: &CachedPreciseGraph,
@@ -795,9 +775,8 @@ impl FriggMcpServer {
         ) && graph.is_file_of_own_index(repository_id, path)
     }
 
-    /// A Java or Kotlin outline starts at the first annotation, which can even be on the line of
-    /// another overload. The last declaration that starts before the name must contain it. A
-    /// parameter or local with the same name does not stand for the declaration around it.
+    /// JVM outlines start at the first annotation, which may share a line with another overload.
+    /// Match the nearest preceding declaration by span, name, and kind to exclude shadowing locals.
     fn jvm_outline<'c>(
         corpus: &'c RepositorySymbolCorpus,
         graph: &SymbolGraph,
@@ -828,8 +807,8 @@ impl FriggMcpServer {
         {
             return None;
         }
-        // Kotlin omits local functions from the outline. Only the first function in this span
-        // can be the top-level one, even when a local function has the very same name.
+        // Kotlin outlines omit local functions. Only the first function in this span can
+        // match the outline, even if a local function shares its name.
         if symbol.kind == SymbolKind::Function {
             let start = (symbol.line, symbol.span.start_column);
             let name = (range.start_line, range.start_column);
@@ -848,7 +827,6 @@ impl FriggMcpServer {
         Some(symbol)
     }
 
-    /// The symbol of the corpus that an index defines at a place.
     fn corpus_symbol_of<'c>(
         corpus: &'c RepositorySymbolCorpus,
         graph: &SymbolGraph,
@@ -868,7 +846,7 @@ impl FriggMcpServer {
         let symbol = in_line
             .map(|position| &corpus.symbols[*position])
             .find(|symbol| symbol.name == name);
-        // A parameter can have the name of its function, and stand in the same line.
+        // A parameter can share its function's name and line, but occurs later.
         let is_first_in_line = || {
             let repository_id = &corpus.repository_id;
             graph
@@ -884,8 +862,8 @@ impl FriggMcpServer {
         symbol.filter(|_| is_first_in_line())
     }
 
-    /// The symbols of an index that a name can mean in a file, and maybe in a line of it: those that
-    /// the file has, or that files of its language define. Without a file, those of all languages.
+    /// With a file hint, consider occurrences in that file and definitions in its language.
+    /// Without a file hint, consider all languages.
     fn meanings_of_name(
         corpus: &RepositorySymbolCorpus,
         graph: &SymbolGraph,
@@ -900,13 +878,13 @@ impl FriggMcpServer {
             .into_iter()
             .map(|target| (target.symbol.clone(), target))
             .collect::<BTreeMap<_, _>>();
-        // By symbol, whether it has another name in the file, or is not in the line.
+        // Retain each symbol's best spelling and line match across its occurrences.
         let mut in_file = BTreeMap::new();
         let places = file.map(|file| graph.precise_occurrences_for_file(id, file));
         for place in places.unwrap_or_default() {
             let range = &place.range;
             let text = source.as_ref().and_then(|source| source.text_at(range));
-            // Not every index says what variables are called.
+            // Source text can identify locals whose SCIP records omit display names.
             let is_called_so = text == Some(name);
             if is_called_so && !targets.contains_key(&place.symbol) {
                 let target = graph.precise_symbol(id, &place.symbol);
@@ -943,13 +921,9 @@ impl FriggMcpServer {
         meanings.collect()
     }
 
-    /// What a name means that is asked for together with a file, and maybe a line of it. If that is
-    /// more than one symbol, Frigg asks back, because an answer about one would leave out the others.
-    /// If something has the name only in another case, that is a guess. Without a file, this only looks
-    /// for what the outlines do not have, and variables do not count.
-    ///
-    /// `outlined` is what the outlines have for the name, which lack fields and variables. Returns
-    /// `None` if neither an index nor the line knows better.
+    /// Refine an outline selection with SCIP and line evidence. Return `None` if neither
+    /// improves the selection. Ties require disambiguation; case-only matches stay heuristic.
+    /// Without a file, prefer exact outline matches and avoid selecting a local by name alone.
     pub(in crate::mcp::server) fn resolve_name_beside_file(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1032,8 +1006,7 @@ impl FriggMcpServer {
         }
         candidates.retain(|candidate| misfit_of(candidate) == least);
 
-        // Leaves out what an index knows too. One symbol can have several definitions, such as an
-        // overloaded function.
+        // Deduplicate outlines against every SCIP definition, including overloads.
         let mut defined = BTreeSet::new();
         for (corpus, precise_graph, meanings) in &loaded {
             let id = &corpus.repository_id;
@@ -1047,7 +1020,7 @@ impl FriggMcpServer {
                 );
             }
         }
-        // An index of another tool can have a symbol where it was before an edit.
+        // External indexes can retain a declaration's pre-edit line number.
         let is_moved = |candidate: &SymbolCandidate| {
             let (id, path) = (&candidate.repository_id, path_of(candidate));
             loaded.iter().any(|(corpus, precise_graph, meanings)| {
@@ -1098,8 +1071,7 @@ impl FriggMcpServer {
                 target, definition, ..
             } in meanings
             {
-                // The outline has it where it is now, and the index knows which of several symbols
-                // with this name it is.
+                // Keep the outline's current position and the index's symbol identity.
                 if let (1, Some(settled), false) = (count, settled, is_in_other_case) {
                     let settled = ResolvedSymbolTarget {
                         precise_symbol: Some(target),
@@ -1141,7 +1113,7 @@ impl FriggMcpServer {
                         ..Self::resolved_target_of_index(corpus, candidate, &target, precise_graph)
                     });
                 }
-                // A question about the place of the name means this symbol.
+                // A disambiguation retry must land on the name, not the start of its outline.
                 candidate.symbol.line = definition.range.start_line;
                 candidate.symbol.span.start_column = definition.range.start_column;
                 candidates.push(candidate);
@@ -1188,9 +1160,8 @@ impl FriggMcpServer {
         ))
     }
 
-    /// Lets a symbol that the corpus lacks, such as a field or a variable, stand for one of the
-    /// corpus. The id to show is that of the index. There is no candidate in a language that Frigg does
-    /// not know.
+    /// Adapt a SCIP-only symbol to a corpus candidate for recognized languages. Expose the
+    /// SCIP identifier, not the synthetic stable ID.
     fn candidate_outside_corpus(
         corpus: &RepositorySymbolCorpus,
         precise_target: &crate::graph::PreciseSymbolRecord,
@@ -1323,7 +1294,7 @@ impl FriggMcpServer {
             &target_symbol.name,
         );
         if Self::is_own_jvm_file(graph, repository_id, &file) {
-            // A search result selects one outline. Only the matching definition belongs to it.
+            // A search result selects one JVM outline, not every overload with the same name.
             named.retain(|target| {
                 graph
                     .precise_definition_occurrence_for_symbol(repository_id, &target.symbol)
@@ -1349,9 +1320,8 @@ impl FriggMcpServer {
                 );
                 (rank, candidate)
             })
-            // A local symbol that is not defined at the target is a variable with the same name.
-            // Frigg's own index has every declaration, so there it is another one in any case. So is
-            // a symbol of another language, and every symbol if no index has the file of the target.
+            // Locals and built-in definitions must match the target file and line. Allow
+            // other external matches only in the same language and for an indexed target file.
             .filter(|((rank, ..), candidate)| {
                 let symbol = &candidate.symbol;
                 *rank <= 1
@@ -1361,7 +1331,7 @@ impl FriggMcpServer {
                         && graph.language_of_precise_symbol(repository_id, symbol) == language
             })
             .collect::<Vec<_>>();
-        // If the index knows the target itself, all others are different symbols with its name.
+        // Prefer file and line matches over namesakes defined elsewhere.
         if candidates.iter().any(|((rank, ..), _)| *rank <= 1) {
             candidates.retain(|((rank, ..), _)| *rank <= 1);
         }
@@ -1376,8 +1346,7 @@ impl FriggMcpServer {
             .collect()
     }
 
-    /// A symbol of the precise data with this name. If a file is asked for together with it, one of the
-    /// same language.
+    /// Select a SCIP target directly, restricting matches to the file's language when known.
     pub(in crate::mcp::server) fn select_direct_precise_navigation_target(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1453,7 +1422,7 @@ impl FriggMcpServer {
             }
         }
 
-        // Precise data also has names that no outline of a file has, so this one can still turn up.
+        // Pending SCIP data may contain symbols absent from every outline.
         if best_target.is_none() && is_data_awaited {
             return Err(Self::resource_not_found(
                 "symbol not found, but Frigg is still writing the precise navigation data",
@@ -1536,8 +1505,7 @@ impl FriggMcpServer {
         Ok(best_target)
     }
 
-    /// The symbol of the target, or every local symbol with its name: a name without a file may
-    /// mean the variable of any file.
+    /// Name-only queries can match locals with the same display name across files.
     pub(in crate::mcp::server) fn symbols_of_direct_precise_target(
         target: &DirectPreciseNavigationTarget,
         symbol_query: &str,
@@ -1654,7 +1622,7 @@ impl FriggMcpServer {
             let implementation_symbol =
                 graph.precise_symbol(repository_id, &relationship.from_symbol)?;
             let kind = Self::display_symbol_kind(&implementation_symbol.kind);
-            // Every variable of a type has this relation to it too, but only an impl adds to the type.
+            // Variables also have type-definition edges, but only instances represent impls.
             if relationship.kind == PreciseRelationshipKind::TypeDefinition
                 && kind.as_deref() != Some(ScipSymbolKind::Instance.name())
             {
@@ -2073,8 +2041,8 @@ impl FriggMcpServer {
             || crate::graph::is_local_symbol(&precise_target.symbol)
             || is_symbol_of_own_index(&precise_target.symbol)
         {
-            // Names of variables are short and part of many words, so only the text right behind
-            // the occurrence tells. In Lua the end of a text would look like a call.
+            // Whole-line matching can mistake a substring for a local name or a Lua
+            // string terminator for call syntax. Check the exact occurrence instead.
             return source.calls(range);
         }
         let name = Self::precise_target_call_name(precise_target);
@@ -2096,7 +2064,7 @@ impl FriggMcpServer {
         Self::precise_symbol_label(precise_target)
     }
 
-    /// Places that Frigg's own index leaves open, but that most likely refer to a symbol.
+    /// Limit guesses to unresolved occurrences the built-in resolver accepts in context.
     pub(in crate::mcp::server) fn guessed_references(
         graph: &SymbolGraph,
         repository_id: &str,
@@ -2136,8 +2104,8 @@ impl FriggMcpServer {
         places
     }
 
-    /// How many calls in a symbol Frigg's own index leaves open. Its outgoing calls lack them.
-    /// Returns `None` if the symbol is not in that index.
+    /// Count unresolved calls omitted from outgoing edges. `None` means the file lacks
+    /// built-in coverage, not that every call resolved.
     pub(in crate::mcp::server) fn open_calls_in_symbol(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -2398,7 +2366,7 @@ mod tests {
             .iter()
             .map(|&(start, end)| symbol(start, end))
             .collect::<Vec<_>>();
-        // Every choice of these spans, overlapping ones included.
+        // Enumerate every subset, including overlapping spans.
         for chosen in 0..1usize << symbols.len() {
             let chosen = (0..symbols.len())
                 .filter(|index| chosen >> index & 1 == 1)

@@ -50,8 +50,8 @@ const FAMILY_BUILD_CONFIG_BIT: u64 = 1 << 3;
 const FAMILY_ENTRYPOINT_BIT: u64 = 1 << 4;
 const FAMILY_WORKSPACE_CONFIG_BIT: u64 = 1 << 5;
 
-/// Declares the flags of a path. They are stored as one number, with one bit per flag in the order of
-/// this list, so a change of the list needs a new [`PATH_WITNESS_PROJECTION_HEURISTIC_VERSION`].
+/// Declaration order defines persistent bit positions. Any list change requires a new
+/// [`PATH_WITNESS_PROJECTION_HEURISTIC_VERSION`].
 macro_rules! path_witness_projection_flags {
     ($($flag:ident),+ $(,)?) => {
         #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -115,8 +115,7 @@ path_witness_projection_flags! {
 /// In-memory path-witness row: path class, source class, terms, and ecosystem flags for one path.
 #[derive(Debug, Clone)]
 pub(crate) struct StoredPathWitnessProjection {
-    /// All rows of a stored block share this. A row has its path there, then its file stem, its path
-    /// terms, and its subtree root if there is one.
+    /// Shared block layout per row: path, stem, path terms, then optional subtree root.
     texts: Arc<Texts>,
     first_text: u32,
     term_count: u32,
@@ -166,8 +165,7 @@ impl StoredPathWitnessProjection {
         self.has_subtree_root.then(|| self.texts.get(root))
     }
 
-    /// Facts that follow from the path alone. Classifying a path costs far more than scoring it, so
-    /// a cached projection keeps them for the queries after the first.
+    /// Cache only query-independent path classifications across requests.
     pub(super) fn path_facts(&self) -> &SharedPathFacts {
         self.path_facts
             .get_or_init(|| SharedPathFacts::from_path(self.path()))
@@ -282,7 +280,7 @@ pub(crate) fn build_path_witness_projection_records_from_paths(
     rows
 }
 
-/// Builds a row of another version again, except for its classes.
+/// Rebuild outdated or stemless rows from the path, preserving stored path and source classes.
 fn current_path_witness_projection(
     record: &PathWitnessProjection,
 ) -> Cow<'_, PathWitnessProjection> {
@@ -340,7 +338,6 @@ fn file_stem_for_path(path: &str) -> String {
 }
 
 fn build_path_witness_projection_flags(path: &str) -> PathWitnessProjectionFlags {
-    // For the predicates that compare without regard to case, so that each does not convert it again.
     let lower = &*lower_path(path);
     PathWitnessProjectionFlags {
         is_entrypoint_runtime: is_entrypoint_runtime_path(path),

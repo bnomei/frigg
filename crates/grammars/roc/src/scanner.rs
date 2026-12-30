@@ -15,10 +15,9 @@ const RECORD_FUNCTION_PARAM_COMMA: u16 = 10;
 const TIGHT_BINARY_MINUS: u16 = 11;
 
 struct Scanner {
-    /// The indentation of the blocks around this place, innermost last. The first one is always 0.
+    /// Indent stack, outermost zero first.
     indents: Vec<u16>,
-    /// What the file has from the first comma that the scanner was asked about. This is no state of
-    /// the scanner, because it depends only on the file.
+    /// Source-only lookahead from the earliest scanned comma, excluded from serialized state.
     ahead: Vec<Ahead>,
 }
 
@@ -29,13 +28,13 @@ pub(crate) fn create() -> Box<dyn ExternalScanner> {
     })
 }
 
-/// A place that matters for what a comma separates.
+/// A token that affects comma classification in a record type.
 struct Ahead {
     position: usize,
     kind: Kind,
-    /// Whether an arrow comes before anything else that decides about a comma right before this.
+    /// An arrow precedes any colon or closing bracket at this nesting level.
     before_arrow: bool,
-    /// The place where the bracket ends that is open right before this, by number.
+    /// Index of the enclosing closing bracket or end of input.
     closed_at: usize,
 }
 
@@ -52,8 +51,8 @@ enum Kind {
     End,
 }
 
-/// The state starts with two bytes that count the string delimiters. They are always 0, but they
-/// tell a state without blocks from no state at all, and the parser compares states.
+/// Keep the two zero delimiter-count bytes: the parser distinguishes a saved state
+/// with no blocks from an empty buffer.
 const UNUSED: usize = 2;
 
 impl ExternalScanner for Scanner {
@@ -122,8 +121,7 @@ fn else_if(lexer: &mut Lexer<'_>) -> bool {
     true
 }
 
-/// Reads the rest of the file behind a comma once and says for every place in it what a comma
-/// before it separates.
+/// Classify all remaining commas in one scan to avoid repeatedly lexing long parameter lists.
 fn read_ahead(comma: usize, lexer: &mut Lexer<'_>) -> Vec<Ahead> {
     let mut ahead = Vec::new();
     let mut add = |position, kind| {
@@ -152,7 +150,7 @@ fn read_ahead(comma: usize, lexer: &mut Lexer<'_>) -> Vec<Ahead> {
     }
     add(lexer.position(), Kind::End);
 
-    // From the end, because each place needs to know only what comes behind it.
+    // Work backwards so nested brackets and comments can jump to known endpoints.
     let end = ahead.len() - 1;
     ahead[end].closed_at = end;
     let mut line = end;
@@ -181,11 +179,8 @@ fn read_ahead(comma: usize, lexer: &mut Lexer<'_>) -> Vec<Ahead> {
 }
 
 impl Scanner {
-    /// Whether a comma separates the parameters of a function and not the fields of a record. An
-    /// arrow follows those parameters, and a colon the name of the next field.
-    ///
-    /// Upstream reads on from every comma until it knows, up to the end of the file. A `#` starts a
-    /// comment for it even in a string, so what one comma sees can differ from what the next sees.
+    /// An arrow indicates function parameters; a colon indicates a record field.
+    /// Classify each comma separately because upstream treats `#` inside strings as a comment.
     fn separates_parameters(&mut self, lexer: &mut Lexer<'_>) -> bool {
         let comma = lexer.position();
         lexer.advance(false);

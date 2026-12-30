@@ -1,12 +1,10 @@
-//! Java that the grammar does not know, written so that it does.
-//!
-//! Every change keeps the length of the text, so all places stay right, and the reader looks at the
-//! first text to see what was there.
+//! Adapts unsupported Java syntax for a second parse. Replacements preserve byte offsets
+//! so the reader can recover original names and source ranges from the unmodified text.
 
 use crate::ast::Span;
 use crate::lexer::{self, JavaPart};
 
-/// Changes what the grammar cannot read. Returns `None` if there is nothing like that.
+/// Return the modified parser input only if a repair produced valid UTF-8.
 pub(crate) fn repair(text: &str) -> Option<String> {
     let mut repair = Repair {
         text,
@@ -68,7 +66,7 @@ impl<'s> Repair<'s> {
             let mut end = dots;
             loop {
                 let before = self.text[..end].trim_end();
-                // Long rows of dots are looked at once for each of them.
+                // Bound backward scans for repeated ellipses.
                 let name = before.chars().rev().take(200).take_while(is_part);
                 let start = before.len() - name.map(char::len_utf8).sum::<usize>();
                 let is_annotation = start < before.len() && before[..start].ends_with('@');
@@ -106,7 +104,7 @@ impl<'s> Repair<'s> {
         }
     }
 
-    /// Looks at the code that starts with a word, and returns the first one behind it.
+    /// Return the index of the first word after the repaired construct.
     fn word(&mut self, at: usize) -> usize {
         let next = at + 1;
         match self.name(at) {
@@ -117,7 +115,7 @@ impl<'s> Repair<'s> {
                 }
                 next + 1
             }
-            // The grammar only knows them at the start of a constructor.
+            // The grammar requires constructor delegation to be the first statement.
             "super" | "this" if self.behind(at).starts_with('(') && self.starts_statement(at) => {
                 let start = self.words[at].start;
                 self.put(start, start + 1, b'_');
@@ -157,7 +155,6 @@ impl<'s> Repair<'s> {
         let mut at = at;
         let mut open = 0usize;
         loop {
-            // The names of one type.
             let start = at;
             while self.behind(at) == "." && at + 1 < self.words.len() {
                 at += 1;
@@ -225,7 +222,7 @@ impl<'s> Repair<'s> {
             }
             has_several = true;
         }
-        // As a list of values it can be read. With parts, it would look like a call.
+        // Only flatten simple patterns; nested record patterns would parse as calls.
         let is_list = has_several && !has_parts;
         for word in unnamed.into_iter().filter(|_| is_list) {
             let span = self.words[word];

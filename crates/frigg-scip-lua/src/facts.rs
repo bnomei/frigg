@@ -1,13 +1,11 @@
-//! What one file says, without where it says so.
+//! Cached Lua expressions, assignments and annotation types without source positions.
 //!
-//! [`crate::lower`] writes this down once for every version of a file, and [`crate::project`] finds
-//! out from the facts of all files what the names mean. All numbers count within a file, and most
-//! of them refer to something that was written down before. [`Facts::is_sound`] checks this for facts
-//! from an earlier run.
+//! [`crate::lower`] produces file-local indices. [`Facts::is_sound`] checks cached
+//! references before [`crate::project`] maps names into the shared project index.
 
 use frigg_scip::stored;
 
-/// No name, no type and so on.
+/// Sentinel for an absent file-local ID.
 pub(crate) const NONE: u32 = u32::MAX;
 
 pub(crate) type Name = u32;
@@ -18,32 +16,31 @@ pub(crate) type TableId = u32;
 pub(crate) type TypeId = u32;
 pub(crate) type EntityId = u32;
 
-/// The expressions that every file starts with.
+/// Reserved expression IDs in every file.
 pub(crate) const UNKNOWN: ExprId = 0;
 pub(crate) const PLAIN: ExprId = 1;
 /// The table of global variables, as the target of an assignment to one.
 pub(crate) const GLOBALS: ExprId = 2;
 
-/// The type of which nothing is known.
+/// Reserved type ID for an unknown type.
 pub(crate) const ANY: TypeId = 0;
 
 stored! {
-    /// A part of one of the lists of a file.
+    /// Slice of a flat fact list, identified by the containing field.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub(crate) struct List {
         pub start: u32,
         pub length: u32,
     }
 
-    /// What gives a value. Every place that names a global variable or a field has an expression of its
-    /// own.
+    /// Each global or field occurrence has its own expression ID for source mapping.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Expr {
         Unknown,
-        /// `nil`, a number, a boolean: something without fields.
+        /// A fieldless value such as `nil`, a number or a boolean.
         Plain,
         Globals,
-        /// A string, with its text if the code writes it down.
+        /// Literal name ID, or [`NONE`] if the string content is unknown.
         Text(Name),
         /// A computed string that ends with this text.
         Ending(Name),
@@ -55,13 +52,12 @@ stored! {
         /// `table[index]` with an index that is not a name.
         Element(ExprId),
         Call(Call),
-        /// A result of a call after the first one.
+        /// Additional return position beyond the call's first result.
         Result { call: ExprId, position: u32 },
-        /// What a variable of a `for` gets from the iterator.
+        /// Iterator result bound to a `for` variable.
         Step { iterator: ExprId, position: u32 },
         /// `one or other`.
         Either { one: ExprId, other: ExprId },
-        /// A value of this type.
         Typed(TypeId),
     }
 
@@ -70,11 +66,10 @@ stored! {
         pub callee: ExprId,
         /// In [`Facts::values`].
         pub arguments: List,
-        /// Whether the table of the callee is the first argument.
+        /// Method syntax inserts the receiver before the explicit arguments.
         pub is_method: bool,
-        /// Whether it stands outside of all functions.
         pub is_top_level: bool,
-        /// The name of what gets the result.
+        /// Entity receiving the result, or [`NONE`] if unnamed.
         pub entity: EntityId,
     }
 
@@ -84,7 +79,6 @@ stored! {
         Parameter,
         /// `self` in a function that is declared with `:`.
         Receiver,
-        /// A variable of a `for`.
         Step,
     }
 
@@ -92,28 +86,26 @@ stored! {
     pub(crate) struct Local {
         pub name: Name,
         pub kind: LocalKind,
-        /// What the code assigns, in [`Facts::values`].
+        /// Assigned expression IDs in [`Facts::values`].
         pub values: List,
         pub ty: TypeId,
         pub entity: EntityId,
-        /// Whether other files can refer to it, because a table hands it on under its own name.
+        /// A same-named field can expose this local to other files.
         pub is_shared: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Function {
         pub entity: EntityId,
-        /// In order, in [`Facts::values`] as numbers of variables. The first one is `self` for a
-        /// function that is declared with `:`.
+        /// Local IDs in [`Facts::values`], including implicit `self` first for `:` methods.
         pub parameters: List,
         /// In [`Facts::returns`].
         pub returns: List,
-        /// The table that gets the function as a field.
+        /// Table receiving the function as a field.
         pub owner: ExprId,
-        /// Annotated results, in [`Facts::type_lists`]. Several functions can have the same part, as in
-        /// `given or function() end`.
+        /// Annotated results in [`Facts::type_lists`]. Alternatives such as
+        /// `given or function() end` can share a result list.
         pub types: List,
-        /// Whether it has a parameter with the name `self`.
         pub takes_self: bool,
     }
 
@@ -126,10 +118,9 @@ stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Table {
         pub entity: EntityId,
-        /// Whether it stands outside of all functions.
         pub is_top_level: bool,
         pub is_empty: bool,
-        /// The class of the annotation at the variable that gets the table.
+        /// Class annotation on the receiving variable.
         pub class: Name,
     }
 
@@ -151,7 +142,7 @@ stored! {
         Declared,
     }
 
-    /// A place that gives a field or a global variable a value.
+    /// Field or global assignment, including annotation-only declarations.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Set {
         pub table: ExprId,
@@ -165,7 +156,6 @@ stored! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Type {
         Any,
-        /// Something without fields.
         Plain,
         Text,
         /// A class or an alias, with arguments in [`Facts::type_lists`].
@@ -174,13 +164,13 @@ stored! {
         Parameter(Name),
         /// A list or a table with values of this type.
         Values(TypeId),
-        /// One of several, in [`Facts::type_lists`].
+        /// Union alternatives in [`Facts::type_lists`].
         OneOf(List),
         /// A function with these results, in [`Facts::type_lists`].
         Function(List),
         /// `{ name: type }`, with a [`Set`] for every field.
         Shape,
-        /// The class that the text of the argument names.
+        /// Class named by a string argument.
         Quoted(Name),
     }
 
@@ -189,7 +179,7 @@ stored! {
         pub name: Name,
         /// In [`Facts::type_lists`].
         pub parents: List,
-        /// What the variable gets that the class belongs to, if it is a call.
+        /// Initializer call for the variable bound to this class, if any.
         pub value: ExprId,
     }
 
@@ -205,13 +195,13 @@ stored! {
         pub path: Name,
     }
 
-    /// The part of a symbol that a function, a table or a variable adds.
+    /// One component of a hierarchical SCIP symbol.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Entity {
-        /// Always a smaller number than its own. The first entity is the file.
+        /// Parents precede children; entity zero represents the file.
         pub parent: EntityId,
         pub name: Name,
-        /// How many others with the same parent, name and kind come before.
+        /// Ordinal among siblings sharing a name and kind.
         pub position: u32,
         pub kind: EntityKind,
     }
@@ -223,14 +213,14 @@ stored! {
         Variable,
     }
 
-    /// Everything that a file says. See the types of the parts.
+    /// Position-independent input to project evaluation.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Facts {
         pub(crate) names: Vec<Box<str>>,
         pub(crate) exprs: Vec<Expr>,
         pub(crate) values: Vec<ExprId>,
         pub(crate) locals: Vec<Local>,
-        /// The first one is the file itself.
+        /// Function zero represents the entire file.
         pub(crate) functions: Vec<Function>,
         pub(crate) returns: Vec<Returned>,
         pub(crate) tables: Vec<Table>,
@@ -240,20 +230,19 @@ stored! {
         pub(crate) classes: Vec<Class>,
         pub(crate) aliases: Vec<Alias>,
         pub(crate) entities: Vec<Entity>,
-        /// Names whose meaning is open, whatever other files say.
+        /// Names left open during lowering regardless of project resolution.
         pub(crate) open: Vec<Name>,
         /// Directories that the file adds to the search path, such as `src` from `src/?.lua`.
         pub(crate) search: Vec<Name>,
-        /// The names of modules in the manifest of a package, each with the path of its file.
+        /// LuaRocks module names and package-relative paths.
         pub(crate) modules: Vec<Module>,
         /// The name in `---@meta name`, by which other files can load the file.
         pub(crate) meta: Name,
-        /// Whether global variables go to a table of the module, after a call of `module`.
+        /// Legacy `module` redirects globals to the module table.
         pub(crate) is_old_module: bool,
-        /// Whether something changes the environment, so that global variables can mean anything, and
-        /// those that the file sets can be fields of any table.
+        /// Environment changes may redirect global reads and writes to arbitrary tables.
         pub(crate) has_environment: bool,
-        /// Whether something is left out because it is nested too deep.
+        /// Lowering skipped deeply nested code, so declarations may be incomplete.
         pub(crate) is_cut: bool,
     }
 }
@@ -265,7 +254,7 @@ impl List {
 }
 
 impl Facts {
-    /// The facts of an empty file.
+    /// Initializes reserved IDs, including the file's implicit top-level function.
     pub(crate) fn nothing() -> Self {
         Self {
             exprs: vec![Expr::Unknown, Expr::Plain, Expr::Globals],
@@ -289,13 +278,12 @@ impl Facts {
         }
     }
 
-    /// How much there is to look at. The bytes in which the facts are kept are at least twice as
-    /// many.
+    /// Work units used to scale evaluation and link budgets, not a byte count.
     pub(crate) fn size(&self) -> usize {
         self.exprs.len() + 2 * self.sets.len() + 2 * self.locals.len() + self.functions.len()
     }
 
-    /// Whether a variable is a function.
+    /// Only a single direct function assignment qualifies.
     pub(crate) fn is_function(&self, local: LocalId) -> bool {
         match self.values[self.locals[local as usize].values.range()] {
             [value] => matches!(self.exprs[value as usize], Expr::Function(_)),
@@ -307,7 +295,7 @@ impl Facts {
         self.names.get(name as usize).map_or("", |name| name)
     }
 
-    /// Whether every number leads to something that exists.
+    /// Validates cached indices, reserved entries and list bounds before reuse.
     pub(crate) fn is_sound(&self) -> bool {
         let is_in = |id: u32, length: usize| (id as usize) < length;
         let name = |id: Name| id == NONE || is_in(id, self.names.len());
@@ -322,8 +310,8 @@ impl Facts {
         };
         let values = |part: List| list(part, self.values.len());
         let types = |part: List| list(part, self.type_lists.len());
-        // The same part of a list could be named again and again. What is written by a run names
-        // every part once.
+        // Limit aggregate list lengths too: overlapping slices in corrupt cached facts
+        // can multiply traversal work even when every individual slice is in bounds.
         let total = |parts: &mut dyn Iterator<Item = List>, length: usize| {
             parts.map(|part| u64::from(part.length)).sum::<u64>() <= length as u64
         };

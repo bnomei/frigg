@@ -71,8 +71,7 @@ struct ProjectedGraphAnchor {
 const HYBRID_GRAPH_BATCH_FILES: usize = 256;
 const HYBRID_GRAPH_WAIT_POLL: Duration = Duration::from_millis(10);
 
-/// Names the exact files a graph was built from. Repositories indexed on their own all have the
-/// same id, so the root is part of the key.
+/// Include the root because independently indexed repositories can share an ID.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct HybridGraphKey {
     repository_id: String,
@@ -87,8 +86,8 @@ struct HybridGraph {
     graph: SymbolGraph,
     symbols: Vec<SymbolDefinition>,
     symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
-    /// [`hash_of_listed_files`] when it was built. `None` if a watcher reports changes, because
-    /// requests do not list the files then. A question with a filter uses only some of them.
+    /// Full listing fingerprint for invalidation without a watcher, independent of query filters.
+    /// `None` when a watcher supplies invalidations instead.
     listed_files: Option<u64>,
 }
 
@@ -100,15 +99,13 @@ impl HybridGraph {
     }
 }
 
-/// Graphs shared by all requests of the process, for queries that stored relations cannot answer
-/// because files changed since the last index run.
+/// Shared live graphs for queries that snapshot relations cannot answer.
 pub(in crate::searcher) struct HybridGraphStore {
     graphs: Mutex<ByteLruCache<HybridGraphKey, Arc<HybridGraph>>>,
     builds: Mutex<BTreeMap<PathBuf, Arc<HybridGraphBuilds>>>,
 }
 
-/// Admits one build at a time per repository, so that memory for builds does not grow with the
-/// number of requests.
+/// Serialize builds per repository to bound peak memory across concurrent requests.
 #[derive(Default)]
 struct HybridGraphBuilds {
     running: Mutex<()>,
@@ -129,10 +126,9 @@ impl HybridGraphStore {
         lock(&self.graphs).retain(|key, _| key.repository_id != repository_id);
     }
 
-    /// Drops the graphs of a repository that were made when it had other PHP and Blade files than
-    /// `live`. Without a watcher nobody else notices that they changed.
+    /// Without a watcher, invalidate graphs when the live PHP or Blade listing changes.
     pub(in crate::searcher) fn forget_outdated(&self, root: &Path, live: &LiveFiles) {
-        // Most repositories have no graph, and to hash a long list takes milliseconds.
+        // Avoid hashing the listing for repositories without a cached graph.
         if !lock(&self.graphs).keys().any(|key| key.root == root) {
             return;
         }
@@ -155,8 +151,7 @@ impl HybridGraphStore {
         let files = repository
             .candidates
             .iter()
-            // PHP and Blade share this ending. Most repositories have no such file, and asking for the
-            // language of each file takes milliseconds.
+            // Both PHP and Blade pass this cheap filter before language detection.
             .filter(|file| file.relative_path.ends_with(".php"))
             .filter(|file| {
                 SymbolLanguage::from_path(&file.absolute_path)
@@ -173,8 +168,7 @@ impl HybridGraphStore {
 
         let builds = Arc::clone(lock(&self.builds).entry(key.root).or_default());
         let _running = builds.wait_for_turn()?;
-        // Files may have changed during the wait, and the build that just ended may have made
-        // exactly the graph this request needs.
+        // Recheck both metadata and cache after waiting: files or the cached graph may have changed.
         let key = hybrid_graph_key(repository, &files);
         if let Some(graph) = lock(&self.graphs).get(&key) {
             return Ok(graph);
@@ -204,7 +198,7 @@ impl HybridGraphBuilds {
         turn
     }
 
-    /// Fails when the request that builds has ended and no other request waits for the result.
+    /// A cancelled builder must finish if another request still needs its graph.
     fn ensure_wanted(&self) -> FriggResult<()> {
         if search_work_should_stop() && self.waiting.load(Ordering::Relaxed) == 0 {
             return Err(hybrid_graph_cancelled());
@@ -1095,14 +1089,14 @@ fn hybrid_graph_key(
     }
 }
 
-/// Differs if a PHP or Blade file was added, removed, renamed or edited.
+/// Fingerprint PHP and Blade paths, sizes, modification times, and available file states.
 fn hash_of_listed_files(live: &LiveFiles) -> u64 {
     let files = live.entries.par_iter().enumerate().filter(|(_, file)| {
         let path = file.path.as_os_str().as_encoded_bytes();
         path.ends_with(b".php")
     });
     let hashes = files.map(|(place, file)| {
-        // Windows has no states, and a state stays the same when a directory gets another name.
+        // State alone misses directory renames and is unavailable on Windows.
         let state = live.states.as_ref().map(|states| states[place]);
         let path = file.path.as_os_str();
         FxBuildHasher.hash_one((path, file.size_bytes, file.mtime_ns, state))

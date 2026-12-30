@@ -1,7 +1,4 @@
-//! Selection diversification rules keyed on coverage state and runtime-family overlap.
-//!
-//! Uses coverage-state and runtime-family overlap facts to spread top-k across complementary
-//! witnesses.
+//! Coverage bonuses and repeat penalties spread top-k results across complementary witnesses.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

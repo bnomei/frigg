@@ -1,4 +1,4 @@
-//! Regression tests for entrypoint-oriented hybrid queries, lexical recall regex tokenization, and witness seeding.
+//! Lexical recall tokenization, build excerpts, and runtime entrypoint ranking.
 
 use super::*;
 

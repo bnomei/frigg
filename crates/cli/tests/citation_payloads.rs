@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Integration tests for deep-search citation payload shape and trace artifact contracts.
+//! Deep-search citation ordering, source offsets, and legacy trace compatibility.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

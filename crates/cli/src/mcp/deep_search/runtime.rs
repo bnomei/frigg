@@ -1,5 +1,4 @@
-//! Executes deep-search playbooks by dispatching a fixed subset of MCP tools and assembling trace
-//! artifacts suitable for replay and citation composition.
+//! Playbook execution, trace normalization, replay comparison, and citation extraction.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,12 +22,12 @@ struct ResolvedDeepSearchPlaybookStep<'a> {
 }
 
 impl DeepSearchHarness {
-    /// Binds a harness to a dedicated MCP server instance used for playbook step dispatch.
+    /// Runs all steps on the supplied server.
     pub fn new(server: FriggMcpServer) -> Self {
         Self { server }
     }
 
-    /// Loads and deserializes a playbook JSON document from disk.
+    /// Reads a JSON playbook without dispatching or validating its tools.
     pub fn load_playbook(path: &Path) -> FriggResult<DeepSearchPlaybook> {
         let raw = fs::read_to_string(path).map_err(FriggError::Io)?;
         serde_json::from_str::<DeepSearchPlaybook>(&raw).map_err(|err| {
@@ -39,7 +38,7 @@ impl DeepSearchHarness {
         })
     }
 
-    /// Writes a pretty-printed canonical JSON trace artifact, creating parent dirs as needed.
+    /// Writes the trace as pretty JSON, creating parent directories as needed.
     pub fn persist_trace_artifact(
         path: &Path,
         artifact: &DeepSearchTraceArtifact,
@@ -56,7 +55,7 @@ impl DeepSearchHarness {
         Ok(())
     }
 
-    /// Loads and deserializes a previously persisted deep-search trace artifact.
+    /// Reads a persisted JSON trace for replay or citation extraction.
     pub fn load_trace_artifact(path: &Path) -> FriggResult<DeepSearchTraceArtifact> {
         let raw = fs::read_to_string(path).map_err(FriggError::Io)?;
         serde_json::from_str::<DeepSearchTraceArtifact>(&raw).map_err(|err| {
@@ -67,7 +66,8 @@ impl DeepSearchHarness {
         })
     }
 
-    /// Executes every playbook step in order and returns a normalized, replayable trace artifact.
+    /// Validates all tool names before running steps in order. Invalid parameters abort the run;
+    /// other tool failures become trace entries.
     pub async fn run_playbook(
         &self,
         playbook: &DeepSearchPlaybook,
@@ -132,7 +132,7 @@ impl DeepSearchHarness {
         self.replay_and_diff(playbook, &expected).await
     }
 
-    /// Builds claims and file-span citations from successful trace steps (optional answer override).
+    /// Builds claims and citations from successful steps. A blank answer uses the claim texts.
     pub fn compose_citation_payload(
         trace: &DeepSearchTraceArtifact,
         answer: impl Into<String>,

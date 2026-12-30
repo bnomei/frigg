@@ -1,61 +1,56 @@
-//! Finds the file that `require` loads.
+//! Resolves Lua `require` calls without assuming a runtime search path.
 //!
-//! The name of a module is a path below one of the directories of a search path, and only the
-//! program that runs the code knows this path. What the repository says about it comes first: the
-//! manifest of a package, the settings of a language server and assignments to `package.path`.
-//! Without them, the directories around the file that asks are searched. If they have several
-//! modules with the name, none of them is certain.
+//! Local package mappings take precedence. Other candidates come from LuaRocks manifests,
+//! LuaLS settings, `package.path` assignments and ancestor directories. A unique multi-part
+//! path suffix can identify a module when normal lookup fails.
 
 use rustc_hash::FxHashMap;
 
 use crate::facts::{NONE, Name};
 use crate::project::File;
 
-/// Directories that often hold the modules of a project.
 const SOURCE_DIRECTORIES: [&str; 3] = ["lua", "src", "lib"];
 
-/// The most parts of the end of a path by which a file is found.
+/// Maximum number of components indexed for suffix lookup.
 const MAX_ENDING: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Found {
     File(u32),
-    /// Several files have the name, or one in an unexpected place.
+    /// Ambiguity or insufficient search-path information.
     Open,
     /// The repository has no such module.
     Outside,
 }
 
-/// The number of a directory. The first one is the root of the repository.
+/// Directory ID zero denotes the repository root.
 type Directory = u32;
 
-/// The number of a part of a path.
+/// Interned path component.
 type Part = u32;
 
 #[derive(Debug, Default)]
 pub(crate) struct Modules {
     parts: FxHashMap<Box<str>, Part>,
     directories: FxHashMap<(Directory, Part), Directory>,
-    /// The directory around each directory, and [`NONE`] for the root.
+    /// Parent directory ID, or [`NONE`] at the root.
     around: Vec<Directory>,
-    /// The files by their directory and their name without the extension, and those that `init.lua`
-    /// stands for.
+    /// Files by directory and stem, including `init.lua` aliases for directory modules.
     files: FxHashMap<(Directory, Part), u32>,
-    /// The directory of each file, and its part of the path.
+    /// Parent directory and filename stem by file ID.
     homes: Vec<(Directory, Part)>,
-    /// Modules that a manifest or an annotation names, for the files below a directory.
+    /// Manifest and `@meta` names scoped by package directory.
     named: FxHashMap<Box<str>, Vec<(Directory, u32)>>,
-    /// Directories on a search path.
     roots: Vec<Directory>,
     sources: Vec<Part>,
     init: Part,
-    /// The files by the last parts of their path. `None` if several files end like this.
+    /// Path suffixes with `None` for ambiguous matches.
     endings: FxHashMap<Box<str>, Option<u32>>,
-    /// Whether every file is known that could say something about the search path.
+    /// An unread source may change the search path.
     is_sure: bool,
 }
 
-/// The only file among several candidates.
+/// Deduplicates identical file IDs across search roots without picking between distinct files.
 #[derive(Debug, Clone, Copy)]
 enum Only {
     Nothing,
@@ -74,13 +69,11 @@ impl Only {
     }
 }
 
-/// The path of a module without the extension.
 fn stem(path: &str) -> &str {
     path.strip_suffix(".lua").unwrap_or(path)
 }
 
 impl Modules {
-    /// `text` gives the text of a name.
     pub(crate) fn new<'a>(files: &'a [File], text: impl Fn(Name) -> &'a str) -> Self {
         let mut out = Self {
             is_sure: files.iter().all(|file| file.is_known),
@@ -123,8 +116,8 @@ impl Modules {
             }
             out.add_manifest(id, file, &by_path, &text);
             for root in &file.facts.search {
-                // Settings are about the directory that they are in. Nobody knows where a program
-                // starts that changes the path.
+                // Resolve settings relative to their file. For runtime `package.path`
+                // the working directory is unknown, so use the repository root.
                 let start = match file.path.ends_with(".json") {
                     true => out.homes[id as usize].0,
                     false => 0,
@@ -161,7 +154,7 @@ impl Modules {
     }
 
     fn add_endings(&mut self, path: &str, file: u32) {
-        // The whole path is no ending: it is found from the root.
+        // Root-relative lookup already covers the full path.
         for (at, _) in path.rmatch_indices('/').take(MAX_ENDING) {
             let ending = &path[at + 1..];
             match self.endings.get_mut(ending) {
@@ -174,8 +167,8 @@ impl Modules {
         }
     }
 
-    /// The paths in a manifest start at the directory of the package. That is the one of the
-    /// manifest, or one around it if the manifests have a directory of their own.
+    /// Rockspec paths are package-relative. A dedicated manifest directory may sit
+    /// below the package root.
     fn add_manifest<'a>(
         &mut self,
         id: u32,
@@ -207,7 +200,6 @@ impl Modules {
         }
     }
 
-    /// A directory below another one.
     fn below(&self, start: Directory, path: &str) -> Option<Directory> {
         path.split('/').try_fold(start, |directory, name| {
             let part = self.parts.get(name)?;
@@ -215,7 +207,6 @@ impl Modules {
         })
     }
 
-    /// A file below a directory.
     fn file(&self, start: Directory, name: &[Part]) -> Option<u32> {
         let (last, directories) = name.split_last()?;
         let directory = directories.iter().try_fold(start, |directory, part| {
@@ -224,7 +215,7 @@ impl Modules {
         self.files.get(&(directory?, *last)).copied()
     }
 
-    /// The directory of a file and all around it.
+    /// Starts at the file's directory and ends at the repository root.
     fn all_around(&self, file: u32) -> impl Iterator<Item = Directory> + '_ {
         let home = self.homes[file as usize].0;
         std::iter::successors(Some(home), |directory| {
@@ -233,19 +224,18 @@ impl Modules {
         })
     }
 
-    /// What a search counts.
+    /// Budget estimate for package mappings, search roots and ancestor lookups.
     pub(crate) fn steps(&self, asking: u32, name: &str) -> usize {
         let named = self.named.get(name).map_or(0, |named| named.len());
         let searched = self.roots.len() + 4 * self.all_around(asking).count() + named;
-        // To look for a file takes less than other steps.
         2 + name.len() / 16 + searched / 8
     }
 
-    /// The module with this name for a file.
+    /// Requires a unique target across plausible search roots.
     pub(crate) fn find(&self, asking: u32, name: &str) -> Found {
         let named = self.named.get(name).map_or(&[][..], |named| named);
         if !named.is_empty() {
-            // A package knows its own modules best.
+            // The nearest enclosing package's explicit mapping takes precedence.
             for directory in self.all_around(asking) {
                 let mut found = Only::Nothing;
                 let own = named.iter().filter(|(package, _)| *package == directory);
@@ -276,19 +266,19 @@ impl Modules {
         }
         let ending = self.endings.get(path);
         match (found, ending) {
-            // What is not known could lead to another file with this name.
+            // An unread file could add a search root exposing a different suffix match.
             (Only::One(file), None) => Found::File(file),
             (Only::One(file), Some(other)) if self.is_sure || *other == Some(file) => {
                 Found::File(file)
             }
-            // A name with several parts is hardly there by chance.
+            // A bare filename is too weak for suffix-only lookup.
             (Only::Nothing, Some(Some(file))) if path.contains('/') => Found::File(*file),
             (Only::Nothing, None) if path.split('/').count() <= MAX_ENDING => Found::Outside,
             _ => Found::Open,
         }
     }
 
-    /// The module that a name made from the name of the file stands for. `ending` is behind it.
+    /// Resolves a suffix appended to the importing file's module name.
     pub(crate) fn find_near(&self, asking: u32, ending: &str) -> Found {
         let path = ending.replace('.', "/");
         let name = path.trim_matches('/');
@@ -296,7 +286,7 @@ impl Modules {
         let Some(parts) = parts.collect::<Option<Vec<_>>>() else {
             return Found::Outside;
         };
-        // The module is next to the file or below it, and `init.lua` can stand for its directory.
+        // `init.lua` can name its directory, so consider both sibling and child modules.
         let (home, own) = self.homes[asking as usize];
         let other = match own == self.init {
             true => Some(self.around[home as usize]).filter(|around| *around != NONE),

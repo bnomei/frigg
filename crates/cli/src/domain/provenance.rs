@@ -1,7 +1,4 @@
-//! Normalized workload metadata emitted by MCP tool invocations.
-//!
-//! Bounds repository ids, query text, and timing fields into compact workload records attached to
-//! MCP tool responses for observability without leaking full request payloads.
+//! MCP workload provenance: repository scope, precision, fallback reasons, and stage timings.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -270,7 +267,7 @@ pub struct WorkloadRepositoryScope {
 }
 
 impl WorkloadRepositoryScope {
-    /// Builds scope metadata; truncates id list and id text for workload payload bounds.
+    /// Record the full repository count before truncating the ID list and individual IDs.
     pub fn new(repository_scope: WorkloadRepositoryScopeKind, repository_ids: Vec<String>) -> Self {
         let repository_count = repository_ids.len();
         let repository_ids = bounded_repository_ids(repository_ids, WORKLOAD_REPOSITORY_ID_LIMIT);
@@ -320,7 +317,6 @@ pub struct WorkloadStageSample {
 }
 
 impl WorkloadStageSample {
-    /// Builds a stage timing/cardinality sample from already-bounded u64 counters.
     pub const fn new(elapsed_us: u64, input_count: u64, output_count: u64) -> Self {
         Self {
             elapsed_us,
@@ -329,7 +325,6 @@ impl WorkloadStageSample {
         }
     }
 
-    /// Convenience alias for constructing samples from u64 stage counters.
     pub fn from_u64s(elapsed_us: u64, input_count: u64, output_count: u64) -> Self {
         Self {
             elapsed_us,
@@ -389,7 +384,6 @@ impl WorkloadStageAttribution {
         }
     }
 
-    /// Records candidate intake stage timing and cardinality.
     pub fn with_candidate_intake(
         mut self,
         elapsed_us: usize,
@@ -401,7 +395,6 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records freshness-validation stage timing and cardinality.
     pub fn with_freshness_validation(
         mut self,
         elapsed_us: usize,
@@ -413,13 +406,11 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records lexical/scan stage timing and cardinality.
     pub fn with_scan(mut self, elapsed_us: usize, input_count: usize, output_count: usize) -> Self {
         self.scan = WorkloadStageSample::bounded_from_usizes(elapsed_us, input_count, output_count);
         self
     }
 
-    /// Records path-witness scoring stage timing and cardinality.
     pub fn with_witness_scoring(
         mut self,
         elapsed_us: usize,
@@ -431,7 +422,6 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records graph-expansion stage timing and cardinality.
     pub fn with_graph_expansion(
         mut self,
         elapsed_us: usize,
@@ -443,7 +433,6 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records semantic-retrieval stage timing and cardinality.
     pub fn with_semantic_retrieval(
         mut self,
         elapsed_us: usize,
@@ -455,7 +444,6 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records multi-channel anchor blending stage timing and cardinality.
     pub fn with_anchor_blending(
         mut self,
         elapsed_us: usize,
@@ -467,7 +455,6 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records document-aggregation stage timing and cardinality.
     pub fn with_document_aggregation(
         mut self,
         elapsed_us: usize,
@@ -479,7 +466,6 @@ impl WorkloadStageAttribution {
         self
     }
 
-    /// Records final diversification stage timing and cardinality.
     pub fn with_final_diversification(
         mut self,
         elapsed_us: usize,
@@ -519,7 +505,7 @@ pub struct NormalizedWorkloadMetadata {
 }
 
 impl NormalizedWorkloadMetadata {
-    /// Builds workload metadata from an MCP tool name, scope, and precision tier.
+    /// Infer tool class and family from the MCP name without retaining the request.
     pub fn new(
         tool_name: &str,
         repository_scope: WorkloadRepositoryScope,
@@ -561,7 +547,6 @@ impl NormalizedWorkloadMetadata {
         )
     }
 
-    /// Replaces the repository scope attached to this workload record.
     pub fn with_repository_scope(mut self, repository_scope: WorkloadRepositoryScope) -> Self {
         self.repository_scope = repository_scope;
         self
@@ -579,13 +564,12 @@ impl NormalizedWorkloadMetadata {
         self
     }
 
-    /// Attaches stage-level timing samples for workload attribution.
     pub fn with_stage_attribution(mut self, stage_attribution: WorkloadStageAttribution) -> Self {
         self.stage_attribution = Some(stage_attribution);
         self
     }
 
-    /// True when a fallback reason was recorded for this invocation.
+    /// Only a reason code marks a fallback; detail text alone does not.
     pub fn has_fallback(&self) -> bool {
         self.fallback_reason.is_some()
     }

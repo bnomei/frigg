@@ -1,7 +1,4 @@
-//! Human formatting for index, semantic refresh, and path-level progress events.
-//!
-//! This module preserves the structured event contract while grouping repository, snapshot,
-//! semantic, and file-delta fields into compact terminal rows.
+//! Progress events and terminal rows for index plans, semantic refreshes, and path changes.
 
 use std::collections::HashSet;
 use std::io;
@@ -697,7 +694,6 @@ fn progress_storage_checkpoint_detail(event: &IndexProgressEvent) -> Option<Stri
         .map(|snapshot| format!("manifest checkpoint {}", short_identifier(snapshot)))
 }
 
-/// Emits one UI-agnostic index progress snapshot through the CLI output policy.
 pub(crate) fn emit_index_progress_event(
     output: CliOutput,
     event: IndexProgressEvent,

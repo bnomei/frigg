@@ -1,7 +1,4 @@
-//! Atomic retrieval projection bundle replace, load, and freshness checks.
-//!
-//! Replaces or loads the full projection family set atomically and verifies required families
-//! before search serves a snapshot.
+//! Atomic projection bundle writes and snapshot selection by family version and SCIP input.
 
 use crate::domain::{FriggError, FriggResult};
 use crate::storage::{
@@ -27,10 +24,10 @@ const REQUIRED_RETRIEVAL_PROJECTION_FAMILIES: &[&str] = &[
     "path_anchor_sketch",
 ];
 
-/// A snapshot whose rows the next one can take over, except those of files that differ.
+/// Snapshot whose unchanged blocks can be reused by an incremental index.
 pub(crate) struct ProjectionBase {
     pub(crate) snapshot_id: String,
-    /// Files whose rows are of another text than the one in the file list of the snapshot.
+    /// Paths whose projected content differs from the manifest.
     pub(crate) outdated_paths: Vec<String>,
     heads: BTreeMap<String, StoredHead>,
 }
@@ -117,9 +114,8 @@ impl Storage {
             })
     }
 
-    /// Returns the newest snapshot that has search rows of the expected versions. The files of a
-    /// snapshot are stored before its rows, so while an index run builds them this is the snapshot
-    /// before it. Rows of other versions do not count, because each query would build them again.
+    /// Selects the newest snapshot with the expected family versions. A newer manifest
+    /// may already be visible while its projections are still being built.
     pub(crate) fn load_newest_searchable_snapshot_id(
         &self,
         repository_id: &str,
@@ -194,7 +190,6 @@ impl Storage {
 }
 
 impl StorageSession {
-    /// Session-scoped atomic replace of the full retrieval projection bundle for a snapshot.
     pub(crate) fn replace_retrieval_projection_bundle_for_repository_snapshot(
         &mut self,
         repository_id: &str,
@@ -205,8 +200,7 @@ impl StorageSession {
             normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
 
         let bundle = encode_bundle(bundle)?;
-        // Blocks are looked up before they are written. Taking the write lock first keeps another
-        // process from changing them in between.
+        // Lock before lookup so another writer cannot replace blocks before reuse.
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -226,8 +220,7 @@ impl StorageSession {
         Ok(())
     }
 
-    /// Replaces the bundle of `snapshot_id`, unless the repository has a newer snapshot by now.
-    /// Returns whether it was written.
+    /// Returns `false` without writing if `snapshot_id` is no longer the latest manifest.
     pub(crate) fn replace_retrieval_projection_bundle_if_latest_snapshot(
         &mut self,
         repository_id: &str,
@@ -254,9 +247,8 @@ impl StorageSession {
         Ok(true)
     }
 
-    /// Returns the newest snapshot with rows of the expected versions, if they were built from the
-    /// SCIP files that `scip_key` names and no list of them is damaged. With `snapshot_id` it returns
-    /// this one or none.
+    /// Checks the requested snapshot or the newest with matching family versions.
+    /// A different SCIP key or damaged block list disqualifies the base without fallback.
     pub(crate) fn load_projection_base(
         &self,
         repository_id: &str,
@@ -283,7 +275,7 @@ impl StorageSession {
         if !heads.values().all(can_be_taken_over) {
             return Ok(None);
         }
-        // Every head of a snapshot has the same.
+        // All family heads in a bundle share the same outdated paths.
         let outdated_paths = heads
             .values()
             .next()
@@ -296,12 +288,11 @@ impl StorageSession {
         }))
     }
 
-    /// Stores the rows of a snapshot as those of `base` with some changes. Returns `false` without
-    /// storing anything if rows of `base` are damaged, or another process replaced them.
+    /// Publishes an incremental bundle. Returns `false` without writing if the base
+    /// fails validation or another writer changes its heads.
     ///
-    /// `bundle` has the heads and rows of the families that were built again, the search terms and
-    /// anchors of `files`, and rows without a head of the files that it names for them. A removed file
-    /// has none.
+    /// A head in `bundle` replaces its whole family. Other families replace only rows for
+    /// `files` or the bundle's family-specific paths. Deleted files supply no new rows.
     pub(crate) fn change_retrieval_projections_of_snapshot(
         &mut self,
         repository_id: &str,
@@ -345,7 +336,7 @@ impl StorageSession {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(failed)?;
-        // Blocks stay as long as a head lists them, so those of the base are still there with it.
+        // Recheck under the write lock: unchanged heads keep reused blocks alive.
         let heads = load_heads(&tx, repository_id, &base.snapshot_id, None).map_err(failed)?;
         if heads != base.heads {
             return Ok(false);
@@ -355,8 +346,7 @@ impl StorageSession {
         Ok(true)
     }
 
-    /// Loads the `wanted` rows of a family. Returns `None` if the rows of `base` are damaged, or another
-    /// process deleted them.
+    /// Returns `None` if the base family was deleted or its rows fail integrity checks.
     pub(crate) fn load_rows_of_base<R: ProjectionRow>(
         &self,
         base: &ProjectionBase,
@@ -372,7 +362,6 @@ impl StorageSession {
         Ok(rows.map(|(_, rows)| rows))
     }
 
-    /// Session-scoped freshness check against heuristic versions per family and the SCIP files.
     pub(crate) fn stale_or_missing_retrieval_projection_families_for_repository_snapshot(
         &self,
         repository_id: &str,

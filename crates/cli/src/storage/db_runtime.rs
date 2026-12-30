@@ -1,6 +1,4 @@
-//! SQLite connection helpers, manifest loaders, and schema compatibility checks.
-//!
-//! Opens connections with a shared busy-timeout policy; rejects stale schema versions so callers rebuild regenerable index state instead of migrating in place.
+//! SQLite connection policy, request-local reuse and snapshot lookups.
 
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
@@ -165,9 +163,8 @@ pub(super) fn load_semantic_head_snapshot_ids_for_repository(
         })
 }
 
-/// A connection that the request on this thread uses again after it is dropped. To open one, SQLite
-/// reads the whole schema, and closing the last one removes the files of the write-ahead log. A
-/// question reads the database in about six places.
+/// On drop, returns an idle connection to the current thread's request pool.
+/// Connections with an open transaction are never reused.
 #[derive(Debug)]
 pub(crate) struct RequestConnection(Option<OpenDatabase>);
 
@@ -175,17 +172,16 @@ pub(crate) struct RequestConnection(Option<OpenDatabase>);
 struct OpenDatabase {
     conn: Connection,
     path: PathBuf,
-    /// An open connection keeps reading a file that was replaced since.
+    /// A replacement at the same path must not reuse the old file's connection.
     file: Option<(u64, u64)>,
 }
 
 thread_local! {
-    /// Connections that the request on this thread does not use right now. `None` when the thread
-    /// answers no request, and then a connection closes as soon as it is dropped.
+    /// `None` outside a request, where dropping a handle closes its connection.
     static IDLE_CONNECTIONS: RefCell<Option<Vec<OpenDatabase>>> = const { RefCell::new(None) };
 }
 
-/// Runs a request that keeps its connections open until it ends.
+/// Scopes reuse to one request, restoring the enclosing pool even on unwind.
 pub(crate) fn with_open_connections<T>(request: impl FnOnce() -> T) -> T {
     struct Restore(Option<Vec<OpenDatabase>>);
     impl Drop for Restore {
@@ -240,14 +236,13 @@ pub(super) fn open_existing_connection(path: &Path) -> FriggResult<RequestConnec
     Ok(RequestConnection(Some(database)))
 }
 
-/// Device and inode.
 #[cfg(unix)]
 fn file_id(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Some((metadata.dev(), metadata.ino()))
 }
 
-/// Windows does not replace a file that is open.
+/// On non-Unix platforms the pool matches connections by path alone.
 #[cfg(not(unix))]
 fn file_id(_metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     None
@@ -300,8 +295,7 @@ pub(super) fn open_connection(path: &Path) -> FriggResult<Connection> {
                 path.display()
             ))
         })?;
-    // A transaction that has read something and then wants to write does not wait for another writer:
-    // SQLite fails at once, whatever the busy timeout is. So transactions take the write lock first.
+    // Upgrading a read transaction to a writer can bypass the busy timeout.
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     let busy_timeout_ms = sqlite_busy_timeout_ms()?;
     conn.busy_timeout(Duration::from_millis(busy_timeout_ms))

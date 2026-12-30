@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Integration tests for MCP tool handlers wired through the production server stack.
+//! Shared repository fixtures for exercising MCP handlers through `FriggMcpServer`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,8 +80,7 @@ async fn server_for_fixture() -> FriggMcpServer {
     server
 }
 
-/// Most tests here are about the answers that Frigg finds without a precise index, or with the
-/// one that a test writes. Frigg's own indexes would replace them as soon as they are ready.
+/// Disable generators by default so attachment preserves a missing or fixture-supplied precise index.
 async fn attach_session_repositories(server: &FriggMcpServer) {
     let Ok(listed) = server
         .list_repositories(Parameters(ListRepositoriesParams {}))

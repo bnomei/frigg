@@ -98,7 +98,7 @@ fn a_request_uses_one_connection_and_sees_every_change() -> FriggResult<()> {
         assert_eq!(count_repositories(&storage)?, 1);
         assert_eq!(opened_connections(), 1);
 
-        // A connection that still reads would keep the log from being emptied.
+        // A leaked read transaction would prevent WAL truncation.
         let busy: i64 = other_program
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
             .expect("checkpoint");
@@ -147,7 +147,7 @@ fn a_connection_of_a_request_ends_with_it_and_stays_on_its_thread() -> FriggResu
                 assert_eq!(opened_connections(), 2, "a thread shares nothing");
             });
         });
-        // The log exists for as long as a connection is open.
+        // The pooled connection keeps the WAL open until the request ends.
         assert!(db_path.with_extension("sqlite3-wal").exists());
     });
     assert!(!db_path.with_extension("sqlite3-wal").exists());
@@ -329,8 +329,7 @@ fn initialize_is_idempotent() -> FriggResult<()> {
 fn initialize_replaces_the_schema_of_an_older_frigg() -> FriggResult<()> {
     let db_path = temp_db_path("init-outdated-schema");
     let conn = open_test_connection(&db_path)?;
-    // As in version 11: `repository` had other columns, and a sqlite-vec table stood beside the
-    // ordinary tables that hold its data.
+    // Simulate a sqlite-vec virtual table and its backing table without loading the extension.
     conn.execute_batch(
         r#"
         CREATE TABLE schema_version (
@@ -354,7 +353,7 @@ fn initialize_replaces_the_schema_of_an_older_frigg() -> FriggResult<()> {
     )
     .map_err(|err| FriggError::Internal(format!("failed to seed outdated schema: {err}")))?;
 
-    // The connection above stays open, as a running server's would.
+    // Keep a second connection open across schema replacement.
     let storage = Storage::new(&db_path);
     storage.initialize()?;
     storage.verify_runtime_readiness()?;

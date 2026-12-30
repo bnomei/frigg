@@ -1,4 +1,6 @@
 #!/bin/sh
+# Exercise pinned and latest installs offline. A bad checksum must fail
+# before the installer writes an executable.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

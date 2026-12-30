@@ -1,5 +1,4 @@
-//! Shared execution-state types for the MCP server: symbol corpora, cached SCIP data,
-//! navigation target resolution envelopes, and per-tool execution result bundles.
+//! MCP runtime tasks, symbol corpora, SCIP snapshots, navigation targets, and tool results.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::mem::{size_of, size_of_val};
@@ -25,7 +24,7 @@ use rmcp::handler::server::wrapper::Json;
 use serde_json::Value;
 use tracing::info;
 
-/// One source file of a corpus.
+/// Source revision and contiguous symbol range within a repository corpus.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct CorpusSourceFile {
@@ -34,9 +33,8 @@ pub(crate) struct CorpusSourceFile {
     /// Hash of the content. `None` for a file that could not be read.
     pub hash: Option<blake3::Hash>,
     pub parsed: bool,
-    /// The symbols are missing, because an index run was still to store them.
+    /// Symbol extraction was deferred to an active index run.
     pub left_to_index: bool,
-    /// Position of its first symbol. The symbols of a file follow each other.
     pub first_symbol: usize,
     pub symbol_count: usize,
 }
@@ -51,8 +49,7 @@ pub(crate) struct RepositorySymbolCorpus {
     pub root_signature: String,
     pub source_paths: Vec<PathBuf>,
     pub source_files: Vec<CorpusSourceFile>,
-    /// Whether files are `left_to_index`. Such a corpus only serves the request that built it, and
-    /// the answer has to say that results can be missing.
+    /// Files marked `left_to_index` require a partial-results notice and a refresh before reuse.
     pub is_incomplete: bool,
     pub symbols: Vec<SymbolDefinition>,
     pub container_symbol_index_by_index: Vec<Option<usize>>,
@@ -63,8 +60,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub positions_by_name: Vec<usize>,
     /// Full name of each symbol, such as `App\\Report::send`, where its language has one.
     pub canonical_symbol_names: Vec<Option<Box<str>>>,
-    /// Positions of PHP symbols that have a full name, ordered by it without regard to case, then
-    /// by stable id. Lookups of Blood and Goose start from the short name.
+    /// PHP symbols sorted by case-insensitive full name, then stable id. Blood and Goose
+    /// lookups start from the short name instead.
     pub positions_by_canonical_name: Vec<usize>,
     pub rust_symbol_context_by_index: Vec<Option<RustSymbolContext>>,
     pub rust_implementation_facts: Vec<RustImplementationFact>,
@@ -228,9 +225,9 @@ pub(crate) struct SymbolCandidate {
     pub path_class: &'static str,
     pub repository_id: String,
     pub root: PathBuf,
-    /// The id to show. A symbol that the outlines lack has the one of the index.
+    /// Uses the index id for symbols missing from the outline.
     pub id: String,
-    /// The kind to show. An index has more of them than the outlines.
+    /// The index may distinguish more symbol kinds than the outline.
     pub kind: String,
     pub symbol: SymbolDefinition,
 }
@@ -242,9 +239,9 @@ pub(crate) struct ResolvedSymbolTarget {
     pub corpus: Arc<RepositorySymbolCorpus>,
     pub candidate_count: usize,
     pub selected_rank_candidate_count: usize,
-    /// If only a name was asked for, a file of every other language in which a symbol has that name.
+    /// For name-only queries, one example path per other language declaring the same name.
     pub namesakes: Vec<String>,
-    /// The symbol of the precise data that stands at the place in the request.
+    /// Precise symbol at the requested cursor, if known.
     pub precise_symbol: Option<PreciseSymbolRecord>,
 }
 
@@ -273,15 +270,13 @@ pub(crate) struct DirectPreciseNavigationTarget {
 pub(crate) enum NavigationTargetSelection {
     Resolved(Box<ResolvedSymbolTarget>),
     DisambiguationRequired(DisambiguationRequiredSymbolTarget),
-    /// The name means something that the repository does not declare. If that is sure, an answer
-    /// without a declaration is complete.
+    /// Only a confirmed external target can justify a complete result with no local declaration.
     Outside {
         is_sure: bool,
-        /// The symbol of the precise data, if all its places mean the same thing.
+        /// Available when precise occurrences agree on one symbol.
         uses: Option<Box<DirectPreciseNavigationTarget>>,
     },
-    /// Nobody knows what the name means, and no symbol in the outlines fits. Or it is `Self`, and
-    /// stands for this type.
+    /// No matching symbol. For `Self`, the payload can identify an undeclared type.
     Unresolved(Option<Box<UndeclaredType>>),
 }
 
@@ -291,8 +286,7 @@ pub(crate) struct ResolvedNavigationTarget {
     pub symbol_query: String,
     pub selection: NavigationTargetSelection,
     pub resolution_source: &'static str,
-    /// The precise data that the target was looked up in, if it was. The answer has to use the same,
-    /// because Frigg can finish its own index in between.
+    /// Keep the graph used for resolution even if a new index finishes before the response.
     pub precise_graph: Option<CachedPreciseGraph>,
 }
 
@@ -356,8 +350,7 @@ const RUNTIME_TASK_RECENT_LIMIT: usize = 16;
 /// Phase of a precise generation that has not found an installed tool yet.
 pub const PRECISE_TOOL_LOOKUP_PHASE: &str = "precise_tool_lookup";
 
-/// Tracks in-flight and recently completed runtime work so long-lived servers can coordinate
-/// background activity without duplicating the same repository task.
+/// Coordinates active repository tasks and retains a bounded history for status reports.
 #[derive(Debug, Default)]
 pub struct RuntimeTaskRegistry {
     next_sequence: u64,
@@ -616,8 +609,8 @@ impl RuntimeTaskGuard {
             .expect("runtime task guard should hold an active task id")
     }
 
-    /// Ends the task successfully and starts one of another kind for the same repository, unless one
-    /// of that kind is active. No request can see a moment in which neither task is active.
+    /// Atomically hands off successful work to the next task kind for this repository.
+    /// Returns `None` if that kind is already active or the original task is missing.
     pub fn succeed_and_continue_as(
         mut self,
         kind: RuntimeTaskKind,
@@ -707,9 +700,7 @@ pub(crate) struct SearchSymbolExecution {
     pub effective_limit: Option<usize>,
 }
 
-/// Symbol of a corpus after navigation-aware rank, path-class rank, and context rank are assigned.
-///
-/// A short name can match thousands of symbols, so only those on the page become a `SymbolMatch`.
+/// Borrows a ranked candidate so only symbols on the requested page need an owned `SymbolMatch`.
 pub(crate) struct RankedSymbolMatch<'a> {
     pub rank: u8,
     pub path_class_rank: u8,
@@ -720,13 +711,12 @@ pub(crate) struct RankedSymbolMatch<'a> {
     pub path_class: &'static str,
 }
 
-/// Relative paths and path classes of the files whose symbols one request ranks. A file can have a
-/// million of them.
+/// Request-local path classifications keyed by shared corpus path pointers.
 #[derive(Default)]
 pub(crate) struct RankedFiles(HashMap<*const Path, (Arc<str>, &'static str)>);
 
 impl RankedFiles {
-    /// Path and path class of a file by the path that its symbols share, or what `read` returns.
+    /// The corpus must keep each path allocation alive while its pointer is a cache key.
     pub(crate) fn get_or_read(
         &mut self,
         path: &Arc<Path>,
@@ -742,7 +732,7 @@ impl RankedSymbolMatch<'_> {
         &self.corpus.symbols[self.symbol_index]
     }
 
-    /// What tells two rows of an answer apart, in the order that sorts equally ranked ones.
+    /// Row identity and deterministic tie-breaker for equally ranked symbols.
     pub(crate) fn row_key(&self) -> (&str, &str, usize, &'static str, &str) {
         let symbol = self.symbol();
         (
@@ -804,13 +794,12 @@ pub(crate) struct PreciseIngestStats {
     pub artifacts_failed: usize,
     pub artifacts_failed_bytes: u64,
     pub failed_artifacts: Vec<PreciseArtifactFailureSample>,
-    /// The [`RESOLVERS`](crate::languages::RESOLVERS) whose index is missing here and will be ready
-    /// shortly, for example because of an edit.
+    /// [`RESOLVERS`](crate::languages::RESOLVERS) with pending indexes absent from this graph.
     pub being_written: Vec<&'static str>,
 }
 
 impl PreciseIngestStats {
-    /// Counts the files of another set too.
+    /// Merges artifact diagnostics, leaving pending resolver names unchanged.
     pub(crate) fn add(&mut self, other: &Self) {
         self.candidate_directories
             .extend_from_slice(&other.candidate_directories);
@@ -844,38 +833,34 @@ pub(crate) struct FindReferencesResourceBudgets {
 /// SCIP data of one repository and what it was loaded from.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedPreciseGraph {
-    /// The data of all parts.
+    /// Combined graph of the current parts only.
     pub graph: Arc<SymbolGraph>,
     pub ingest_stats: PreciseIngestStats,
     pub discovery: ScipArtifactDiscovery,
     pub coverage_mode: PreciseCoverageMode,
     pub parts: Vec<Arc<LoadedScipFiles>>,
-    /// What indexes contained that are outdated now. No request sees it, but most of it is still
-    /// true for the next index.
+    /// Superseded parts available for incremental rebuilds, never for serving queries.
     pub outdated: Vec<Arc<LoadedScipFiles>>,
 }
 
-/// SCIP files that are loaded together, so that a change of other files leaves their data as it is.
-///
-/// The files in `.frigg/scip` are one such set, and each index that Frigg makes itself is another.
+/// Independently reloadable SCIP group: `.frigg/scip` or one built-in resolver's index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScipFileSet {
-    /// The one of the [`RESOLVERS`](crate::languages::RESOLVERS) that made these files.
+    /// Built-in resolver name, absent for external artifacts.
     pub resolver: Option<&'static str>,
     pub discovery: ScipArtifactDiscovery,
     /// Size and modification time of the precise config, which can exclude SCIP files.
     pub config_digest: Option<(u64, Option<u64>)>,
 }
 
-/// What a set of SCIP files contains.
+/// Parsed graph and coverage evidence for one SCIP group.
 #[derive(Debug, Clone)]
 pub(crate) struct LoadedScipFiles {
     pub files: ScipFileSet,
     pub graph: SymbolGraph,
-    /// The languages of the source files in it.
     pub languages: BTreeSet<SymbolLanguage>,
     pub ingest_stats: PreciseIngestStats,
-    /// The hashes of the documents by path, for an index that Frigg makes itself.
+    /// Per-path document hashes for built-in indexes.
     pub document_hashes: HashMap<String, String>,
 }
 
@@ -972,7 +957,7 @@ impl DeterministicSignatureHasher {
         }
     }
 
-    /// Field delimiter so adjacent string/u64 writes cannot collide.
+    /// Separates fields with a byte that cannot occur in a UTF-8 string.
     pub(crate) fn write_separator(&mut self) {
         self.write_bytes(&[0xff]);
     }

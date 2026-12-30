@@ -1,7 +1,4 @@
-//! Multi-language gate (`surface=lang`) over real non-Rust fixture trees.
-//!
-//! Trees live under `tests/fixtures/futura_lang/{php,ts,python}/` — multi-file
-//! application-shaped fixtures (not stray single files inside the Rust monorepo).
+//! Text and symbol search in separate PHP, TypeScript, and Python fixture workspaces.
 
 use std::path::Path;
 use std::sync::Mutex;

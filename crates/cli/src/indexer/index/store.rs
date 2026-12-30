@@ -1,7 +1,4 @@
-//! Manifest persistence adapter that maps indexer manifest operations onto storage tables.
-//!
-//! Translates repository manifest snapshots and file digests into storage writes so index
-//! execution can treat persistence as a narrow adapter instead of scattering SQL details.
+//! Converts between indexer file digests and SQLite manifest records.
 
 use std::path::{Path, PathBuf};
 
@@ -12,21 +9,20 @@ use super::super::manifest::{file_digest_to_manifest_entry, file_digests};
 use super::super::{FileDigest, RepositoryManifest};
 
 #[derive(Debug, Clone)]
-/// Thin indexer-facing wrapper around storage that speaks in repository manifest terms instead of
-/// raw persistence tables.
+/// Snapshot persistence for callers that do not need a multi-phase index session.
 pub struct ManifestStore {
     storage: Storage,
 }
 
 impl ManifestStore {
-    /// Opens a manifest store backed by the SQLite storage database at `db_path`.
+    /// Records the database path without opening it.
     pub fn new(db_path: impl Into<PathBuf>) -> Self {
         Self {
             storage: Storage::new(db_path),
         }
     }
 
-    /// Initializes all storage tables required for manifest and semantic persistence.
+    /// Initializes empty storage or rebuilds an older Frigg schema.
     pub fn initialize(&self) -> FriggResult<()> {
         self.storage.initialize()
     }
@@ -42,7 +38,6 @@ impl ManifestStore {
             .upsert_repository(repository_id, root_path, display_name)
     }
 
-    /// Persists one manifest snapshot for a repository.
     pub fn persist_snapshot_manifest(
         &self,
         repository_id: &str,
@@ -57,7 +52,7 @@ impl ManifestStore {
             .upsert_manifest(repository_id, snapshot_id, &manifest_entries)
     }
 
-    /// Loads the file digest set stored under `snapshot_id`, unless there is none or it is damaged.
+    /// Missing or damaged file lists return `None`.
     pub fn load_snapshot_manifest(
         &self,
         snapshot_id: &str,
@@ -67,7 +62,7 @@ impl ManifestStore {
             .map(|entries| entries.map(file_digests))
     }
 
-    /// Returns the newest manifest snapshot recorded for `repository_id`.
+    /// A damaged latest snapshot returns `None` rather than an older snapshot.
     pub fn load_latest_manifest_for_repository(
         &self,
         repository_id: &str,
@@ -83,7 +78,7 @@ impl ManifestStore {
             })
     }
 
-    /// Deletes one manifest snapshot and any dependent rows retained by storage policy.
+    /// Also removes rows linked by cascading foreign keys.
     pub fn delete_snapshot(&self, snapshot_id: &str) -> FriggResult<()> {
         self.storage.delete_snapshot(snapshot_id)
     }

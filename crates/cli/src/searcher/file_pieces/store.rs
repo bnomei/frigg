@@ -1,7 +1,5 @@
-//! Keeps the pieces of the files that searches ask for.
-//!
-//! One thread collects them after the answer, so no search takes longer because of it. Only a question
-//! that searches the files several times notes them while it reads, because its next search gains more.
+//! Process-wide trigram cache for native scans. A background collector refreshes stale filters;
+//! multi-pass searches can populate them inline for reuse in later passes.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -24,30 +22,28 @@ use super::super::scan_engine::{decode, searched_text, without_byte_order_mark};
 use super::super::{Moment, SearchCandidateFile, SearchCandidateFiles};
 use super::{MAX_BITS, Needed, PieceSet};
 
-/// Heap budget for the sets of all files.
+/// Shared heap budget for cached filters.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-/// A larger file has one set per block of this size. A block ends where a line ends.
+/// Target block size; extend to the next line boundary so matches cannot straddle blocks.
 const BLOCK_BYTES: usize = 64 * 1024;
-/// Blocks next to each other are read at once up to this size.
+/// Coalesce adjacent reads up to this size.
 const READ_BYTES: u64 = 1024 * 1024;
-/// The least time after which the next edit gives a file a new time. Edits through a memory map do so
-/// only once until the system writes them to disk.
+/// Minimum wait before trusting change times: successive mmap edits can share a timestamp
+/// until dirty pages reach disk.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
-/// What writing itself can take.
+/// Writeback allowance beyond the kernel's dirty-page age and polling interval.
 const WRITE_TIME: Duration = Duration::from_secs(25);
 const KEEP_UNUSED: Duration = Duration::from_secs(15 * 60);
 
-/// The set of a file that every search has to read.
+/// Never skip files on filesystems with unreliable change times.
 const ANY_PIECE: [u64; 1] = [u64::MAX];
 
-/// Whether another change would give the file another time. `settled` comes from [`settled_before`].
 fn is_settled(state: &FileState, settled: SystemTime) -> bool {
     let settled = settled.duration_since(UNIX_EPOCH);
     settled.is_ok_and(|time| state.changed.0 < time.as_secs() as i64)
 }
 
-/// Files that last changed before this time get a new one with the next edit. Every search asks again,
-/// because the settings change, for example when a laptop loses power.
+/// Recompute the cache eligibility cutoff per scan because writeback settings can change.
 pub(in crate::searcher) fn settled_before(now: SystemTime) -> SystemTime {
     let setting = |name| {
         let value = std::fs::read_to_string(Path::new("/proc/sys/vm").join(name));
@@ -62,8 +58,8 @@ pub(in crate::searcher) fn settled_before(now: SystemTime) -> SystemTime {
     settled.unwrap_or(UNIX_EPOCH)
 }
 
-/// Linux writes edits to disk that are older than `age`, and looks for them once per `interval`, both in
-/// hundredths of a second. With 0 it never looks, so no file ever settles.
+/// Linux reports age and interval in centiseconds. A zero interval disables periodic
+/// writeback, so no file qualifies as settled.
 fn settled_after(age: u64, interval: u64) -> Option<Duration> {
     let written = Duration::from_millis(10 * (age + interval));
     (interval > 0).then(|| SETTLED_AFTER.max(written + WRITE_TIME))
@@ -107,8 +103,7 @@ pub(in crate::searcher) struct KnownBlocks {
 }
 
 impl KnownBlocks {
-    /// Reads `lines` of the file at `path`. Returns `None` if they cannot be read or if the file has
-    /// changed.
+    /// Reject failed or stale partial reads so the scanner can retry the whole file.
     pub(in crate::searcher) fn read(
         &self,
         root: &Path,
@@ -120,7 +115,7 @@ impl KnownBlocks {
         file.seek(SeekFrom::Start(lines.bytes.start)).ok()?;
         content.resize((lines.bytes.end - lines.bytes.start) as usize, 0);
         file.read_exact(content).ok()?;
-        // An edit in the meantime has left the file in another state.
+        // Validate after reading: an edit can invalidate both offsets and skipped blocks.
         let state = FileState::of(&file.metadata().ok()?);
         (state == Some(self.state)).then_some(())
     }
@@ -166,7 +161,7 @@ impl FilePieces {
         self.seen_at.load(Ordering::Relaxed) >= listed_at.0
     }
 
-    /// A map has at worst about as many free places as entries.
+    /// Include an allowance for unused hash table slots in the heap estimate.
     fn bytes(&self) -> usize {
         let place = 2 * size_of::<(u64, Arc<KeptPieces>)>() + size_of::<KeptPieces>();
         place + self.sets.bytes()
@@ -208,17 +203,16 @@ impl FilePieces {
     }
 }
 
-/// The pieces of one file, once they are collected. All lists with the file share them.
+/// Per-file filter and freshness state shared across candidate lists.
 #[derive(Debug, Default)]
 pub(in crate::searcher) struct KeptPieces {
     known: RwLock<Option<FilePieces>>,
-    /// The last [`Moment`] at which a search found the file in a new state.
+    /// Last observation of a changed file too recent to cache.
     unsettled_at: AtomicU64,
 }
 
 impl KeptPieces {
-    /// Notes that the file is in this state. `at` is from before that was looked up, and `settled` comes
-    /// from [`settled_before`].
+    /// Advance freshness only for matching state. `at` must precede the metadata read.
     pub(in crate::searcher) fn confirm(&self, state: FileState, at: Moment, settled: SystemTime) {
         match &*self.known.read().unwrap_or_else(PoisonError::into_inner) {
             Some(known) if known.state == state => {
@@ -232,22 +226,19 @@ impl KeptPieces {
     }
 }
 
-/// Files to collect, and when a search listed them.
+/// Refresh batch and the start of its listing, used to reject older observations.
 type Listed = (Vec<OutdatedFiles>, Moment);
-/// The root of a repository, and files of it.
 type OutdatedFiles = (PathBuf, Vec<Arc<SearchCandidateFile>>);
 
-/// The pieces of files that were searched in the last minutes, for all repositories.
+/// Budgeted cache shared across repositories, keyed by a randomized absolute-path hash.
 pub(in crate::searcher) struct FilePiecesStore {
-    /// By the hash of the path. Among 100,000 files, two have the same one in fewer than one of a
-    /// billion runs.
     files: RwLock<HashMap<u64, Arc<KeptPieces>>>,
     hasher: RandomState,
     bytes: AtomicUsize,
     collector: SyncSender<Listed>,
 }
 
-/// What the store says about a file that a search has listed.
+/// Scan decision for a candidate at the current listing time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::searcher) enum Known {
     CannotMatch,
@@ -256,7 +247,7 @@ pub(in crate::searcher) enum Known {
     MayMatchIn(KnownBlocks),
     /// The file is new or has changed, so its pieces should be collected.
     Outdated,
-    /// The file does not fit any more or has just changed. Every search reads it.
+    /// Scan without collecting a filter: budget, platform, or freshness precludes reuse.
     LeftOut,
 }
 
@@ -278,7 +269,7 @@ impl FilePiecesStore {
         STORE.get_or_init(|| {
             let (store, listed) = Self::new();
             let store: &'static Self = Box::leak(Box::new(store));
-            // Without the thread nobody receives the lists, and every file is read as before.
+            // Collector startup failure leaves uncached files on the normal scan path.
             _ = std::thread::Builder::new()
                 .name("frigg-file-pieces".to_owned())
                 .spawn(move || store.keep_up(&listed));
@@ -286,7 +277,7 @@ impl FilePiecesStore {
         })
     }
 
-    /// A list of files, each with what earlier searches found out about it.
+    /// Attach shared filter handles without changing candidate order.
     pub(in crate::searcher) fn list(&self, files: Vec<(String, PathBuf)>) -> SearchCandidateFiles {
         let keys = files.iter().map(|(_, path)| self.hasher.hash_one(path));
         let keys = keys.collect::<Vec<_>>();
@@ -317,7 +308,7 @@ impl FilePiecesStore {
         self.bytes.load(Ordering::Relaxed) + MAX_BITS / 8 > MAX_BYTES
     }
 
-    /// `listed_at` is when the search began to look at the files.
+    /// Only filters confirmed since `listed_at` may exclude files or blocks.
     pub(in crate::searcher) fn look_up(
         &self,
         file: &SearchCandidateFile,
@@ -334,7 +325,7 @@ impl FilePiecesStore {
         }
     }
 
-    /// Has the pieces of outdated files collected soon.
+    /// Best-effort refresh: a full queue never blocks a search.
     pub(in crate::searcher) fn collect(&self, files: Vec<OutdatedFiles>, listed_at: Moment) {
         _ = self.collector.try_send((files, listed_at));
     }
@@ -370,8 +361,7 @@ impl FilePiecesStore {
         }
     }
 
-    /// Notes the pieces of a file, if they are missing and there is room for them. Returns whether
-    /// `content` has its text then.
+    /// Refresh a missing or stale filter. Only `true` permits reuse of `content` for scanning.
     pub(in crate::searcher) fn add_file(
         &self,
         root: &Path,
@@ -416,8 +406,7 @@ impl FilePiecesStore {
         is_read
     }
 
-    /// Frees the pieces of the files that `replaced` has and no other list, after a new list took its
-    /// place. After a rename of many folders, they would take the room of the files that exist.
+    /// Reclaim filters unique to a superseded listing so renamed trees do not exhaust the budget.
     pub(in crate::searcher) fn forget_unlisted(&self, replaced: &SearchCandidateFiles) {
         for file in replaced.iter() {
             // One reference belongs to the store and one to `replaced`.
@@ -431,7 +420,7 @@ impl FilePiecesStore {
         }
     }
 
-    /// Files that no search lists are deleted, or their repository is closed or idle.
+    /// Expire idle filters but retain handles still referenced by candidate lists.
     fn drop_unused(&self, now: Moment) {
         let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
         let count = files.len();
@@ -452,9 +441,8 @@ impl FilePiecesStore {
     }
 }
 
-/// Reads a file if it has not changed since `settled`. The state is taken before the content, so
-/// an edit in the meantime leaves the file in another state. The last value is whether the file was
-/// read, which makes sense only if its time tells every edit.
+/// Capture settled metadata before reading so a concurrent edit invalidates the filter on
+/// revalidation. The final flag is false when filesystem timestamps cannot be trusted.
 fn read_settled(
     root: &Path,
     path: &Path,
@@ -475,9 +463,8 @@ fn read_settled(
     Ok(Some((state, seen_at, is_read)))
 }
 
-/// Whether the times of the file are always those of its last edit. A network or the host of a
-/// container can tell the times of a moment ago, some file systems have only coarse ones, and tmpfs
-/// does not notice every edit through a memory map.
+/// Allow only known local filesystems: delayed metadata, coarse timestamps, or unreported
+/// mmap writes could otherwise hide an edit.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(unsafe_code)]
 fn is_on_local_disk(file: &File) -> bool {

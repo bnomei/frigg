@@ -1,4 +1,4 @@
-//! Regression tests for safe regex compilation limits, alternation budgets, and deterministic regex match ordering.
+//! Regex resource limits, typed failures, and line-wise semantics during whole-file scans.
 
 use super::*;
 

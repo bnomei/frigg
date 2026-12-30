@@ -1,12 +1,9 @@
-// Writes std.txt: what the resolver has to know about the standard library. On linux/amd64:
+// Generate the resolver's standard library declarations on linux/amd64:
 //
 //	CGO_ENABLED=1 go run std/generate.go > std/std.txt
 //
-// The first line is the version of Go. The resolver takes build tags such as go1.27 from it.
-//
-// Only what can lead back to code of a project is written: types with their exported fields and
-// methods, generic functions, and names with a type of their own. Everything else that a file
-// takes from the standard library cannot mention a type of the project.
+// The release line sets the Go build tags. Package blocks retain types, exported fields and
+// methods, generic functions and named-type constants and variables that can carry project types.
 package main
 
 import (
@@ -40,7 +37,6 @@ func isInternal(path string) bool {
 	return strings.Contains("/"+path+"/", "/internal/") || strings.HasPrefix(path, "vendor/")
 }
 
-// text writes a type. Types of internal packages cannot be named by a project.
 func (w *writer) text(t types.Type) string {
 	return types.TypeString(t, w.qualifier)
 }
@@ -91,6 +87,7 @@ func (w *writer) typeName(name *types.TypeName) {
 		if alias != nil {
 			target, parameters = alias.Rhs(), alias.TypeParams()
 		}
+		// Expand aliases to internal types that clients cannot name directly.
 		if named, ok := target.(*types.Named); !ok || !isInternal(named.Obj().Pkg().Path()) {
 			fmt.Fprintf(&w.out, "type %s%s = %s\n", name.Name(), w.typeParameters(parameters, true), w.text(target))
 			return
@@ -132,7 +129,7 @@ func (w *writer) typeName(name *types.TypeName) {
 	if types.IsInterface(named) {
 		return
 	}
-	// Also what comes from an embedded type without an exported name.
+	// Include methods promoted through unexported fields omitted from the struct.
 	methods := types.NewMethodSet(types.NewPointer(named))
 	for i := range methods.Len() {
 		method := methods.At(i)
@@ -192,7 +189,7 @@ func (w *writer) names(scope *types.Scope, keyword string, isWanted func(types.O
 	}
 }
 
-// The compiler knows this package by itself.
+// The compiler supplies unsafe directly, bypassing normal package imports.
 const unsafeText = `//unsafe
 package unsafe
 type Pointer struct{}
@@ -207,7 +204,7 @@ func main() {
 	}
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
-	// Without the number of the patch, as in go1.27.5.
+	// Release tags omit the patch version.
 	fmt.Fprintln(out, strings.Join(strings.Split(runtime.Version(), ".")[:2], "."))
 	out.WriteString(unsafeText)
 	source := importer.ForCompiler(token.NewFileSet(), "source", nil)

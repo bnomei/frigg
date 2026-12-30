@@ -1,4 +1,4 @@
-//! What names lead to.
+//! PHP reference targets, open names, visibility and implementation links.
 
 mod support;
 
@@ -107,7 +107,7 @@ class Last extends Child {           //= Child#
     ]);
 }
 
-/// A class can have another value than the one above it, unless that one declares a type.
+/// A subclass can replace an inferred value without a native type constraint.
 #[test]
 fn values_of_a_class_can_differ_in_the_classes_below() {
     expect(&[
@@ -149,8 +149,7 @@ function g(Last $last) { $last->make()->run(); (new ($last::MODEL))->run(); } //
     ]);
 }
 
-/// A class with a parent that is not in the repository can have any member. The members of a class
-/// that is not there itself are not there either.
+/// Missing parents can supply project members; an entirely external class is different.
 #[test]
 fn names_are_open_when_the_repository_does_not_settle_them() {
     expect(&[
@@ -182,7 +181,6 @@ foreach (['Later' => 1, 'no name' => 2] as $name => $_) { class_alias('B', $name
     ]);
 }
 
-/// Frigg knows that the file is there, but not what it declares.
 #[test]
 fn names_are_open_when_a_file_cannot_be_read() {
     let code = "<?php class Known {} new Known; new Other; f(); echo C; $a->run(); Other::make();";
@@ -271,7 +269,6 @@ function i(Vendor\Container $a, Gets $b) {
     ]);
 }
 
-/// Code can change a variable without its name.
 #[test]
 fn references_can_change_a_variable() {
     expect(&[
@@ -328,7 +325,6 @@ function d(Child &$one) { change(); $one->look(); $one = new Other; change(); $o
     ]);
 }
 
-/// The key decides what is behind it, as PHP reads the key.
 #[test]
 fn keys_mean_what_they_mean_in_php() {
     expect(&[
@@ -351,7 +347,7 @@ function f() {
     ]);
 }
 
-/// Something that is not certain is said along with what is.
+/// Preserve an open alternative alongside known targets.
 #[test]
 fn names_can_mean_more_than_what_is_known() {
     expect(&[
@@ -390,7 +386,7 @@ class Gives { function __get($name) { return $this->$name(); } function fullName
     ]);
 }
 
-/// A text can name any class, but `null` names none.
+/// A string can identify a class; `null` cannot.
 #[test]
 fn texts_can_name_any_class() {
     expect(&[
@@ -410,7 +406,6 @@ fn texts_can_name_any_class() {
     ]);
 }
 
-/// What comes after some code can happen without it.
 #[test]
 fn code_that_may_not_run_changes_nothing_for_certain() {
     expect(&[
@@ -441,7 +436,7 @@ function f(?Child $child, Ends $ends, $any) { //= Child# Ends#
     ]);
 }
 
-/// An arrow function reads the variables around it, but what it writes to is its own.
+/// Arrow functions capture reads by value; assignments bind locally.
 #[test]
 fn arrow_functions_have_variables_of_their_own() {
     let text = "<?php function f($a, $b) { fn($a) => $a + $b + ($b = 1) + $b; echo $a, $b; }";
@@ -456,7 +451,7 @@ fn arrow_functions_have_variables_of_their_own() {
             symbols.len() - 1
         })
     });
-    // The file, `f`, `$a` and `$b`, then `$a` twice, `$b` and `$b` twice inside, and both again.
+    // Occurrence order distinguishes captured reads from writes to the arrow's own locals.
     assert_eq!(found.collect::<Vec<_>>(), [0, 1, 2, 3, 4, 4, 3, 5, 5, 2, 3]);
 }
 
@@ -510,7 +505,7 @@ $x->other();                                 //= x? Other#other().
     ]);
 }
 
-/// The code declares less than the comment, but nobody can tell whether `A` is a `B`.
+/// The missing hierarchy prevents proving that PHPDoc's `A` satisfies native `B`.
 #[test]
 fn code_says_which_types_of_a_comment_count() {
     expect(&[(
@@ -567,7 +562,7 @@ class B extends Base { use One, Two { g as h; Two::g insteadof One; } private fu
     ]);
 }
 
-/// Who can use a method depends on the class that uses the trait, and on what else that class has.
+/// Trait adaptations and the consuming class determine method visibility.
 #[test]
 fn classes_change_what_they_get_from_traits() {
     expect(&[
@@ -593,8 +588,7 @@ class Asks extends Base { use Two; }         //= Base# Two#
     ]);
 }
 
-/// A comment can say more about what a class has from its parent. PHP still takes what the parent
-/// has.
+/// A subclass annotation can refine a type without changing the declaring parent.
 #[test]
 fn comments_describe_what_a_parent_has() {
     expect(&[
@@ -623,7 +617,7 @@ class ItemRow extends Row {}                 //= Row#
     ]);
 }
 
-/// What one trait asks for comes from another one, whichever the class names first.
+/// A concrete trait method satisfies another trait's requirement in either import order.
 #[test]
 fn traits_get_abstract_methods_from_each_other() {
     expect(&[(
@@ -639,7 +633,7 @@ abstract class Four { use Asks; function g() { $this->run(); } } //= Asks# Asks#
     )]);
 }
 
-/// What PHP 8.4 to 8.6 added, and names that are words of the language.
+/// PHP 8.4–8.6 syntax and contextual keywords used as identifiers.
 #[test]
 fn new_syntax_is_known() {
     expect(&[
@@ -683,7 +677,6 @@ __halt_compiler(); new A;
     ]);
 }
 
-/// PHP does not say which of several declarations counts, so none of them is certain.
 #[test]
 fn names_are_open_when_several_declarations_fit() {
     expect(&[
@@ -767,7 +760,6 @@ function g(L|R2 $any, Child $x) {            //= L# R2# Child#
     ]);
 }
 
-/// Somebody types in these files. What cannot be read could be anything.
 #[test]
 fn names_are_open_when_code_is_only_half_typed() {
     expect(&[
@@ -813,7 +805,7 @@ function g(Base $base) { $base->run(); }     //= Base# Base#run().
 ",
         ),
         (
-            // The class of the code around can have a private one, which PHP takes first.
+            // A private method in the caller's class takes precedence.
             "above.php",
             r"class Above { use Part; function f(Below $below) { $below->c(); } } //= Part# Below# c?
 class Below extends Above { function c() {} }                       //= Above#
@@ -822,7 +814,7 @@ class Below extends Above { function c() {} }                       //= Above#
     ]);
 }
 
-/// Code that must not use a member gets `__call` instead.
+/// An inaccessible method can trigger `__call` instead of a direct link.
 #[test]
 fn visibility_decides_whether_a_class_answers_itself() {
     expect(&[

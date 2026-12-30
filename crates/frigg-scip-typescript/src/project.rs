@@ -1,5 +1,5 @@
-//! All files of a repository together: which module every specifier means, what is global, and what
-//! a name means in a module, through all re-exports and additions of other files.
+//! Project-wide TypeScript name resolution across module specifiers, re-exports,
+//! globals and configuration-specific augmentations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -17,50 +17,49 @@ use crate::ir::{
 };
 
 stored! {
-    /// A unit, by the first of its declarations with a symbol. Overloads of a function are several
-    /// units that begin with the same one.
+    /// First symbol in a unit and its position among units sharing that symbol,
+    /// such as function overloads.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct UnitId {
         pub(crate) first: Key,
         pub(crate) position: u32,
     }
 
-    /// A declaration, by its number in the unit. The number says nothing about other units.
+    /// Declaration indices are meaningful only within their unit.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct DeclId {
         pub(crate) unit: UnitId,
         pub(crate) decl: u32,
     }
 
-    /// What a file can want to know about the project.
-    ///
-    /// `config` is the path of the settings of the file that asks, or [`NO_CONFIG`]. They say which
-    /// global names there are, also for the code in other files: `Window` is only one type for it.
+    /// Dependencies recorded by file resolution. `config` is the querying file's
+    /// configuration path or [`NO_CONFIG`]. Imported code uses that same view of
+    /// globals, so `Window` denotes one type throughout the query.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// The symbols of a file, which only itself asks for.
+        /// A file's own symbol table.
         File(Name),
         Unit(UnitId),
-        /// All declarations that belong together with this one.
+        /// Declarations merged with this one under the caller's configuration.
         Merged { id: DeclId, config: Name },
-        /// What a name means for the code in a module.
+        /// Name resolution in the module's lexical scope.
         Top { module: Key, name: Name, meaning: u8, config: Name },
-        /// What the names mean that no module declares, with the settings at this path.
+        /// Global binding visible under this configuration.
         Global { config: Name, name: Name, meaning: u8 },
-        /// What a specifier in a module leads to.
+        /// Resolve a module specifier relative to its importer.
         Target { module: Key, specifier: Name },
         Export { module: Key, name: Name, config: Name },
-        /// The namespace with the types of JSX elements in a module.
+        /// Namespace supplying JSX element types.
         Jsx(Key),
-        /// Whether anything in the project has this name.
+        /// Whether the project could declare this name.
         Declared(Name),
-        /// What a file in another language can mean by this name.
+        /// Possible targets for consumers in other languages.
         Known(Name),
-        /// Whether a `templateUrl` names a file.
+        /// Whether a `templateUrl` references this file.
         Template(Name),
-        /// Whether something with this name is added to types from outside.
+        /// A project augmentation adds this member to an external type.
         AddedOutside(Name),
-        /// Whether code that nobody could read may declare this name anywhere.
+        /// Unparsed code may declare this name.
         Unsure(Name),
     }
 }
@@ -74,31 +73,31 @@ written! {
         Yes,
         Known {
             is_declared: bool,
-            /// The names of the same things where they are declared, if these are others.
+            /// Original declaration spellings behind this alias.
             renamed: &'p [Arc<str>],
         },
     }
 
-    /// What a name stands for.
+    /// Resolution result using stable declaration identities.
     #[derive(Debug, Clone)]
     pub enum Entity {
-        /// All of its declarations.
+        /// Merged declarations of the symbol.
         Symbol(Rc<[DeclId]>),
         Module(Space),
-        /// Something from a package or from the platform.
+        /// Package or platform binding outside the repository.
         Outside,
-        /// The code does not settle it, or it could not be found out.
+        /// No unique target could be established.
         Unknown,
-        /// Code that nobody can read could declare it.
+        /// Unparsed code may declare this name.
         Lost,
     }
 
     #[derive(Debug)]
     pub struct FileAnswer<'p> {
         pub(crate) config: Name,
-        /// Whether `undefined` is a type of its own there, if the settings say it.
+        /// Whether `strictNullChecks` distinguishes `null` and `undefined` from other types.
         pub(crate) is_strict: Option<bool>,
-        /// Whether the parameters of functions can only be used in one direction.
+        /// `strictFunctionTypes` controls parameter variance in function comparisons.
         pub(crate) has_strict_functions: Option<bool>,
         pub(crate) modules: Vec<OwnModule<'p>>,
     }
@@ -106,7 +105,7 @@ written! {
     #[derive(Debug)]
     pub(crate) struct OwnModule<'p> {
         pub key: Key,
-        /// Whether other files can add to what it declares.
+        /// Whether other files can augment this module's declarations.
         pub is_open: bool,
         pub units: Vec<OwnUnit<'p>>,
     }
@@ -119,44 +118,43 @@ written! {
 
     #[derive(Debug)]
     pub struct UnitInfo {
-        /// The module that it is in.
         pub(crate) module: Key,
-        /// Whether the main part of its declarations is not in the repository.
+        /// The primary declaration is external to the repository.
         pub(crate) is_outside: bool,
-        /// It is in the library of this crate.
+        /// Unit from the bundled declaration library.
         pub(crate) is_library: bool,
-        /// The symbols of its declarations.
+        /// Symbol keys indexed by declaration number.
         pub(crate) keys: Vec<Option<Key>>,
         pub(crate) unit: Unit,
     }
 }
 
 stored! {
-    /// A module together with the blocks that add to it.
+    /// A module and its visible augmentations.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Space {
-        /// Of the first of its modules.
+        /// Symbol key of the first module in the group.
         pub(crate) key: Key,
-        /// The module itself is not in the repository.
+        /// The original module is external to the repository.
         pub(crate) is_partial: bool,
-        /// Only the library of this crate describes it.
+        /// Only the bundled library describes this module.
         pub(crate) is_library: bool,
     }
 }
 
-/// Where a module specifier leads.
+/// Resolution of a module specifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
-    /// The first module of a space.
+    /// Index of the first module in a merged space.
     Space(u32),
     Outside,
-    /// Something that is in the repository, but not known.
+    /// Unresolved target that may be in the repository.
     Unknown,
-    /// Damaged settings decide it.
+    /// Damaged settings prevent reliable resolution.
     Lost,
 }
 
-/// Where the types of JSX elements come from.
+/// Source of the module's JSX element types.
 #[derive(Debug, Clone, Copy)]
 enum JsxSource {
     Module(Target),
@@ -166,95 +164,94 @@ enum JsxSource {
 #[derive(Debug)]
 struct ModuleInfo {
     names: Names,
-    /// Numbers of the specifiers by their names.
+    /// Module specifier indices keyed by name.
     specifiers: FxHashMap<Name, u32>,
     key: Key,
-    /// The number of its first unit.
+    /// Index of the first unit.
     units: u32,
     unit_count: u32,
     config: Option<u32>,
-    /// The file around a block.
+    /// File module enclosing an ambient block.
     around: Option<u32>,
     targets: Vec<Target>,
     jsx: JsxSource,
-    /// Blocks and other parts that belong to this module, which can be a block itself.
+    /// Additional declarations and augmentations merged into this module.
     added: Vec<u32>,
-    /// The module that this block adds to.
+    /// Target module of this augmentation.
     adds_to: Option<u32>,
-    /// Blocks of other modules add to one of its declarations.
+    /// An augmentation reaches this module through a re-export.
     has_passed_on: bool,
-    /// It is only a part of a module from outside.
+    /// Only augmentations of this external module are available.
     is_partial: bool,
 }
 
-/// A declaration in the project: the number of its unit, and its number there.
+/// Project-local unit index and declaration index within that unit.
 type Place = (u32, u32);
 
-/// What a name stands for, by the numbers in the project.
+/// Resolution result using project-local indices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Meant {
     Symbol(Vec<Place>),
     Module(u32),
     Outside,
     Unknown,
-    /// Code that nobody can read could declare it.
+    /// Unparsed code may declare this name.
     Lost,
 }
 
 #[derive(Debug)]
 pub struct Project {
-    /// The modules of a file by its path. The first one is the file itself.
+    /// Module ranges keyed by file path. The first module represents the file itself.
     files: FxHashMap<Name, (u32, u32)>,
     modules: Vec<ModuleInfo>,
     modules_by_key: FxHashMap<Key, u32>,
     units: Vec<UnitInfo>,
     unit_ids: Vec<UnitId>,
     units_by_id: FxHashMap<UnitId, u32>,
-    /// The library consists of the modules before this one.
+    /// Exclusive end of the bundled library's module range.
     library_end: u32,
     /// Declarations in the library that are visible everywhere.
     library: FxHashMap<Name, Vec<Place>>,
-    /// The first block that adds to a module of the library, for files with these settings.
+    /// First augmentation of a library module for each configuration.
     library_blocks: FxHashMap<(u32, Option<u32>), u32>,
     /// Modules in which a global name is declared.
     globals: FxHashMap<Name, Vec<u32>>,
-    /// Those that files with different settings declare.
+    /// Globals declared under more than one configuration.
     mixed_globals: FxHashSet<Name>,
     declared: FxHashSet<Name>,
-    /// Names by which others can know something, and those that it has where it is declared.
+    /// Export aliases mapped to original declaration spellings.
     renamed: FxHashMap<Name, Vec<Arc<str>>>,
     templates: FxHashSet<Name>,
-    /// Nobody knows what some files declare, so every name could be one of theirs.
+    /// A file with no usable facts may declare any name.
     has_unknown: bool,
-    /// Names of members that blocks add to types from outside.
+    /// Members added to external types by project declarations.
     added_outside: FxHashSet<Name>,
-    /// Names in code that nobody could read, and in blocks for a module that nobody knows.
+    /// Names in unparsed code or augmentations with unresolved targets.
     unsure: FxHashSet<Name>,
-    /// Blocks that add to something that their module only passes on from another one.
+    /// Augmentations applied through re-exports, grouped by original declaration.
     passed_on: FxHashMap<(u32, Name), Vec<(u32, Name)>>,
-    /// What a name in such a block adds to.
+    /// Original declaration targeted by an augmentation through a re-export.
     adds_to: FxHashMap<(u32, Name), (u32, Name)>,
     configs: Vec<Visible>,
     configs_by_name: FxHashMap<Name, u32>,
-    /// The settings of all files that import a file with blocks for other modules, directly or
-    /// through others.
+    /// Configurations that import each augmentation file directly or transitively.
     viewers: FxHashMap<u32, FxHashSet<Option<u32>>>,
 }
 
-/// What files with the same settings see.
+/// Global visibility shared by files using one configuration.
 #[derive(Debug)]
 struct Visible {
-    /// The name of the settings.
+    /// Configuration path key.
     name: Name,
-    /// The modules with global names that belong to them.
+    /// Modules contributing global bindings to this configuration.
     modules: FxHashSet<u32>,
-    /// Whether nobody knows which modules these are.
+    /// Incomplete settings prevent reliable visibility checks.
     is_damaged: bool,
     is_strict: Option<bool>,
     has_strict_functions: Option<bool>,
 }
 
-/// Blocks that describe a module or add to one, by its name and by the settings of their file.
+/// Ambient declarations or augmentations grouped by module name and configuration.
 type Blocks = BTreeMap<Box<str>, BTreeMap<Option<u32>, Vec<u32>>>;
 
 fn add_block(blocks: &mut Blocks, name: Box<str>, config: Option<u32>, block: u32) {
@@ -262,20 +259,20 @@ fn add_block(blocks: &mut Blocks, name: Box<str>, config: Option<u32>, block: u3
     all.push(block);
 }
 
-/// The specifier for files without settings.
+/// Configuration path sentinel for files without project settings.
 pub(crate) const NO_CONFIG: &str = "";
 
 struct Builder<'b> {
     project: Project,
     symbols: &'b mut Symbols,
     budget: &'b Budget,
-    /// Paths of the files by the number of the module.
+    /// File paths paired with module indices.
     paths: Vec<(u32, String)>,
-    /// Code that nobody can read may describe a module from outside.
+    /// Unparsed code may contain an ambient external module declaration.
     is_describable: bool,
-    /// Blocks that add to something of which nobody knows what it is, sorted.
+    /// Sorted block indices with unresolved augmentation targets.
     unplaced: Vec<u32>,
-    /// Those that add to a module from outside.
+    /// Augmentations targeting external modules.
     outside: Blocks,
 }
 
@@ -332,14 +329,14 @@ impl Project {
                 Some(Facts::Manifest(text)) => {
                     manifests.insert(source.path, text);
                 }
-                // Every file has a module, except in a forged state.
+                // A stored file without a module is invalid.
                 Some(Facts::File(facts)) if facts.modules.is_empty() => unread.push(source.path),
                 Some(Facts::File(facts)) => {
                     if number >= library_files {
                         let project = &mut builder.project;
                         project.declared.extend(facts.declared);
                         project.declared.extend(&facts.lost);
-                        // Only blocks and code without imports can add to types from outside.
+                        // Only ambient blocks and scripts can augment external types.
                         let can_add = facts.modules.len() > 1
                             || facts.modules[0].names.kind != ModuleKind::Module
                             || facts.lost.contains(&WORDS.global)
@@ -358,7 +355,7 @@ impl Project {
                     unread.push(source.path);
                 }
                 None if config::is_manifest(&source.path) => {
-                    // It can say anything, like one that is damaged.
+                    // Treat an unread manifest as malformed, not absent.
                     manifests.insert(source.path, "{".into());
                 }
                 None => {
@@ -371,7 +368,7 @@ impl Project {
         if builder.project.library_end == 0 {
             builder.project.library_end = builder.project.modules.len() as u32;
         }
-        // Nobody knows what is in these, so what leads to them stays open.
+        // Keep unread paths in module resolution so imports stay open rather than external.
         let known = builder.paths.iter().map(|(_, path)| path.as_str());
         let count = known.len();
         let paths = known.chain(unread.iter().map(String::as_str));
@@ -390,8 +387,8 @@ impl Project {
         builder.project
     }
 
-    /// Whether what a block adds to another module is there for files with these settings. They
-    /// include its file, or one of them imports it.
+    /// Includes and transitive imports both expose augmentations. Missing or damaged
+    /// configuration must not rule out a potentially visible block.
     fn sees(&self, config: Option<u32>, block: u32) -> bool {
         let info = &self.modules[block as usize];
         let Some(own) = config.and_then(|config| self.configs.get(config as usize)) else {
@@ -406,11 +403,11 @@ impl Project {
     }
 }
 
-/// Tells apart what gets a symbol: what is around it, in which unit and declaration if that has no
-/// name, and then its kind and name.
+/// Symbol group identity includes the enclosing key and, for anonymous scopes,
+/// the containing unit and declaration indices.
 type Group = (Key, u32, u32, u8, Name, bool);
 
-/// Whether these words can come from `declare module "name"`.
+/// Could the unparsed region contain `declare module "name"`?
 fn describes_module(words: &[Name]) -> bool {
     words.contains(&WORDS.declare) && words.contains(&WORDS.module)
 }
@@ -424,7 +421,7 @@ fn suffix(kind: DeclKind) -> Suffix {
     }
 }
 
-/// Whether a declaration in the body of a function can matter outside of it.
+/// Whether a function-local declaration can affect other files.
 fn is_seen_from_outside(decl: &Decl) -> bool {
     !decl.has(flags::LOCAL)
         || matches!(
@@ -522,7 +519,7 @@ impl Builder<'_> {
         }
     }
 
-    /// Finds out where all specifiers lead. The first `known` files have modules.
+    /// Resolve module specifiers. Only the first `known` file paths have module records.
     fn link(&mut self, resolver: &Resolver<'_>, known: usize) {
         let budget = self.budget;
         let library_end = self.project.library_end;
@@ -531,7 +528,7 @@ impl Builder<'_> {
                 self.project.modules[*module as usize].config = resolver.config_of(path);
             }
         }
-        // Blocks in files with imports add to a module, others describe one.
+        // Ambient blocks augment existing modules in module files and declare them in scripts.
         let mut described = Blocks::default();
         let mut library = FxHashMap::<Box<str>, u32>::default();
         let mut adding = Vec::new();
@@ -561,13 +558,13 @@ impl Builder<'_> {
             let (before, after) = name.split_once('*')?;
             Some((before, after, blocks))
         });
-        // The one with the longest start wins.
+        // Match wildcard modules by longest literal prefix.
         let mut patterns = patterns.collect::<Vec<_>>();
         patterns.sort_by_key(|(before, ..)| std::cmp::Reverse(before.len()));
 
         let file_of = |module: u32| self.path_of(module);
-        // The first block for a module that files with these settings see. Without one it can only
-        // be the one that all others see. `None` if several could be meant.
+        // Prefer the caller's configuration, then a uniquely included group.
+        // Fall back to a sole group, never an arbitrary choice among several.
         let visible = |blocks: &BTreeMap<Option<u32>, Vec<u32>>, config: Option<u32>| {
             if config.is_some_and(|config| resolver.is_damaged(config)) {
                 let mut all = blocks.values().flatten();
@@ -596,7 +593,7 @@ impl Builder<'_> {
             }
             let config = self.project.modules[module as usize].config;
             let found = resolver.resolve(file_of(module), config, specifier);
-            // A file in the repository says more than a block about it.
+            // Prefer a resolved project file to an ambient declaration.
             if let Found::File(file) = found {
                 return match self.paths[..known].get(file as usize) {
                     Some((module, _)) => Target::Space(*module),
@@ -627,8 +624,8 @@ impl Builder<'_> {
                     fitting.push((before.len(), visible(blocks, config)));
                 }
             }
-            // Of several with the same start, the first one in the code wins. Between files the
-            // code says nothing about the order.
+            // Break equal-prefix ties by source order within one file only.
+            // There is no defined order between files.
             if let Some((_, first)) = fitting.first() {
                 let blocks = fitting.iter().map(|(_, block)| *block);
                 let around = |block: u32| self.project.modules[block as usize].around;
@@ -660,10 +657,9 @@ impl Builder<'_> {
                 Target::Unknown | Target::Lost => unplaced.push(number),
             }
         }
-        // Packages that nearly everybody uses are described in the library.
         let is_describable = self.is_describable;
         let from_outside = |name: &str| {
-            // Which block it is gets decided when it is known who sees them.
+            // Select a provisional block until configuration visibility is known.
             let block = outside.get(name).and_then(|blocks| blocks.values().next());
             let block = block.map(|own| own[0]);
             let block = block.or_else(|| library.get(name).copied());
@@ -753,12 +749,12 @@ impl Builder<'_> {
         if blocks.is_empty() || by_config.len() == 1 {
             return;
         }
-        // From the settings to the blocks or the other way round, whatever has fewer starts.
+        // Traverse from the smaller set of roots: configurations or augmentation files.
         let is_from_configs = by_config.len() < blocks.len();
         let mut next = vec![Vec::new(); modules.len()];
         for (number, module) in own() {
             for target in &module.targets {
-                // Who imports a module from outside does not import what is added to it.
+                // Importing an external module does not import its augmentation files.
                 if let Target::Space(target) = target
                     && self.budget.spend(1)
                     && !modules[*target as usize].is_partial
@@ -795,7 +791,7 @@ impl Builder<'_> {
         let mut viewers = FxHashMap::<u32, FxHashSet<Option<u32>>>::default();
         let mut add = |block: u32, config: Option<u32>| {
             let all = viewers.entry(block).or_default();
-            // Steps stand for memory here.
+            // Charge the budget for each retained configuration membership.
             if !all.contains(&config) && self.budget.spend(16) {
                 all.insert(config);
             }
@@ -816,7 +812,7 @@ impl Builder<'_> {
         self.project.viewers = viewers;
     }
 
-    /// Finds out for all files which block they see that adds to a module from outside.
+    /// Select external module augmentations visible to each file.
     fn place_additions(&mut self) {
         let project = &self.project;
         let library = project.modules[..project.library_end as usize].iter();
@@ -826,7 +822,7 @@ impl Builder<'_> {
         let library = library.map(|(number, module)| (&*module.names.name, number));
         let library = library.collect::<FxHashMap<_, _>>();
         let budget = self.budget;
-        // The first block of those that belong together, or that there is none.
+        // Use the first block as the representative of a visible augmentation group.
         let place = |blocks: &BTreeMap<Option<u32>, Vec<u32>>, config: Option<u32>| {
             if let Some(own) = blocks.get(&config) {
                 return Target::Space(own[0]);
@@ -966,8 +962,8 @@ impl Builder<'_> {
         }
     }
 
-    /// Collects under which other names files that nobody resolves know something: names that it is
-    /// exported with, and packages and paths for what a module exports by default.
+    /// Collect aliases for non-TypeScript consumers, including package and path
+    /// names for default exports.
     fn find_renamed<'n>(&mut self, packages: impl Iterator<Item = (&'n str, &'n str)>) {
         let project = &self.project;
         let mut renamed = FxHashMap::<Name, Vec<Arc<str>>>::default();
@@ -991,7 +987,7 @@ impl Builder<'_> {
                 add(Name::of(&ending), name, path.into());
             }
         }
-        // Many can export what one module does.
+        // Multiple modules can re-export the same declaration.
         let mut modules = FxHashMap::<u32, (Name, Arc<str>)>::default();
         for module in &project.modules[project.library_end as usize..] {
             for (name, own) in &module.names.renamed {
@@ -1021,13 +1017,12 @@ impl Builder<'_> {
         self.project.templates = templates.copied().collect();
     }
 
-    /// The file around a module.
     fn path_of(&self, module: u32) -> &str {
         let at = self.paths.partition_point(|(first, _)| *first <= module);
         &self.paths[at - 1].1
     }
 
-    /// `declare module "a" { interface X {} }` adds to the `X` of `b` if `a` only exports that.
+    /// If `a` re-exports `X` from `b`, `declare module "a" { interface X {} }` augments `b.X`.
     fn find_passed_on(&mut self) {
         let project = &self.project;
         let mut finder = Finder {
@@ -1071,7 +1066,7 @@ impl Builder<'_> {
         }
     }
 
-    /// Finds out what is added to types from outside, and which units are such additions.
+    /// Identify project augmentations of external types and their member names.
     fn find_added(&mut self) {
         let project = &mut self.project;
         let mut waiting = Vec::new();
@@ -1110,7 +1105,7 @@ impl Builder<'_> {
         self.project.unsure.extend(added);
     }
 
-    /// The names of all members in these declarations and in what they extend.
+    /// Collect direct and inherited member names.
     fn members_of(&self, mut waiting: Vec<Place>) -> Vec<Name> {
         let mut finder = Finder {
             project: &self.project,
@@ -1132,7 +1127,7 @@ impl Builder<'_> {
                     added.push(decl.name);
                 }
                 DeclKind::Interface | DeclKind::Class | DeclKind::Alias => {
-                    // What it extends can be anywhere.
+                    // Base declarations may belong to other modules.
                     let bases = decl.bases.iter().chain([&decl.ty]);
                     for base in bases {
                         waiting.extend(finder.named_by((place.0, *base)));
@@ -1147,7 +1142,7 @@ impl Builder<'_> {
     }
 }
 
-/// Gives the declarations of a unit their symbols.
+/// Assign symbol keys to externally visible declarations of one unit.
 struct KeyMaker<'m> {
     symbols: &'m mut Symbols,
     budget: &'m Budget,
@@ -1171,8 +1166,8 @@ impl KeyMaker<'_> {
         if !is_named || !has_symbol(decl) || !is_seen_from_outside(decl) {
             return None;
         }
-        // Declarations without a symbol are left out. If they have no name, everything in them is
-        // different from what is in others.
+        // Use the nearest ancestor with a symbol. Disambiguate anonymous scopes
+        // below it by unit and declaration index.
         let mut around = self.module;
         let mut anonymous = NONE;
         let mut at = decl.parent;
@@ -1215,12 +1210,12 @@ impl KeyMaker<'_> {
     }
 }
 
-// Answers.
+// Project queries.
 
 struct Finder<'p> {
     project: &'p Project,
     budget: &'p Budget,
-    /// The settings of the file that asks. Without one, all code means what its own settings say.
+    /// Outer `None` uses each module's own config. `Some(None)` selects an unconfigured caller.
     asker: Option<Option<u32>>,
     visited: FxHashSet<(u32, Name)>,
 }
@@ -1373,8 +1368,7 @@ impl Project {
         self.units.get(unit as usize)?.unit.decls.get(decl as usize)
     }
 
-    /// Modules that declare a global name for files with these settings. `None` if it is not clear
-    /// which of several projects in the repository is meant.
+    /// Visible sources of a global, or `None` if project boundaries are ambiguous.
     fn global_modules(
         &self,
         config: Option<u32>,
@@ -1386,7 +1380,8 @@ impl Project {
         if let Some(config) = config.and_then(|config| self.configs.get(config as usize))
             && !all.is_empty()
         {
-            // For a name that the platform does not have, there has to be a way to one of them.
+            // Platform globals only see visible augmentations. A project-only name
+            // can still resolve when the repository has a single unambiguous source.
             let is_known = self.library.contains_key(&name);
             let sees = |module: &u32| budget.spend(1) && config.modules.contains(module);
             if config.is_damaged {
@@ -1415,7 +1410,7 @@ fn meant_by(target: Target) -> Meant {
 }
 
 impl Finder<'_> {
-    /// The declarations that a type names, if it is only a name with or without arguments.
+    /// Declarations behind a simple type reference, with or without type arguments.
     fn named_by(&mut self, (unit, ty): Place) -> Vec<Place> {
         let info = &self.project.units[unit as usize];
         let ty_of = |ty: u32| info.unit.types.get(ty as usize);
@@ -1439,7 +1434,7 @@ impl Finder<'_> {
         &self.project.modules[module as usize]
     }
 
-    /// The settings that decide which global names the code in a module means.
+    /// Use the querying file's configuration for globals, even in imported code.
     fn config_of(&self, module: u32) -> Option<u32> {
         self.asker.unwrap_or(self.module(module).config)
     }
@@ -1468,7 +1463,7 @@ impl Finder<'_> {
         if let Some(found) = found {
             return found;
         }
-        // Older code declares it for everybody.
+        // Fall back to the legacy global `JSX` namespace.
         let config = self.config_of(module);
         match self.global(WORDS.jsx, config, None, Meaning::NAMESPACE) {
             Meant::Symbol(places) => Meant::Symbol(places),
@@ -1499,7 +1494,7 @@ impl Finder<'_> {
         }
     }
 
-    /// What a module exports with a name. `None` if it has no such export.
+    /// Resolve a named export, distinguishing absence from an unresolved target.
     fn export(&mut self, space: u32, name: Name) -> Option<Meant> {
         let modules = 0..self.module(space).added.len();
         let found = self.module_export(space, name);
@@ -1531,7 +1526,7 @@ impl Finder<'_> {
     fn find_module_export(&mut self, module: u32, name: Name) -> Option<Meant> {
         let project = self.project;
         let names = &project.modules[module as usize].names;
-        // A function with overloads or a type next to a value can have the same name several times.
+        // Overloads and separate type/value bindings may share a name.
         let mut all: Option<Meant> = None;
         let mut last = None;
         for (_, export) in names.exports_of(name) {
@@ -1567,7 +1562,7 @@ impl Finder<'_> {
         if names.is_broken {
             return Some(Meant::Lost);
         }
-        // Blocks export everything in them.
+        // Ambient modules implicitly export their declarations.
         if names.kind == ModuleKind::Ambient
             && let Some(found) = self.local(module, name, Meaning::ANY)
         {
@@ -1614,13 +1609,13 @@ impl Finder<'_> {
                 }
                 Some(result) => match &found {
                     None => found = Some(result),
-                    // Two modules export different things with this name, so there is none.
+                    // Conflicting star exports leave the target ambiguous.
                     Some(other) if *other != result => return Some(Meant::Unknown),
                     Some(_) => {}
                 },
             }
         }
-        // An unknown module could have it too, but then the code would not compile.
+        // Assume valid code has no conflicting export from an unresolved module.
         found.or(uncertain)
     }
 
@@ -1651,7 +1646,7 @@ impl Finder<'_> {
 
     // Names.
 
-    /// What a name means at the top of a module, or around it.
+    /// Resolve a name in module scope, then in the enclosing scope.
     fn top(&mut self, module: u32, name: Name, meaning: Meaning) -> Meant {
         if let Some(found) = self.local(module, name, meaning) {
             return found;
@@ -1671,7 +1666,7 @@ impl Finder<'_> {
         )
     }
 
-    /// What a name means that is declared or imported at the top of a module.
+    /// Resolve a top-level declaration or import in this module.
     fn local(&mut self, module: u32, name: Name, meaning: Meaning) -> Option<Meant> {
         let project = self.project;
         let info = &project.modules[module as usize];
@@ -1705,7 +1700,7 @@ impl Finder<'_> {
             let found = budget.deeper(|| self.imported(module, from, name));
             return Some(found.unwrap_or(Meant::Unknown));
         }
-        // A block that adds to a module sees what that exports.
+        // Augmentations can refer to exports of their target module.
         if !is_declared
             && let Some(main) = info.adds_to
             && !project.modules[main as usize]
@@ -1730,8 +1725,7 @@ impl Finder<'_> {
         }
     }
 
-    /// All declarations of a name at the top of a module, with those in other files that belong to
-    /// them. `None` if there are too many.
+    /// Collect top-level declarations and visible augmentations within the merge limit.
     fn merged(&mut self, module: u32, name: Name) -> Option<Vec<Place>> {
         let (module, name) = match self.project.adds_to.get(&(module, name)) {
             Some(owner) => *owner,
@@ -1763,7 +1757,7 @@ impl Finder<'_> {
                         self.own_places(*block, *name, &mut places);
                     }
                 }
-                // What broken code lost is not what others add to it.
+                // An augmentation cannot substitute for a missing original declaration.
                 if self.module(main).names.is_broken {
                     let (own, added) = places.split_at(own);
                     let meaning = |place: &Place| {
@@ -1786,7 +1780,7 @@ impl Finder<'_> {
         (places.len() <= MAX_MERGED).then_some(places)
     }
 
-    /// All declarations that belong together with one of them. `None` if that is not known.
+    /// Merged declarations for this binding, or `None` if the group is uncertain.
     fn merged_with(&mut self, place: Place) -> Option<Vec<Place>> {
         let project = self.project;
         let decl = project.decl(place)?;
@@ -1814,8 +1808,8 @@ impl Finder<'_> {
         })
     }
 
-    /// All declarations of a global name. `None` if several files declare different things with it.
-    /// Names in the module `from` win over others.
+    /// Merge declarations of a global. For conflicting owners, prefer `from` if
+    /// it declares the name; otherwise return `None`.
     fn global_places(
         &mut self,
         name: Name,
@@ -1832,10 +1826,10 @@ impl Finder<'_> {
         let library = project.library.get(&name);
         let mut all = library.cloned().unwrap_or_default();
         let from_library = all.len();
-        // Only interfaces and namespaces can go on in another file.
+        // Distinguish owning declarations from mergeable global augmentations.
         let mut owners = 0;
         for module in modules.clone() {
-            // Many files can add to the same name, and each of them can ask for it.
+            // Bound repeated lookups across files augmenting the same global.
             if !self.budget.spend(1) || owners > 1 || all.len() > from_library + MAX_MERGED {
                 break;
             }
@@ -1855,13 +1849,13 @@ impl Finder<'_> {
             all.clear();
             self.own_places(own, name, &mut all);
         } else if owners == 1 {
-            // It takes the place of what the platform has.
+            // A single project owner supersedes the platform declaration.
             all.drain(..from_library);
         }
         (all.len() <= MAX_MERGED).then_some(all)
     }
 
-    /// What a name means that no module declares.
+    /// Resolve a name outside module scope.
     fn global(
         &mut self,
         name: Name,
@@ -1889,7 +1883,7 @@ impl Finder<'_> {
             return Meant::Module(module);
         }
         if project.is_declared(name) {
-            // Tools can make the exports of files visible everywhere.
+            // Tooling may expose module exports as globals.
             Meant::Unknown
         } else {
             Meant::Outside

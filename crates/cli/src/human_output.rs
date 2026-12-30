@@ -1,7 +1,4 @@
-//! Terminal card primitives for CLI human mode: titled blocks, key-value rows, and path lines.
-//!
-//! Keeps utility commands and progress renderers on one visual contract without pulling clap
-//! dispatch or MCP transport concerns into the shared library surface.
+//! Terminal cards shared by CLI commands and progress displays.
 
 use std::fmt::Display;
 
@@ -79,7 +76,7 @@ enum HumanBadgeMode {
 }
 
 impl HumanBlock {
-    /// Builds a titled card; `marker`/`accent`/`rail_accent` are ANSI style codes for color mode.
+    /// `marker` is the title glyph; `accent` and `rail_accent` are ANSI styles for color mode.
     pub fn new(
         title: impl Into<String>,
         rows: Vec<HumanRow>,

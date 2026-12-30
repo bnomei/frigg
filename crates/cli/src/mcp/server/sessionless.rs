@@ -1,10 +1,7 @@
-//! State that all clients without a session share.
+//! Shared repositories and request-scoped state for sessionless MCP HTTP.
 //!
-//! Since MCP `2026-07-28` every HTTP request stands alone, and nothing in it says reliably which
-//! client sent it. So match ids, continuations and close keys carry their own content and a
-//! checksum that only this server can compute, instead of naming something stored per client. No
-//! client can push out or guess what another one got, and memory follows the open repositories and
-//! their files, not the number of requests.
+//! HTTP versions without `initialize` provide no persistent client identity. Match ids,
+//! continuations, and close keys carry server-checked bindings instead of indexing a client cache.
 
 use super::workspace::WorkspaceResolutionGuard;
 use super::*;
@@ -24,24 +21,22 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use std::fmt;
 use std::sync::{MutexGuard, atomic::AtomicBool};
 
-/// A repository with fewer files in its handles is not searched for deleted ones.
+/// Avoid filesystem sweeps for small handle tables.
 const MIN_FILES_BEFORE_SWEEP: usize = 1024;
 const CONTINUATION_PREFIX: &str = "continuation-";
-/// How many open repositories an answer or an error lists. Nobody has to close any, so there can be
-/// hundreds.
+/// Bound responses independently of the number of repositories opened across clients.
 const MAX_LISTED_REPOSITORIES: usize = 10;
 
 type Checksum = [u8; 6];
 
 pub(super) struct SessionlessState {
-    /// Random per server start, so nothing that an earlier server issued is valid.
+    /// A fresh key invalidates tokens from earlier server instances.
     key: [u8; 32],
     issued_handles: AtomicU64,
     /// Last number given to a repository, a revision or an opening. None is ever used twice.
     numbers: AtomicU64,
     open: Mutex<BTreeMap<String, Opened>>,
-    /// Whether a client has opened a repository by path. From then on, a call that names none must
-    /// not get the working directory instead of a repository that was closed.
+    /// An explicit client opening disables working-directory fallback, even after close.
     opened_by_path: AtomicBool,
 }
 
@@ -58,37 +53,33 @@ enum KeptOpenBy {
     Clients(BTreeSet<u64>),
 }
 
-/// An open repository. Each call that uses it holds a clone, and the last one to end after it was
-/// closed frees everything here.
+/// In-flight calls retain this repository after its last client closes it.
 struct OpenRepository {
     workspace: AttachedWorkspace,
     root: Option<DirectoryIdentity>,
     number: u64,
-    /// Changes when files may have changed, which ends all continuations.
+    /// A change invalidates every continuation scoped to this repository.
     revision: AtomicU64,
     files: Mutex<HandleFiles>,
-    /// Holds the watcher the way the session of a client does, until the repository is unused. Nobody
-    /// has to close it, so it would otherwise be watched until the server stops.
+    /// Holds the shared watch lease until idle release, independently of explicit closes.
     watching: Mutex<Option<FriggMcpSessionState>>,
-    /// Keeps `workspace` in the registry, also while nothing holds the watcher.
+    /// Keeps the workspace registered even when idle release drops its watcher.
     _registered: Option<WorkspaceResolutionGuard>,
 }
 
-/// Files that appeared in results. They are there as long as the repository is in use, which can be
-/// weeks. Small allocations of that age keep the freed memory around them from the system, so all
-/// paths share one and each file has at most one more.
+/// Interned result paths and per-file revisions shared across calls to limit long-lived allocations.
 #[derive(Default)]
 struct HandleFiles {
     paths: Interner,
-    /// The file of each path, in the order of their numbers.
+    /// Aligned with interned path positions and sorted by file number for binary search.
     files: Vec<HandleFile>,
     issued_numbers: u64,
     sweep_at: usize,
 }
 
-/// The last revision of a file that a result showed, with the symbols results named in it.
+/// Latest observed file revision and the symbols referenced by results for that revision.
 struct HandleFile {
-    /// What match ids call the file. No other file ever gets the same one.
+    /// Never reused for another path within this repository opening.
     number: u64,
     revision: ResultHandleSourceRevision,
     /// Match ids name a symbol by its place here, starting at 1.
@@ -98,7 +89,7 @@ struct HandleFile {
 #[derive(PartialEq, Eq)]
 enum HandleSymbol {
     Indexed(StableSymbolId),
-    /// One that only a SCIP file knows.
+    /// Symbol id outside the stable index format, such as a SCIP-only symbol.
     Named(Box<str>),
 }
 
@@ -118,8 +109,8 @@ impl fmt::Display for HandleSymbol {
 }
 
 impl HandleFiles {
-    /// Ends all match ids. The numbers go on, because the checksum of a match id does not cover the
-    /// path: an old one would name another file with the same text.
+    /// Keep the counter across resets: match ids bind file numbers, not paths. Reusing a number
+    /// could redirect an old match to a different file with identical content.
     fn forget_all(&mut self) {
         *self = Self {
             issued_numbers: self.issued_numbers,
@@ -141,7 +132,7 @@ impl HandleFiles {
         self.sweep_at = (2 * self.files.len()).max(MIN_FILES_BEFORE_SWEEP);
     }
 
-    /// Returns the numbers of the file and the symbol of `anchor`.
+    /// Assigns file and revision-local symbol numbers. Zero denotes an anchor without a symbol.
     fn numbers_of(
         &mut self,
         root: &Path,
@@ -178,7 +169,6 @@ impl HandleFiles {
         Ok((file.number, symbol as u64))
     }
 
-    /// Returns the path and the file with this number.
     fn numbered(&self, number: u64) -> Option<(&str, &HandleFile)> {
         let position = self.files.binary_search_by_key(&number, |file| file.number);
         let position = position.ok()?;
@@ -186,7 +176,7 @@ impl HandleFiles {
     }
 }
 
-/// One request without a session.
+/// Pins repositories and their starting revisions for one request.
 pub(super) struct SessionlessCall {
     state: Arc<SessionlessState>,
     used: Mutex<BTreeMap<String, UsedRepository>>,
@@ -198,7 +188,7 @@ struct UsedRepository {
     revision: u64,
 }
 
-/// An opening whose key the client has not got yet. Without the key nobody could close it.
+/// Rolls back an opening on drop unless `confirm` has issued its close key.
 struct UnconfirmedOpening {
     state: Arc<SessionlessState>,
     repository: u64,
@@ -319,9 +309,9 @@ impl SessionlessState {
         (self.close_key(scope, repository, opening) == close_key).then_some((repository, opening))
     }
 
-    /// Lists the open repositories and drops those whose directory is gone.
+    /// Drops replaced client roots and refreshes configured roots when directory identity changes.
     fn repositories(&self) -> Vec<Arc<OpenRepository>> {
-        // Dropping a repository takes other locks, so it waits until this one is free.
+        // Keep removed repositories alive until the map lock is released; drop takes other locks.
         let mut gone = Vec::new();
         let mut open = lock(&self.open);
         open.retain(|_, opened| {
@@ -360,7 +350,7 @@ impl SessionlessState {
         }
     }
 
-    /// Opens a repository, or returns it when it is open already. A client gets an opening with it.
+    /// Shares the repository but assigns each client opening its own close key number.
     fn open(
         &self,
         workspace: AttachedWorkspace,
@@ -385,8 +375,7 @@ impl SessionlessState {
         (Arc::clone(&opened.repository), opening)
     }
 
-    /// Takes back one opening and closes the repository with the last one. Calls that are running
-    /// keep it until they end.
+    /// Consumes an opening once. Only the last close removes the repository from the shared map.
     fn close(&self, repository: u64, opening: u64) -> WorkspaceClosing {
         let mut open = lock(&self.open);
         let found = open.iter_mut().find_map(|(repository_id, opened)| {
@@ -405,7 +394,7 @@ impl SessionlessState {
         let key_already_used = !openings.remove(&opening);
         let is_closed = openings.is_empty();
         let closed = is_closed.then(|| open.remove(&repository_id));
-        // Dropping a repository takes other locks, so it waits until this one is free.
+        // Repository cleanup takes other locks.
         drop(open);
         drop(closed);
         WorkspaceClosing {
@@ -430,8 +419,7 @@ impl SessionlessState {
         }
     }
 
-    /// Ends the match ids and continuations of a repository that no call uses, and returns what holds
-    /// its watcher: nobody will report its changes until the next call.
+    /// Invalidate match ids and continuations before releasing an idle repository's watcher.
     pub(super) fn take_watcher(&self, repository_id: &str) -> Option<FriggMcpSessionState> {
         let repository = Arc::clone(&lock(&self.open).get(repository_id)?.repository);
         lock(&repository.files).forget_all();
@@ -544,9 +532,8 @@ impl SessionlessCall {
         Some(encode_token(&numbers, &checksum))
     }
 
-    /// Returns what a match id of this server holds and the tool that issued it. There is none for
-    /// a match id of another result, of a repository that was closed or unused for a while, or of a
-    /// file that a later result showed changed.
+    /// Resolves a match only against its original handle and retained file revision.
+    /// Proof reads must still verify the current source bytes.
     pub(super) fn anchor(
         &self,
         result_handle: &str,
@@ -632,8 +619,7 @@ impl SessionlessCall {
         Some((usize::try_from(position).ok()?, checksums))
     }
 
-    /// Returns where the page of a token starts when it belongs to the request in `binding`. Only
-    /// [`Self::continue_from`] can tell whether the files are still the same.
+    /// Checks request identity for sizing a page. [`Self::continue_from`] must still check freshness.
     pub(super) fn continuation_position(
         &self,
         token: &str,
@@ -649,7 +635,7 @@ impl SessionlessCall {
             .ok_or_else(ContinuationValidationError::scope_mismatch)
     }
 
-    /// Completes `binding`, which describes the current request, with the position of `token`.
+    /// Restores the offset only after checking both request and snapshot identity.
     pub(super) fn continue_from(
         &self,
         token: &str,
@@ -779,8 +765,7 @@ impl FriggMcpServer {
             .0)
     }
 
-    /// Whether a repository stays open until the server or the session ends, so that no client
-    /// gets a key for it.
+    /// Configured roots and the working directory's Git root do not receive close keys.
     pub(super) fn stays_open(&self, workspace: &AttachedWorkspace) -> bool {
         let is_working_directory = || {
             let current_dir = std::env::current_dir().ok()?;
@@ -792,7 +777,7 @@ impl FriggMcpServer {
             || is_working_directory().is_some_and(|root| root == workspace.root)
     }
 
-    /// Watches a repository for this call, and until no call has used it for a while.
+    /// Acquires the shared watcher on first use and records the call's starting revision.
     fn use_repository(
         &self,
         call: &SessionlessCall,
@@ -875,7 +860,7 @@ impl FriggMcpServer {
                 call.state.opened_by_path.store(true, Ordering::Relaxed);
                 KeptOpenBy::Clients(BTreeSet::new())
             };
-            // Drops a repository whose directory was deleted and created again.
+            // Recheck directory identity before reusing a root at the same path.
             drop(call.state.repositories());
             let (repository, opening) = call.state.open(workspace, registered, kept_open_by);
             unconfirmed = Some(UnconfirmedOpening {
@@ -890,7 +875,7 @@ impl FriggMcpServer {
             self.workspace_without_session(call, params.repository_id.as_deref())?
         };
         self.set_current_repository_id(Some(workspace.repository_id.clone()));
-        // This walks the repository. While it is open, its watcher keeps the index fresh.
+        // A path-based open walks the repository; selection by id only retries interrupted work.
         if params.path.is_some() {
             self.ensure_workspace_index_for_attach(&workspace, true, Duration::from_secs(10))
                 .await;
@@ -900,7 +885,7 @@ impl FriggMcpServer {
         Ok(unconfirmed.and_then(|opening| opening.confirm(&self.result_target_scope())))
     }
 
-    /// Closes the repository of a key, in a session only for that session.
+    /// Accepts close keys only from this server and the current session scope.
     pub(super) fn close_workspace(&self, close_key: &str) -> Result<WorkspaceClosing, ErrorData> {
         let Some((repository, opening)) = self
             .sessionless

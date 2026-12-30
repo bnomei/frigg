@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Check release.yml for the validated commit, pinned cross tool, portable
+# cache and single GitHub Release publisher without running the workflow.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

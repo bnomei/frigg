@@ -1,7 +1,5 @@
-//! What other files see of a file.
-//!
-//! That is what a module exports, and everything that this needs to say what it is. Of all other
-//! declarations at the top of a file only the names are kept, which their symbols consist of.
+//! Prunes file IR to exports and their transitive type dependencies. Other top-level
+//! declarations retain only the names needed for symbol construction.
 
 use std::collections::VecDeque;
 
@@ -17,18 +15,18 @@ stored! {
     #[derive(Debug)]
     pub enum Facts {
         File(FileFacts),
-        /// Everything that could be a name in a file that the parser cannot read.
+        /// Candidate names when parsing fails for the entire file.
         Words(Vec<Name>),
-        /// The text of `package.json`, `tsconfig.json` and the like.
+        /// Raw configuration or package manifest.
         Manifest(Box<str>),
     }
 
     #[derive(Debug)]
     pub struct FileFacts {
         pub(crate) modules: Vec<ModuleFacts>,
-        /// Names of properties and everything else that can be named from elsewhere.
+        /// Names accessible from other files, including properties.
         pub(crate) declared: Vec<Name>,
-        /// Names in code that was not read, which can declare all of them.
+        /// Names in parse gaps that could be declarations.
         pub(crate) lost: Vec<Name>,
     }
 
@@ -41,31 +39,31 @@ stored! {
     #[derive(Debug)]
     pub(crate) struct UnitFacts {
         pub unit: Unit,
-        /// The names of the declarations, as far as symbols need them.
+        /// Declaration spellings retained for symbol construction.
         pub texts: Vec<Box<str>>,
     }
 }
 
-/// How the numbers of a unit in a file belong to those in the facts of the file.
+/// Mapping between full and pruned unit indices.
 #[derive(Debug)]
 pub(crate) struct Order {
-    /// The number of the unit in the facts.
+    /// Unit index in the pruned facts.
     pub unit: u32,
-    /// The declarations in the file, by their number in the facts.
+    /// Pruned declaration index to full index.
     pub in_file: Vec<u32>,
-    /// The declarations in the facts, by their number in the file.
+    /// Full declaration index to pruned index.
     pub in_facts: Vec<u32>,
 }
 
-/// Names of more members than this are left out where nothing else can use them.
+/// Limit member names retained solely for symbol construction.
 const MAX_NAMES: usize = 4_000;
 
-/// The entries of a list that are kept.
+/// Index remapping and pending work for one pruned table.
 #[derive(Default)]
 struct List {
-    /// New numbers by old ones.
+    /// Compact index for each original index.
     numbers: Vec<u32>,
-    /// Old numbers in the order of new ones.
+    /// Original indices in compact order.
     order: Vec<u32>,
     waiting: VecDeque<u32>,
 }
@@ -96,7 +94,7 @@ impl List {
     }
 }
 
-/// Entries in the order of their numbers. The first one stands for nothing.
+/// Preserve the reserved zero entry when filling sparse slots.
 fn put<T>(list: &mut Vec<Option<T>>, number: u32, value: T) {
     let index = number as usize;
     if list.len() <= index {
@@ -105,11 +103,11 @@ fn put<T>(list: &mut Vec<Option<T>>, number: u32, value: T) {
     list[index] = Some(value);
 }
 
-/// Copies a part of a unit, beginning with the declarations that are asked for.
+/// Retains a unit's reachable declarations and their dependencies.
 struct Pruner<'u> {
     unit: &'u Unit,
     decls: List,
-    /// Declarations of which more than the name is needed.
+    /// Declarations requiring more than symbol spelling.
     full: FxHashSet<u32>,
     types: List,
     exprs: List,
@@ -120,7 +118,6 @@ struct Pruner<'u> {
     new_exprs: Vec<Option<Expr>>,
     new_contexts: Vec<Option<Context>>,
     new_flows: Vec<Option<Flow>>,
-    /// Names that are looked up in the module.
     names: Vec<Name>,
 }
 
@@ -150,7 +147,7 @@ impl<'u> Pruner<'u> {
         self.decls.number(old)
     }
 
-    /// The function or member whose `this` is meant. The class around it is needed too.
+    /// Retain both the owner of `this` and its enclosing class.
     fn owner(&mut self, old: u32) -> u32 {
         let mut at = old;
         while at != NONE {
@@ -187,7 +184,7 @@ impl<'u> Pruner<'u> {
         }
     }
 
-    /// A declaration of which only the name matters.
+    /// Retain only the name needed for symbol construction.
     fn name_of(&mut self, old: u32) -> Decl {
         let decl = &self.unit.decls[old as usize];
         let parent = self.decls.number(decl.parent);
@@ -196,7 +193,7 @@ impl<'u> Pruner<'u> {
 
     fn whole(&mut self, old: u32) -> Decl {
         let decl = &self.unit.decls[old as usize];
-        // A type that is written down makes it irrelevant what the value is.
+        // An explicit type removes the initializer dependency for type inference.
         let is_typed = decl.ty != NONE;
         let keeps_value = match decl.kind {
             DeclKind::EnumMember => false,
@@ -516,7 +513,6 @@ impl<'u> Pruner<'u> {
         }
     }
 
-    /// Copies everything that is needed so far.
     fn run(&mut self, budget: &Budget) {
         let unit = self.unit;
         while budget.spend(1) {
@@ -541,7 +537,6 @@ impl<'u> Pruner<'u> {
         }
     }
 
-    /// Adds the names of everything that has a symbol.
     fn add_names(&mut self, budget: &Budget) {
         let named = self.unit.decls.iter().enumerate().filter(|(_, decl)| {
             decl.has(flags::NAMED) && !decl.has(flags::LOCAL) && has_symbol(decl)
@@ -564,7 +559,7 @@ impl<'u> Pruner<'u> {
 
     fn finish(self, texts: &[&str]) -> (UnitFacts, Vec<u32>) {
         fn all<T>(new: Vec<Option<T>>, nothing: Vec<T>) -> Vec<T> {
-            // The number of an entry is known before the entry is.
+            // IDs are allocated before the corresponding entries are populated.
             let mut all = Vec::with_capacity(new.len().max(1));
             all.extend(nothing);
             all.extend(new.into_iter().skip(1).flatten());
@@ -596,7 +591,7 @@ impl<'u> Pruner<'u> {
     }
 }
 
-/// Whether other files can refer to such a declaration, if it is not in a function.
+/// Whether a declaration outside a function can have a cross-file symbol.
 pub(crate) fn has_symbol(decl: &Decl) -> bool {
     match decl.kind {
         DeclKind::Parameter => decl.has(flags::PARAMETER_PROPERTY),
@@ -616,7 +611,7 @@ pub(crate) fn has_symbol(decl: &Decl) -> bool {
     }
 }
 
-/// What other files see of one module.
+/// Export reachability within a module.
 struct ModulePruner<'u, 'a> {
     module: &'u Module<'a>,
     units: Vec<Option<Pruner<'u>>>,
@@ -654,7 +649,7 @@ impl<'u, 'a> ModulePruner<'u, 'a> {
         }
     }
 
-    /// Follows all names from those that are visible.
+    /// Follow transitive dependencies from visible names.
     fn run(&mut self, budget: &Budget) {
         while let Some(name) = self.waiting.pop() {
             for (_, local) in self.module.names.locals_of(name) {
@@ -666,7 +661,7 @@ impl<'u, 'a> ModulePruner<'u, 'a> {
     }
 
     fn finish(mut self, budget: &Budget) -> (ModuleFacts, Vec<Option<Order>>) {
-        // Everything at the top has a symbol.
+        // Top-level symbols need names even for declarations not reachable from exports.
         for (_, local) in &self.module.names.locals {
             if let Local::Decl { unit, .. } = local {
                 self.unit(*unit);
@@ -702,7 +697,6 @@ impl<'u, 'a> ModulePruner<'u, 'a> {
                 place(unit, decl);
                 true
             }
-            // An import that no other file needs.
             Local::Import { .. } => known.contains(name),
         });
         for (_, export) in &mut names.exports {
@@ -714,11 +708,11 @@ impl<'u, 'a> ModulePruner<'u, 'a> {
     }
 }
 
-/// What other files see of a file, and for all units of its modules where that is in the file.
+/// Return pruned cross-file facts and the per-unit maps back to full declarations.
 pub(crate) fn prune(file: &FileIr<'_>, budget: &Budget) -> (FileFacts, Vec<Vec<Option<Order>>>) {
     let mut modules = file.modules.iter().map(ModulePruner::new);
     let mut modules = modules.by_ref().collect::<Vec<_>>();
-    // Names that are not in a nested module can be in the file around it, which comes first.
+    // Process nested modules first so their unresolved names can retain enclosing bindings.
     for number in (0..modules.len()).rev() {
         let module = &mut modules[number];
         let names = &module.module.names;
@@ -751,7 +745,7 @@ pub(crate) fn prune(file: &FileIr<'_>, budget: &Budget) -> (FileFacts, Vec<Vec<O
     (facts, orders)
 }
 
-/// The name of a declaration, also if the code leaves it out.
+/// Symbol spelling for a declaration, including unnamed default exports.
 pub(crate) fn name_or_default(decl: &Decl, text: &str) -> (Name, Box<str>) {
     if decl.has(flags::NAMED) {
         (decl.name, text.into())

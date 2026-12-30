@@ -1,10 +1,5 @@
-//! HTTP runtime for MCP serve: bind resolution, bearer auth, and streamable HTTP transport wiring.
-//!
-//! Builds the Axum router, optional bearer middleware, and streamable HTTP MCP transport used when
-//! `frigg serve` runs as a loopback or remote HTTP service instead of stdio. Each invocation emits
-//! a process-instance header. Clients of MCP versions with `initialize` have a session. When it is
-//! missing, they get rmcp's 404 and a diagnostic reinitialization hint; this layer never revives
-//! sessions or replays requests. Requests of later versions stand alone.
+//! Streamable HTTP for MCP, including bind policy, bearer authentication, and session diagnostics.
+//! Legacy clients initialize sessions; MCP 2026-07-28 requests stand alone.
 
 use std::error::Error;
 use std::io;
@@ -50,29 +45,25 @@ impl HttpRuntimeConfig {
     }
 }
 
-/// Builds the MCP HTTP client URL for the resolved serve bind address.
 pub(super) fn mcp_http_endpoint_url(bind_addr: SocketAddr) -> String {
     format!("http://{bind_addr}/mcp")
 }
 
-/// Builds the live routing-stats URL for the resolved serve bind address.
 pub(super) fn routing_stats_http_endpoint_url(bind_addr: SocketAddr) -> String {
     format!("http://{bind_addr}/stats/routing")
 }
 
-/// Builds the process-liveness URL for a running Frigg HTTP service.
 #[cfg(test)]
 pub(super) fn health_http_endpoint_url(bind_addr: SocketAddr) -> String {
     format!("http://{bind_addr}/healthz")
 }
 
-/// Builds the side-effect-free service-status URL for a running Frigg HTTP service.
 #[cfg(test)]
 pub(super) fn status_http_endpoint_url(bind_addr: SocketAddr) -> String {
     format!("http://{bind_addr}/status")
 }
 
-/// Resolves optional HTTP transport settings from CLI flags and serve intent.
+/// Non-loopback binds require both explicit opt-in and a nonblank bearer token.
 pub(super) fn resolve_http_runtime_config(
     cli: &Cli,
     serve_requested: bool,
@@ -134,8 +125,7 @@ pub(super) async fn serve_http(
     server: FriggMcpServer,
     output: CliOutput,
 ) -> Result<(), Box<dyn Error>> {
-    // An answer leaves in several small writes. With Nagle's algorithm on, the later ones wait for
-    // the client's delayed ACK, which holds every fast answer back for about 40 ms.
+    // Avoid waiting for delayed ACKs between the small writes of a single response.
     let listener = tokio::net::TcpListener::bind(runtime.bind_addr)
         .await?
         .tap_io(|stream| {
@@ -219,7 +209,7 @@ pub(super) async fn serve_http(
             session_diagnostics_middleware,
         ));
 
-    // Side effect: process shutdown signals cancel the MCP service before Axum shuts down.
+    // Cancel MCP streams before Axum waits for open connections to drain.
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             wait_for_shutdown_signal().await;
@@ -230,10 +220,7 @@ pub(super) async fn serve_http(
     Ok(())
 }
 
-/// Adds process identity to every response and recovery guidance only to missing-session 404s.
-///
-/// Authentication and rmcp remain authoritative for status and body selection. The middleware
-/// observes their response without logging credentials or session identifiers.
+/// Adds process identity and missing-session hints without logging credentials or session IDs.
 async fn session_diagnostics_middleware(
     State(instance_id): State<HeaderValue>,
     request: Request,

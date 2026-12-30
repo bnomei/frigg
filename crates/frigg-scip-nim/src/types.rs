@@ -1,4 +1,4 @@
-//! Types, and what a declaration says when all names in it are resolved.
+//! Resolved Nim types, generic substitution and declaration merging.
 
 use std::sync::Arc;
 
@@ -7,16 +7,16 @@ use rustc_hash::FxHashSet;
 
 use crate::facts::{Pointer, RoutineKind};
 
-/// Types with more parts than this are not known. Generic types can double with every step.
+/// Generic substitution can grow exponentially. Oversized types become unknown.
 pub(crate) const MAX_PARTS: usize = 200;
 
-/// How many names of a template are kept. After a call of one that declares more, every name is open.
+/// Exceeding the injection limit leaves all names open after the template call.
 pub(crate) const MAX_INJECTS: usize = 1_000;
 
 macro_rules! basics {
     ($($basic:ident = $name:literal,)+) => {
         written! {
-            /// A type that the compiler knows.
+            /// Compiler-recognized type or modifier.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
             pub(crate) enum Basic { $($basic),+ }
         }
@@ -61,7 +61,7 @@ impl Basic {
         })
     }
 
-    /// Whether it stands for many types if it has no parameters.
+    /// Bare type constructors can match any instantiation.
     pub(crate) fn is_class(self) -> bool {
         self as u8 >= Self::Ref as u8
             || matches!(
@@ -86,14 +86,13 @@ impl Basic {
 }
 
 written! {
-    /// A declaration: one of a module, or one that only the file knows.
+    /// Project symbol or file-local declaration number.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub(crate) enum Id { Key(Key), Local(u32) }
 
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Part {
         pub name: Option<Name>,
-        /// The declaration of the name.
         pub id: Option<Id>,
         pub ty: Ty,
     }
@@ -108,35 +107,33 @@ written! {
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) enum Ty {
         Unknown,
-        /// Any type that has nothing to do with those that the project declares. It comes from a
-        /// package that is not in the repository.
+        /// External package type with no repository-defined components.
         Outside,
         Basic { kind: Basic, arguments: Arc<[Ty]> },
-        /// Declared with a name, also if it is only another name for a type.
+        /// Named declaration, including aliases.
         Named { id: Id, arguments: Arc<[Ty]> },
-        /// A type parameter of the declaration that this belongs to.
+        /// Type parameter index in the enclosing declaration.
         Param(u32),
         Ref(Arc<Ty>),
         Ptr(Arc<Ty>),
-        /// Something that can be assigned to, as in `var T`.
+        /// Assignable value, as in `var T`.
         Var(Arc<Ty>),
         Tuple(Arc<[Part]>),
         Routine(Arc<Signature>),
         Or(Arc<[Ty]>),
-        /// Any other type than this.
+        /// Negated type constraint.
         Not(Arc<Ty>),
-        /// This type, or one that inherits from it. A macro that gets a whole routine can change
-        /// what it returns.
+        /// A pragma macro may narrow the return type to a subtype.
         Below(Arc<Ty>),
         /// The type itself, as in `Foo.init()`.
         Typedesc(Arc<Ty>),
-        /// Text, or something that is computed, between types.
+        /// Non-type argument such as a string or computed expression.
         Value,
-        /// A number that is written without a type. It is also the length of an array.
+        /// Untyped integer literal or array length.
         Number(i64),
         FloatLiteral,
         Nil,
-        /// A name that several enumerations have.
+        /// Enum value shared by multiple candidate types.
         Choice(Arc<[Ty]>),
         Void,
     }
@@ -147,7 +144,7 @@ written! {
         pub id: Id,
         pub ty: Ty,
         pub has_default: bool,
-        /// Whether the routine owns the value, so that it can change it.
+        /// A `sink` parameter transfers ownership and permits mutation.
         pub is_sink: bool,
     }
 
@@ -158,13 +155,13 @@ written! {
         pub parameters: Vec<ParameterDecl>,
         pub result: Ty,
         pub injects: Vec<Name>,
-        /// In the order of the positions.
+        /// Declared arguments sorted by position, with a flag for body-only visibility.
         pub declares: Vec<(u32, bool)>,
-        /// Those that could become names, for which nothing is known about the declaration.
+        /// Arguments that may introduce names.
         pub hides: Vec<u32>,
-        /// Those whose code does not see all names of `declares`.
+        /// Arguments used outside the scope of some `declares` binding.
         pub blind: Vec<u32>,
-        /// Whether a template declares more names than anyone keeps, so it could be any.
+        /// Injected names exceeded the tracking limit.
         pub is_vast: bool,
     }
 
@@ -193,13 +190,12 @@ written! {
     pub(crate) struct Decl {
         pub id: Id,
         pub name: Name,
-        /// The path of the module that it belongs to.
+        /// Declaring module path.
         pub home: Name,
         pub is_exported: bool,
         pub is_library: bool,
-        /// Whether it is there only if a `when` says so.
+        /// Conditional on a `when` branch.
         pub is_maybe: bool,
-        /// Whether it has type parameters.
         pub is_generic: bool,
         pub meaning: Meaning,
     }
@@ -211,7 +207,7 @@ written! {
         pub ty: Ty,
         pub home: Name,
         pub is_exported: bool,
-        /// Whether a `when` decides about it.
+        /// Conditional on a `when` branch.
         pub is_maybe: bool,
         pub is_library: bool,
     }
@@ -232,7 +228,6 @@ impl Ty {
         }
     }
 
-    /// The types between `[` and `]`.
     pub(crate) fn arguments(&self) -> &[Self] {
         match self {
             Self::Basic { arguments, .. } | Self::Named { arguments, .. } => arguments,
@@ -240,7 +235,7 @@ impl Ty {
         }
     }
 
-    /// Without `var` around it, for everything where a type that inherits from this one is as good.
+    /// Ignore mutability and possible subtype refinements.
     pub(crate) fn plain(&self) -> &Self {
         match self {
             Self::Var(inner) | Self::Below(inner) => inner.plain(),
@@ -255,7 +250,6 @@ impl Ty {
         }
     }
 
-    /// The same type for something that nobody can change.
     pub(crate) fn no_var(self) -> Self {
         match self {
             Self::Var(inner) => inner.as_ref().clone(),
@@ -267,7 +261,7 @@ impl Ty {
         matches!(self.plain(), Self::Unknown)
     }
 
-    /// The type that a variable gets from a value.
+    /// Default numeric literals to `int` or `float` when inferring a variable type.
     pub(crate) fn of_variable(&self) -> Self {
         let ty = match self {
             Self::Var(inner) => inner,
@@ -281,7 +275,7 @@ impl Ty {
         }
     }
 
-    /// Puts types in the place of the type parameters. Those that are not known become unknown.
+    /// Substitute type arguments, using `Unknown` for unbound parameters.
     pub(crate) fn with(&self, arguments: &[Self], budget: &Budget) -> Self {
         let mut left = MAX_PARTS;
         let ty = self.replaced(arguments, &mut left);
@@ -292,11 +286,10 @@ impl Ty {
     }
 
     fn replaced(&self, arguments: &[Self], left: &mut usize) -> Self {
-        // This also ends the recursion, because every level takes a part.
+        // Each recursive step consumes at least one part.
         let Some(rest) = left.checked_sub(1) else {
             return Self::Unknown;
         };
-        // Too much for the limit, so there is no need to copy any of it.
         let width = match self {
             Self::Basic { arguments, .. } | Self::Named { arguments, .. } => arguments.len(),
             Self::Or(types) | Self::Choice(types) => types.len(),
@@ -353,9 +346,9 @@ impl Ty {
         }
     }
 
-    /// Leaves out what only one file knows.
+    /// Remove file-local symbols before sharing inferred types across files.
     pub(crate) fn without_locals(&self, budget: &Budget) -> Self {
-        // Types that contain each other share their parts only as long as nothing is changed.
+        // Mutating shared subtrees may require copying them.
         match self.is_small() {
             true if self.any(&mut Self::is_local) => self.cleaned(budget),
             true => self.clone(),
@@ -415,8 +408,6 @@ impl Ty {
         ty.unwrap_or(Self::Unknown)
     }
 
-    /// Whether it has no more parts than types can have. Every value of a list of lists could
-    /// make it larger.
     pub(crate) fn is_small(&self) -> bool {
         let is_leaf = match self {
             Self::Ref(_) | Self::Ptr(_) | Self::Var(_) | Self::Typedesc(_) | Self::Below(_) => {
@@ -432,12 +423,11 @@ impl Ty {
         is_leaf || self.parts(MAX_PARTS) < MAX_PARTS
     }
 
-    /// How many parts are compared at most.
     pub(crate) fn size(&self) -> usize {
         self.parts(MAX_PARTS)
     }
 
-    /// How many parts it has, or `limit` if there are more.
+    /// Stop counting at `limit`.
     fn parts(&self, limit: usize) -> usize {
         let mut count = 0;
         let is_more = self.any(&mut |_| {
@@ -447,7 +437,6 @@ impl Ty {
         if is_more { limit } else { count }
     }
 
-    /// Whether something is true for one of its parts.
     fn any(&self, is_wanted: &mut dyn FnMut(&Self) -> bool) -> bool {
         let limit = MAX_PARTS;
         let mut waiting = vec![self];
@@ -492,8 +481,7 @@ fn replaced_all(types: &[Ty], arguments: &[Ty], left: &mut usize) -> Arc<[Ty]> {
 }
 
 impl Meaning {
-    /// What is certain if either of the two is meant. Alternatives of a `when` can declare the
-    /// same name.
+    /// Merge alternate declarations, discarding conflicting type information.
     pub(crate) fn join(&mut self, other: &Self, budget: &Budget) {
         if !budget.spend(self.size() + other.size()) {
             return;
@@ -524,13 +512,13 @@ impl Meaning {
                     if parameter.ty != other.ty {
                         parameter.ty = Ty::Unknown;
                     }
-                    // Only the first declaration of a routine has the values.
+                    // Only the first declaration supplies parameter defaults.
                     parameter.has_default |= other.has_default;
                     parameter.is_sink &= other.is_sink;
                 }
                 routine.is_vast |= other.is_vast;
                 routine.inject(&other.injects);
-                // What only one of them declares could be there.
+                // Either alternative can inject names into the caller.
                 let [one, two] = [&routine.declares, &other.declares]
                     .map(|all| all.iter().copied().collect::<FxHashSet<_>>());
                 let uneven = one.symmetric_difference(&two);
@@ -550,7 +538,6 @@ impl Meaning {
         }
     }
 
-    /// About how much a copy takes.
     pub(crate) fn size(&self) -> usize {
         match self {
             Self::Routine(routine) => {
@@ -575,20 +562,17 @@ impl RoutineDecl {
         self.is_vast || self.declares_arguments() || !self.injects.is_empty()
     }
 
-    /// Whether arguments can become names.
     pub(crate) fn declares_arguments(&self) -> bool {
         !(self.declares.is_empty() && self.hides.is_empty())
     }
 
-    /// Whether the argument for a parameter becomes a name for sure, and then whether only the code
-    /// that the template gets sees it.
+    /// `Some(true)` restricts the declared argument to the supplied code.
     pub(crate) fn declares(&self, place: u32) -> Option<bool> {
         let declares = &self.declares;
         let found = declares.binary_search_by_key(&place, |(position, _)| *position);
         found.ok().map(|number| declares[number].1)
     }
 
-    /// Adds names that a template declares.
     fn inject(&mut self, names: &[Name]) {
         self.injects.extend(names);
         self.injects.sort_unstable();
@@ -599,10 +583,8 @@ impl RoutineDecl {
         }
     }
 
-    /// Adds what another template declares that this one uses. Returns whether that is new.
-    ///
-    /// There are many ways to give a name to a template, so if the other one makes names of its
-    /// arguments then any name in the code of this one could be declared.
+    /// Propagate a nested template's injections and report whether the set changed.
+    /// If the callee declares arguments, treat every potential argument as a binding.
     pub(crate) fn declare_through(
         &mut self,
         uses: &[(Name, bool)],
@@ -613,7 +595,6 @@ impl RoutineDecl {
             true => uses,
             false => &[],
         };
-        // What is new is kept, and every template that uses this one can get it too.
         let work = self.injects.len() + other.injects.len() + given.len() + self.parameters.len();
         if self.is_vast || !budget.spend(16 * (1 + work)) {
             return false;
@@ -647,7 +628,6 @@ impl Decl {
         }
     }
 
-    /// Whether several things can have its name.
     pub(crate) fn is_overloadable(&self) -> bool {
         matches!(
             self.meaning,

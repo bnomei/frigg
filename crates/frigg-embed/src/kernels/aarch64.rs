@@ -1,4 +1,4 @@
-//! Vectors of 64-bit Arm CPUs, all of which have NEON.
+//! NEON vector operations for AArch64.
 
 use std::arch::aarch64::*;
 

@@ -1,4 +1,4 @@
-//! Integration tests for `document_symbols` outline extraction and follow-up structural capture options.
+//! `document_symbols` outlines, nesting limits, and optional follow-up structural queries.
 
 use super::*;
 
@@ -636,7 +636,6 @@ async fn document_symbols_top_level_only_defaults_to_compact_and_clears_children
     .expect("failed to seed temporary fixture source");
     let server = server_for_workspace_root(&workspace_root).await;
 
-    // Omitting top_level_only must default to true.
     let response = server
         .document_symbols(Parameters(DocumentSymbolsParams {
             path: "src/lib.rs".to_owned(),

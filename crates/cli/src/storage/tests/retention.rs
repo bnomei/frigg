@@ -169,7 +169,6 @@ fn snapshot_prune_keeps_non_manifest_rows_out_of_manifest_retention() -> FriggRe
     Ok(())
 }
 
-/// Another process can write to the same index, such as a server beside `frigg index`.
 #[test]
 fn deleting_snapshots_waits_for_another_writer() -> FriggResult<()> {
     let db_path = temp_db_path("storage-prune-beside-writer");

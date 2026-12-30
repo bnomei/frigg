@@ -10,7 +10,6 @@ type Occurrence = (String, Vec<i64>, i64);
 type Symbol = (String, String, i64, Vec<(String, [bool; 4])>);
 type Document = (String, Vec<Occurrence>, Vec<Symbol>);
 
-/// Decodes every record of a payload, the way ingest walks it.
 fn decode(payload: &[u8]) -> Result<Vec<Document>, WireError> {
     let (_, documents) = ScipIndexReader::new(Cursor::new(payload), payload.len())
         .find_documents(usize::MAX)
@@ -188,16 +187,16 @@ fn typed_ranges_replace_the_deprecated_list() {
         documents.remove(0).1.remove(0).1
     };
 
-    // SingleLineRange { line: 4, end_character: 9 }, where the start is zero and so left out.
+    // An omitted start column defaults to zero.
     assert_eq!(occurrence(&[0x42, 4, 0x08, 4, 0x18, 9]), vec![4, 0, 9]);
-    // MultiLineRange { 4, 1, 6, 2 } with a different list form on either side.
+    // The typed range takes precedence over packed values on either side.
     assert_eq!(
         occurrence(&[
             0x0a, 3, 7, 7, 7, 0x4a, 8, 0x08, 4, 0x10, 1, 0x18, 6, 0x20, 2, 0x0a, 1, 7
         ]),
         vec![4, 1, 6, 2]
     );
-    // A field that a later schema adds to the message does not shift the numbers.
+    // Unknown fields must not shift the coordinates.
     assert_eq!(
         occurrence(&[0x42, 8, 0x08, 4, 0x10, 1, 0x18, 9, 0x20, 5]),
         vec![4, 1, 9]
@@ -207,7 +206,7 @@ fn typed_ranges_replace_the_deprecated_list() {
 #[test]
 fn reader_reports_where_malformed_input_breaks() {
     let cases: [(&[u8], usize, WireErrorReason); 8] = [
-        // A document that claims far more bytes than the payload has.
+        // Declared document length exceeds the remaining payload.
         (
             &[0x12, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
             10,
@@ -217,7 +216,7 @@ fn reader_reports_where_malformed_input_breaks() {
         (&[0x79, 1, 2, 3], 1, WireErrorReason::Truncated),
         (&[0x00, 0x01], 0, WireErrorReason::InvalidFieldNumber),
         (&[0x0b], 0, WireErrorReason::InvalidWireType),
-        // Ten bytes that still announce another one.
+        // The tenth varint byte still has its continuation bit set.
         (
             &[
                 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
@@ -225,13 +224,13 @@ fn reader_reports_where_malformed_input_breaks() {
             1,
             WireErrorReason::VarintOverflow,
         ),
-        // The path of the only document is not UTF-8.
+        // Invalid UTF-8 in the document path.
         (
             &[0x12, 0x04, 0x0a, 0x02, b'a', 0xff],
             5,
             WireErrorReason::InvalidUtf8,
         ),
-        // The occurrence ends inside its own symbol although the payload goes on.
+        // The symbol exceeds its enclosing occurrence, but not the full payload.
         (
             &[0x12, 0x05, 0x12, 0x02, 0x12, 0x03, b'a', 0x08, 0x01],
             6,

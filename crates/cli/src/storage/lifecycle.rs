@@ -1,9 +1,5 @@
-//! Storage initialization and verification entry points.
-//!
-//! Coordinates schema init and verification for `.frigg/storage.sqlite3`; callers treat failures
-//! here as bootstrap blockers rather than per-query errors. Portable cache admission uses the
-//! strongest verification path because staged external state must prove relational, SQLite, and
-//! embedding integrity before install.
+//! SQLite initialization, backup and readiness checks. Portable cache admission
+//! additionally verifies SQLite integrity, foreign keys and all stored embeddings.
 
 use std::time::Duration;
 
@@ -22,9 +18,9 @@ impl Storage {
         &self.db_path
     }
 
-    /// Opens storage and creates the current schema when it is empty or from an older Frigg.
+    /// Initializes an empty database or discards an outdated index and recreates the schema.
     ///
-    /// A newer schema, or a database that is not Frigg's, is refused and left as it is.
+    /// Rejects newer schemas and nonempty databases without a schema version.
     pub fn initialize(&self) -> FriggResult<()> {
         self.write_database(|conn| {
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
@@ -47,15 +43,13 @@ impl Storage {
                 .map_err(|err| {
                     FriggError::Internal(format!("failed to copy sqlite database: {err}"))
                 })?;
-            // A running server can keep the entire copy in the WAL. The copy has committed:
-            // don't wait for active readers or report a failed install to rollback.
+            // The copy is committed. Active readers may prevent WAL truncation without invalidating it.
             let _ = checkpoint_wal_truncate_on_connection(conn, destination);
             Ok(())
         })
     }
 
-    /// A search can use the source tree without an index, but must never see half a schema.
-    /// Stage new databases beside the destination. Existing ones keep their inode and SQLite locks.
+    /// Stage new databases until complete. Write existing ones in place to preserve SQLite locks.
     fn write_database(
         &self,
         write: impl Fn(&mut Connection) -> FriggResult<()>,
@@ -145,8 +139,7 @@ impl Storage {
         })
     }
 
-    /// Schema gate used by open and verify paths: empty DB is uninitialized; other versions are
-    /// hard-incompatible.
+    /// Distinguishes an empty database from an incompatible schema without changing either.
     pub(crate) fn require_current_schema_on_connection(
         &self,
         conn: &Connection,
@@ -166,10 +159,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Empties a database written by an older Frigg and creates the current schema in it.
-    ///
-    /// This happens in one transaction and keeps the file, so other connections see either the old
-    /// tables or the new ones.
+    /// Replace tables in one transaction so concurrent readers never see a partial schema.
     fn replace_outdated_schema(&self, conn: &mut Connection) -> FriggResult<()> {
         let failed = |err: rusqlite::Error| {
             FriggError::Internal(format!(
@@ -193,8 +183,8 @@ impl Storage {
             return Err(self.incompatible_schema_error(found_version));
         }
 
-        // Frigg 0.11.0 and older have a sqlite-vec table. SQLite cannot drop a virtual table
-        // without its extension, so its schema row goes first. Its data lives in ordinary tables.
+        // SQLite cannot drop a sqlite-vec virtual table without the extension. Remove its
+        // schema entry first, then drop its ordinary backing tables with the rest.
         tx.execute_batch(
             r#"
             PRAGMA writable_schema = ON;
@@ -301,10 +291,7 @@ impl Storage {
         })
     }
 
-    /// Verifies the schema and relational readiness that normal runtime paths require.
-    ///
-    /// This never scans semantic rows. Use [`Self::validate_embeddings`] only for
-    /// the explicit `frigg index --validate-embeddings` audit.
+    /// Checks the schema, repository writes and relational invariants without scanning vectors.
     pub fn verify_runtime_readiness(&self) -> FriggResult<()> {
         let mut conn = open_existing_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)?;
@@ -432,10 +419,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Validates relational invariants with indexed count queries only.
-    ///
-    /// Keep this separate from embedding validation: normal runtime readiness needs these integrity
-    /// checks, but must not read every embedding.
+    /// Runtime readiness uses row counts rather than reading embedding blobs.
     fn verify_relational_invariants_with_connection(&self, conn: &Connection) -> FriggResult<()> {
         let invalid_manifest_rows: i64 = conn
             .query_row(
@@ -489,7 +473,6 @@ impl Storage {
         Ok(())
     }
 
-    /// Performs the potentially expensive check of every stored embedding.
     fn verify_embeddings_with_connection(&self, conn: &Connection) -> FriggResult<()> {
         let audit_error = |step: &str, err: rusqlite::Error| {
             FriggError::Internal(format!(
@@ -550,7 +533,7 @@ fn sqlite_sidecar(db: &Path) -> std::io::Result<Option<PathBuf>> {
 }
 
 impl StorageSession {
-    /// Truncates the WAL after a multi-phase index so readers see a compact durable file.
+    /// Attempts WAL truncation without waiting for busy connections.
     pub(crate) fn checkpoint_wal_truncate(&self) -> FriggResult<()> {
         checkpoint_wal_truncate_on_connection(&self.conn, &self.db_path)
     }

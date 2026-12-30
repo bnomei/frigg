@@ -1,8 +1,6 @@
-//! Goose language adapter: declarations, file roles, and the names navigation relies on.
-//!
-//! Goose has functions but no methods: `x.f(a)` is `f(x, a)`. A file can put its declarations in
-//! one namespace, and a declaration can write another one itself, as in `fn image::blur`. So full
-//! names are `main`, `image::blur` and, for a variant of an enum, `image::Shape.Circle`.
+//! Goose outlines and qualified names for navigation. Declarations can override the file
+//! namespace, yielding names such as `main`, `image::blur` and `image::Shape.Circle`.
+//! Goose has functions rather than methods: `x.f(a)` calls `f(x, a)`.
 
 mod imports;
 mod mentions;
@@ -27,7 +25,7 @@ pub(crate) fn is_goose_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("goose"))
 }
 
-/// Goose has no test runner, so only the file name tells a test: `x_test`, `test_x` and so on.
+/// Recognizes test files by filename conventions such as `x_test` and `test_x`.
 pub(crate) fn is_goose_test_path(path: &Path) -> bool {
     is_goose_path(path)
         && path
@@ -44,17 +42,14 @@ pub(crate) fn is_goose_test_path(path: &Path) -> bool {
             })
 }
 
-/// Declarations of one file in source order: kind, name without its namespace, and span.
-///
-/// Functions inside functions count, as they have names and can be called. Variables count only at
-/// the top level.
+/// Collects unqualified declarations in source order, including nested functions
+/// but only top-level variables.
 pub(crate) fn goose_declarations(
     source: &str,
     root: Node<'_>,
 ) -> Vec<(SymbolKind, String, SourceSpan)> {
     let mut declarations = Vec::new();
-    // Up to here, a variable belongs to a function, to the value of another variable, or to source
-    // that does not parse and may be the inside of a function.
+    // Exclude variables inside functions, initializers and potentially local error regions.
     let mut locals_end = 0;
     for node in root.descendants() {
         let kind = match node.kind() {
@@ -82,7 +77,7 @@ pub(crate) fn goose_declarations(
             }
             _ => continue,
         };
-        // `let a, a = f();` is an error, but both would be the same symbol.
+        // Invalid bindings such as `let a, a = f();` must not duplicate a symbol.
         let mut names = HashSet::from([""]);
         for name in node.children_by_field_name("name") {
             let name = name.child_by_field_name("name").unwrap_or(name);
@@ -95,10 +90,8 @@ pub(crate) fn goose_declarations(
     declarations
 }
 
-/// Full names of one file's declarations. `file_symbol_indices` must be in source order.
-///
-/// Namespaces have none, and neither have functions inside functions, which only the code around
-/// them can call.
+/// Builds full names from `file_symbol_indices` in source order. Namespaces and
+/// nested functions have no project-wide full name.
 pub(crate) fn goose_symbol_names(
     source: &str,
     symbols: &[SymbolDefinition],
@@ -140,8 +133,8 @@ pub(crate) fn goose_symbol_names(
     names
 }
 
-/// The namespace that a declaration writes in front of its name: `image` for `fn image::blur`, and
-/// an empty one for `fn ::main`.
+/// `fn image::blur` selects `image`, `fn ::main` selects the global namespace (`""`),
+/// and an unqualified name inherits the file namespace (`None`).
 fn written_namespace<'a>(declaration: &'a str, name: &str) -> Option<&'a str> {
     let is_keyword = |word: &&str| {
         matches!(
@@ -197,14 +190,14 @@ fn is_name_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
-/// The namespace in a full name, which is empty for names outside of all namespaces.
+/// The empty namespace denotes a global declaration.
 fn namespace_of(full_name: &str) -> &str {
     full_name
         .split_once("::")
         .map_or("", |(namespace, _)| namespace)
 }
 
-/// Makes the namespace of a declaration its container, unless it is part of another declaration.
+/// Fills missing containers from namespaces, preferring a matching declaration in the same file.
 pub(crate) fn assign_goose_containers(
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
@@ -242,7 +235,7 @@ pub(crate) fn assign_goose_containers(
     }
 }
 
-/// Symbols that a query such as `image::blur`, `::main` or `Shape.Circle` can mean.
+/// Classifies qualified matches for queries such as `image::blur`, `::main` or `Shape.Circle`.
 pub(crate) fn goose_symbols_named(
     query: &str,
     symbols: &[SymbolDefinition],
@@ -258,7 +251,7 @@ pub(crate) fn goose_symbols_named(
         None => (query, false),
     };
     let query_lower = query.to_ascii_lowercase();
-    // `Shape.Circle` leaves out the namespace of the enum. After `::`, there is none.
+    // `Shape.Circle` can omit the enum's namespace; a leading `::` requires a global match.
     let is_tail = |name: &str, tail: &str| {
         name.strip_suffix(tail)
             .is_some_and(|rest| rest.is_empty() || (!is_global && rest.ends_with("::")))

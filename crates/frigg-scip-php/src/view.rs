@@ -1,4 +1,4 @@
-//! The project as one file sees it: names, and what classes have for them.
+//! Resolve names and visible members in the context of one file, preserving ambiguous results.
 
 use std::rc::Rc;
 
@@ -18,31 +18,27 @@ use crate::project::{
 };
 use crate::types::{Ty, class_name};
 
-/// What it takes to find a class and to fill in its type parameters, in steps of the budget.
 const CLASS: usize = 16;
 
-/// How many methods `__call` can hand a call on to. Real code has one or two.
+/// Bound the number of forwarding targets inspected for a single `__call`.
 const MAX_PASSED_ON: usize = 16;
 
-/// Asks what a file wants to know.
 #[derive(Clone, Copy)]
 pub(crate) struct ProjectView<'v, 'c> {
     view: &'c View<'v, Php>,
-    /// The file.
     pub path: Name,
     pub budget: &'v Budget,
 }
 
-/// What a name leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Choice<T> {
     One(T),
-    /// The project can have it, but nothing says which declaration is meant.
+    /// Unlike `Nothing`, this cannot rule out a matching declaration.
     Unclear,
     Nothing,
 }
 
-/// A class with what its type parameters stand for.
+/// Class declaration with type parameters bound for a particular use site.
 #[derive(Debug, Clone)]
 pub(crate) struct Instance<'v> {
     pub class: &'v ClassEntry,
@@ -50,13 +46,11 @@ pub(crate) struct Instance<'v> {
 }
 
 impl<'v> Instance<'v> {
-    /// The type of an object of the class.
     pub(crate) fn object(&self) -> Ty {
         let arguments = self.meaning.bindings.iter().map(|(_, ty)| ty.clone());
         Ty::Class((self.meaning.own, arguments.collect()))
     }
 
-    /// The class without anything about its type parameters.
     pub(crate) fn itself(class: &'v ClassEntry) -> Self {
         Self {
             class,
@@ -68,9 +62,9 @@ impl<'v> Instance<'v> {
 #[derive(Debug, Clone)]
 pub(crate) enum Lookup<'v> {
     Found(Found<'v>),
-    /// It can come from somewhere that the repository does not show.
+    /// Dynamic dispatch or missing evidence prevents ruling out a member.
     Open,
-    /// The class and all of its parents are known, and none of them has it.
+    /// Lookup ruled out a member throughout the known hierarchy.
     Missing,
 }
 
@@ -97,7 +91,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         self.view.ask(question)
     }
 
-    /// The keys of what the file itself declares. `None` if that is not known.
     pub(crate) fn own_keys(&self) -> Option<&'v Keys> {
         match self.view.ask(Question::File(self.path))? {
             Answer::File(keys) => Some(keys),
@@ -119,7 +112,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Finds a class by its full name.
+    /// Follow bounded alias chains; cycles and chains beyond the limit remain ambiguous.
     pub(crate) fn class(&self, name: Name) -> Choice<&'v ClassEntry> {
         let mut name = name;
         for _ in 0..MAX_ALIASES {
@@ -133,8 +126,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         Choice::Unclear
     }
 
-    /// Whether a class really has this name. `config` in `app('config')` is not the class that has
-    /// the alias `Config`.
+    /// Exclude aliases: the container key in `app('config')` is not the `Config` facade.
     pub(crate) fn declares_class(&self, name: Name) -> bool {
         matches!(
             self.global(Global::Class, name),
@@ -165,28 +157,23 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Whether any class of the project has a member with this name.
     pub(crate) fn is_declared(&self, space: Space, name: Name) -> bool {
         self.view.ask(Question::Declared((space, name))).is_some()
     }
 
-    /// Whether the project gives any class a method with this name while it runs.
     pub(crate) fn is_macro(&self, method: &str) -> bool {
         self.view.ask(Question::Macro(class_name(method))).is_some()
     }
 
-    /// Whether any class of the project has an accessor or a relation for a property.
     pub(crate) fn has_accessor(&self, property: &str) -> bool {
         self.is_declared(Space::Property, accessor(property))
     }
 
-    /// Whether any class of the project has a method that can be behind a property. `__get` often
-    /// calls the one with the same name.
+    /// A magic getter can delegate to a method matching the property name.
     pub(crate) fn has_method(&self, property: &str) -> bool {
         self.is_declared(Space::Method, class_name(&as_method(property)))
     }
 
-    /// Whether the project declares a method for a class that can be behind a property of it.
     pub(crate) fn has_method_for(&self, instance: &Instance<'v>, wanted: Wanted<'_>) -> bool {
         if wanted.space != Space::Property {
             return false;
@@ -199,7 +186,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         has(&method) || has(&format!("get{method}Property"))
     }
 
-    /// The class with a name, and with what a type says about its type parameters.
     pub(crate) fn instance(&self, name: Name, arguments: &[Ty]) -> Choice<Instance<'v>> {
         match self.class(name) {
             Choice::One(class) => {
@@ -216,7 +202,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// What the code of a class itself says about a member.
     pub(crate) fn own_member(
         &self,
         instance: &Instance<'v>,
@@ -242,7 +227,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         })
     }
 
-    /// The class of the project that a value has, if it is only one.
     pub(crate) fn class_of(&self, ty: &Ty) -> Option<Key> {
         let mut classes = ty.alternatives().iter().filter_map(|part| match part {
             Ty::Class((name, _)) => Some(*name),
@@ -259,7 +243,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Replaces what depends on the class around a type.
     pub(crate) fn fill(&self, ty: &Ty, of: &Meaning) -> Ty {
         let filled = of.fill(ty, &|| match self.class(of.own) {
             Choice::One(user) => user.header.parents.first().cloned(),
@@ -271,8 +254,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Says what something means that was found through a class, now that its type parameters are
-    /// known.
+    /// Substitute receiver type arguments into the inherited member's bindings.
     fn seen_from(&self, mut found: Found<'v>, instance: &Instance<'v>) -> Found<'v> {
         for (_, ty) in &mut found.of.bindings {
             *ty = self.fill(ty, &instance.meaning);
@@ -280,7 +262,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         found
     }
 
-    /// What a class has for a name. `None` if the budget is spent.
     fn inherited(
         &self,
         instance: &Instance<'v>,
@@ -294,7 +275,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// A member that code or a comment of a class declares, whoever can use it.
+    /// Read the selected declaration without checking caller visibility.
     pub(crate) fn found(
         &self,
         instance: &Instance<'v>,
@@ -306,7 +287,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         Some(self.seen_from(found, instance))
     }
 
-    /// What the comment of a class says about a property that it has from its parents.
+    /// A class docblock can refine an inherited property.
     pub(crate) fn comment_about(&self, found: &Found<'v>, object: &Ty) -> Option<Found<'v>> {
         let member = &found.member.facts;
         let Ty::Class((class, arguments)) = object else {
@@ -325,7 +306,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         is_below.then(|| self.seen_from(comment.clone(), &instance))
     }
 
-    /// The same member of the classes that its class is made from.
     pub(crate) fn replaced(&self, found: &Found<'v>) -> Vec<Found<'v>> {
         let question = Question::Replaced {
             of: found.class,
@@ -351,7 +331,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         all.collect()
     }
 
-    /// The classes and interfaces of the project that a class is made from.
     pub(crate) fn implements(&self, class: Key) -> Rc<Vec<Key>> {
         match self.ask(Question::Implements(class)) {
             Some(Answer::Classes(all)) => all,
@@ -359,7 +338,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Finds a member of an object or class.
+    /// Return `Open` rather than selecting one of several plausible declarations.
     pub(crate) fn member(
         &self,
         instance: &Instance<'v>,
@@ -373,7 +352,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Finds a member, which can be one of several that fit.
     fn any_member(
         &self,
         instance: &Instance<'v>,
@@ -409,7 +387,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
                 Lookup::Missing
             };
         }
-        // What only comments declare works through `__call` and `__get`.
+        // Docblock-only members model `__call` and `__get` dispatch.
         if let Some(found) = &inherited.described {
             return Lookup::Found(self.seen_from(found.clone(), instance));
         }
@@ -419,7 +397,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         if is_open || self.budget.is_spent() {
             return Lookup::Open;
         }
-        // The mixin of a trait is a class that uses it.
+        // A trait may rely on members supplied by its consumers.
         if is_trait_itself(instance, from)
             && let Some(found) = self.member_of_users(instance, space, name)
         {
@@ -431,8 +409,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// The private member that the class of the code around has, if the object is one of a class
-    /// below it. PHP takes it first, whatever the class of the object has.
+    /// Lexical private members take precedence over same-name members on a subclass receiver.
     fn own_private(
         &self,
         instance: &Instance<'v>,
@@ -441,7 +418,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         from: Option<Name>,
     ) -> Option<Lookup<'v>> {
         let from = from.filter(|from| *from != instance.meaning.own)?;
-        // Classes have no private constants of their parents.
+        // Private constants are not inherited.
         if space == Space::Constant || self.is_a(instance.meaning.own, from) != Some(true) {
             return None;
         }
@@ -455,7 +432,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         if found.visibility != Visibility::Private {
             return None;
         }
-        // Its type parameters are those of the class around, or of a trait that this one uses.
+        // Project the receiver's type arguments onto the lexical class.
         let around = Instance {
             class,
             meaning: Meaning {
@@ -466,7 +443,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         Some(Lookup::Found(self.seen_from(found.clone(), &around)))
     }
 
-    /// Finds a member of the objects behind a class, which the comments name with `@mixin`.
     fn search_mixins(
         &self,
         instance: &Instance<'v>,
@@ -481,11 +457,11 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         let mut is_open = false;
         let mut last = None;
         for (by, mixin) in &*mixins {
-            // What a class says is more exact than what its parents say.
+            // Stop at the nearest declaring class with a matching mixin.
             if last.replace(by) != Some(by) && fitting.0.is_some() {
                 break;
             }
-            // A mixin of a mixin does not count, so that this ends.
+            // Search inherited members but never follow nested `@mixin` links recursively.
             let mixin = self.behind(mixin, instance);
             let Ty::Class((class, arguments)) = &mixin else {
                 continue;
@@ -526,7 +502,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         found.or(is_open.then_some(Lookup::Open))
     }
 
-    /// The classes that use a trait, also through other traits. `None` if there are too many.
+    /// Include indirect users through nested traits; abandon lookup at the user limit.
     fn users(&self, of: Key) -> Option<Vec<Instance<'v>>> {
         let mut waiting = vec![of];
         let mut visited = FxHashSet::default();
@@ -555,7 +531,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         Some(classes)
     }
 
-    /// Whether a class that uses a trait has another member with the name of one in the trait.
     pub(crate) fn is_replaced(&self, of: Key, member: &MemberEntry) -> bool {
         let space = member.facts.space;
         let Some(users) = self.users(of) else {
@@ -568,7 +543,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         })
     }
 
-    /// Whether an object of a class can be of one below it that has another member with the name.
+    /// Treat an inconclusive descendant search as a possible override.
     pub(crate) fn is_replaced_below(&self, class: Name, member: &MemberEntry) -> bool {
         let Choice::One(class) = self.class(class) else {
             return true;
@@ -581,8 +556,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         !member.facts.is_private() && !matches!(self.ask(question), Some(Answer::No))
     }
 
-    /// Finds a member that a trait expects from the classes that use it. All of them have to get it
-    /// from the same place. `None` if there are no such classes.
+    /// Resolve a trait requirement only if every consuming class uses the same declaration.
     fn member_of_users(&self, of: &Instance<'v>, space: Space, name: Name) -> Option<Lookup<'v>> {
         let mut common = None::<Found<'v>>;
         let Some(users) = self.users(of.class.key) else {
@@ -600,20 +574,20 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             }
         }
         let mut found = common?;
-        // What it says about its own class is true for each of them.
+        // Keep `self` relative to the trait rather than the first consumer examined.
         if found.kind == ClassKind::Trait {
             found.of.own = of.meaning.own;
         }
         Some(Lookup::Found(found))
     }
 
-    /// Whether the code of the class `from` can use a member. `None` if that is not known.
+    /// Check visibility from the lexical class; `None` indicates incomplete information.
     fn is_allowed(&self, found: &Found<'v>, from: Option<Name>) -> Option<bool> {
         let own = found.of.own;
         let Some(from) = from else {
             return Some(found.visibility == Visibility::Public);
         };
-        // The code of a trait belongs to any class that uses it.
+        // A trait method executes in the visibility scope of each consuming class.
         let is_trait = || match self.class(from) {
             Choice::One(class) => class.header.kind == ClassKind::Trait,
             _ => false,
@@ -630,8 +604,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// Whether `__call` returns the object itself when the object behind it returns itself. `None`
-    /// if that is not known.
+    /// Detect fluent `__call` forwarding that returns the wrapper instead of its delegate.
     fn hands_out_itself(&self, instance: &Instance<'v>) -> Option<bool> {
         let method = |name: Name| {
             let inherited = self.inherited(instance, Space::Method, name)?;
@@ -639,7 +612,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             (found.is_some() || !inherited.is_open)
                 .then(|| found.map(|found| &found.member.facts.signature))
         };
-        // Without the method, only the comment says that there are others.
         let Some(call) = method(class_name("__call"))? else {
             return Some(false);
         };
@@ -660,7 +632,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         is_known.then_some(false)
     }
 
-    /// Whether a class is another one or has it as a parent. `None` if that is not known.
     pub(crate) fn is_a(&self, name: Name, other: Name) -> Option<bool> {
         if name == other {
             return Some(true);
@@ -680,8 +651,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         }
     }
 
-    /// What the type parameters of a parent stand for in an object of a class. `None` if it has
-    /// none, or if the class does not have this parent.
+    /// Project type arguments onto an ancestor; `None` also covers an unparameterized parent.
     pub(crate) fn as_parent(&self, instance: &Instance<'v>, parent: Name) -> Option<Bindings> {
         let of = instance.class.key;
         match self.ask(Question::Parent { of, class: parent })? {
@@ -695,7 +665,6 @@ impl<'v, 'c> ProjectView<'v, 'c> {
     }
 }
 
-/// Whether the code of a trait asks for something of the trait itself.
 fn is_trait_itself(instance: &Instance<'_>, from: Option<Name>) -> bool {
     instance.class.header.kind == ClassKind::Trait && from == Some(instance.meaning.own)
 }

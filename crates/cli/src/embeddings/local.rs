@@ -1,7 +1,4 @@
-//! Local embedding provider.
-//!
-//! Runs the prepared on-disk model in `frigg-embed` and rejects unsafe cache overrides so
-//! offline semantic indexing and recall stay reproducible across hosts.
+//! Offline embeddings with `frigg-embed` and the tokenizer from the same cached snapshot.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -18,11 +15,10 @@ use super::local_tokenizer::LocalTokenizer;
 use super::*;
 use crate::storage::DEFAULT_VECTOR_DIMENSIONS;
 
-/// Texts that the model reads at once.
 const LOCAL_BATCH_SIZE: usize = 256;
 const HF_HOME_ENV: &str = "HF_HOME";
 
-/// Loads the model of a prepared `artifact`.
+/// Checks the snapshot for missing or damaged files before loading it.
 pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalModel, String> {
     let snapshot = complete_snapshot(artifact)
         .map_err(|error| error.to_string())?
@@ -40,7 +36,6 @@ pub(super) trait LocalEmbeddingBackend: Send {
     fn embed(&mut self, input: &[String]) -> Result<Vec<Vec<f32>>, String>;
 }
 
-/// The model and its tokenizer, ready to embed texts.
 pub(super) struct LocalModel {
     tokenizer: LocalTokenizer,
     model: Model,
@@ -74,7 +69,7 @@ impl LocalEmbeddingBackend for LocalModel {
     }
 }
 
-/// Local embeddings client implementing the shared [`EmbeddingProvider`] contract.
+/// Serializes inference requests against one loaded model.
 pub struct LocalEmbeddingProvider {
     model: String,
     output_dimensions: usize,
@@ -275,7 +270,6 @@ impl EmbeddingProvider for LocalEmbeddingProvider {
     }
 }
 
-/// Maps local artifact errors into the shared embedding error envelope for factory/provider paths.
 pub(super) fn local_model_error_to_embedding_error(error: LocalModelError) -> EmbeddingError {
     match error {
         LocalModelError::Unsupported { model, supported } => {

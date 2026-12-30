@@ -1,7 +1,4 @@
-//! Selection rule pipeline: sequential score stages from base multipliers through tail repair.
-//!
-//! Runs score stages from base multipliers through runtime witness, novelty, and tail repair in
-//! one `PolicyProgram`.
+//! Greedy selection scores combine base multipliers, witness intent, novelty, and coverage.
 
 pub(crate) mod base;
 pub(crate) mod ci_scripts_ops;
@@ -26,7 +23,7 @@ use super::super::kernel::PolicyProgram;
 #[cfg(test)]
 use super::super::trace::PolicyEvaluation;
 
-/// Every rule in the order it applies. Effects add and multiply, so the order decides the score.
+/// Declaration order determines which additive bonuses later multipliers scale.
 const RULE_SETS: &[ScoreRuleSet<SelectionFacts>] = &[
     base::RULE_SET,
     contracts::RULE_SET,
@@ -46,11 +43,11 @@ const RULE_SETS: &[ScoreRuleSet<SelectionFacts>] = &[
     tail::RULE_SET,
 ];
 
-/// The selection rules of one question. Most rules serve intents that a question does not have.
+/// Rules retained after pruning incompatible query intents, reused across selection rounds.
 pub(crate) struct SelectionRules(QuestionRules<SelectionFacts>);
 
 impl SelectionRules {
-    /// `ctx` holds the facts of any candidate of the question.
+    /// Any candidate for this query can supply the initial facts.
     pub(crate) fn for_question(ctx: &SelectionFacts) -> Self {
         Self(QuestionRules::new(ctx, RULE_SETS))
     }

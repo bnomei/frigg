@@ -1,22 +1,22 @@
-//! Finds what the names in TypeScript and TSX code refer to, without `tsc` and without anything
-//! that is not in the repository.
+//! Resolves TypeScript and TSX references from repository sources and bundled declarations,
+//! without running `tsc`.
 //!
-//! # Uses that are not found
+//! # Consumer coverage limits
 //!
-//! Nobody resolves JavaScript, components of Vue, Svelte and Astro, and templates of Angular. Names
-//! that the project declares are left open in them, so a list of all uses says that it can have
-//! gaps. It does not say so for these:
+//! JavaScript, Vue, Svelte, Astro and Angular templates are scanned rather than resolved.
+//! Matches to project names stay open to flag possible gaps in reference results. The scan
+//! can miss these uses entirely:
 //!
-//! - what a module exports by default, if nothing there names its file: `import.meta.glob("./*")`,
-//!   `` import(`./${name}.ts`) ``, `all.money.default()`, imports that a tool such as Nuxt adds, and
-//!   settings that call the module something else, such as `"exports": { "./a": "./src/b.ts" }`;
-//! - what `import a = N.b` declares, if it is exported again;
-//! - names with signs in them, such as `update:modelValue`, `item.name` and `1.5`, where they are
-//!   not in quotes, and what `v-model` does with `modelValue`;
-//! - names that a text writes in several parts or with `\`;
-//! - templates that are no text at the place itself, such as `template: TEXT`, templates of Vue
-//!   in JavaScript, and pages that no `templateUrl` names;
-//! - files with other endings, such as `.md`, `.marko`, `.riot`, `.gts`, `.es6` and `.JS`.
+//! - Default exports without a matching file name, including `import.meta.glob("./*")`,
+//!   `` import(`./${name}.ts`) ``, `all.money.default()`, Nuxt auto-imports and remapped
+//!   paths such as `"exports": { "./a": "./src/b.ts" }`.
+//! - Re-exported `import a = N.b` aliases.
+//! - Unquoted names with punctuation, such as `update:modelValue`, `item.name` and `1.5`,
+//!   and implicit `modelValue` references from `v-model`.
+//! - Names split across strings or written with escapes.
+//! - Indirect templates such as `template: TEXT`, Vue templates in JavaScript, and HTML
+//!   pages not referenced by `templateUrl`.
+//! - Unsupported extensions such as `.md`, `.marko`, `.riot`, `.gts`, `.es6` and `.JS`.
 
 mod calls;
 mod checker;
@@ -41,7 +41,7 @@ use frigg_scip::{Budget, Language, Name, Role, Source, Symbols, View, Writer};
 use crate::facts::Facts;
 use crate::project::{Answer, Project, Question};
 
-/// TypeScript and TSX.
+/// TypeScript and TSX resolver with conservative tracking of non-TypeScript consumers.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TypeScript;
 
@@ -74,9 +74,7 @@ impl Language for TypeScript {
         LIBRARY
     }
 
-    /// scip-typescript finds the declaration in the repository for 26 of 90,836 of these names in
-    /// nest, core, hono, excalidraw, zod, typeorm and query, counting only names that something
-    /// there has too. Names of values that can hold anything stay open, such as what `json()` gives.
+    /// Outside links exclude uncertain values such as the result of `json()`, which stay open.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }

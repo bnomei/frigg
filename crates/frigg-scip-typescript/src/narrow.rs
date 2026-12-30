@@ -1,4 +1,4 @@
-//! What conditions and assignments before a place say about a name there.
+//! Narrow names and member paths using conditions, assignments and type predicates.
 
 use std::rc::Rc;
 
@@ -9,25 +9,23 @@ use crate::ir::{DeclKind, Expr, Fact, Keyword, Meaning, NONE, WORDS, flags, name
 use crate::members::Lookup;
 use crate::types::{Data, Ty};
 
-/// A name, or `this`, with the members behind it.
+/// A property path rooted at a name or `this`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Path {
     root: Root,
-    /// From the outside to the inside.
+    /// Outermost access first: `a.b.c` stores `[c, b]`.
     members: Vec<Name>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Root {
     This,
-    /// A declaration in the unit, or a name of the module.
+    /// Unit-local declaration index rather than a module-level name.
     Local(u32),
     Name(Name),
 }
 
-/// So many facts before a place are looked at.
 const MAX_FACTS: usize = 256;
-/// No code is nested so deep that it could have more members in a row.
 const MAX_MEMBERS: usize = 256;
 
 impl Checker<'_, '_> {
@@ -73,7 +71,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The bit of the name that a path begins with.
     fn bit_of(&self, path: &Path, at: At) -> u64 {
         name_bit(match path.root {
             Root::This => WORDS.this,
@@ -94,7 +91,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type of a name or member at a place, from the type that it was declared with.
+    /// Refine the declared type at this use site.
     pub(crate) fn narrowed(&mut self, at: At, declared: Ty, flow: At) -> Ty {
         if flow.index == NONE {
             return declared;
@@ -103,7 +100,7 @@ impl Checker<'_, '_> {
             return declared;
         };
         let bit = self.bit_of(&path, at);
-        // From the place back to where nothing is known.
+        // Collect facts backward from the use site before replaying them in flow order.
         let mut facts = Vec::new();
         let mut next = flow;
         let mut assigned = None;
@@ -141,7 +138,7 @@ impl Checker<'_, '_> {
                         && target.root == path.root
                         && path.members.ends_with(&target.members)
                     {
-                        // What was assigned to `a` says nothing about `a.b`.
+                        // Assigning `a` invalidates `a.b` but cannot directly type it.
                         if target.members.len() == path.members.len() {
                             assigned = Some(at.to(*value));
                         }
@@ -178,7 +175,7 @@ impl Checker<'_, '_> {
         ty
     }
 
-    /// Whether a path is a variable that has the type of what was assigned to it last.
+    /// Whether the variable's type follows its most recent assignment.
     fn is_untyped(&self, path: &Path, at: At) -> bool {
         let Root::Local(local) = path.root else {
             return false;
@@ -192,12 +189,12 @@ impl Checker<'_, '_> {
         path.members.is_empty() && decl.kind == DeclKind::Variable && decl.ty == NONE && has_nothing
     }
 
-    /// The part of the declared type that a value has.
+    /// Narrow the declared type to alternatives compatible with an assignment.
     fn assigned_type(&mut self, declared: Ty, value: At, is_untyped: bool) -> Ty {
         let is_empty = self.is_empty_list(value);
         let value = self.type_of(value);
         if is_untyped {
-            // What an empty list gets later is known for all of them together.
+            // Infer the initially empty array from all writes together.
             return if is_empty {
                 declared
             } else {
@@ -223,7 +220,6 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The parts of a union, or the type alone.
     fn parts_of(&mut self, ty: Ty) -> Rc<[Ty]> {
         let ty = self.flat(ty);
         match self.types.data(ty) {
@@ -232,8 +228,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The type of a parameter if a condition about it is true, if it is never that type when the
-    /// condition is false.
+    /// Infer a predicate only when the true and false branches have disjoint alternatives.
     pub(crate) fn passes(&mut self, ty: Ty, parameter: At, condition: At) -> Option<Ty> {
         let path = Path {
             root: Root::Local(parameter.index),
@@ -248,7 +243,7 @@ impl Checker<'_, '_> {
             return None;
         }
         if yes == Ty::UNKNOWN {
-            // A function that nobody knows tests it.
+            // An unresolved predicate may narrow the parameter to an unknown type.
             return Some(yes);
         }
         let (own, others) = (self.parts_of(yes), self.parts_of(no));
@@ -257,8 +252,7 @@ impl Checker<'_, '_> {
         is_apart.then_some(yes)
     }
 
-    /// Keeps the parts of a union for which something can be true. If there are none, the test was
-    /// not understood.
+    /// Keep the original union if no alternative passes; the test may be unsupported.
     fn filter(&mut self, ty: Ty, mut keeps: impl FnMut(&mut Self, Ty) -> bool) -> Ty {
         let parts = self.parts_of(ty);
         if parts.len() < 2 || !self.spend(parts.len()) {
@@ -272,8 +266,8 @@ impl Checker<'_, '_> {
         self.union(kept)
     }
 
-    /// Like [`Self::filter`] for a test of a member. Parts with a member of a type that nobody knows
-    /// may be meant or not, unless it is only one and the test holds for no other.
+    /// Filter by a member test. Keep an uncertain alternative intact only if it is
+    /// the sole uncertain match and no known member passes the test.
     fn filter_by(
         &mut self,
         ty: Ty,
@@ -319,7 +313,7 @@ impl Checker<'_, '_> {
         self.path_of(at).is_some_and(|own| own == *path)
     }
 
-    /// What a `const` stands for, if that says something about a path that cannot change.
+    /// Follow an aliased condition only if the tested path cannot change.
     fn constant(&self, at: At, path: &Path) -> Option<At> {
         let Expr::Name { binding, .. } = self.expr_node(at) else {
             return None;
@@ -333,7 +327,7 @@ impl Checker<'_, '_> {
         is_constant.then(|| at.to(decl.value))
     }
 
-    /// The name of the member if an expression is one of the path.
+    /// Key of a direct member access on `path`.
     fn member_of_path(&self, at: At, path: &Path) -> Option<Name> {
         let at = self.constant(at, path).unwrap_or(at);
         if let Expr::Picked {
@@ -349,7 +343,6 @@ impl Checker<'_, '_> {
         (own.root == path.root && *members == path.members[..]).then_some(*name)
     }
 
-    /// The type of the path after a condition turned out to be true or false.
     fn test(&mut self, ty: Ty, path: &Path, condition: At, is_true: bool) -> Ty {
         self.deeper(ty, |this| this.test_parts(ty, path, condition, is_true))
     }
@@ -367,7 +360,7 @@ impl Checker<'_, '_> {
                     let ty = self.test(ty, path, left, is_true);
                     return self.test(ty, path, right, is_true);
                 }
-                // One of them has the value, and if it is the right one, the left one has not.
+                // Reaching the right operand requires the opposite result on the left.
                 let first = self.test(ty, path, left, is_true);
                 let other = self.test(ty, path, left, !is_true);
                 let second = self.test(other, path, right, is_true);
@@ -474,17 +467,17 @@ impl Checker<'_, '_> {
             if function == Ty::UNKNOWN && self.is_member_from_outside(callee) {
                 return ty;
             }
-            // Assertions are only possible with a written type.
+            // Assertion calls require an explicitly typed target.
             let tested = argument.filter(|_| !is_object);
             if !self.could_test(function, tested) || is_statement && !self.has_written_type(callee)
             {
                 return ty;
             }
-            // It could be `(x: any) => x is T`.
+            // A possible `(x: any) => x is T` cannot establish a concrete `T`.
             if argument.is_some() || is_object {
                 return self.test_type(ty, Ty::UNKNOWN, is_true);
             }
-            // Or `(x: any) => asserts x`.
+            // An assertion signature may instead narrow the entire first argument.
             return match first.filter(|_| is_statement) {
                 Some(first) if self.test(ty, path, first, true) != ty => Ty::UNKNOWN,
                 _ => ty,
@@ -510,8 +503,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether a function of which nobody knows how it is called could be `(x: any) => x is T` for
-    /// this argument, or `() => this is T`.
+    /// Could an unresolved call narrow this argument (`x is T`) or receiver (`this is T`)?
     fn could_test(&mut self, function: Ty, argument: Option<usize>) -> bool {
         let function = self.expand(function);
         match self.types.data(function).clone() {
@@ -530,8 +522,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether an expression is a member that a package declares. Such functions test for types of
-    /// packages.
+    /// Treat predicates from external members as tests of external types.
     fn is_member_from_outside(&mut self, at: At) -> bool {
         let Expr::Member { object, name, .. } = self.expr_node(at) else {
             return false;
@@ -542,7 +533,7 @@ impl Checker<'_, '_> {
         matches!(self.property(ty, name), Lookup::Outside)
     }
 
-    /// Whether the variable or parameter that a name begins with has a type in the code.
+    /// Check for an explicit type on the root binding of an assertion target.
     fn has_written_type(&self, at: At) -> bool {
         let mut at = at;
         while let Expr::Member { object, .. } = self.expr_node(at)
@@ -577,7 +568,7 @@ impl Checker<'_, '_> {
                 _ => true,
             });
         }
-        // `if (x?.y.z)` says that `x` is something.
+        // `if (x?.y.z)` excludes nullish `x` on the true branch.
         let inner = self.path_of(condition).filter(|_| is_true);
         match inner {
             Some(own) if own.root == path.root && own.members.ends_with(&path.members) => {
@@ -587,8 +578,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether a member can say which part of a union something is. One of them has to have a
-    /// member that can only be certain values.
+    /// A member can discriminate a union if at least one alternative restricts its values.
     pub(crate) fn tells_apart(&mut self, ty: Ty, name: Name) -> bool {
         let parts = self.parts_of(ty);
         self.spend(parts.len())
@@ -601,7 +591,7 @@ impl Checker<'_, '_> {
             })
     }
 
-    /// Whether a type only has certain values, or could be such a type.
+    /// Whether the type may be a finite set of literal values.
     pub(crate) fn is_telling(&mut self, ty: Ty) -> bool {
         let parts = self.parts_of(ty);
         parts.iter().all(|part| {
@@ -624,8 +614,8 @@ impl Checker<'_, '_> {
         })
     }
 
-    /// Whether the member of another part can be anything of the kind of a value. Then that it is
-    /// not this value says nothing.
+    /// A wider `string` or `number` member absorbs the literal, so inequality
+    /// alone cannot exclude that alternative.
     fn is_absorbed(&mut self, ty: Ty, name: Name, value: Ty) -> bool {
         let wide = match self.types.data(value) {
             Data::Text(_) => Ty::STRING,
@@ -643,7 +633,7 @@ impl Checker<'_, '_> {
             })
     }
 
-    /// Whether a value of a type can be true or false in a condition.
+    /// Whether the requested truthiness is possible for this type.
     fn can_be(&mut self, ty: Ty, is_true: bool) -> bool {
         let ty = self.expand(ty);
         match self.types.data(ty).clone() {
@@ -719,7 +709,7 @@ impl Checker<'_, '_> {
         ty
     }
 
-    /// Whether a value of a type can be equal to another, or can be something else.
+    /// Whether equality or inequality with `value` remains possible.
     fn can_equal(&mut self, ty: Ty, value: Ty, is_same: bool) -> bool {
         let ty = self.expand(ty);
         let value = self.expand(value);
@@ -728,7 +718,7 @@ impl Checker<'_, '_> {
             return parts
                 .any(|part| self.deeper(true, |this| this.can_equal(*part, value, is_same)));
         }
-        // `== null` also means `undefined`, which is close enough for `===`.
+        // Approximate both `== null` and `=== null` as matching `null` or `undefined`.
         let is_nothing = |ty: Ty| matches!(ty, Ty::UNDEFINED | Ty::NULL | Ty::VOID);
         let is_single = |data: &Data| {
             matches!(
@@ -761,7 +751,7 @@ impl Checker<'_, '_> {
         if is_single(self.types.data(ty)) {
             return (ty == value) == is_same;
         }
-        // A string can be equal to one text, and can be another one.
+        // A widened type such as `string` can differ from any particular literal.
         !is_same || self.is_assignable(value, ty) != Some(false)
     }
 
@@ -772,7 +762,7 @@ impl Checker<'_, '_> {
         // `switch (true) { case isA(x): ... }`.
         let is_condition = matches!(self.expr_node(subject), Expr::Keyword(Keyword::True));
         if values.is_empty() {
-            // There were too many of them.
+            // Lowering uses an empty list when the case limit is exceeded.
             if is_condition
                 || self
                     .path_of(subject)
@@ -797,7 +787,7 @@ impl Checker<'_, '_> {
         let found = self.filter(ty, |this, part| this.has_kind(part, name) != Some(!is_same));
         let expanded = self.expand(found);
         if is_same && matches!(expanded, Ty::TOP | Ty::ANY | Ty::UNKNOWN) {
-            // Nothing but the test says what it is.
+            // `typeof` can establish a primitive type even without a concrete input type.
             for (own, ty) in [
                 (WORDS.string_word, Ty::STRING),
                 (WORDS.number_word, Ty::NUMBER),
@@ -811,7 +801,7 @@ impl Checker<'_, '_> {
         found
     }
 
-    /// Whether `typeof` gives a word for values of a type.
+    /// Can `typeof` return this tag? `None` means the type is unresolved.
     fn has_kind(&mut self, ty: Ty, name: Name) -> Option<bool> {
         let ty = self.expand(ty);
         let word = match self.types.data(ty).clone() {
@@ -883,7 +873,7 @@ impl Checker<'_, '_> {
         if !own.is_empty() {
             return self.union(own);
         }
-        // Something that is described by its members can be an instance too.
+        // A structural type may also describe an instance of the requested class.
         let mut parts = parts.iter();
         let can_be = parts.any(|part| self.is_subtype(wanted, *part) == Some(true));
         match can_be {
@@ -895,7 +885,7 @@ impl Checker<'_, '_> {
     /// The type after a test for another type, such as `isA(x)`.
     fn test_type(&mut self, ty: Ty, wanted: Ty, is_true: bool) -> Ty {
         if wanted == Ty::UNKNOWN {
-            // Something of the union is meant, but nobody knows what.
+            // An unresolved guard may select any union alternative.
             let parts = self.non_null(ty);
             let is_one = !matches!(self.types.data(parts), Data::Union(_));
             return if !is_true && is_one { ty } else { Ty::UNKNOWN };
@@ -914,7 +904,7 @@ impl Checker<'_, '_> {
         self.filter(ty, |_, part| !found.contains(&part))
     }
 
-    /// What a value of a type can be after a test for another type said yes.
+    /// Candidate alternatives on the true branch of a type predicate.
     fn tested_parts(&mut self, ty: Ty, parts: &[Ty], wanted: Ty) -> Vec<Ty> {
         let mut own = Vec::new();
         let mut is_unsure = false;
@@ -929,13 +919,13 @@ impl Checker<'_, '_> {
                 None => is_unsure = true,
             }
         }
-        // Parts that certainly have the type count more than those that could have it.
+        // Prefer definite subtype matches to merely compatible alternatives.
         if !own.is_empty() {
             return own;
         }
         let mut all = Vec::new();
         if !is_unsure {
-            // Types that only fit loosely.
+            // Try looser assignability only after ruling out subtype matches.
             if self.is_assignable(ty, wanted) == Some(true) {
                 return parts.to_vec();
             }
@@ -947,7 +937,7 @@ impl Checker<'_, '_> {
             match self.types.data(part).clone() {
                 Data::Unknown | Data::Any | Data::Top | Data::Outside => all.push(wanted),
                 _ if self.is_assignable(part, wanted) != Some(false) => {
-                    // If the part has the type, it stays what it is.
+                    // Retain both the original alternative and its possible refinement.
                     all.extend([part, self.intersection(vec![part, wanted])]);
                 }
                 _ => match self.is_assignable(wanted, part) {
@@ -960,7 +950,6 @@ impl Checker<'_, '_> {
         if !all.is_empty() {
             return vec![self.choice(all)];
         }
-        // Something that is both.
         let parts = parts
             .iter()
             .filter(|part| !matches!(**part, Ty::UNDEFINED | Ty::NULL | Ty::VOID));

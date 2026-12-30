@@ -1,9 +1,5 @@
-//! MCP server orchestration: tool routing, open repositories per session and for requests without
-//! one, runtime caches, and the public tool handlers agents invoke over streamable HTTP or stdio.
-//!
-//! Hygiene (EXP-split-mega-modules): prefer opportunistic extracts into `server/*` when editing
-//! for behavior — not LOC-only splits. Keep tool registration discoverable in this crate;
-//! see `docs/operator-runbook.md` § Contributor hygiene.
+//! MCP tool registration and dispatch over stdio and streamable HTTP. Sessions share runtime
+//! caches but track their own repositories; sessionless HTTP requests select a scope per call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -374,8 +370,7 @@ pub(in crate::mcp::server) struct NavigationLocationTokenHint {
 /// Concrete streamable HTTP service type used when Frigg is exposed over MCP transport.
 pub type FriggMcpService = StreamableHttpService<FriggMcpServer, LocalSessionManager>;
 
-/// A run that could not start yet. The paths alone do not say which indexes to restore:
-/// a single edit can follow the loss of several indexes, even of other languages.
+/// Queued precise refresh. Missing indexes may require generators unrelated to the edited paths.
 #[derive(Default)]
 struct PendingPreciseGeneration {
     changed: BTreeSet<String>,
@@ -390,7 +385,7 @@ type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseGene
 #[derive(Clone)]
 pub struct FriggMcpServer {
     config: Arc<FriggConfig>,
-    /// Built when a client first needs it, because commands such as `index` have no client.
+    /// Lazily built so CLI indexing can share the runtime without building a router.
     tool_router: Arc<OnceLock<ToolRouter<Self>>>,
     tool_surface_profile: ToolSurfaceProfile,
     runtime_state: FriggMcpRuntimeState,
@@ -415,8 +410,7 @@ struct FriggMcpRuntimeState {
         Arc<RwLock<BTreeMap<String, CachedWorkspacePreciseGeneration>>>,
     precise_generation_pending_dirty_paths: PendingPreciseDirtyPathMap,
     tool_call_display_sink: Arc<RwLock<Option<ToolCallDisplaySink>>>,
-    /// Live session `result_handle` caches (Weak so closed HTTP sessions drop cleanly).
-    /// Watch invalidation fans out here so multi-session HTTP clients stay honest.
+    /// Weak references let watch events invalidate handles without keeping closed sessions alive.
     session_result_handle_caches: Arc<RwLock<Vec<Weak<RwLock<SessionResultHandleCache>>>>>,
     repository_uses: Arc<RepositoryUses>,
 }
@@ -424,10 +418,9 @@ struct FriggMcpRuntimeState {
 #[derive(Clone)]
 struct FriggMcpSessionState {
     inner: Arc<FriggMcpSessionStateInner>,
-    /// Set while a request without a session is served. Then `inner` only holds the default
-    /// repository of that request.
+    /// For sessionless HTTP, `inner` holds only the request-local default repository.
     call: Option<Arc<SessionlessCall>>,
-    /// Set while a tool call is served.
+    /// Keeps repositories in use until the last worker for the call finishes.
     uses: Option<Arc<CallUses>>,
 }
 
@@ -438,8 +431,7 @@ struct FriggMcpSessionStateInner {
     adopted_repository_ids: RwLock<BTreeSet<String>>,
     /// Repositories that this session opened by path, with the number in their close key.
     openings: Mutex<BTreeMap<String, u64>>,
-    /// Whether the session has closed a repository. From then on, a call that names none must not
-    /// get the working directory instead.
+    /// After an explicit close, an unscoped call must not reopen the working directory.
     closed_repository: AtomicBool,
     workspace_attach_states: RwLock<BTreeMap<String, WorkspaceAttachSessionState>>,
     session_default_repository_id: RwLock<Option<String>>,
@@ -457,13 +449,12 @@ struct WorkspaceAttachSessionState {
     default_confirmed: bool,
 }
 
-/// The files at the last request without a watcher.
+/// Identity of the last file set observed without a watcher.
 #[derive(PartialEq, Eq)]
 struct UnwatchedFiles {
     root_signature: String,
-    /// The snapshot that they matched.
     snapshot_id: Option<String>,
-    /// A hash of their states if they matched none.
+    /// Used when the files match no indexed snapshot.
     states_hash: Option<u64>,
 }
 
@@ -474,10 +465,9 @@ struct SymbolCorpusBuilds {
     /// Held while the repository's corpus is built.
     latest: Mutex<LatestSymbolCorpus>,
     unwatched_files: Mutex<Option<UnwatchedFiles>>,
-    /// Those of the unwatched files that could still change without another state.
+    /// Recent edits that could change again without a detectable metadata change.
     unsettled_files: Mutex<Vec<String>>,
-    /// The last list of files and its signature. Hashing a long list takes milliseconds, and warm
-    /// requests share one list.
+    /// Reuse the signature while requests share a file list, without pinning the list.
     signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
     /// Held while the repository's SCIP files are loaded.
     precise_graph_load: Mutex<()>,
@@ -563,9 +553,9 @@ impl FriggMcpServer {
     const PRECISE_GENERATOR_PROBE_CACHE_MAX_ENTRIES: usize = 128;
     const SESSION_RESULT_HANDLE_TTL: Duration = Duration::from_secs(300);
     const SESSION_RESULT_HANDLE_MAX_ENTRIES: usize = 64;
-    #[allow(dead_code)] // wired by the bounded surface handlers in later completeness tasks.
+    #[allow(dead_code)]
     const SESSION_CONTINUATION_TTL: Duration = Duration::from_secs(300);
-    #[allow(dead_code)] // wired by the bounded surface handlers in later completeness tasks.
+    #[allow(dead_code)]
     const SESSION_CONTINUATION_MAX_ENTRIES: usize = 64;
 
     /// Constructs a stdio-ephemeral server; tool surface follows `FRIGG_MCP_TOOL_SURFACE_PROFILE`.
@@ -575,10 +565,8 @@ impl FriggMcpServer {
         Self::new_with_runtime_options(config, enable_extended_tools)
     }
 
-    /// Constructs a server sharing an external runtime task registry and manifest-candidate cache.
-    ///
-    /// Tool surface still follows the process env profile; use `new_with_runtime_context` when the
-    /// caller must pin core versus extended independently of env.
+    /// Shares tasks and manifest candidates, taking the tool profile from the environment.
+    /// Use [`Self::new_with_runtime_context`] to select the profile explicitly.
     pub fn new_with_runtime(
         config: FriggConfig,
         runtime_profile: RuntimeProfile,
@@ -599,8 +587,7 @@ impl FriggMcpServer {
         )
     }
 
-    /// Full constructor: tool-surface profile, transport profile, optional watch runtime, and
-    /// shared process-wide task/cache handles used by long-lived HTTP and attached stdio hosts.
+    /// Binds an explicit tool profile to the host's shared runtime and optional watcher.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_runtime_context(
         config: FriggConfig,
@@ -695,7 +682,7 @@ impl FriggMcpServer {
         server
     }
 
-    /// The keys of embedding providers, from the environment unless the constructor got them.
+    /// Injected embedding credentials take precedence over the process environment.
     fn semantic_credentials(&self) -> SemanticRuntimeCredentials {
         self.runtime_state
             .semantic_runtime_credentials
@@ -747,8 +734,7 @@ impl FriggMcpServer {
     /// Streamable HTTP service that clones a fresh session state per accepted MCP session.
     pub fn streamable_http_service(self, config: StreamableHttpServerConfig) -> FriggMcpService {
         let mut sessions = LocalSessionManager::default();
-        // By default every answer stays in memory for a minute after it was sent, in case the
-        // client resumes its stream. A busy client would hold hundreds of megabytes that way.
+        // Disable stream replay retention so completed responses don't accumulate in memory.
         sessions.session_config.completed_cache_ttl = Duration::ZERO;
         StreamableHttpService::new(
             move || Ok(self.clone_for_new_session()),
@@ -768,7 +754,7 @@ impl FriggMcpServer {
             .as_ref()
             .map(|call| call.open_repositories());
         let repositories = match open {
-            // Others opened most of these, and describing each one reads its database.
+            // Sessionless calls list shared roots without opening every repository database.
             Some(_) => Vec::new(),
             None => self
                 .visible_workspaces()
@@ -794,7 +780,7 @@ impl FriggMcpServer {
         let creating_embeddings = current_workspace
             .as_ref()
             .is_some_and(|workspace| self.first_embeddings_are_being_created(workspace, &runtime));
-        // Without a session, only the one open repository is the default of the next call.
+        // A sessionless default carries over only when exactly one repository is open.
         let is_default_of_next_call = open_repository_total.is_none_or(|total| total == 1);
         WorkspaceResponse {
             repository,
@@ -838,8 +824,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Whether an index run is active and the search data of the current files is not complete yet.
-    /// While the watcher indexes an edit, its list of changed files says what can be outdated.
+    /// Flags incomplete search data during indexing. Once a searchable snapshot exists,
+    /// watch updates report affected paths rather than a repository-wide gap.
     fn index_is_being_written(&self, workspace: &AttachedWorkspace) -> bool {
         let is_opening = self.has_active_task(workspace, RuntimeTaskKind::WorkspaceIndex);
         if !is_opening && !self.has_active_task(workspace, RuntimeTaskKind::ChangedIndex) {
@@ -858,9 +844,9 @@ impl FriggMcpServer {
             )
     }
 
-    /// Why `search_hybrid` and navigation have no index to use, not even an earlier one.
+    /// Distinguishes a pending first index from a missing index with no active writer.
     fn index_gap(&self, workspace: &AttachedWorkspace) -> Option<IndexGap> {
-        // Asked first, because a run that ends in between leaves an index.
+        // Check tasks first so a writer finishing between reads leaves a visible snapshot.
         let is_being_written = [
             RuntimeTaskKind::WorkspaceIndex,
             RuntimeTaskKind::ChangedIndex,
@@ -874,8 +860,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Adds the notice to an answer that had to do without an index, if one of its repositories has
-    /// none and none is being written.
+    /// Reports the first missing index that no active task is rebuilding.
     fn announce_if_not_indexed<'a>(
         &self,
         recovery: &mut RecoveryFields,
@@ -911,7 +896,7 @@ impl FriggMcpServer {
             .ok()?
     }
 
-    /// Whether embeddings are on their way and `search_hybrid` has none to use meanwhile.
+    /// Reports initial embedding work only when hybrid search has no prior model snapshot.
     fn first_embeddings_are_being_created(
         &self,
         workspace: &AttachedWorkspace,
@@ -932,7 +917,7 @@ impl FriggMcpServer {
         };
         let is_active =
             |kind| Self::has_active_task_of_kind(runtime, &workspace.repository_id, kind);
-        // Opening a repository creates them after the index.
+        // Attach schedules embedding work after lexical indexing.
         (is_active(RuntimeTaskKind::SemanticRefresh) || is_active(RuntimeTaskKind::WorkspaceIndex))
             && !matches!(
                 Storage::new(&workspace.db_path).load_semantic_head_for_repository_model(
@@ -1034,8 +1019,7 @@ impl FriggMcpServer {
             Self::has_active_task_of_kind(runtime, id, RuntimeTaskKind::WorkspaceIndex)
         });
         if preparation_active || writing_index {
-            // The attach coordinator owns recovery. Do not teach the next agent turn that it
-            // must run a redundant CLI index while that coordinator is still making progress.
+            // Avoid recommending a second index run while attach is preparing the repository.
             freshness.snapshot.state = WorkspaceSnapshotFreshnessState::Ready;
             freshness.snapshot.storage_available = Some(true);
             freshness.post_edit.strategy = WorkspacePostEditStrategy::UseSnapshot;
@@ -1048,11 +1032,8 @@ impl FriggMcpServer {
         freshness
     }
 
-    /// Best-effort index freshness block for zero-hit recovery.
-    ///
-    /// Populates `ZeroHitIndex` from storage summary + gate dirty signals for the given public
-    /// repository ids. When `repository_ids` is empty, falls back to the session current
-    /// workspace, then any visible workspaces. Returns `None` when no workspace signal exists.
+    /// Combines primary workspace freshness with dirty paths across the zero-hit search scope.
+    /// An empty scope falls back to the current workspace, then visible workspaces.
     pub(crate) fn zero_hit_index_for_repositories(
         &self,
         repository_ids: &[String],
@@ -1072,8 +1053,7 @@ impl FriggMcpServer {
             })
             .unwrap_or_else(|| workspaces[0].clone());
 
-        // Capture this once and reuse the workspace transition table rather than attempting to
-        // re-derive stale/readiness semantics for zero-hit diagnostics.
+        // Zero-hit diagnostics must use the same readiness rules as `workspace`.
         let runtime = self.runtime_status_summary();
         let writing_index = self.index_is_being_written(&primary);
         let freshness = self.workspace_freshness_summary(Some(&primary), &runtime, writing_index);
@@ -1167,10 +1147,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Best-effort dirty paths for the workspace gate.
-    ///
-    /// Prefer precise-generation pending dirty paths (watch/hot reindex queue). Paths are
-    /// path-scoped only — `use_live_disk_for_touched_files` never licenses repo-wide grep.
+    /// Samples changed and deleted paths from pending precise generation for the workspace gate.
+    /// An empty sample alone does not establish that the working tree is clean.
     fn changed_paths_since_snapshot_for_gate(&self, repository_id: &str) -> Vec<String> {
         let pending = self
             .runtime_state
@@ -2657,21 +2635,18 @@ impl FriggMcpServer {
     }
 }
 
-/// How long a client may keep the lists of tools, resources and prompts. They only change with the
-/// Frigg version and its settings, so this bounds how long a client uses the lists of a server that
-/// was replaced.
+/// Limits how long clients can reuse discovery metadata after the server is replaced.
 const LIST_TTL_MS: u64 = 5 * 60 * 1000;
 
 /// Why a repository has no index that an answer can use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndexGap {
     BeingWritten,
-    /// Nobody asked for one, or the run failed.
+    /// No searchable snapshot and no active index task.
     NotIndexed,
 }
 
-/// Whether a request stands alone. Over stdio, one process serves one client in every version. Over
-/// HTTP, versions without `initialize` have no sessions.
+/// HTTP versions without `initialize` are sessionless. Stdio always serves one client per process.
 fn has_no_session(context: &rmcp::service::RequestContext<rmcp::RoleServer>) -> bool {
     context
         .extensions
@@ -2757,7 +2732,7 @@ impl ServerHandler for FriggMcpServer {
             .protocol_version()
             .is_none_or(|version| version.has_initialize());
         let tool = request.name.clone();
-        // The workspace tools can index in the middle, so they look at the files each time.
+        // Workspace tools can reindex mid-call, so they cannot reuse earlier file checks.
         let indexes = tool.starts_with("workspace");
         let result = async {
             let server = if has_no_session(&context) {
@@ -2776,7 +2751,7 @@ impl ServerHandler for FriggMcpServer {
                 result = server
                     .tool_router()
                     .call(ToolCallContext::new(server, request, context)) => result,
-                // Nobody waits for the answer. Dropping the call stops its search.
+                // Dropping the call signals cancellation to its search workers.
                 () = cancelled.cancelled() => {
                     Err(Self::internal("the request was cancelled", None))
                 }
@@ -2789,8 +2764,7 @@ impl ServerHandler for FriggMcpServer {
                 crate::manifest_validation::sharing_file_checks(result).await
             }
         };
-        // A panic would end the task that sends the answer, and the client would wait in vain.
-        // Unwinding has released what the call held, like after an error.
+        // Convert panics to protocol errors before they terminate the response task.
         let mut result = std::pin::pin!(result);
         let result = std::future::poll_fn(|context| {
             catch_unwind(AssertUnwindSafe(|| result.as_mut().poll(context))).unwrap_or_else(
@@ -2806,7 +2780,7 @@ impl ServerHandler for FriggMcpServer {
             )
         });
         result.await.map_err(|mut error| {
-            // This code left the protocol with `initialize`. rmcp replaces it for all other methods.
+            // Versions without `initialize` also omit RESOURCE_NOT_FOUND. rmcp maps other methods.
             if !has_initialize && error.code == ErrorCode::RESOURCE_NOT_FOUND {
                 error.code = ErrorCode::INVALID_PARAMS;
             }
@@ -2840,7 +2814,7 @@ impl ServerHandler for FriggMcpServer {
         request: rmcp::model::ReadResourceRequestParams,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        // The statistics change with every call, unlike everything else here.
+        // Routing counters can change on every call; policy and skill resources are static.
         let ttl_ms = match request.uri.as_str() {
             ROUTING_STATS_RESOURCE_URI => 0,
             _ => LIST_TTL_MS,

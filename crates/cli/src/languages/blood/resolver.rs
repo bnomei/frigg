@@ -1,9 +1,6 @@
-//! Finds the declaration that each name of a file refers to.
-//!
-//! The resolver walks function bodies in source order and works out the type of every expression
-//! from declared types: signatures, fields, variants and annotations. Where it does not know a
-//! type it says [`Type::Unknown`], and names that depend on it end up in
-//! [`ResolvedNames::unsettled`] instead of being guessed.
+//! Blood reference resolution from declared types and source-ordered local bindings.
+//! When [`Type::Unknown`] prevents a reliable lookup, potential project references
+//! remain in [`ResolvedNames::unsettled`] rather than linking to a guessed declaration.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -22,23 +19,20 @@ use super::declarations::{
 };
 use super::{MAX_NAME_BYTES, last_segment, starts_uppercase};
 
-/// Expressions nest at most this deep; names in deeper ones stay unsettled.
+/// Limit recursive traversal; deeper expressions cannot supply type information.
 const MAX_DEPTH: u32 = 600;
-/// A file can take this many steps, and more for each of its bytes. Steps are what can repeat for
-/// every name in it: a part of a type, a trait that can have a method, or names that are compared.
-/// Of 8,159 real files none takes more than a sixth.
+/// Fixed plus per-byte work budget for type traversal, trait lookup and name comparisons.
 const STEPS: u64 = 1 << 12;
 const STEPS_PER_BYTE: u64 = 32;
-/// Names that are compared with another in one step.
+/// Charge name comparisons in batches.
 const NAMES_PER_STEP: usize = 16;
-/// Steps to look for a method in a trait.
 const STEPS_PER_TRAIT: usize = 16;
-/// Aliases of aliases are followed this far.
+/// Bounds alias expansion even for cycles.
 const MAX_ALIASES: u32 = 32;
-/// Members that follow each other without a call.
+/// Maximum uninterrupted chain of member accesses to fold into a path.
 const MAX_PATH_NAMES: usize = 64;
 
-/// The type of a value, as far as it is known.
+/// Inferred value type after substituting known type arguments.
 #[derive(Debug, Clone, PartialEq)]
 enum Type {
     Unknown,
@@ -47,10 +41,10 @@ enum Type {
     List(Rc<Type>),
     Tuple(Rc<[Type]>),
     Function(Rc<[Type]>, Rc<Type>),
-    /// A type parameter of the code around the value, or `Self` inside a trait.
+    /// Enclosing type parameter or `Self` inside a trait.
     Parameter(Rc<str>),
     Range(Rc<Type>),
-    /// What a call that can fail gives before `?`, `??`, `try` or `catch`, and its error types.
+    /// Return type and known failures before `?`, `??`, `try` or `catch` handles them.
     Fallible(Rc<Type>, Rc<[Type]>),
     /// One of several error types.
     OneOf(Rc<[Type]>),
@@ -61,7 +55,7 @@ impl Type {
         *self != Self::Unknown
     }
 
-    /// The type of the value once a failure is out of the way.
+    /// Discards the failure channel without unwrapping `Option` or `Result`.
     fn value(self) -> Self {
         match self {
             Self::Fallible(value, _) => (*value).clone(),
@@ -83,7 +77,6 @@ impl Type {
         self.is_known() && self.parts().iter().all(Self::is_complete)
     }
 
-    /// Takes the number of parts from `budget`, and tells whether it was enough.
     fn fits(&self, budget: &mut u32) -> bool {
         let Some(rest) = budget.checked_sub(1) else {
             return false;
@@ -97,8 +90,8 @@ impl Type {
         more.0.iter().chain(more.1).all(|part| part.fits(budget))
     }
 
-    /// The type, or [`Self::Unknown`] if it has too many parts. Parts can be shared, so a type that
-    /// takes little memory can still be too large to walk through.
+    /// Fall back to [`Self::Unknown`] on excessive traversal cost. Shared subtrees
+    /// count once per occurrence, not once per allocation.
     fn limited(self) -> Self {
         if self.fits(&mut MAX_TYPE_PARTS.clone()) {
             self
@@ -112,37 +105,35 @@ impl Type {
     }
 }
 
+/// Project item ID followed by variant and field indices where applicable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Target {
     Item(ItemId),
-    /// Number of a variant in its enum.
     Variant(ItemId, u32),
-    /// Number of a field in its struct.
     Field(ItemId, u32),
-    /// Numbers of a variant and of a field in it.
     VariantField(ItemId, u32, u32),
 }
 
-/// A name and what it refers to.
+/// Source occurrence linked to a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Site {
     pub position: Position,
     pub target: Target,
 }
 
-/// The names of one file. Those that refer to locals or to labels are left out.
+/// File references for SCIP emission, excluding local bindings and labels.
 #[derive(Debug, Default)]
 pub(super) struct ResolvedNames {
     pub sites: Vec<Site>,
-    /// Names that the project declares, but whose meaning here is not known.
+    /// Possible project references without a reliable target.
     pub unsettled: Vec<(Position, Box<str>)>,
     /// Names of declarations outside the project.
     pub outside: Vec<(Position, Box<str>)>,
-    /// Whether the file took all its steps, after which every name is unsettled.
+    /// The file exhausted its work budget; previously resolved sites remain valid.
     pub is_unfinished: bool,
 }
 
-/// What is written in front of a call, a member or a literal.
+/// Resolved base of a call, member access or literal.
 #[derive(Debug, Clone)]
 enum Subject {
     Value(Type),
@@ -158,12 +149,11 @@ enum Subject {
     Type(Type),
 }
 
-/// What the type parameters mean in a type.
+/// Substitutions for generic parameters and `Self`.
 struct Bindings<'b> {
     parameters: SmallVec<[(&'b str, Type); 4]>,
     self_type: Type,
-    /// Whether the code around writes the type. Then a `T` that is not in `parameters` is the `T` of
-    /// that code. In the type of another declaration it is something else.
+    /// Only locally written types can capture an unbound `T` from the enclosing declaration.
     is_own: bool,
 }
 
@@ -194,22 +184,21 @@ impl<'b> Bindings<'b> {
     }
 }
 
-/// Arguments of one call.
 #[derive(Default)]
 struct Arguments<'t> {
     written: Vec<Node<'t>>,
     trailing_closure: Option<Node<'t>>,
 }
 
-/// Which names a pattern declares when they stand alone.
+/// Controls which bare pattern names introduce locals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Binds {
     All,
-    /// `Broken` in `match`, `catch` or after `is` is something to compare with.
+    /// `Broken` in `match`, `catch` or after `is` is a comparison, not a binding.
     Lowercase,
 }
 
-/// Where a path is, which tells what it can name.
+/// Type positions exclude value-only declarations during path lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Value,
@@ -221,7 +210,7 @@ struct Loop {
     result: Type,
 }
 
-/// `std` types whose values have parts that the syntax gives access to.
+/// Standard library identities used for collection, iteration and unwrapping syntax.
 #[derive(Debug, Clone, Copy)]
 struct StandardTypes {
     vec: Option<ItemId>,
@@ -240,28 +229,27 @@ struct Resolver<'a> {
     standard: StandardTypes,
     type_parameters: Vec<&'a TypeParameter>,
     self_type: Type,
-    /// The trait around the code, whose functions `Self` has.
+    /// Enclosing trait supplying methods for `Self`.
     self_trait: Option<ItemId>,
     locals: Vec<(&'a str, Type)>,
-    /// Whether there is a syntax error in the declaration, which can hide a `let` or a parameter.
+    /// Syntax errors in this declaration may hide a `let` or parameter.
     is_broken: bool,
-    /// The names in the file that such a local can have. Empty without syntax errors.
+    /// Potential hidden bindings, collected only for files with syntax errors.
     possible_locals: HashSet<&'a str>,
-    /// What `return` gives.
     result: Type,
-    /// What `fail` can raise.
     failures: Type,
     loops: Vec<Loop>,
     depth: u32,
-    /// Steps that are left for this file. Without any, its other names stay unsettled.
     steps: Cell<u64>,
     names: ResolvedNames,
     /// Byte offsets at which lines start.
     lines: Vec<usize>,
-    /// One bit per byte of the source: set where a name starts that needs no more attention.
+    /// One bit per source byte marks name starts already handled before the fallback scan.
     settled: Vec<u64>,
 }
 
+/// Resolves one file against its dependency-tracking project view. Package manifests
+/// contribute only their entry point; ordinary sources also retain unresolved names.
 pub(super) fn resolve_file(
     project: &ProjectView<'_>,
     source: &str,
@@ -334,8 +322,8 @@ fn is_long_path(names: &[Node<'_>]) -> bool {
     lengths.sum::<usize>() > MAX_NAME_BYTES
 }
 
-/// Every name that stands somewhere without a dot behind it, as it does in `let total = 1`. Before a
-/// namespace such as `cart` in `cart.total()` there is always one.
+/// Potential locals occur without a following member dot, as in `let total = 1`.
+/// A namespace used only as a qualifier, such as `cart` in `cart.total()`, is excluded.
 fn possible_locals(source: &str) -> Vec<&str> {
     let is_in_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
     let mut names = Vec::new();
@@ -357,10 +345,8 @@ fn has_token(node: Node<'_>, token: &str) -> bool {
     child_of_kind(node, token).is_some()
 }
 
-/// Declarations and names.
 impl<'a> Resolver<'a> {
-    /// `entry: "app.main"` names the function that a package starts with. Nothing else in a manifest
-    /// is a name from the source.
+    /// In `entry: "app.main"`, only `main` receives the source reference.
     fn manifest(&mut self, manifest: Node<'a>) {
         let written = |field: &str| {
             let mut fields = manifest.children();
@@ -376,7 +362,7 @@ impl<'a> Resolver<'a> {
             return;
         };
         let found = self.project.resolve(self.scope(), path).item();
-        // A benchmark next to the sources can declare the same function.
+        // Restrict ambiguous entry points to `src` to exclude same-named benchmark functions.
         let entry = found.or_else(|| self.project.find_below(written("src")?.1, path));
         if let Some(entry) = entry {
             let end = start + path.len();
@@ -399,7 +385,7 @@ impl<'a> Resolver<'a> {
                     names.for_each(|name| self.settle(name));
                 }
                 "ERROR" => {
-                    // A statement in it can use the parameters of a function that the parser lost.
+                    // Recovered statements may refer to parameters missing from the tree.
                     let is_broken = std::mem::replace(&mut self.is_broken, true);
                     self.items(node);
                     self.is_broken = is_broken;
@@ -427,14 +413,13 @@ impl<'a> Resolver<'a> {
             self.settle_declared_name(&names.filter(is_name).collect::<Vec<_>>(), id);
         }
         let outer_is_broken = self.is_broken;
-        // The functions of a layer see its parameters. Those of an impl, trait or service have only
-        // their own locals.
+        // Only layer members inherit parameters that a malformed outer declaration could hide.
         self.is_broken |=
             node.has_error() && !matches!(node.kind(), "impl_item" | "trait_item" | "service_item");
         let is_left_out = declared.is_some_and(|(name, _)| name.len() > MAX_NAME_BYTES)
             || has_too_many_type_parameters(node);
         match node.kind() {
-            // Too little is known about it to say what the names inside mean.
+            // Omitted declaration context cannot support reliable member lookup.
             _ if is_left_out => {}
             "impl_item" => self.implementation(node),
             "trait_item" | "service_item" | "layer_item" => {
@@ -480,7 +465,7 @@ impl<'a> Resolver<'a> {
                 self.type_parameters.extend(parameters);
                 self.self_type = self.lower_own(&impls[index].implementing);
             } else if node.child_by_field_name("trait").is_some() {
-                // It was left out.
+                // The impl was omitted during declaration collection.
                 return;
             }
         }
@@ -488,7 +473,6 @@ impl<'a> Resolver<'a> {
         self.self_type = Type::Unknown;
     }
 
-    /// Visits everything inside a declaration: types, defaults, clauses and nested declarations.
     fn members(&mut self, node: Node<'a>) {
         if self.depth == MAX_DEPTH {
             return;
@@ -592,7 +576,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// `@inline(always)`, `@derive(Eq)`, `@std.Json(omit_empty: true)` and the like.
+    /// Distinguishes compiler options, trait references and values in attributes such as
+    /// `@inline(always)`, `@derive(Eq)` and `@std.Json(omit_empty: true)`.
     fn attribute(&mut self, attribute: Node<'a>) {
         let owner = paths_in(attribute).into_iter().next().unwrap_or_default();
         let kind_of_arguments = match owner[..] {
@@ -613,7 +598,7 @@ impl<'a> Resolver<'a> {
             for value in parts(argument).into_iter().filter(|part| !is_name(part)) {
                 match (self.path_names(value), kind_of_arguments) {
                     (Some(names), Some(kind)) if !has_key => self.attribute_name(&names, kind),
-                    // `always` is a word of the attribute.
+                    // A bare option like `always` is not a source reference.
                     (Some(names), None) if !has_key && names.len() == 1 => self.settle(names[0]),
                     _ => {
                         self.value(value, &Type::Unknown);
@@ -623,8 +608,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// A name that can only mean a declaration of this `kind`. Attributes belong to traits, and a
-    /// single word such as `inline` belongs to the compiler if it is no trait.
+    /// Require the expected declaration kind. Unqualified lowercase attributes like
+    /// `inline` default to compiler directives when no matching trait resolves.
     fn attribute_name(&mut self, names: &[Node<'_>], kind: ItemKind) {
         if is_long_path(names) {
             return;
@@ -659,7 +644,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Reads the type in a field of `node`, and settles the names in it.
     fn annotation(&mut self, node: Node<'a>, field: &str) -> Type {
         let Some(written) = node.child_by_field_name(field) else {
             return Type::Unknown;
@@ -686,7 +670,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Takes steps from those that are left for the file.
     fn spend(&self, steps: usize) {
         self.steps
             .set(self.steps.get().saturating_sub(steps as u64));
@@ -696,7 +679,7 @@ impl<'a> Resolver<'a> {
         self.steps.get() == 0
     }
 
-    /// Where `name` is in `names`, as far as the steps go.
+    /// Restricts the linear scan to comparisons affordable under the remaining budget.
     fn index_of<'n>(
         &self,
         name: &str,
@@ -716,7 +699,6 @@ impl<'a> Resolver<'a> {
             .copied()
     }
 
-    /// Settles the names inside a type.
     fn type_names(&mut self, node: Node<'a>) {
         let mut pending = vec![node];
         while let Some(node) = pending.pop() {
@@ -803,7 +785,7 @@ impl<'a> Resolver<'a> {
         names.push((position, name.into()));
     }
 
-    /// Records the item that a path names, and the types that the path goes through.
+    /// Records the target and any intermediate type references in its path.
     fn record_path(&mut self, names: &[Node<'_>], id: ItemId) {
         let Some((last, before)) = names.split_last() else {
             return;
@@ -812,7 +794,7 @@ impl<'a> Resolver<'a> {
         self.settle_owners(before, id);
     }
 
-    /// The name in a declaration is where the item is, not a reference to it.
+    /// Exclude the defining identifier from references but resolve its qualifiers.
     fn settle_declared_name(&mut self, names: &[Node<'_>], id: ItemId) {
         if let Some((last, before)) = names.split_last() {
             self.settle(*last);
@@ -833,7 +815,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Finds the longest start of a path that names an item, and how many names that takes.
+    /// Resolves the longest item prefix and returns its segment count. Ambiguity
+    /// stops lookup rather than falling back to a shorter prefix.
     fn resolve_names(&mut self, names: &[Node<'_>], place: Place) -> Option<(ItemId, usize)> {
         if is_long_path(names) || self.is_spent() {
             return None;
@@ -841,7 +824,7 @@ impl<'a> Resolver<'a> {
         let starts = self.starts_of(names);
         for used in (1..=names.len()).rev() {
             match self.project.resolve(self.scope(), &starts[used - 1]) {
-                // In an unfinished `let total: `, the type is the start of the next line.
+                // Recovery after `let total: ` may consume a value from the next line as a type.
                 Found::One(id) if place == Place::Type && !self.project.item(id).kind.is_type() => {
                     return None;
                 }
@@ -853,8 +836,8 @@ impl<'a> Resolver<'a> {
                 Found::Nothing => {}
             }
         }
-        // `image.Error` is in a package outside the project. `codec.Wire_for_Tag` stays open if the
-        // project has the namespace `codec`: a derive makes such functions, and no file declares them.
+        // `image.Error` can be external, but a project namespace `codec` keeps
+        // `codec.Wire_for_Tag` open because a derive can generate the function.
         if self.has_capitalized_member(names) {
             let can_be_inside = self.is_declared(&starts);
             for name in names {
@@ -870,7 +853,7 @@ impl<'a> Resolver<'a> {
         None
     }
 
-    /// Whether a path is like `image.Error`. No local has such a member.
+    /// A capitalized member such as `Error` in `image.Error` rules out a local receiver.
     fn has_capitalized_member(&self, names: &[Node<'_>]) -> bool {
         let mut members = names.iter().skip(1);
         members.any(|name| starts_uppercase(name_text(*name, self.source)))
@@ -889,7 +872,6 @@ impl<'a> Resolver<'a> {
         starts.collect()
     }
 
-    /// Whether any declaration can be what one of these paths means.
     fn is_declared(&self, starts: &[String]) -> bool {
         let mut starts = starts.iter();
         starts.any(|start| self.project.has_path(self.scope(), start))
@@ -911,7 +893,7 @@ impl<'a> Resolver<'a> {
         self.is_broken && self.possible_locals.contains(name)
     }
 
-    /// Lists every name that the project declares and that nothing has settled.
+    /// Recovers possible project references left unresolved by the typed traversal.
     fn add_unsettled_names(&mut self, root: Node<'_>) {
         let mut end_of_error = 0;
         for node in root.descendants() {
@@ -935,7 +917,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The parser gives no names for text that it skips.
+    /// Scan text directly where the parser omitted identifier nodes.
     fn add_unsettled_words(&mut self, range: Range<usize>) {
         let mut at = range.start;
         while at < range.end {
@@ -945,8 +927,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The places of `total` and `a.b + 1` in `"""$total ${a.b + 1}"""`, which the parser gives as one
-    /// piece.
+    /// Extracts ranges for `total` and `a.b + 1` from the single `"""$total ${a.b + 1}"""` node.
     fn interpolations_in_block(&self, string: Range<usize>) -> Vec<Range<usize>> {
         let bytes = self.source.as_bytes();
         let mut places = Vec::new();
@@ -972,7 +953,6 @@ impl<'a> Resolver<'a> {
         places
     }
 
-    /// The word at the start of a range, which can be empty.
     fn word_at(&self, range: Range<usize>) -> Range<usize> {
         let bytes = self.source.as_bytes()[range.clone()].iter();
         let is_in_word = |byte: &&u8| byte.is_ascii_alphanumeric() || **byte == b'_';
@@ -1002,9 +982,8 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// Types and members.
 impl<'a> Resolver<'a> {
-    /// Turns a declared type into the type of a value, with type parameters replaced.
+    /// Substitutes type arguments, bounding both the declared and expanded type sizes.
     fn lower(&self, written: &TypeExpr, bindings: &Bindings<'_>) -> Type {
         if !written.is_small() {
             return Type::Unknown;
@@ -1055,7 +1034,7 @@ impl<'a> Resolver<'a> {
         Bindings::with_arguments(self.project.type_parameters_of(item), arguments)
     }
 
-    /// Like [`Self::lower`] for a type that the code around writes.
+    /// Resolves `Self` and generic parameters in the current declaration's scope.
     fn lower_own(&self, written: &TypeExpr) -> Type {
         let bindings = Bindings {
             parameters: SmallVec::new(),
@@ -1065,7 +1044,7 @@ impl<'a> Resolver<'a> {
         self.lower(written, &bindings)
     }
 
-    /// Learns type parameters from a value that is used where `written` is declared.
+    /// Infers incomplete generic bindings by matching a declared type against an actual value.
     fn bind(&self, written: &TypeExpr, actual: &Type, bindings: &mut Bindings<'_>) {
         self.spend(1);
         let bind_all = |written: &[TypeExpr], actual: &[Type], bindings: &mut Bindings<'_>| {
@@ -1107,7 +1086,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// A struct, enum or alias whose type arguments are not known.
+    /// Initializes unknown type arguments for a struct, enum or alias.
     fn type_of_item(&self, id: ItemId) -> Type {
         let parameters = self.project.type_parameters_of(self.project.item(id));
         Type::Item(id, parameters.map(|_| Type::Unknown).collect())
@@ -1120,7 +1099,7 @@ impl<'a> Resolver<'a> {
         Type::Item(id, own.collect())
     }
 
-    /// Follows an alias to the type that it stands for, which is never another alias.
+    /// Expands aliases with their arguments, returning `Unknown` at the chain limit.
     fn expand(&self, value: &Type) -> Type {
         let mut value = value.clone();
         for _ in 0..MAX_ALIASES {
@@ -1137,7 +1116,7 @@ impl<'a> Resolver<'a> {
         Type::Unknown
     }
 
-    /// The single type argument of an item such as `Option<T>`.
+    /// First type argument of a recognized wrapper such as `Option<T>`.
     fn argument_of(&self, value: &Type, items: &[Option<ItemId>]) -> Option<Type> {
         match self.expand(value) {
             Type::Item(id, arguments) if items.contains(&Some(id)) => arguments.first().cloned(),
@@ -1145,7 +1124,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// What a loop over `value`, or an index into it, gives.
+    /// Infers the element type for iteration or indexing, falling back to `std.Iter` impls.
     fn element_of(&self, value: &Type) -> Type {
         let value = self.expand(value);
         match &value {
@@ -1179,7 +1158,7 @@ impl<'a> Resolver<'a> {
         Type::Unknown
     }
 
-    /// The field `name` of a struct, and its type in a value with these type arguments.
+    /// Resolves a field and substitutes the receiver's type arguments into its type.
     fn field_of(&self, value: &Type, name: &str) -> Option<(Target, Type)> {
         let Type::Item(id, arguments) = self.expand(value) else {
             return None;
@@ -1206,7 +1185,7 @@ impl<'a> Resolver<'a> {
         Some(index as u32)
     }
 
-    /// The variant that `.name` means where a value of this type is expected.
+    /// Resolves shorthand `.name` against the expected enum type.
     fn expected_variant(&self, expected: &Type, name: &str) -> Option<(ItemId, u32)> {
         match self.expand(expected) {
             Type::Item(id, _) => Some((id, self.variant_of(id, name)?)),
@@ -1221,10 +1200,9 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The function that `value.name(..)` calls.
-    ///
-    /// Which `std` namespaces hold the methods of a built-in type follows
-    /// `compiler/resolve/dots.blood` and `compiler/def.blood` of the Blood compiler.
+    /// Prefer inherent methods for `value.name(..)`, then a unique trait method, then
+    /// alias or slice fallback. Built-in namespaces follow the Blood compiler's
+    /// `compiler/resolve/dots.blood` and `compiler/def.blood`.
     fn method_of(&self, value: &Type, name: &str) -> Found {
         if name.len() > MAX_NAME_BYTES {
             return Found::Unclear;
@@ -1268,7 +1246,7 @@ impl<'a> Resolver<'a> {
         found.or_else(|| of_trait)
     }
 
-    /// The function `name` of the one trait that the type implements and that declares it.
+    /// Distinct matching methods from derives, trait bounds or explicit impls are ambiguous.
     fn trait_function(&self, value: &Type, name: &str) -> Found {
         let project = self.project;
         let mut found = Found::Nothing;
@@ -1312,7 +1290,7 @@ impl<'a> Resolver<'a> {
         found
     }
 
-    /// Follows the names of a path that starts with a local or an item.
+    /// Locals and type parameters shadow project items at the start of a path.
     fn path(&mut self, names: &[Node<'a>], is_called: bool) -> Subject {
         let first = name_text(names[0], self.source);
         let (start, used) = if let Some(local) = self.local(first) {
@@ -1351,7 +1329,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The type of a subject that is used as a value.
     fn value_of(&self, subject: Subject) -> Type {
         match subject {
             Subject::Value(value) => value,
@@ -1383,7 +1360,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Follows one more name after a dot.
     fn member(&mut self, subject: Subject, name: Node<'a>, is_called: bool) -> Subject {
         let written = name_text(name, self.source);
         match subject {
@@ -1446,9 +1422,7 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// Expressions.
 impl<'a> Resolver<'a> {
-    /// The type of an expression whose failure, if any, is already handled.
     fn value(&mut self, node: Node<'a>, expected: &Type) -> Type {
         self.expression(node, expected).value()
     }
@@ -1460,7 +1434,7 @@ impl<'a> Resolver<'a> {
         found
     }
 
-    /// Like [`Self::expression`], but keeps the names that `is` binds for the code after it.
+    /// Unlike [`Self::expression`], retains `is` bindings for subsequent conditions.
     fn condition(&mut self, node: Node<'a>, expected: &Type) -> Type {
         if self.depth == MAX_DEPTH || self.is_spent() {
             return Type::Unknown;
@@ -1618,7 +1592,7 @@ impl<'a> Resolver<'a> {
                 }
                 body.map_or(Type::Unknown, |body| self.value(body, expected))
             }
-            // The code in a quote belongs to another program.
+            // Quoted code does not share the enclosing program's scope.
             "quote_expr" | "dollar_hole" => Type::Unknown,
             _ => {
                 self.inner_values(node, &Type::Unknown);
@@ -1675,7 +1649,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The `total` in `"at most $total"`, which has no node of its own.
+    /// Resolves `total` in `"at most $total"` without a separate identifier node.
     fn interpolated_name(&mut self, place: Range<usize>) {
         let (source, start) = (self.source, place.start);
         let name = &source[place.clone()];
@@ -1752,7 +1726,7 @@ impl<'a> Resolver<'a> {
         Type::Tuple(found.collect())
     }
 
-    /// The names of a path, including one that the grammar reads as a member of a path.
+    /// Flattens member expressions that the grammar splits from a dotted path.
     fn path_names(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
         let mut members = Vec::new();
         let mut node = node;
@@ -1773,7 +1747,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// What `node` names or gives, and the type arguments written in it.
+    /// Resolves the subject and explicit type arguments within the expression budget.
     fn subject(
         &mut self,
         node: Node<'a>,
@@ -1911,8 +1885,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// `html"<p>"` calls `html.begin`, and `finish` on what that returns. Follows
-    /// `expr_tagged_format_wrapped` in `compiler/resolve/literal.blood` of the Blood compiler.
+    /// `html"<p>"` calls `html.begin`, then `finish` on the builder, following the Blood
+    /// compiler's `expr_tagged_format_wrapped` in `compiler/resolve/literal.blood`.
     fn tagged_string(&mut self, node: Node<'a>) -> Option<Type> {
         let any = &Type::Unknown;
         self.value(node.child_by_field_name("string")?, any);
@@ -1934,7 +1908,7 @@ impl<'a> Resolver<'a> {
         Some(self.call_function(finish, Some(builder), None, &[], no_arguments, any))
     }
 
-    /// The local that a method is called on, whose type the call can complete.
+    /// Only a direct local receiver can acquire missing type arguments from a method call.
     fn receiver_local(&self, function: Node<'a>) -> Option<usize> {
         let names = self.path_names(function)?;
         match names[..] {
@@ -2019,7 +1993,7 @@ impl<'a> Resolver<'a> {
             let found = self.argument(*argument, &wanted);
             self.bind(written, &found, &mut bindings);
         }
-        // Closures come last, because the other arguments tell what their parameters are.
+        // Infer closure parameter types from the other arguments first.
         for (argument, written) in closures {
             let wanted = self.lower(written, &bindings);
             let found = if arguments.trailing_closure == Some(argument) {
@@ -2032,7 +2006,7 @@ impl<'a> Resolver<'a> {
         if let (Some(local), Some(written)) = (receiver_local, own_parameter)
             && !self.locals[local].1.is_complete()
         {
-            // `lines.push(line)` tells what `let lines = Vec.new()` holds.
+            // `lines.push(line)` supplies the missing element type in `let lines = Vec.new()`.
             let learned = self.lower(written, &bindings);
             if learned.is_complete() {
                 self.locals[local].1 = learned;
@@ -2041,7 +2015,7 @@ impl<'a> Resolver<'a> {
         self.result_of(signature, &bindings)
     }
 
-    /// What a call gives.
+    /// Preserves declared fallibility even when none of the failure types resolve.
     fn result_of(&self, signature: &Signature, bindings: &Bindings<'_>) -> Type {
         let result = self.lower(&signature.result, bindings);
         if signature.failures.is_empty() {
@@ -2090,7 +2064,6 @@ impl<'a> Resolver<'a> {
         Type::Item(id, bindings.arguments())
     }
 
-    /// The type parameters of a struct or enum that an expression builds a value of.
     fn built_bindings(&self, id: ItemId, type_arguments: &[Type], expected: &Type) -> Bindings<'a> {
         let arguments = match expected {
             Type::Item(wanted, arguments) if *wanted == id && type_arguments.is_empty() => {
@@ -2225,11 +2198,11 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The type of `operand` in `operand?` and `operand ?? default`, without the failure.
+    /// Infers the success type for `operand?` and `operand ?? default`.
     fn unwrapped(&mut self, operand: Node<'a>) -> Type {
         let shaped = [self.standard.option, self.standard.result];
         match self.expression(operand, &Type::Unknown) {
-            // Without a known error type the call may not fail at all, and `?` is for its value.
+            // With no known failure, `?` might unwrap the returned `Option` or `Result` instead.
             Type::Fallible(value, failures) if failures.is_empty() => {
                 match self.argument_of(&value, &shaped) {
                     Some(_) => Type::Unknown,
@@ -2266,8 +2239,7 @@ impl<'a> Resolver<'a> {
                 boolean
             }
             "||" => {
-                // The right side runs when the left one is false. Only behind a `!` has a pattern
-                // matched then, so only there its names are known.
+                // The right side runs on false, so only a negated pattern can supply bindings.
                 let own_locals = self.locals.len();
                 self.condition(left, &boolean);
                 if left.kind() != "unary_expr" {
@@ -2557,7 +2529,7 @@ impl<'a> Resolver<'a> {
 
     fn let_binding(&mut self, node: Node<'a>) {
         if node.has_error() {
-            // `let line = load(id` goes on with the next line, where `line` is already the new one.
+            // Recovery may extend `let line = load(id` into a line using the new binding.
             let before_value = text(node, self.source).split('=').next();
             let names = possible_locals(before_value.unwrap_or_default()).into_iter();
             self.locals.extend(names.map(|name| (name, Type::Unknown)));
@@ -2579,7 +2551,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Declares the names that a pattern binds when it is matched with a value of type `matched`.
     fn pattern(&mut self, node: Node<'a>, matched: &Type, binds: Binds) {
         if self.depth == MAX_DEPTH || self.is_spent() {
             return;
@@ -2665,8 +2636,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// A variant of the matched type comes before a constant or a struct. While the type is not
-    /// known, only a constant is certain, because variants are not written in capitals.
+    /// Prefer variants of the matched type. When that type is unknown, only a constant
+    /// can resolve a capitalized comparison pattern.
     fn lone_name(&mut self, name: Node<'a>, matched: &Type, binds: Binds) {
         let written = name_text(name, self.source);
         if binds == Binds::All || !starts_uppercase(written) {
@@ -2682,7 +2653,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The variant or struct in front of a pattern. `Some(v)` needs no dot in a pattern.
+    /// Pattern constructors such as `Some(v)` can omit the variant's leading dot.
     fn pattern_subject(&mut self, node: Node<'a>, matched: &Type) -> Subject {
         if let Some(names) = self.path_names(node)
             && let [name] = names[..]

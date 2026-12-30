@@ -1,4 +1,4 @@
-//! Rows that follow from the path and the content of one file.
+//! File-local projection builder shared by indexing and live changed-file lookup.
 
 use std::path::Path;
 
@@ -16,7 +16,7 @@ use super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::builders::{line_anchors, surface_terms_of_path};
 use super::normalize::normalize_anchor_sketches_of_one_file;
 
-/// What an index run stores about the content of one file, relations to other files aside.
+/// Surface terms and anchor sketches independent of cross-file relations.
 #[derive(Debug)]
 pub(crate) struct FileRows {
     pub(crate) surface_terms: PathSurfaceTermProjection,
@@ -25,8 +25,8 @@ pub(crate) struct FileRows {
     pub(crate) symbol_names: Vec<String>,
 }
 
-/// Whether [`read_file_rows`] would find one of `words` among the terms of a file. `pattern` finds
-/// the same words in a text. The file is read but not parsed, so the answer can be a wrong yes.
+/// Conservative prefilter for [`read_file_rows`]. `pattern` must cover `words`; false positives
+/// cost a parse, but false negatives would suppress live matches.
 pub(crate) fn file_may_have_terms(
     workspace_root: &Path,
     path: &str,
@@ -40,8 +40,7 @@ pub(crate) fn file_may_have_terms(
         })
     };
     let absolute_path = workspace_root.join(path);
-    // The view of a Blade file has a name that follows from its path, with words that are too common
-    // for the terms of the path.
+    // Blade view names can contain path words suppressed by ordinary path tokenization.
     pattern.is_match(path.as_bytes())
         || has_word(terms_of_path(&StoredPathWitnessProjection::from_path(path)))
         || SymbolLanguage::from_path(&absolute_path).is_some()
@@ -50,8 +49,7 @@ pub(crate) fn file_may_have_terms(
                     .is_ok_and(|source| pattern.is_match(&source)))
 }
 
-/// A pattern for [`file_may_have_terms`]. The words of terms are lower case and stand in the text as
-/// they are written there.
+/// Match normalized query terms against source spelling for [`file_may_have_terms`].
 pub(crate) fn words_in_any_case(words: &[&str]) -> Option<Regex> {
     let words = words.iter().map(|word| regex::escape(word));
     RegexBuilder::new(&words.collect::<Vec<_>>().join("|"))
@@ -66,10 +64,7 @@ fn terms_of_path(path_witness: &StoredPathWitnessProjection) -> PathSurfaceTermP
     surface_terms_of_path(path_witness, entrypoint.as_ref())
 }
 
-/// Reads and parses a file on the calling thread.
-///
-/// Questions wait for files that another question reads. If this handed work to rayon, all of its
-/// workers could be waiting, and nobody would do that work.
+/// Parse inline: other requests can occupy all Rayon workers waiting for this file's rows.
 pub(crate) fn read_file_rows(
     workspace_root: &Path,
     path: &str,

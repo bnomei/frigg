@@ -1,8 +1,5 @@
-//! Candidate universe assembly for `TextSearcher`.
-//!
-//! Merges manifest-backed intake, filesystem walks, and intent-driven supplements (hidden CI
-//! workflows, root-scoped runtime config) into per-repository candidate sets used by every
-//! retrieval channel.
+//! Assemble repository-scoped candidates from validated manifests or live walks.
+//! Intent can add hidden CI workflows and root configuration under the same containment checks.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -49,9 +46,7 @@ impl TextSearcher {
         self.list_candidate_universe(query, filters, false).universe
     }
 
-    /// Applies lexical-only path policy after manifest or walk intake but before any content
-    /// backend is invoked. This intentionally shares one candidate set between native, ripgrep,
-    /// mixed, and fallback execution.
+    /// Apply path filters before backend selection so native, ripgrep, and fallback scans agree.
     pub(super) fn candidate_universe_with_text_execution_options(
         &self,
         mut universe: SearchCandidateUniverse,
@@ -68,8 +63,7 @@ impl TextSearcher {
         universe
     }
 
-    /// Candidates for ranked search. When files changed since the last index run, they come with
-    /// the newest indexed snapshot and the changes to it.
+    /// Pair ranked candidates with a searchable snapshot and any live changes since that snapshot.
     pub(super) fn build_candidate_universe_with_attribution(
         &self,
         query: &SearchTextQuery,
@@ -90,7 +84,6 @@ impl TextSearcher {
             .into_iter()
             .enumerate()
             .collect::<Vec<_>>();
-        // The request may have looked at the files already.
         let started = Moment::now();
         let listed_at = repositories
             .iter()
@@ -167,7 +160,7 @@ impl TextSearcher {
                         (None, walked)
                     }
                 };
-                // For a few files, a look at all of them would take longer.
+                // Narrow filters favor individual checks over validating the entire listing.
                 let are_inside_root = unconfirmed.as_ref().is_some_and(|all| {
                     candidates.len() * 4 >= all.files.len() * 3
                         && all.are_inside_root(started, |now| {
@@ -198,8 +191,8 @@ impl TextSearcher {
                             filters,
                             &mut diagnostics,
                         );
-                    // Until this first supplement, only removals have followed the sort in ListedFiles.
-                    // Check the few distinct config paths without hashing every file in the repository.
+                    // Filtering preserves ListedFiles order until the first supplement, so binary
+                    // search can deduplicate config paths without hashing the entire repository.
                     root_config.retain(|(relative, absolute)| {
                         candidates
                             .binary_search_by(|file| {
@@ -319,8 +312,8 @@ impl TextSearcher {
 
         let storage = Storage::new(db_path);
         let freshness_started_at = Instant::now();
-        // An index run stores the files of a snapshot before its rows. Until it is done, and after a
-        // run that was stopped, ranked search uses the snapshot before it.
+        // A newer manifest can precede its projection rows, even indefinitely after interruption.
+        // Ranked search needs the newest snapshot with complete, compatible projections.
         let mut indexed_id = if ranked {
             storage.load_newest_searchable_snapshot_id(
                 storage_repository_id,
@@ -329,8 +322,7 @@ impl TextSearcher {
         } else {
             None
         };
-        // Files that had changed at the last question most likely still differ. Validating the
-        // latest snapshot then only finds that out after it read every file.
+        // Check known changes first to avoid a redundant full validation on a dirty workspace.
         let mut since_index = match &indexed_id {
             Some(id)
                 if self
@@ -416,14 +408,14 @@ impl TextSearcher {
             } else {
                 return Ok(None);
             };
-        // Without a readable key the cached rows stay, which is better than failing the search.
+        // An unavailable SCIP key leaves cached rows intact and does not fail retrieval.
         if let Ok(Some(scip_key)) =
             storage.load_projection_scip_key(storage_repository_id, &snapshot_id)
         {
             self.projection_store_service
                 .observe_scip_key(repository_id, scip_key);
         }
-        // A new SCIP key drops the shared rows, so they are looked up after it.
+        // A changed SCIP key invalidates shared rows before this lookup.
         let changed_files = changes.map_or_else(Arc::default, |changes| {
             self.projection_store_service.share_changed_files(
                 repository_id,
@@ -446,7 +438,7 @@ impl TextSearcher {
         }))
     }
 
-    /// The files that are there now, for a question that does not use the index.
+    /// Live filesystem fallback when no usable manifest is available.
     fn walked_candidate_files(
         &self,
         repository_id: &str,
@@ -464,8 +456,7 @@ impl TextSearcher {
         (files, unconfirmed)
     }
 
-    /// The candidates with the requested visibility, and the full list unless this request has
-    /// already noted the state of each file.
+    /// Return visible candidates and, if metadata still needs confirmation, the full listing.
     fn shared_candidate_files(
         &self,
         repository_id: &str,
@@ -509,8 +500,7 @@ fn has_linked_directory(root: &Path, files: &[Arc<SearchCandidateFile>]) -> bool
         .any(|directory| fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()))
 }
 
-/// Notes the state of each file, unless one of them or a directory above it is a link. Then it returns
-/// `false`, because a link can lead out of `root`.
+/// A symlink in any path component defeats bulk confirmation: its target may escape `root`.
 fn confirm_unlinked_files(root: &Path, files: &[Arc<SearchCandidateFile>], now: Moment) -> bool {
     let settled = settled_before(SystemTime::now());
     !has_linked_directory(root, files)
@@ -545,8 +535,7 @@ fn drop_candidate_files_outside_root(
         Ok(canonical_path) => canonical_path.starts_with(&canonical_root),
         Err(_) => true,
     };
-    // Resolving a directory looks at every directory above it. If none of them is a link, they are all
-    // inside the root, and only the files that are links themselves have to be resolved.
+    // With unlinked ancestors, only file symlinks need individual target resolution.
     let resolved_directories = has_linked_directory(root, candidates).then(|| {
         candidates
             .iter()

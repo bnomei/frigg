@@ -1,4 +1,4 @@
-//! Which file an `import` means.
+//! Resolves Nim imports against local files, configured roots and the standard library.
 
 use frigg_scip::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -6,46 +6,40 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::library::{DIRECTORIES, PLACE};
 use crate::lower::join;
 
-/// What the name of a module leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Found {
     File(u32),
-    /// A package that is not part of the repository, or something that is not clear.
+    /// External, missing or ambiguous module.
     Unknown,
 }
 
-/// A file as this looks at it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place<'a> {
     pub path: &'a str,
-    /// The search paths that it configures.
+    /// Search paths relative to this file's directory.
     pub configured: &'a [Box<str>],
     pub is_known: bool,
 }
 
-/// The files of the project by path.
 pub(crate) struct Modules<'a> {
     paths: FxHashMap<&'a str, u32>,
-    /// The files by the last part of their path.
+    /// Repository modules grouped by basename.
     by_name: FxHashMap<&'a str, Vec<(u32, &'a str)>>,
-    /// Directories in which modules are looked for, each with those of the configurations that say
-    /// so.
+    /// Search root to directories containing the configurations that enable it.
     roots: FxHashMap<String, FxHashSet<&'a str>>,
-    /// The directories of configurations that nobody can read.
+    /// Directories containing unreadable configurations.
     unknown: FxHashSet<&'a str>,
-    /// Whether the repository is that of Nim, which has the standard library in `lib`.
+    /// Prefer the repository's own `lib/` when indexing Nim itself.
     is_nim: bool,
 }
 
-/// A file whose imports are looked up.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Importer<'a> {
     path: &'a str,
-    /// Whether nobody can read one of its configurations, which could name any directory.
+    /// An unreadable ancestor configuration could introduce arbitrary search roots.
     is_unclear: bool,
 }
 
-/// Whether a file is in a directory, or in one that is in it.
 fn is_inside(file: &str, directory: &str) -> bool {
     let rest = file.strip_prefix(directory);
     rest.is_some_and(|rest| directory.is_empty() || rest.starts_with('/'))
@@ -107,7 +101,7 @@ impl<'a> Modules<'a> {
             .copied()
     }
 
-    /// The module that every other one sees without an `import`.
+    /// Nim implicitly imports `system`.
     pub(crate) fn system(&self) -> Option<u32> {
         self.standard("system")
     }
@@ -116,7 +110,6 @@ impl<'a> Modules<'a> {
         let mut around = std::iter::successors(Some(split(path).0), |directory| {
             (!directory.is_empty()).then(|| split(directory).0)
         });
-        // Looking a directory up takes as long as it is.
         let is_unclear = !self.unknown.is_empty()
             && around.any(|directory| {
                 !budget.spend(1 + directory.len() / 16) || self.unknown.contains(directory)
@@ -124,9 +117,8 @@ impl<'a> Modules<'a> {
         Importer { path, is_unclear }
     }
 
-    /// The only file that the path can mean in one of the directories of the search path. Those
-    /// that a configuration around the importer names come first, and the second value says whether
-    /// it is one of them.
+    /// Prefer roots configured in an ancestor of the importer. The flag gives
+    /// these matches precedence over the standard library, even on ambiguity.
     fn only(&self, from: &Importer<'_>, path: &str, budget: &Budget) -> Option<(Found, bool)> {
         let ending = format!("{}.nim", join("", path)?);
         let files = self.by_name.get(split(&ending).1)?;
@@ -167,9 +159,9 @@ impl<'a> Modules<'a> {
         Some((near.or(far)?, is_near))
     }
 
-    /// The file that `path` means in the file `from`.
+    /// `std/` forces a standard module; `pkg/` skips sibling and standard modules.
     pub(crate) fn find(&self, from: &Importer<'_>, path: &str, budget: &Budget) -> Found {
-        // The library has all of its own modules.
+        // Bundled modules cannot import repository code.
         if from.path.starts_with(PLACE) {
             let path = path.strip_prefix("std/").unwrap_or(path);
             return self.standard(path).map_or(Found::Unknown, Found::File);

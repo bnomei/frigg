@@ -1,7 +1,4 @@
-//! Selection rules for test-witness recall, harness paths, and example-support companions.
-//!
-//! Targets test-witness recall, harness paths, and example-support companions under test intent
-//! flags.
+//! Test-witness selection balances exact harness matches against example and benchmark companions.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

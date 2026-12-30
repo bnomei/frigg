@@ -1,10 +1,6 @@
-//! Finds what the names of a Blood project refer to, for the index that Frigg makes itself. It needs
-//! no Blood toolchain.
-//!
-//! A project is read in two steps: first the declarations of every file, then the names in it. The
-//! state of a run keeps the declarations, and what the names of each file depend on. With it the next
-//! run reads only the files that changed, and resolves only those in which a name can mean something
-//! else now.
+//! Incremental Blood SCIP indexing without a Blood toolchain. Collect declarations across
+//! the project before resolving references. Reuse a file's document only while its text
+//! and the answers to its project lookups remain unchanged.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -36,25 +32,25 @@ use super::resolver::{ResolvedNames, Target, resolve_file};
 use super::skeleton::parse_blood_declarations;
 use super::{is_blood_manifest_path, is_blood_path, last_segment, path_prefix, starts_uppercase};
 
-/// Public declarations of the standard library. `update.sh` next to it names the source.
+/// Public standard library declarations. The adjacent `update.sh` records their source.
 const STANDARD_LIBRARY: &str = include_str!("../../../vendor-grammars/tree-sitter-blood/std.sig");
 
-/// Files that are resolved before their documents are handed over.
+/// Bound temporary declarations and encoded documents per parallel batch.
 const FILES_AT_ONCE: usize = 256;
+/// Recursive expression resolution needs extra worker stack for deeply nested source.
 const STACK_BYTES: usize = 16 << 20;
 
-/// A file with a longer path is left out. Symbols contain the paths of packages and files.
+/// Skip longer paths because SCIP symbols repeat file and package paths.
 const MAX_PATH_BYTES: usize = 512;
-/// The symbols of a file can take this many bytes, and more for each byte of the file. They repeat
-/// all names around them, so without a limit a small file can fill the disk. A file above it has an
-/// empty document. Of 8,159 real files none takes more than a tenth.
+/// Fixed plus per-source-byte budget for repeated qualified names. Over-budget
+/// documents keep only the file definition and count as unfinished.
 const SYMBOL_BYTES: usize = 1 << 16;
 const SYMBOL_BYTES_PER_BYTE: usize = 64;
-/// A larger state is not from Frigg: for each file, and for each byte in it.
+/// Reject oversized cached state before decoding, relative to file count and total source bytes.
 const MAX_STATE_BYTES_PER_FILE: u64 = 64 << 10;
 const MAX_STATE_BYTES_PER_BYTE: u64 = 64;
 
-/// Resolves the names in Blood code.
+/// Built-in resolver for Blood source files and package entry points.
 pub(crate) struct Blood;
 
 impl Resolver for Blood {
@@ -62,8 +58,7 @@ impl Resolver for Blood {
         "blood"
     }
 
-    /// Raise this when a change to the resolver, the grammar or the state gives other results for the
-    /// same sources. A new version of Frigg does the same.
+    /// Bump for resolver, grammar or state changes that affect results for identical sources.
     fn version(&self) -> u64 {
         11
     }
@@ -73,7 +68,7 @@ impl Resolver for Blood {
         if path.len() > MAX_PATH_BYTES || !is_blood_path(file) {
             return None;
         }
-        // What a workspace says does not change what names mean, and has none itself.
+        // Only package manifests can name source entry points; skip workspace metadata.
         let is_source = !is_blood_manifest_path(file) || file.ends_with("package.blood");
         is_source.then_some(Role::Source)
     }
@@ -86,21 +81,18 @@ impl Resolver for Blood {
         outside_symbol(name)
     }
 
-    /// Open names hid none of the 9,098 references that Blood's language server knows in three
-    /// projects, so a guess could only be wrong.
+    /// Open references must not fall back to a same-named project declaration.
     fn can_guess(&self, _guess: &Guess<'_>) -> bool {
         false
     }
 
-    /// Nine projects have 59,192 of these names that something there has too. When everything there
-    /// that has such a name gets another one, with all references that Frigg knows, the compiler
-    /// still accepts each of these places that it checks.
+    /// External references remain external even when a project declaration shares the name.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
 
-    /// Files that cannot be read, or that declare too much, have no document, and names that no other
-    /// file declares stay unsettled. A file with syntax errors keeps everything that the parser recovers.
+    /// Skip unreadable files and files over the declaration budget without ruling out
+    /// declarations they may contain. Syntax errors still allow recovered declarations.
     fn update(
         &self,
         threads: usize,
@@ -109,7 +101,6 @@ impl Resolver for Blood {
         earlier: Option<&[u8]>,
         take: TakeDocument<'_>,
     ) -> io::Result<(Vec<u8>, Summary)> {
-        // The resolver follows how the source nests, which needs more stack than threads usually have.
         let pool = ThreadPoolBuilder::new()
             .num_threads(threads)
             .stack_size(STACK_BYTES)
@@ -123,7 +114,7 @@ impl Resolver for Blood {
     }
 }
 
-/// What the state holds about a file, besides its declarations.
+/// File identity and resolution dependencies persisted separately from declarations.
 #[derive(Debug, Serialize, Deserialize)]
 struct FileRecord<'r> {
     path: Cow<'r, str>,
@@ -131,14 +122,14 @@ struct FileRecord<'r> {
     signature: u64,
     /// Hash of the text.
     content: Cow<'r, str>,
-    /// What was asked about the project to resolve its names.
+    /// Project lookup keys, including misses that a new declaration could satisfy.
     questions: Cow<'r, [Question]>,
     /// Fingerprint of the answers.
     answers: u64,
 }
 
 impl FileRecord<'_> {
-    /// The record of a file about which this one is still true.
+    /// Refreshes the signature without duplicating unchanged content and dependency data.
     fn for_file<'r>(&'r self, file: &File) -> FileRecord<'r> {
         FileRecord {
             path: Cow::Borrowed(&self.path),
@@ -153,7 +144,7 @@ impl FileRecord<'_> {
 struct EarlierFile<'e> {
     record: FileRecord<'e>,
     declarations: &'e str,
-    /// Whether another file had the same signature. The two can have changed places since.
+    /// Equal signatures can hide swapped files, so require a content check in that case.
     has_twin: bool,
 }
 
@@ -163,18 +154,18 @@ impl EarlierFile<'_> {
     }
 }
 
-/// What an earlier run found out.
+/// Previous package roots and reusable records keyed by path.
 #[derive(Default)]
 struct EarlierState<'e> {
     packages: Vec<Cow<'e, str>>,
-    /// How many files there were, also without a record because nobody could read them.
+    /// Includes unreadable files without reusable records.
     count: usize,
     files: HashMap<String, EarlierFile<'e>>,
 }
 
 impl<'e> EarlierState<'e> {
-    /// Reads what [`StateWriter`] wrote. Returns `None` if it is damaged, or too large to be from
-    /// Frigg.
+    /// Rejects oversized state, checksum mismatches and malformed records. Declaration
+    /// payloads remain borrowed until a file needs them.
     fn read(state: &'e [u8], files: &[File]) -> Option<Self> {
         let most_bytes = files.iter().fold(MAX_STATE_BYTES_PER_FILE, |sum, file| {
             let bytes = file.bytes.saturating_mul(MAX_STATE_BYTES_PER_BYTE);
@@ -214,7 +205,7 @@ impl<'e> EarlierState<'e> {
         })
     }
 
-    /// Whether the project has the same files with the same texts as before.
+    /// The unchanged fast path requires matching package roots, paths and file contents.
     fn has_same_texts(
         &self,
         packages: &[Cow<'_, str>],
@@ -234,9 +225,8 @@ impl<'e> EarlierState<'e> {
     }
 }
 
-/// Writes the state: a line with the packages and the number of files, one for the declarations of
-/// each file, one for each [`FileRecord`], and a hash. A file that has to be read again has no record,
-/// but `null`.
+/// State layout: package roots and file count, declaration lines, corresponding
+/// [`FileRecord`] lines, then a checksum. A `null` record forces a reread.
 struct StateWriter(Vec<u8>);
 
 impl StateWriter {
@@ -264,26 +254,24 @@ impl StateWriter {
     }
 }
 
-/// A file before its names are resolved.
+/// Source identity captured during declaration collection.
 struct Source<'e> {
     file: &'e File,
     /// Hash of the text.
     content: Cow<'e, str>,
-    /// Set if the text has not changed since the earlier run.
+    /// Present only when the previous declarations were reusable.
     earlier: Option<&'e EarlierFile<'e>>,
 }
 
-/// What a run finds out about the names of a file.
+/// Determines whether to retain, replace or omit a file's document.
 enum Names<'e> {
-    /// They still mean what they meant before.
+    /// Unchanged text and dependency fingerprint.
     Kept(&'e FileRecord<'e>),
     Resolved(Resolved),
-    /// Since its declarations were read, the file has changed or cannot be read any more. The next
-    /// run reads it again.
+    /// A change or read failure between passes invalidates the positions. Retry next run.
     Unknown,
 }
 
-/// The document of a file whose names were resolved.
 struct Resolved {
     document: Vec<u8>,
     questions: Vec<Question>,
@@ -300,7 +288,6 @@ fn update(
     let files = files.iter();
     let files = files.filter(|file| Blood.role_of(&file.path).is_some());
     let files = files.collect::<Vec<_>>();
-    // The directory of a manifest is a package.
     let manifests = files.iter();
     let manifests = manifests.filter(|file| is_blood_manifest_path(Path::new(&file.path)));
     let packages = manifests
@@ -403,8 +390,8 @@ fn update(
     Ok((state, summary))
 }
 
-/// Takes the declarations of a file from the earlier state, or from its text if that has changed. The
-/// last value is how they are written in the state.
+/// Reuses validated declarations on a unique signature or content match. Returns
+/// their serialized form alongside the parsed declarations for the next state.
 fn read_declarations<'e>(
     file: &'e File,
     earlier: Option<&'e EarlierFile<'e>>,
@@ -489,7 +476,7 @@ fn parse<T>(source: &str, read: impl FnOnce(&str, frigg_syntax::Node<'_>) -> T) 
     Ok(read(source, tree.root_node()))
 }
 
-/// The innermost package directory around a file, which is empty for the root.
+/// Nearest enclosing package directory, defaulting to the repository root (`""`).
 fn package_of(path: &str, packages: &HashSet<Arc<str>>) -> Arc<str> {
     let mut inside = path;
     while let Some((directory, _)) = inside.rsplit_once('/') {
@@ -501,12 +488,11 @@ fn package_of(path: &str, packages: &HashSet<Arc<str>>) -> Arc<str> {
     Arc::default()
 }
 
-/// The symbol of all places where this name means something outside the project.
 fn outside_symbol(name: &str) -> String {
     format!("{OUTSIDE_PREFIX}blood . {name}.")
 }
 
-/// Encodes what the index says about a file, unless its symbols take too much space.
+/// Returns `None` if either generated symbols or repeated occurrence names exceed the budget.
 fn document(
     project: &Project,
     view: &ProjectView<'_>,
@@ -555,8 +541,7 @@ fn document(
     );
     occurrences
         .sort_by_key(|occurrence| (occurrence.range.start_line, occurrence.range.start_column));
-    // Next to a syntax error the name of a declaration can look like a use. Definitions come first,
-    // and names from outside last.
+    // At overlapping recovery sites, prefer definitions over uses and external names last.
     occurrences.dedup_by(|used, declared| {
         used.range == declared.range
             && (declared.symbol_roles == SCIP_SYMBOL_ROLE_DEFINITION
@@ -598,7 +583,7 @@ fn document(
     Some(encoded(path, &occurrences, &described))
 }
 
-/// Encodes a document. Like all that Frigg makes itself, it begins with a definition of the file.
+/// Always emit the file definition first, even when no other symbols fit.
 fn encoded(path: &str, occurrences: &[ScipOccurrence<'_>], symbols: &[ScipSymbol<'_>]) -> Vec<u8> {
     let file = format!("{SYMBOL_PREFIX}blood . . {}", quoted(path));
     let start = ScipOccurrence {
@@ -623,7 +608,7 @@ fn encoded(path: &str, occurrences: &[ScipOccurrence<'_>], symbols: &[ScipSymbol
     encoded
 }
 
-/// How symbols write the path of a file.
+/// Escapes embedded backticks in a SCIP file descriptor.
 fn quoted(path: &str) -> String {
     format!("`{}`/", path.replace('`', "``"))
 }
@@ -641,16 +626,15 @@ struct Definition {
 struct SymbolStrings<'a> {
     project: &'a Project,
     view: &'a ProjectView<'a>,
-    /// The impl around each function of this file that is in one.
+    /// File-local mapping from implementation functions to enclosing impls.
     impls: HashMap<ItemId, &'a Impl>,
-    /// How many bytes the names of items in further symbols can take.
     bytes_left: Cell<usize>,
 }
 
 impl<'a> SymbolStrings<'a> {
     fn new(project: &'a Project, view: &'a ProjectView<'a>, most_bytes: usize) -> Self {
         let impls = view.impls_in_file().iter();
-        // In a broken source one can be inside another. The inner one comes later and counts.
+        // For nested impls from error recovery, the later, inner impl wins.
         let functions = impls.flat_map(|declared| declared.functions.clone().zip(repeat(declared)));
         Self {
             project,
@@ -673,7 +657,7 @@ impl<'a> SymbolStrings<'a> {
     fn package(&self, file: u32) -> String {
         match &*self.project.file(file).package {
             "" => ".".to_owned(),
-            // A space ends the package name, so SCIP doubles those inside it.
+            // SCIP doubles spaces within a package name to distinguish them from separators.
             directory => directory.replace(' ', "  "),
         }
     }
@@ -686,7 +670,7 @@ impl<'a> SymbolStrings<'a> {
         let item = self.view.item(id);
         let mut known_by = &*item.name;
         if item.kind == ItemKind::Implementation {
-            // No other file refers to a function in an impl.
+            // Impl functions are only referenced within their own file.
             if let Some(declared) = self.impls.get(&id) {
                 let name = last_segment(&item.name);
                 return format!("{}{name}().", self.implementation(declared));
@@ -694,7 +678,7 @@ impl<'a> SymbolStrings<'a> {
             known_by = path_prefix(&item.name);
         }
         let mut symbol = format!("{SYMBOL_PREFIX}blood {} . ", self.package(item.file));
-        // Programs that are built on their own can declare a name again.
+        // File paths disambiguate repeated names across independent programs.
         if self.view.is_repeated(known_by) {
             symbol.push_str(&self.file(item.file));
         }
@@ -705,7 +689,7 @@ impl<'a> SymbolStrings<'a> {
                 (Some(_), _) if starts_uppercase(segment) => "#",
                 (Some(_), _) => "/",
                 (None, ItemKind::Function) => "().",
-                // A function outside the layer can have the same name.
+                // Distinguish layer operations from same-named free functions.
                 (None, ItemKind::Implementation) => "(layer).",
                 (None, ItemKind::Const) => ".",
                 (None, _) => "#",
@@ -856,7 +840,7 @@ impl<'a> SymbolStrings<'a> {
         items.collect()
     }
 
-    /// The operation of a service that an operation of a layer carries out.
+    /// First matching service operation implemented by this layer member.
     fn service_operation(&self, item: &Item) -> Option<String> {
         let (owner, operation) = item.name.rsplit_once('.')?;
         let layer = self.view.item(self.view.find(owner).item()?);
@@ -869,7 +853,6 @@ impl<'a> SymbolStrings<'a> {
             .find_map(|service| self.function_of(service, operation))
     }
 
-    /// The function that a trait or service in the project declares under this name.
     fn function_of(&self, owner: &TypeExpr, name: &str) -> Option<String> {
         let TypeExpr::Item(id, _) = owner else {
             return None;
@@ -950,15 +933,13 @@ fn main() {
 }
 ";
 
-    /// What a run found out, with all documents as Frigg keeps them.
     #[derive(Debug, Clone, PartialEq)]
     struct Run {
         documents: BTreeMap<String, Vec<u8>>,
         state: Vec<u8>,
     }
 
-    /// Runs the resolver on files with a path and a text. The text is `None` if nobody can read it,
-    /// and the signature of a file is its length, as if all had the same date.
+    /// `None` simulates read failure. Length-only signatures exercise same-size collisions.
     fn run(files: &[(&str, Option<&str>)], earlier: Option<&Run>) -> (Run, Summary) {
         let texts = files.iter().copied().collect::<BTreeMap<_, _>>();
         let read = |path: &str| texts[path].map(str::to_owned);
@@ -1065,14 +1046,12 @@ fn main() {
         }
     }
 
-    // `blood check` accepts the fixture, and its language server gives the same definitions. It
-    // differs only for `by` in `.Paid { by }`, which names a field and a local: it gives the local.
+    // `by` in `.Paid { by }` names both a field and a local. The index records the field.
     #[test]
     fn names_lead_to_the_declarations_that_the_compiler_finds() {
         let files = [("cart.blood", CART), ("main.blood", MAIN)];
         let index = Indexed::new(&files);
         for (code, name, expected) in [
-            // Paths, and the types that they go through.
             ("impl Priced for Item", "Priced", "cart.blood:8"),
             ("list.push(cart.Item.new", "Item", "cart.blood:4"),
             ("list.push(cart.Item.new", "new", "cart.blood:12"),
@@ -1091,11 +1070,10 @@ fn main() {
             (".Failed(item) => item.price", "price", "cart.blood:4"),
             ("patterns(.Open", "Open", "cart.blood:6"),
             ("cart.LIMIT =>", "LIMIT", "cart.blood:3"),
-            // An operation is called through its service.
             ("{ Clock.now() +", "now", "main.blood:3"),
             ("+ helper() }", "helper", "main.blood:13"),
             ("ticks() + basket.count", "count", "cart.blood:5"),
-            // Here `helper` is a local with the name of a function.
+            // The local `helper` shadows the function.
             ("tags.len() + helper", "helper", "nowhere"),
         ] {
             assert_eq!(index.target(code, name), expected, "`{name}` in `{code}`");
@@ -1170,31 +1148,29 @@ fn half(count: u64) {
         ];
         let index = Indexed::new(&files);
         assert_eq!(index.target("load(2).count()", "count"), "unsettled");
-        // Otherwise navigation takes the nearest name for the open one.
+        // The file definition prevents nearest-name fallback for open references.
         assert!(index.graph.is_file_of_own_index("shop", "open.blood"));
-        // A syntax error costs neither the other declarations nor the other file.
         assert_eq!(index.target("new(4).count()", "count"), "cart.blood:13");
         assert_eq!(index.target("for item in c.items", "items"), "cart.blood:5");
         assert_eq!(
             index.target("let item = cart.Item.new", "new"),
             "cart.blood:12"
         );
-        // The parser loses the parameter `limit`, which is not the function.
+        // A missing parameter node must not redirect `limit` to the function.
         assert_eq!(index.target("{ limit.price", "limit"), "unsettled");
-        // Without its `)` the value goes on, but `found` and the second `state` are already new.
+        // A missing `)` extends the initializer past the new `found` and `state` bindings.
         assert_eq!(index.target("found.count()", "found"), "nowhere");
         assert_eq!(index.target("found.count()", "count"), "unsettled");
         assert_eq!(index.target("state.count()", "count"), "unsettled");
-        // A type is expected here, and `limit` and `found` are also functions.
+        // Type positions must not resolve to the functions `limit` or `found`.
         assert_eq!(index.target("limit.half", "limit"), "unsettled");
         assert_eq!(index.target("found.half", "found"), "unsettled");
-        // `image` is a package outside the project, so this `Item` is not the one in `cart`.
+        // External `image.Item` must not resolve to `cart.Item`.
         assert_eq!(index.target("{ item.count() }", "count"), "unsettled");
         assert_eq!(index.target("-> image.Item", "Item"), "outside");
     }
 
-    // `blood check` accepts these files too, and its language server gives the same definitions. It
-    // gives none for names in strings.
+    // Lookup order also applies to both forms of string interpolation.
     #[test]
     fn names_are_looked_up_in_the_order_of_the_compiler() {
         let cart = "namespace app.r#type
@@ -1232,17 +1208,17 @@ fn main() {
         let files = [("cart.blood", cart), ("main.blood", main)];
         let index = Indexed::new(&files);
         for (code, name, expected) in [
-            // The namespace comes before the functions without one.
+            // Namespace declarations shadow global functions.
             ("{ helper(c) +", "helper", "cart.blood:13"),
             ("+ helper(1)", "helper", "main.blood:2"),
             // Inside `Cart.total`, `size` can be `Cart.size`.
             ("{ size(c) }", "size", "cart.blood:11"),
             ("n + size(n)", "size", "main.blood:1"),
-            // A private method hides one of a trait, but only in its own file.
+            // A private method shadows a trait method only in its own file.
             ("+ c.weigh()", "weigh", "cart.blood:10"),
             ("cart.weigh() +", "weigh", "main.blood:6"),
             ("r#type.label()", "label", "cart.blood:15"),
-            // A capitalized name in a pattern is something to compare with.
+            // Capitalized patterns compare instead of binding a local.
             ("catch { Broken =>", "Broken", "cart.blood:4"),
             ("at most $LIMIT", "LIMIT", "cart.blood:3"),
             ("or ${LIMIT}", "LIMIT", "cart.blood:3"),
@@ -1253,7 +1229,7 @@ fn main() {
 
     #[test]
     fn names_from_outside_are_those_that_the_project_cannot_declare() {
-        // Like in the repository of Blood itself, a derive makes `Wire_for_Line`.
+        // A derive can generate `Wire_for_Line` without a source declaration.
         let codec = "namespace shop.codec\n\npub trait Wire { }\npub struct Tag { }\n";
         let main = "namespace shop
 
@@ -1265,7 +1241,7 @@ fn main(n: u64, tag: image.Tag) {
 }
 ";
         let standard = "namespace std.u64\npub const MAX: u64 = 9\n\nnamespace std.text\npub fn len(s: str) -> u64 { 0 }\n";
-        // The name of this struct is too long for the index.
+        // The namespace exceeds the name budget, but `Tag` may still be local to the project.
         let long = format!("namespace {}\nstruct Tag {{ }}\n", "n".repeat(300));
         let places = [
             ("image.Tag", "Tag"),
@@ -1295,7 +1271,7 @@ fn main(n: u64, tag: image.Tag) {
             [open, open, open, out, out, out]
         );
 
-        // The same comes out if the other file is new, although `main.blood` did not change.
+        // Adding declarations must invalidate affected references in unchanged `main.blood`.
         let main = ("main.blood", Some(main));
         let (alone, _) = run(&[main], None);
         for other in ["namespace shop.codec\nfn load() { }\n", standard, long] {
@@ -1306,8 +1282,7 @@ fn main(n: u64, tag: image.Tag) {
         }
     }
 
-    // `blood check` accepts these files too. Its language server gives the same definitions, and none
-    // for a member of a value that comes out of a `match` or another string.
+    // Members must resolve both on a tagged string and on a `match` returning one.
     #[test]
     fn a_string_with_a_tag_has_the_type_that_its_tag_gives() {
         let markup = "namespace markup
@@ -1347,7 +1322,6 @@ test \"reads $name and ${...} as text\" { assert pick(0)? }
             ("\"?.raw", "raw", "markup.blood:3"),
             ("text.is_empty()", "is_empty", "markup.blood:15"),
             ("\"c\"?.is_empty()", "is_empty", "markup.blood:15"),
-            // The value of `catch` is the block, and the sum.
             ("{ load(1)", "load", "main.blood:2"),
             ("catch { markup.Bad { at } => at }", "Bad", "markup.blood:4"),
             (
@@ -1403,14 +1377,14 @@ const LIMIT: u8 = 3
         assert_eq!(index.target("{ @Wire", "Wire"), "main.blood:2");
         assert_eq!(index.target("(plan: plan", "plan"), "main.blood:5");
         assert_eq!(index.target("@deriver(plan", "plan"), "main.blood:5");
-        // The parser gives such a string as one piece.
+        // The parser emits one node for the entire block string.
         assert_eq!(index.target("after $LIMIT", "LIMIT"), "main.blood:10");
         assert_eq!(index.target("not \\$LIMIT", "LIMIT"), "nowhere");
     }
 
     #[test]
     fn a_declaration_next_to_a_syntax_error_is_not_a_use() {
-        // The grammar does not know that a string with a prefix can follow `=>`.
+        // A tagged string after `=>` triggers grammar recovery.
         let source = "namespace shop
 fn all(filter: Filter) -> u8 {
     match filter { .Open => sql\"a, b\", }
@@ -1462,12 +1436,11 @@ fn other() { run(); start() }
         let index = Indexed::new(&files);
         assert_eq!(index.target("main() { run()", "run"), "one/main.blood:3");
         assert_eq!(index.target("start() { run()", "run"), "two/main.blood:2");
-        // Outside both packages either one could be meant, and certainly not the `run` without a
-        // namespace.
+        // Ambiguity across packages blocks fallback to the global `run`.
         assert_eq!(index.target("other() { run()", "run"), "unsettled");
         assert_eq!(index.target("; start()", "start"), "two/main.blood:3");
 
-        // A manifest names the function that the package starts with, and nothing else.
+        // Only the manifest entry point is a source reference.
         assert_eq!(index.target("\"app.main", "main"), "one/main.blood:2");
         assert_eq!(index.target("\"app.start", "start"), "two/main.blood:3");
         assert_eq!(index.target("\"shop.open", "open"), "five/src/main.blood:2");
@@ -1475,7 +1448,6 @@ fn other() { run(); start() }
             ("Dep {", "Dep"),
             ("deps: [Dep", "deps"),
             ("\"one\"", "one"),
-            // This manifest has a syntax error.
             ("\"app.run }", "run"),
         ] {
             assert_eq!(index.target(code, name), "nowhere");
@@ -1512,7 +1484,7 @@ type Alias0<T> = Vec<[T]>
         let conditions = "if ".repeat(100) + "true" + &" { true }".repeat(100);
         source.push_str(&format!("fn conditions() {{ {conditions} }}\n"));
         source.push_str("fn last() -> u64 { total() + 1 }\n");
-        // The parser takes quadratic time for these, and is stopped.
+        // Repeated `return` tokens exercise the parser's work limit on quadratic input.
         let endless = format!("fn endless() {{ {}total() }}\n", "return ".repeat(2_000));
         let files = [
             ("main.blood", &*source.leak()),
@@ -1541,7 +1513,7 @@ type Alias0<T> = Vec<[T]>
             )
         };
         let both = ["large.blood", "main.blood"].map(str::to_owned);
-        // The function and the enum count too.
+        // Reserve two declarations for the function and enum themselves.
         assert_eq!(resolved(MAX_DECLARATIONS - 2), (both.to_vec(), 0));
         assert_eq!(resolved(MAX_DECLARATIONS - 1), (both[1..].to_vec(), 1));
 
@@ -1576,7 +1548,7 @@ type Alias0<T> = Vec<[T]>
         assert_eq!(index.target("_ = helper()", "helper"), "unsettled");
     }
 
-    /// Types that nest deeper than the state can hold are still read.
+    /// Exceeds the stored type depth without invalidating the containing file.
     fn with_deep_type(text: &str) -> String {
         let deep = "Vec<".repeat(45) + "u8" + &">".repeat(45);
         format!("{text}fn deep(a: {deep}) {{ }}\n")
@@ -1592,7 +1564,7 @@ type Alias0<T> = Vec<[T]>
         let (again, summary) = run(&files, Some(&first));
         assert!(summary.is_unchanged && again == first);
 
-        // The function has moved, which only its own file shows.
+        // Moving a definition within its file must not invalidate callers.
         let moved = format!("\n{helper}");
         let moved = [files[0], ("lib/b.blood", Some(&*moved))];
         let (after, summary) = run(&moved, Some(&first));
@@ -1600,7 +1572,7 @@ type Alias0<T> = Vec<[T]>
         assert_eq!((summary.files, summary.read, summary.resolved), (2, 1, 1));
         assert!(after == run(&moved, None).0);
 
-        // The texts are the same, but `helper` is in another package.
+        // A new package boundary changes `helper`'s identity without changing its text.
         let packages = [files[0], files[1], ("lib/package.blood", Some(""))];
         let (package, _) = run(&packages, Some(&first));
         assert!(package.documents != first.documents);
@@ -1626,7 +1598,7 @@ type Alias0<T> = Vec<[T]>
             };
             let (during, _) = run_with(&texts, &read, None);
             assert!(during.documents.is_empty(), "the places would be wrong");
-            // The edit was undone.
+            // Restoring the original text must still trigger a reread.
             let (after, summary) = run_with(&texts, &|_| Some(text.to_owned()), Some(&during));
             assert_eq!(summary.read, 1);
             assert!(after == expected);
@@ -1653,7 +1625,7 @@ type Alias0<T> = Vec<[T]>
             Some("namespace shop\nfn main() { helper() }\n"),
         );
         let (first, _) = run(&[root, user], None);
-        // Now `helper` means another function.
+        // The new namespace-local `helper` shadows the global function.
         let shop = ("shop.blood", Some("namespace shop\nfn helper() { }\n"));
         let files = [root, shop, ("user.blood", None)];
         assert!(run(&files, Some(&first)).0 == run(&files, None).0);
@@ -1685,7 +1657,7 @@ type Alias0<T> = Vec<[T]>
         assert!(run(&[main, helper], Some(&unread)).0 == both);
     }
 
-    /// Replaces the lines of a state and seals it again, as somebody could who knows how.
+    /// Recomputes the checksum so the test exercises validation of the decoded state.
     fn forged(run: &Run, change: impl FnOnce(&mut Vec<String>)) -> Run {
         let (state, _) = run.state.split_at(run.state.len() - blake3::OUT_LEN);
         let state = std::str::from_utf8(state).expect("a state is text");
@@ -1721,11 +1693,11 @@ type Alias0<T> = Vec<[T]>
             assert!(after == expected);
         }
 
-        // An edit leads to a use of the rest of the state.
+        // Bypass the unchanged fast path to exercise cached declaration validation.
         let edited = [("a.blood", Some("\nfn a() { }\n")), files[1]];
         let expected_after = run(&edited, None).0;
         for (written, wrong) in [
-            // The number of an item, and a function that is not there.
+            // Project-local item IDs and out-of-range function spans cannot be reused.
             (r#"{"Name":["Line",[]]}"#, r#"{"Item":[999999,[]]}"#),
             (
                 r#""functions":{"start":1,"end":2}"#,
@@ -1739,7 +1711,6 @@ type Alias0<T> = Vec<[T]>
             assert!(run(&edited, Some(&forged)).0 == expected_after, "{wrong}");
         }
 
-        // Nobody reads a state that is much larger than the files.
         let large = forged(&expected, |lines| {
             lines[0] = format!("[{}]", " ".repeat(1 << 18))
         });
@@ -1761,7 +1732,7 @@ type Alias0<T> = Vec<[T]>
         ];
         let (run, summary) = run(&files, None);
         assert_eq!(summary.unfinished, 2);
-        // Each name takes 270 bytes or more, which made 4 MB of these 30 KB.
+        // Repeating the namespace for every occurrence would dwarf the source.
         let index = run
             .documents
             .values()
@@ -1782,7 +1753,7 @@ type Alias0<T> = Vec<[T]>
         let functions = functions.collect::<String>();
         let source = format!("trait Wide<T: {bounds}> {{\n{functions}}}\n");
         let (run, _) = run(&[("main.blood", Some(&source))], None);
-        // Each function had its own list, which made 7 MB of these 12 KB.
+        // State size must not grow as the product of member count and bound count.
         assert!(run.state.len() < 40 * source.len(), "{}", run.state.len());
     }
 

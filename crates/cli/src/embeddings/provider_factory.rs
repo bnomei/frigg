@@ -1,7 +1,5 @@
-//! Shared semantic embedding provider construction for indexing and query-time recall.
-//!
-//! Centralizes provider selection, credential loading, and process-wide local-model caching so
-//! indexer and searcher paths share one embedding backend per semantic runtime configuration.
+//! Indexing and search share a process-wide provider cache. The key distinguishes
+//! models, credentials, endpoints and local artifacts.
 
 use std::collections::BTreeMap;
 #[cfg(feature = "local-embeddings")]
@@ -27,7 +25,7 @@ use super::{
     ProviderFailure,
 };
 
-/// Policy controlling whether local model artifacts may be prepared during provider construction.
+/// Controls network access during local provider construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalArtifactPolicy {
     /// Fail construction unless artifacts are already prepared on disk.
@@ -36,7 +34,6 @@ pub enum LocalArtifactPolicy {
     AllowPreparation,
 }
 
-/// Inputs required to construct a semantic embedding provider for indexing or recall.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticEmbeddingProviderFactoryConfig<'a> {
     pub provider: SemanticRuntimeProvider,
@@ -63,7 +60,6 @@ static SEMANTIC_EMBEDDING_PROVIDER_BUILD_LOCKS: OnceLock<
     Mutex<BTreeMap<SemanticEmbeddingProviderCacheKey, Arc<Mutex<()>>>>,
 > = OnceLock::new();
 
-/// Builds the active semantic embedding provider from runtime configuration and credentials.
 fn build_semantic_embedding_provider(
     config: SemanticEmbeddingProviderFactoryConfig<'_>,
 ) -> EmbeddingResult<Arc<dyn EmbeddingProvider>> {
@@ -111,7 +107,7 @@ fn build_local_embedding_provider(
     Err(local_embeddings_unavailable_error())
 }
 
-/// Builds or reuses a process-resident semantic embedding provider for the selected target.
+/// Reuses providers across requests and serializes construction per cache key.
 pub fn cached_semantic_embedding_provider(
     config: SemanticEmbeddingProviderFactoryConfig<'_>,
 ) -> EmbeddingResult<Arc<dyn EmbeddingProvider>> {
@@ -133,7 +129,7 @@ pub fn cached_semantic_embedding_provider(
     Ok(Arc::clone(lock(cache).entry(key).or_insert(provider)))
 }
 
-/// A panic while a provider was built leaves the cache as it was, so the next request can try again.
+/// Failed builds leave no cache entry, so a poisoned build lock is reusable.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

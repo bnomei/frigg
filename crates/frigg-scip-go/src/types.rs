@@ -1,5 +1,5 @@
-//! Types as numbers: two types are identical if they have the same number, except for struct and
-//! interface types that are written twice.
+//! Interned Go types and substitutions. Separate struct and interface literals may have
+//! different IDs despite structural identity; unknown components can also share an ID.
 
 use frigg_scip::Key;
 use rustc_hash::FxHashMap;
@@ -10,7 +10,7 @@ use crate::names::{Name, Word};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
 
-/// A list of types.
+/// Interned type list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Tys(u32);
 
@@ -30,9 +30,8 @@ macro_rules! basic_types {
 }
 
 basic_types! {
-    // Could be anything.
     UNKNOWN,
-    // Something from outside of the repository, in which no type of the repository can be.
+    // Unlike UNKNOWN, OUTSIDE excludes nested project types.
     OUTSIDE,
     ANY,
     ERROR,
@@ -64,7 +63,6 @@ basic_types! {
 }
 
 impl Ty {
-    /// The type that Go declares by itself under a name.
     pub(crate) fn predeclared(name: Name) -> Option<Self> {
         Some(match name.word() {
             Word::Any => Self::ANY,
@@ -99,7 +97,7 @@ impl Ty {
         (Self::INT..=Self::UINTPTR).contains(&self) || self == Self::UNTYPED_INT
     }
 
-    /// The type of a variable with this value.
+    /// Applies Go default types to untyped variable initializers.
     pub(crate) fn of_variable(self) -> Self {
         match self {
             Self::UNTYPED_BOOL => Self::BOOL,
@@ -113,7 +111,6 @@ impl Ty {
         }
     }
 
-    /// Whether nothing is known about what is in it.
     pub(crate) fn is_vague(self) -> bool {
         self == Self::UNKNOWN || self == Self::OUTSIDE
     }
@@ -123,12 +120,11 @@ impl Tys {
     pub(crate) const NONE: Self = Self(0);
 }
 
-/// How a type is made from others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Form {
     /// One of the constants of [`Ty`].
     Basic(u32),
-    /// A type of a package that nobody can look at, by its package and name.
+    /// External type keyed by import path, name and type arguments.
     Foreign(frigg_scip::Name, Name, Tys),
     Named(Key, Tys),
     /// A type that is declared in a function.
@@ -143,12 +139,12 @@ pub(crate) enum Form {
     Function {
         params: Tys,
         results: Tys,
-        /// The last parameter is then a slice.
+        /// Variadic parameters are stored as slices.
         is_variadic: bool,
     },
-    /// What a call with several results, or with none, returns.
+    /// Zero or multiple call results.
     Tuple(Tys),
-    /// A literal, with types for the type parameters that are visible in it.
+    /// Literal identity and substitutions for enclosing type parameters.
     Struct(u32, Tys),
     Interface(u32, Tys),
 }
@@ -156,18 +152,16 @@ pub(crate) enum Form {
 #[derive(Debug, Clone, Copy)]
 struct Info {
     form: Form,
-    /// How many types it is made of.
     size: u32,
     has_params: bool,
-    /// Whether it is a type of the repository, without its parts.
+    /// Project origin of the outer type, independent of its arguments.
     is_own: bool,
-    /// Whether a type of the repository can be in it.
+    /// Project origin anywhere in the type, including nested arguments.
     has_own: bool,
-    /// Whether the same number always means the same type.
     is_certain: bool,
 }
 
-/// Types with more parts are given up, so nothing takes longer for one type than this.
+/// Caps traversal of a single expanded type, including repeated subtypes.
 const MAX_SIZE: u32 = 500;
 
 #[derive(Debug)]
@@ -208,7 +202,6 @@ impl Types {
         self.infos[ty.0 as usize].has_params
     }
 
-    /// Whether a named type belongs to the repository, whatever its arguments are.
     pub(crate) fn is_own(&self, ty: Ty) -> bool {
         self.infos[ty.0 as usize].is_own
     }
@@ -217,13 +210,11 @@ impl Types {
         self.infos[ty.0 as usize].has_own
     }
 
-    /// How many types it is made of.
     pub(crate) fn size(&self, ty: Ty) -> usize {
         self.infos[ty.0 as usize].size as usize
     }
 
-    /// Whether two types with this number are identical for certain. They are not if something in
-    /// them is not known.
+    /// Equal IDs imply identity only when every component is known.
     pub(crate) fn is_certain(&self, ty: Ty) -> bool {
         self.infos[ty.0 as usize].is_certain
     }
@@ -242,7 +233,7 @@ impl Types {
         list
     }
 
-    /// The type with a form. `is_own` tells whether a named type belongs to the repository.
+    /// Interns a form or returns `Ty::UNKNOWN` if its expanded size exceeds the limit.
     pub(crate) fn add(&mut self, form: Form, is_own: bool) -> Ty {
         if let Some(ty) = self.numbers.get(&form) {
             return *ty;
@@ -297,7 +288,7 @@ impl Types {
         ty
     }
 
-    /// Replaces type parameters. `from` are the parameters, and `to` has a type for each.
+    /// Substitutes type arguments positionally for the parameters in `from`.
     pub(crate) fn replace(&mut self, ty: Ty, from: Tys, to: Tys) -> Ty {
         if from == to || !self.has_params(ty) {
             return ty;

@@ -1,17 +1,9 @@
-//! Finds what the names in the Lua files of a repository refer to.
+//! SCIP name resolution for Lua without executing project code.
 //!
-//! Lua declares nothing: a table gets its fields wherever code assigns them, and what a variable
-//! holds can come from anywhere. So this works like a small interpreter that runs all code once and
-//! keeps, for every expression, the few tables and functions that it can be.
-//!
-//! 1. [`lower`] writes down what a file says as [`Facts`](facts::Facts): expressions, assignments,
-//!    and the types of annotations as LuaCATS describes them.
-//! 2. [`project`] goes over all files again and again, until nothing new is found out about what
-//!    their expressions are. [`eval`] does this for one file.
-//! 3. [`links`] says what each name of a file means then.
-//!
-//! If an expression can be more than four things, or something that the code does not show, then
-//! the names behind it stay open.
+//! [`lower`] records assignments, expressions and LuaCATS annotations as file-local
+//! [`Facts`]. [`project`] evaluates them in rounds because other files can add fields
+//! to the same table. [`links`] maps the resulting targets back to source locations.
+//! Expressions with more than four candidate values lose their concrete targets.
 
 mod annotations;
 mod eval;
@@ -34,17 +26,15 @@ use facts::Facts;
 use links::Links;
 use project::Project;
 
-/// The language Lua, for [`frigg_scip::update`].
-///
-/// Reads the manifests of LuaRocks packages and the settings of `lua-language-server` for the names
-/// of modules.
+/// Indexes Lua sources for [`frigg_scip::update`], using LuaRocks manifests and
+/// `.luarc.json` settings for module resolution.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Lua;
 
 stored! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// What the names of the file with this path mean. Only the file itself asks.
+        /// Only the indexed file requests its own links.
         Links(Name),
     }
 }
@@ -100,7 +90,7 @@ impl Language for Lua {
         let file = *project.paths.get(path)?;
         let work = project.files[file as usize].facts.size() * LINK_WORK;
         let (links, left) = links::links(project, file, work)?;
-        // Without steps for the whole file, nothing of it is known.
+        // Discard partial links if either evaluation or linking exhausted its budget.
         let is_spent = left == 0 || project.world.files[file as usize].is_spent;
         let steps = if is_spent { usize::MAX } else { work - left };
         budget.spend(steps).then(|| Arc::new(links))
@@ -115,5 +105,5 @@ impl Language for Lua {
     }
 }
 
-/// How many steps the links of a file can take, for each part of its facts.
+/// Link budget per unit of file facts, separate from project evaluation.
 const LINK_WORK: usize = 100;

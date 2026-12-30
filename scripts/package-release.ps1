@@ -1,3 +1,5 @@
+# Package the Windows release with the executable at the ZIP root for the npm
+# launcher. The adjacent SHA-256 file covers the archive, not the executable.
 param(
   [Parameter(Mandatory = $true)][string]$Target,
   [Parameter(Mandatory = $true)][string]$Version,

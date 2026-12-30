@@ -1,4 +1,4 @@
-//! Gives a symbol to everything that a file can refer to in another one.
+//! SCIP symbol allocation for Lua modules, tables, fields and shared locals.
 
 use frigg_scip::{Budget, Key, Suffix, Symbols};
 use rustc_hash::FxHashMap;
@@ -10,18 +10,17 @@ use crate::value::{Kind, Val};
 #[derive(Debug, Default)]
 pub(crate) struct Keys {
     pub files: Vec<Key>,
-    /// The functions and tables of each file. The first one is the file.
+    /// Per-file entity symbols; entry zero represents the file itself.
     entities: Vec<Vec<Option<Key>>>,
     classes: FxHashMap<Name, Key>,
-    /// Tables that have fields.
     tables: FxHashMap<Val, Key>,
     fields: FxHashMap<(Val, Name), Key>,
-    /// Variables that a table hands on.
+    /// Locals exported through same-named table fields.
     locals: FxHashMap<(u32, LocalId), Key>,
 }
 
 impl Keys {
-    /// Stops when the budget is spent.
+    /// Returns a partial key map on budget exhaustion.
     pub(crate) fn new(project: &Project, symbols: &mut Symbols, budget: &Budget) -> Self {
         let mut out = Self::default();
         let package = symbols.package("");
@@ -104,14 +103,13 @@ impl Keys {
         self.entities.push(keys);
     }
 
-    /// The function or table around something.
     fn around(&self, file: u32, entity: EntityId, project: &Project) -> Key {
         let parent = project.files[file as usize].facts.entities[entity as usize].parent;
         let key = self.entities[file as usize].get(parent as usize);
         key.copied().flatten().unwrap_or(self.files[file as usize])
     }
 
-    /// The symbol of a table whose fields need one.
+    /// Assigns a symbol to a field owner only when its origin can be represented.
     fn table(&mut self, table: Val, project: &Project, symbols: &mut Symbols) -> Option<Key> {
         if let Some(key) = self.tables.get(&table) {
             return Some(*key);
@@ -141,7 +139,7 @@ impl Keys {
             }
             Kind::Nested => {
                 let (around, name) = project.world.nested.get(&table)?.0;
-                // Each one is inside of fewer others than the one before.
+                // Each parent has a smaller encoded nesting depth, bounding recursion.
                 let around = self.table(around, project, symbols)?;
                 symbols.add(around, Suffix::Type, project.text(name))
             }

@@ -1,7 +1,5 @@
-//! Which attributes a call can assign to.
-//!
-//! The code of a function says that only for itself. What it calls is found by its name alone,
-//! because types are not known yet: `x.run()` stands for everything that the project calls `run`.
+//! Computes transitive attribute writes before Python type inference. Calls match by name
+//! alone, so a method call includes every project definition with the same spelling.
 
 use std::collections::hash_map::Entry;
 
@@ -14,28 +12,25 @@ use crate::code::{NONE, ScopeKind};
 use crate::names::Name;
 use crate::types::ScopeId;
 
-/// How much memory all sets of names can take. The others have all names.
+/// Bitset storage cap in `u64` words. Overflow conservatively includes every name.
 const MAX_WORDS: usize = 4_000_000;
 
-/// The set without names, and the one with all of them.
 const NOTHING: u32 = 0;
 const EVERYTHING: u32 = u32::MAX;
 
-/// The methods that run when a class is called.
 const CONSTRUCTORS: [&str; 3] = ["__init__", "__new__", "__post_init__"];
 
 #[derive(Default)]
 pub(crate) struct Changes {
-    /// The numbers of names in the sets.
+    /// Attribute name to bit position.
     names: FxHashMap<Name, u32>,
     sets: Vec<Box<[u64]>>,
-    /// The set of every scope.
+    /// Bitset index by scope.
     of: Vec<u32>,
 }
 
 impl Changes {
-    /// Whether a call of a function or class can assign to an attribute with this name, on any
-    /// object.
+    /// Checks possible writes by attribute name, regardless of receiver identity.
     pub(crate) fn contains(&self, scope: ScopeId, name: Name) -> bool {
         match self.of.get(scope.0 as usize) {
             Some(&NOTHING) => false,
@@ -47,11 +42,11 @@ impl Changes {
         }
     }
 
-    /// If the budget is spent, nothing is known, so a call can change everything.
+    /// Budget exhaustion makes every call a potential write to every attribute.
     pub(super) fn new(files: &[File], scopes: &[ScopeInfo], budget: &Budget) -> Self {
         let mut names = FxHashMap::default();
         let mut own = Vec::with_capacity(scopes.len());
-        // After the scopes come the names of functions and classes, each with all that have it.
+        // Name nodes follow scope nodes and connect each callee name to all matching scopes.
         let mut callees = FxHashMap::<Name, Vec<u32>>::default();
         for (info, number) in scopes.iter().zip(0..) {
             let file = &files[info.file as usize];
@@ -77,7 +72,7 @@ impl Changes {
         let numbers = numbers.collect::<FxHashMap<_, _>>();
         let constructors = CONSTRUCTORS.map(Name::of);
 
-        // The functions in a scope, which run when it does as far as anybody knows.
+        // Include nested functions and constructor methods as possible implicit calls.
         let mut inner = Vec::new();
         for (info, number) in scopes.iter().zip(0..) {
             let file = &files[info.file as usize];
@@ -130,7 +125,7 @@ impl Changes {
         if is_done { out } else { Self::default() }
     }
 
-    /// Gives every scope its own names and those of all that it leads to.
+    /// Each strongly connected component shares a set of direct and transitive writes.
     fn fill(&mut self, graph: &Graph, own: &[Vec<u32>], budget: &Budget) -> bool {
         let length = self.names.len().div_ceil(64);
         let mut known = FxHashMap::<Box<[u64]>, u32>::default();

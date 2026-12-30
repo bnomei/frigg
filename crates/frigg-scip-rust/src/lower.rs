@@ -1,4 +1,4 @@
-//! Turns parse trees into the syntax of [`crate::ast`].
+//! Lowers Rust parse trees into indexed declarations, paths and types for files and macro expansions.
 
 use frigg_syntax::Node;
 use smallvec::SmallVec;
@@ -12,7 +12,6 @@ use crate::cfg::Removal;
 use crate::syntax::{Field, Kind, NodeExt};
 use crate::tokens::{Origin, Snippet, Token, TokenKind, inside, split_tokens, tokenize};
 
-/// Reads types and paths of one text.
 pub(crate) struct Lower<'a, N> {
     pub text: &'a str,
     pub origin: &'a Origin,
@@ -20,7 +19,6 @@ pub(crate) struct Lower<'a, N> {
     pub names: &'a mut N,
 }
 
-/// A path while its parts are collected.
 #[derive(Default)]
 struct PathParts {
     is_global: bool,
@@ -29,11 +27,10 @@ struct PathParts {
     segments: SmallVec<[Segment; 4]>,
 }
 
-/// More type parameters are left out. Their numbers have to fit into 16 bits, together with those of
-/// the trait or impl around.
+/// Leave room in 16-bit parameter indices for enclosing trait or impl parameters.
 const MAX_PARAMETERS: usize = 1 << 14;
 
-/// The length of an array, if it is written as a number.
+/// Accept integer literals fitting `u32`, not arbitrary const expressions.
 pub(crate) fn array_length(text: &str, node: Node<'_>) -> Option<u32> {
     if node.k() != Kind::IntegerLiteral {
         return None;
@@ -58,7 +55,6 @@ impl<N: Intern> Lower<'_, N> {
         self.names.intern(text.strip_prefix("r#").unwrap_or(text))
     }
 
-    /// A path in any position, or `None` if the node is not one.
     pub(crate) fn path(&mut self, node: Node<'_>) -> Option<PathId> {
         let mut parts = PathParts::default();
         self.collect(node, &mut parts)?;
@@ -166,7 +162,7 @@ impl<N: Intern> Lower<'_, N> {
                     Argument::Binding(self.name(name), self.span(name), bound)
                 }
                 Kind::TraitBounds => {
-                    // The bounds follow the name that they belong to.
+                    // The grammar splits `Name: Bounds` across adjacent arguments.
                     let bounds = self.bounds(part);
                     if let Some(Argument::Type(ty)) = arguments.pop()
                         && let Type::Path(path) = self.ast.types[ty as usize]
@@ -259,7 +255,7 @@ impl<N: Intern> Lower<'_, N> {
             Kind::DynamicType => Type::Dyn(self.bounds(node)),
             Kind::AbstractType => Type::Impl(self.bounds(node)),
             Kind::BoundedType => {
-                // `dyn A + B` is read as `(dyn A) + B`.
+                // The grammar groups `dyn A + B` as `(dyn A) + B`.
                 let mut first = node;
                 while first.k() == Kind::BoundedType {
                     first = *first.parts().first()?;
@@ -280,7 +276,7 @@ impl<N: Intern> Lower<'_, N> {
         })
     }
 
-    /// Types of parameters, without `self`.
+    /// Exclude implicit receivers; explicit `self: Type` is a typed parameter.
     fn parameter_types(&mut self, parameters: Node<'_>) -> SmallVec<[TypeId; 4]> {
         let mut types = SmallVec::new();
         for parameter in parameters.parts() {
@@ -366,7 +362,7 @@ impl<N: Intern> Lower<'_, N> {
         }
     }
 
-    /// The names that a `use` tree brings in.
+    /// Flatten a nested `use` tree into individual imports.
     pub(crate) fn imports(&mut self, tree: Node<'_>) -> Vec<Import> {
         let mut imports = Vec::new();
         self.collect_imports(tree, &PathParts::default(), &mut imports);
@@ -427,7 +423,7 @@ impl<N: Intern> Lower<'_, N> {
         alias: Option<(Name, Span)>,
         imports: &mut Vec<Import>,
     ) {
-        // In a list, `self` is the path in front of the list.
+        // In `use a::{self}`, `self` binds the prefix `a`.
         let is_prefix = path.k() == Kind::SelfValue && !parts.segments.is_empty();
         if !is_prefix && self.collect(path, &mut parts).is_none() {
             return;
@@ -469,7 +465,6 @@ impl<N: Intern> Lower<'_, N> {
     }
 }
 
-/// Whether a part of a list of parameters has a type.
 fn has_parameter_type(kind: Kind) -> bool {
     !matches!(
         kind,
@@ -477,7 +472,6 @@ fn has_parameter_type(kind: Kind) -> bool {
     )
 }
 
-/// What the attributes in front of an item say.
 #[derive(Default)]
 struct Attributes {
     cfg: String,
@@ -486,12 +480,12 @@ struct Attributes {
     conditions: Vec<(Part, Box<str>)>,
     is_macro_use: bool,
     is_macro_export: bool,
-    /// `#[proc_macro]` and its variants, with the name that a derive macro gets.
+    /// Procedural macro marker, including the exported name for derives.
     proc_macro: Option<Name>,
     has_unknown: bool,
 }
 
-/// Reads the declarations of a text.
+/// Collect declarations from a file or expansion, mapping spans through `origin`.
 pub(crate) fn read_items(root: Node<'_>, text: &str, origin: &Origin) -> FileItems {
     let mut file = FileItems::default();
     let mut reader = ItemReader {
@@ -520,8 +514,7 @@ struct ItemReader<'a> {
     file_cfg: String,
 }
 
-/// Whether an attribute belongs to the language, to a tool or to a well-known derive macro. Others
-/// can be macros that add code.
+/// Recognized language, tool and derive attributes. Other attributes may generate code.
 pub(crate) fn is_plain_attribute(name: &str) -> bool {
     matches!(
         name,
@@ -572,13 +565,12 @@ pub(crate) fn is_plain_attribute(name: &str) -> bool {
         || name.starts_with("diagnostic::")
 }
 
-/// A condition as text on one line and without comments.
+/// Normalize the condition to one line without comments.
 fn condition_text(tokens: &[Token<'_>]) -> String {
     let texts = tokens.iter().map(|token| token.text);
     texts.collect::<Vec<_>>().join(" ")
 }
 
-/// The condition in an attribute `#[cfg(..)]`.
 pub(crate) fn condition(node: Node<'_>, text: &str) -> Option<String> {
     let attribute = node.part(Kind::Attribute)?;
     let is_cfg = attribute.parts().first()?.text(text) == "cfg";
@@ -587,7 +579,7 @@ pub(crate) fn condition(node: Node<'_>, text: &str) -> Option<String> {
     Some(condition_text(inside(&tokens)))
 }
 
-/// Parts of a list with the conditions of the attributes in front of them.
+/// Pair each list element with its preceding `cfg` conditions.
 fn conditional_parts<'t>(list: Node<'t>, text: &str) -> Vec<(Node<'t>, String)> {
     let mut parts = Vec::new();
     let mut conditions = String::new();
@@ -599,7 +591,7 @@ fn conditional_parts<'t>(list: Node<'t>, text: &str) -> Vec<(Node<'t>, String)> 
                     conditions.push('\n');
                 }
             }
-            // It belongs to the type after it.
+            // Visibility must not consume the following type's conditions.
             Kind::VisibilityModifier => parts.push((part, String::new())),
             _ => parts.push((part, std::mem::take(&mut conditions))),
         }
@@ -607,7 +599,7 @@ fn conditional_parts<'t>(list: Node<'t>, text: &str) -> Vec<(Node<'t>, String)> 
     parts
 }
 
-/// The content of a string literal without escapes.
+/// Strip quotes without decoding escapes.
 fn unquote(text: &str) -> &str {
     let start = text.find('"').map_or(0, |at| at + 1);
     let end = text.rfind('"').unwrap_or(text.len());
@@ -635,8 +627,8 @@ pub(crate) fn is_declaration(kind: Kind) -> bool {
     )
 }
 
-/// The macro call that a statement of a block consists of, if it declares items like
-/// `thread_local! { static A: u8 = 1; }` does. As the last part of a block it is a value.
+/// Treat a statement macro with item keywords as a possible declaration, e.g.
+/// `thread_local! { static A: u8 = 1; }`. A block's tail expression remains a value.
 pub(crate) fn item_call(statement: Node<'_>, is_last: bool) -> Option<Node<'_>> {
     let (call, is_value) = match statement.k() {
         Kind::ExpressionStatement => (*statement.parts().first()?, false),
@@ -654,7 +646,6 @@ pub(crate) fn item_call(statement: Node<'_>, is_last: bool) -> Option<Node<'_>> 
 }
 
 impl ItemReader<'_> {
-    /// Reads the items directly inside `container`.
     fn read(&mut self, container: Node<'_>, parent: Option<ItemIndex>, owner: Option<ItemIndex>) {
         let mut attributes = Attributes::default();
         let parts = container.parts();
@@ -718,7 +709,7 @@ impl ItemReader<'_> {
         self.read_meta(&tokens, None, attributes);
     }
 
-    /// Reads `name`, `name = value` or `name(arguments)`. `condition` is from `cfg_attr` around it.
+    /// `condition` carries the enclosing `cfg_attr` predicate.
     fn read_meta(
         &mut self,
         meta: &[Token<'_>],
@@ -742,7 +733,7 @@ impl ItemReader<'_> {
             }
             "cfg_attr" => {
                 let parts = split_tokens(inside(rest), ",");
-                // Attributes that are nested any deeper would only take time.
+                // Only one level of `cfg_attr` is supported.
                 if let (Some((first, metas)), None) = (parts.split_first(), condition) {
                     let condition = condition_text(first);
                     for meta in metas {
@@ -796,7 +787,6 @@ impl ItemReader<'_> {
         self.lower.names.intern(text)
     }
 
-    /// A path without arguments.
     fn token_path(&mut self, tokens: &[Token<'_>]) -> PathId {
         let names = tokens.iter().filter(|token| token.kind == TokenKind::Ident);
         let segments = names.map(|token| Segment {
@@ -821,7 +811,7 @@ impl ItemReader<'_> {
         parent: Option<ItemIndex>,
         owner: Option<ItemIndex>,
     ) {
-        // `name!(..);` is a statement around the call.
+        // Distinguish item calls before unwrapping `name!(..);` expression statements.
         let is_item_call = node.k() == Kind::MacroInvocation;
         let node = match node.k() {
             Kind::ExpressionStatement => match node.parts().first() {
@@ -928,7 +918,7 @@ impl ItemReader<'_> {
             }
             Kind::MacroDefinition => {
                 let mut snippet = self.lower.snippet(node);
-                // The rules start with the delimiter after the name.
+                // Preserve the outer rule delimiters, not the macro name.
                 let name_end = name_node.map_or(0, |name| name.end_byte() - node.start_byte());
                 let open = snippet.text[name_end..].find(['(', '[', '{']);
                 let open = name_end + open.unwrap_or(0);
@@ -948,7 +938,7 @@ impl ItemReader<'_> {
                     is_exported: attributes.is_macro_export,
                 }
             }
-            // In a block a call is an expression. The body looks at it.
+            // Body resolution handles expression macros inside blocks.
             Kind::MacroInvocation if !is_in_block || is_item_call => {
                 let path = node.field(Field::Macro);
                 let (Some(path), Some(arguments)) = (
@@ -1016,7 +1006,7 @@ impl ItemReader<'_> {
         }
     }
 
-    /// Items in a body do not see the trait or impl around it, only its module or block.
+    /// Items in a body inherit module or block scope, not the surrounding trait or impl.
     fn scope_around(&self, mut parent: Option<ItemIndex>) -> Option<ItemIndex> {
         while let Some(index) = parent {
             match self.items[index as usize].data {
@@ -1044,7 +1034,7 @@ impl ItemReader<'_> {
         self.lower.ast.add_type(Type::Path(path))
     }
 
-    /// The first token that is not an attribute or modifier: `impl`, `use` or the name of a macro.
+    /// Fallback definition span for anonymous items, excluding attributes and modifiers.
     fn keyword(&self, node: Node<'_>) -> Span {
         let mut children = node.children();
         let keyword = children.find(|child| {
@@ -1149,8 +1139,7 @@ impl ItemReader<'_> {
         }
     }
 
-    /// Looks for blocks with declarations of their own inside an expression. `cfg` has the
-    /// conditions of the statement around it.
+    /// Propagate the enclosing statement's `cfg` to nested blocks with declarations.
     fn find_blocks(
         &mut self,
         node: Node<'_>,

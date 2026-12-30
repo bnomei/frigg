@@ -1,7 +1,4 @@
-//! Path-quality rule pipeline: class and surface multipliers applied in fixed stage order.
-//!
-//! Applies class and surface multipliers in fixed stage order; later stages cannot undo earlier
-//! eligibility gates.
+//! Path-quality multipliers apply in fixed stage order, with penalties last.
 
 use super::super::facts::PathQualityFacts;
 use super::super::kernel::PolicyProgram;

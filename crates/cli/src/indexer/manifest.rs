@@ -1,7 +1,4 @@
-//! Manifest walk, content hashing, snapshot diffing, and repository-relative path normalization.
-//!
-//! Applies workspace ignore rules during walks, hashes discovered files in parallel, and classifies
-//! snapshot deltas that downstream index planning and manifest validation reuse.
+//! Builds path-ordered manifests from parallel workspace walks and compares snapshots for indexing.
 
 use super::*;
 use crate::storage::ManifestEntry;
@@ -14,12 +11,11 @@ use std::fs::Metadata;
 use std::iter::Peekable;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// The clock of a file system can be a little behind that of the system.
+/// Allow for filesystem timestamps lagging the system clock before reusing a digest.
 const FILE_CLOCK_TOLERANCE_NS: i64 = 2_000_000_000;
 
-/// What tells one state of a file from another. Programs can set a modification time back, but not
-/// the time of the last change of any kind. On macOS, text written through a memory map changes
-/// neither until the program syncs or closes the map, so searches miss it for as long as the index.
+/// Unix device, inode and ctime detect replacements and edits that preserve size and mtime.
+/// On macOS, memory-mapped writes may not update timestamps until sync or close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileState {
     file: (u64, u64),
@@ -79,7 +75,7 @@ impl ManifestBuilder {
         Ok(out)
     }
 
-    /// Like [`Self::build`], but preserves walk and read diagnostics alongside manifest entries.
+    /// Returns manifest entries alongside walk and read diagnostics.
     pub fn build_with_diagnostics(&self, root: &Path) -> FriggResult<ManifestBuildOutput> {
         if !root.exists() {
             return Err(FriggError::InvalidInput(format!(
@@ -112,7 +108,7 @@ impl ManifestBuilder {
         })
     }
 
-    /// Whether a manifest of `root` has this file, by walking only the directories above it.
+    /// Checks manifest eligibility without descending into unrelated directories.
     pub(crate) fn lists_file(&self, root: &Path, path: &Path) -> bool {
         let file = path.to_path_buf();
         frigg_walk_builder(root, self.follow_symlinks)
@@ -135,7 +131,7 @@ impl ManifestBuilder {
             .map(|(output, _)| output)
     }
 
-    /// Like [`Self::build_metadata_with_diagnostics`], with the state in which each entry was found.
+    /// File states are positionally aligned with the metadata entries from the same walk.
     pub(crate) fn build_metadata_with_states(
         &self,
         root: &Path,
@@ -175,7 +171,7 @@ impl ManifestBuilder {
         Ok((output, states))
     }
 
-    /// Rehashes only files whose metadata changed since `previous_entries`.
+    /// Reuses matching digests only when the previous check time is known.
     pub fn build_changed_only_with_diagnostics(
         &self,
         root: &Path,
@@ -190,14 +186,12 @@ impl ManifestBuilder {
         )
     }
 
-    /// Rehashes metadata-changed files and any paths listed in `dirty_path_hints`.
+    /// Rehashes hinted files and directory descendants even when metadata matches. On Unix,
+    /// ctime must also safely predate the previous check for a digest to be reusable.
+    /// Without a previous check time every file is hashed.
     ///
-    /// A file can be replaced by another one of the same size and date. So files that changed in any
-    /// way after `previous_checked_at_ns`, the time of `previous_entries`, are hashed as well. Without
-    /// that time all files are.
-    ///
-    /// Like a full build, it leaves out new files that cannot be read and names them in its
-    /// diagnostics.
+    /// Unreadable new files are omitted with diagnostics. A read failure on a known file
+    /// can retain the previous digest only if the path was not marked dirty.
     pub fn build_changed_only_with_hints_and_diagnostics(
         &self,
         root: &Path,
@@ -253,7 +247,7 @@ impl ManifestBuilder {
                 continue;
             }
 
-            // The hash follows below, and the entry already has its place in the list.
+            // Reserve positions so parallel hashing preserves path order.
             hash_jobs.push((entries.len(), previous, is_hinted));
             entries.push(FileDigest {
                 path: metadata.path,
@@ -263,7 +257,7 @@ impl ManifestBuilder {
             });
         }
 
-        // Without a file to hash, the previous time still holds, and nobody has to store a new one.
+        // Preserve the stored check time on a no-op run to avoid a database write.
         let mut files_checked_at_ns = match hash_jobs.is_empty() {
             true => previous_checked_at_ns,
             false => started_at_ns,
@@ -289,7 +283,7 @@ impl ManifestBuilder {
                         message: err.to_string(),
                     });
                     match previous {
-                        // It went away after the walk.
+                        // A path may disappear or leave the workspace after the walk.
                         Some(_) if workspace_file::is_not_inside(&err) => {}
                         Some(previous) if !is_hinted => {
                             entry.clone_from(previous);
@@ -301,7 +295,7 @@ impl ManifestBuilder {
                 }
             }
         }
-        // New files that could not be read and files that went away still have no hash.
+        // Discard placeholders for deleted or unreadable new files.
         entries.retain(|entry| !entry.hash_blake3_hex.is_empty());
         diagnostics.sort_by(manifest_build_diagnostic_order);
 
@@ -477,7 +471,7 @@ pub(super) fn normalize_deleted_repository_relative_path(
 }
 
 fn repository_relative_path_string(base: &Path, path: &Path) -> Option<String> {
-    // Paths of a walk are the folder, a slash, and the rest as it should be.
+    // Only normalized slash-separated paths can bypass component validation.
     if let Some((base, path)) = base.to_str().zip(path.to_str())
         && let Some(relative) = path.strip_prefix(base)
         && let Some(relative) = relative.strip_prefix('/')
@@ -537,7 +531,7 @@ pub(crate) fn stream_file_blake3_digest(
     Ok((total_bytes, hasher.finalize().to_hex().to_string()))
 }
 
-/// Computes added, modified, and deleted file entries between two manifest snapshots.
+/// Matches by path. Changes to size, mtime or content hash count as modifications.
 pub fn diff(old: &[FileDigest], new: &[FileDigest]) -> ManifestDiff {
     let mut added = Vec::new();
     let mut modified = Vec::new();
@@ -577,8 +571,7 @@ pub(super) fn file_digest_to_manifest_entry(entry: &FileDigest) -> ManifestEntry
     }
 }
 
-/// Turns the stored files of a snapshot, which are sorted by path, into a list like that of an index
-/// run.
+/// The storage field `sha256` contains the manifest's BLAKE3 digest.
 pub(super) fn file_digests(entries: Vec<ManifestEntry>) -> Vec<FileDigest> {
     let entries = entries.into_iter().map(|entry| FileDigest {
         path: PathBuf::from(entry.path),
@@ -589,7 +582,7 @@ pub(super) fn file_digests(entries: Vec<ManifestEntry>) -> Vec<FileDigest> {
     entries.collect()
 }
 
-/// The id of the snapshot with these files. The same sorted list always has the same id.
+/// Snapshot identity includes the repository id and ordered file digests, including mtimes.
 pub(super) fn deterministic_snapshot_id(repository_id: &str, entries: &[FileDigest]) -> String {
     const ENTRIES_PER_HASH: usize = 1024;
     let hash_entries = |entries: &[FileDigest]| {
@@ -637,14 +630,13 @@ fn normalize_dirty_hint_path(root: &Path, path: &Path) -> Option<PathBuf> {
     (!hard_excluded_runtime_path(root, &normalized)).then_some(normalized)
 }
 
-/// Sorts entries as every manifest is, which takes one pass then.
 fn in_path_order(entries: &[FileDigest]) -> Vec<&FileDigest> {
     let mut entries = entries.iter().collect::<Vec<_>>();
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     entries
 }
 
-/// Takes the entry of `path` from a list that is sorted by path, and gives those before it to `skip`.
+/// Consumes a path-sorted iterator through the match, passing earlier entries to `skip`.
 pub(super) fn next_with_path<T>(
     entries: &mut Peekable<impl Iterator<Item = T>>,
     path: &Path,

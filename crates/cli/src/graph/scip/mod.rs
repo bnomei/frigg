@@ -1,9 +1,5 @@
-//! Reading and writing SCIP indexes, limited to the parts of the format Frigg uses.
-//!
-//! A SCIP index is one protobuf message that is mostly a long list of documents. [`reader`] borrows
-//! from the payload and decodes one document at a time, so an index never exists as an object tree.
-//! [`writer`] emits one document at a time for indexers that live inside Frigg. Both follow the
-//! public protobuf wire format and the field numbers of the public SCIP schema.
+//! Protobuf codec for the SCIP fields Frigg uses. The reader and writer process
+//! documents independently within a single index message.
 
 pub(super) mod reader;
 pub(super) mod wire;

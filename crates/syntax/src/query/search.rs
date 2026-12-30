@@ -1,8 +1,5 @@
-//! Runs a query over a tree (`ts_query_cursor__advance`).
-//!
-//! The search visits the nodes in order, and keeps a state for each way in which a pattern can
-//! still match. A node can bring a state to its next step, split it where the pattern has a branch,
-//! or end it. If several states match the same nodes, only the longest match remains.
+//! Query execution in tree order (`ts_query_cursor__advance`). Each viable pattern path
+//! has a state. Overlapping paths compete for the longest match.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -250,8 +247,7 @@ impl<'q, 't> Search<'q, 't> {
                 return false;
             };
             if distance > 0 {
-                // Go up from both nodes to the one that contains both. From the root it would take
-                // long in deeply nested code.
+                // Update depth via the common ancestor instead of walking from the root.
                 let (mut before, mut above) = (self.node, self.node + distance as u32);
                 self.node = above;
                 while above > before {
@@ -552,9 +548,8 @@ impl<'q, 't> Search<'q, 't> {
         count
     }
 
-    /// Orders the states of one pattern and start depth by their first capture, those without
-    /// captures first. So [`Search::keep_longest_matches`] can stop at the first state that begins
-    /// after the current one ends.
+    /// Order each pattern and depth by first capture (uncaptured first) so
+    /// [`Search::keep_longest_matches`] can stop at the first disjoint range.
     fn sort_states(&mut self) {
         if self.states.len() < 2 {
             return;
@@ -569,12 +564,11 @@ impl<'q, 't> Search<'q, 't> {
         }
     }
 
-    /// Removes the states whose captures another state has too, and finishes the complete matches
-    /// that have no longer alternative.
+    /// Discard redundant states and finish matches that no remaining path can extend.
     fn keep_longest_matches(&mut self) -> bool {
         let mut did_match = false;
         let mut index = 0;
-        // Many states can take seconds at one node.
+        // Check cancellation within a node: pairwise comparisons can be quadratic.
         'states: while index < self.states.len() && !self.should_stop() {
             let mut other_index = index + 1;
             while other_index < self.states.len() {
@@ -584,15 +578,12 @@ impl<'q, 't> Search<'q, 't> {
                 }
                 let left = self.captures.get(state.captures);
                 let right = self.captures.get(other.captures);
-                // Neither can contain the other once one starts after the other ends, and all
-                // later ones start after that.
                 if let (Some(last), Some(first)) = (left.last(), right.first())
                     && self.record(first.node).start >= self.record(last.node).end
                 {
                     break;
                 }
-                // Of two states at the same step the one with fewer captures goes, unless it alone
-                // may skip nodes.
+                // At equal steps, keep a capture subset only if it alone can skip nodes.
                 let is_same_step = state.step == other.step;
                 let (left_contains_right, right_contains_left) = self.compare_captures(left, right);
                 if left_contains_right {

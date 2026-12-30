@@ -1,4 +1,4 @@
-//! Rust language adapter: symbol extraction, impl-block heuristics, and navigation hints.
+//! Rust outline symbols, `impl` lookup and `Self` resolution for source-based navigation.
 
 #[cfg(test)]
 use std::collections::BTreeMap;
@@ -55,31 +55,31 @@ impl RustSymbolContext {
     }
 }
 
-/// What `Self` stands for.
+/// Syntactic target of `Self`, with one-based lines and byte columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RustSelf {
-    /// The type or trait with its name in this line and column, in the head of the block around.
+    /// Name in the enclosing type, trait or `impl` header.
     Named { line: usize, column: usize },
-    /// The same in a macro that gets this block, if it makes the same block of it. Then the name in
-    /// line and column `member` is a member of the type `name`, or this type or trait itself.
+    /// A macro may rewrite the item. Verify `member` against the indexed type or trait
+    /// named `name`, or one of its members.
     InMacro {
         line: usize,
         column: usize,
         name: String,
         member: (usize, usize),
     },
-    /// A type that nothing declares, such as `&Dot` or `(Dot, u8)`: its text, and the lines and
-    /// columns of the first names of types in it.
+    /// A type without its own declaration, such as `&Dot` or `(Dot, u8)`, with source
+    /// positions for a bounded prefix of its type identifiers.
     Undeclared {
         text: String,
         parts: Vec<(usize, usize)>,
         expansion: Option<MacroImpl>,
     },
-    /// A type that depends on a macro.
+    /// No reliable target in the unexpanded syntax.
     Unclear,
 }
 
-/// The index must know the macros around the `impl` and agree with the type of this member.
+/// Macro calls and member position the index must confirm before trusting an `impl` type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MacroImpl {
     pub(crate) member: (usize, usize),
@@ -119,7 +119,6 @@ pub(crate) struct RustSourceAnalysis {
     pub(crate) implementation_facts: Vec<RustImplementationFact>,
 }
 
-/// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
         "mod_item" => {
@@ -184,7 +183,7 @@ pub(crate) fn parse_impl_signature(symbol_name: &str) -> Option<(Option<&str>, &
 }
 
 pub(crate) fn source_suffix_looks_like_call(mut suffix: &str) -> bool {
-    /// Every name in a line is looked at, so many lists without an end would each read all others.
+    /// Bound lookahead per name to avoid quadratic scans of unclosed type argument lists.
     const TYPE_ARGUMENTS_BYTES: usize = 4096;
     suffix = suffix.trim_start_matches([' ', '\t']);
     suffix = suffix.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
@@ -476,7 +475,7 @@ pub(crate) fn navigation_query_hint_from_source(
     Some(hint)
 }
 
-/// What `Self` stands for at a place, or `None` if there is no `Self` in code.
+/// Returns `None` if no `Self` token can be located, `Unclear` if its target is uncertain.
 pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> Option<RustSelf> {
     const WORD: &str = "Self";
     let offset = byte_offset_for_line_column(source, line, column)?;
@@ -494,9 +493,9 @@ pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> 
     Some(found.unwrap_or(RustSelf::Unclear))
 }
 
-/// Name of a macro that passes on `$i:item` or `$($i:item)*`. The rule cannot split an
-/// item into its type and method. A member symbol alone would miss a change
-/// such as `(Dot, u8)` to `(other::Dot, u8)`, because the index shortens paths.
+/// Recognizes single-rule macros that forward `$i:item` or `$($i:item)*` intact.
+/// A member symbol alone cannot distinguish `(Dot, u8)` from `(other::Dot, u8)`
+/// because the index shortens paths.
 pub(crate) fn whole_item_macro<'a>(
     path: &Path,
     source: &'a str,
@@ -562,18 +561,18 @@ pub(crate) fn impl_type_of_member(symbol: &str) -> Option<&str> {
 /// Whether the outer type in an `impl` has this name.
 pub(crate) fn is_member_of_type(symbol: &str, name: &str) -> bool {
     let own_type = impl_type_of_member(symbol);
-    // What follows are its parameters, or the number of a further `impl` with the same head.
+    // Ignore type arguments and disambiguators for duplicate `impl` headers.
     let path = own_type.and_then(|own_type| own_type.split(['<', '[']).next());
     path.and_then(|path| path.rsplit("::").next()) == Some(name)
 }
 
-/// Each level is parsed once more.
+/// Each enclosing macro requires another parse of its arguments.
 const MAX_MACROS_AROUND_SELF: usize = 3;
 
-/// A type can have any number of names in it.
+/// Bound follow-up lookups even for arbitrarily large compound types.
 const MAX_PARTS_OF_TYPE: usize = 8;
 
-/// What this `Self` stands for, or `None` if no item is around it.
+/// `None` allows lookup to continue outside a macro that contains no enclosing item.
 fn rust_self_in_items(
     parser: &mut Parser,
     word: Node<'_>,
@@ -581,7 +580,7 @@ fn rust_self_in_items(
     calls: &mut Vec<(usize, usize, String)>,
 ) -> Option<RustSelf> {
     let mut around = word;
-    // The text from here to the word was searched for items.
+    // Nested token trees overlap. Scan only the prefix not yet checked for items.
     let mut seen = word.start_byte();
     let mut is_after_item = false;
     let mut is_in_macro = !calls.is_empty();
@@ -600,7 +599,7 @@ fn rust_self_in_items(
                 break member;
             }
             "declaration_list" => member = inside.child_by_field_name("name"),
-            // The macro can bring a type of its own.
+            // A macro definition can introduce its own type.
             "macro_definition" | "ERROR" => return Some(RustSelf::Unclear),
             "token_tree" => {
                 let before = source.get(around.start_byte()..seen)?;
@@ -621,8 +620,7 @@ fn rust_self_in_items(
                 if calls.len() == MAX_MACROS_AROUND_SELF {
                     return Some(RustSelf::Unclear);
                 }
-                // Macros such as `cfg_rt!` pass on the items that they get. One with a syntax of its
-                // own can mean anything.
+                // Reparse forwarded items such as those in `cfg_rt!`, but reject custom syntax.
                 let items = blank_before(source, inside.start_byte() + 1, inside.end_byte() - 1)?;
                 let tree = parser.parse(&items)?;
                 if tree.root_node().has_error() {
@@ -641,7 +639,7 @@ fn rust_self_in_items(
             _ => {}
         }
     };
-    // `Self` cannot stand for a type that it is a part of.
+    // Reject a circular target when `Self` occurs in the `impl` type itself.
     let mut name = head.filter(|head| !head.byte_range().contains(&word.start_byte()));
     while let Some(outer) = name {
         name = match outer.kind() {
@@ -694,8 +692,7 @@ fn rust_self_in_items(
     Some(found.unwrap_or(RustSelf::Unclear))
 }
 
-/// The name of the type that `bitflags!` makes of `struct Name: u8 { const A = 1; }` around a word, by
-/// its documentation.
+/// Finds the enclosing `bitflags!` type in forms such as `struct Name: u8 { const A = 1; }`.
 fn bitflags_around<'t>(arguments: Node<'t>, word: Node<'_>) -> Option<Node<'t>> {
     let mut name = None;
     let mut tokens = arguments
@@ -709,7 +706,7 @@ fn bitflags_around<'t>(arguments: Node<'t>, word: Node<'_>) -> Option<Node<'t>> 
     name
 }
 
-/// The part of a source from `start` to `end`, in which everything keeps its place.
+/// Masks the prefix before `start` to preserve byte offsets and line numbers on reparse.
 fn blank_before(source: &str, start: usize, end: usize) -> Option<String> {
     let mut text = String::with_capacity(end);
     let blank = |letter| if letter == b'\n' { '\n' } else { ' ' };
@@ -1343,7 +1340,7 @@ mod tests {
         assert!(!hint.prefer_same_file);
     }
 
-    /// `«»` is around the name that `Self` stands for. Without it, that is unclear.
+    /// `«»` marks the `Self` target; no marker means the target is unclear.
     #[test]
     fn self_stands_for_the_type_or_trait_around_it() {
         for marked in [
@@ -1381,7 +1378,7 @@ mod tests {
         }
     }
 
-    /// `‹›` is around the names of types in it.
+    /// `‹›` marks type identifiers within the compound type.
     #[test]
     fn self_can_stand_for_a_type_that_nothing_declares() {
         for (head, own_type) in [
@@ -1416,7 +1413,7 @@ mod tests {
         }
     }
 
-    /// `‹›` is around the member that tells what the macro makes, if it is not the type itself.
+    /// `‹›` marks the member used to verify the expansion when it differs from the type.
     #[test]
     fn self_in_a_macro_depends_on_what_the_macro_makes() {
         for (marked, name) in [

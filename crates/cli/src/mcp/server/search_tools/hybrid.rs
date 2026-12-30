@@ -1,7 +1,4 @@
-//! `search_hybrid` implementation combining lexical, graph, and optional semantic channels.
-//!
-//! Fuses lexical, projection, and optional semantic channels; surfaces channel warnings when a
-//! backend is stale or disabled.
+//! `search_hybrid` combines lexical, graph, and optional semantic evidence for ranked discovery.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,7 +119,7 @@ impl FriggMcpServer {
                     scoped_repository_ids = scoped_execution_context.scoped_repository_ids.clone();
                     let (scoped_config, scoped_search_repository_ids) =
                         server.scoped_search_config(&scoped_workspaces);
-                    // Asked before the search, because the index can be done before the search is.
+                    // Capture index gaps before the search; a writer may finish while it runs.
                     let index_gap = scoped_workspaces
                         .iter()
                         .find_map(|workspace| Some((workspace, server.index_gap(workspace)?)));
@@ -211,10 +208,8 @@ impl FriggMcpServer {
                     ));
                     stage_attribution = search_output.stage_attribution.clone();
 
-                    // Diversification receives a fixed-cap pool, so its stage input can equal
-                    // the returned page even while higher-ranked anchors were omitted. The
-                    // pre-diversification ranked set is the truthful top-k bound witness. It lacks
-                    // the files that only fill rows after those with a name from the question.
+                    // Detect omitted results before diversification caps the candidate pool.
+                    // Files excluded before ranking are tracked separately.
                     let ranked_candidate_count = search_output.ranked_anchors.len();
                     let omits_files = search_output.omits_files;
                     let path_facts = search_output.path_facts;
@@ -223,8 +218,7 @@ impl FriggMcpServer {
                         .into_iter()
                         .map(|found| Self::search_hybrid_match_from_evidence(found, &path_facts))
                         .collect::<Vec<_>>();
-                    // Exact hits overrule the ranking only when the question itself is code. A word
-                    // that merely occurs in the best matches says little about a sentence.
+                    // An exact token match need not answer a natural-language question.
                     let exact_pivot_assist =
                         if detected_query_shape == SearchHybridQueryShape::CodeShaped {
                             Self::search_hybrid_exact_pivot_assistance(
@@ -1166,9 +1160,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Map hybrid graph provenance ids to an agent-visible pipeline mode (EXP-nav-hybrid-graph-channel D).
-    ///
-    /// When sources mix modes, return the **lowest-confidence** label for honesty.
+    /// Reports the least precise recognized graph source when several modes contributed.
     pub(crate) fn hybrid_graph_mode_from_sources(sources: &[String]) -> Option<&'static str> {
         if sources.is_empty() {
             return None;
