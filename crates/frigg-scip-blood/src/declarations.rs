@@ -383,8 +383,8 @@ struct Named {
 }
 
 impl Names {
-    fn add(&mut self, file: u32, declarations: &FileDeclarations, before: &mut Before) {
-        for (id, item) in (before.items..).zip(&declarations.items) {
+    fn add(&mut self, file: u32, declarations: &FileDeclarations, first: ItemId) {
+        for (id, item) in (first..).zip(&declarations.items) {
             if item.kind != ItemKind::Implementation {
                 let same_name = self.items.entry(item.name.clone()).or_default();
                 same_name.push(Named {
@@ -394,9 +394,6 @@ impl Names {
                 });
             }
         }
-        before.items += declarations.items.len() as ItemId;
-        before.impls += declarations.impls.len();
-        before.shared += declarations.shared.len() as SharedParameters;
     }
 
     /// Prefer same-file declarations, then the current package, then visible declarations
@@ -555,19 +552,24 @@ struct Before {
     shared: SharedParameters,
 }
 
+impl Before {
+    /// Assign this file's offsets before either name table starts indexing items.
+    fn advance(&mut self, declarations: &FileDeclarations) -> Self {
+        let first = *self;
+        self.items += declarations.items.len() as ItemId;
+        self.impls += declarations.impls.len();
+        self.shared += declarations.shared.len() as SharedParameters;
+        first
+    }
+}
+
 impl Project {
     pub(super) fn new(
         files: Vec<(ProjectFile, FileDeclarations)>,
         standard_library: Vec<FileDeclarations>,
         has_unread_file: bool,
     ) -> Self {
-        let items = files
-            .iter()
-            .map(|(_, file)| file.items.len())
-            .sum::<usize>();
         let mut names = Names::default();
-        names.items.reserve(items);
-        let mut declared_names = HashSet::with_capacity(items);
         let mut left_out = HashSet::new();
         let mut namespaces = HashSet::new();
         let mut parts = Vec::with_capacity(files.len() + standard_library.len());
@@ -575,29 +577,43 @@ impl Project {
         let mut before = Before::default();
         for (number, (file, mut declarations)) in (0..).zip(files) {
             left_out.extend(std::mem::take(&mut declarations.left_out));
-            for item in &declarations.items {
-                if !namespaces.contains(&item.namespace) {
-                    namespaces.insert(item.namespace.clone());
-                }
-            }
-            for name in declarations.items.iter().flat_map(Item::last_names) {
-                if !declared_names.contains(name) {
-                    declared_names.insert(name.into());
-                }
-            }
             names.files.push(file);
-            let first = before;
-            names.add(number, &declarations, &mut before);
+            let first = before.advance(&declarations);
             items_by_file.push(first.items..before.items);
             impls_by_file.push(first.impls..before.impls);
             parts.push((number, first, declarations));
         }
+        let mut declared_names = HashSet::with_capacity(before.items as usize);
+        let project_files = parts.len();
         for declarations in standard_library {
-            let first = before;
-            names.add(OUTSIDE, &declarations, &mut before);
+            let first = before.advance(&declarations);
             parts.push((OUTSIDE, first, declarations));
         }
-        names.find_repeated();
+        // Only qualified lookup includes the standard library. Both tables can
+        // read the declarations independently before type resolution mutates them.
+        rayon::join(
+            || {
+                names.items.reserve(before.items as usize);
+                for (file, first, declarations) in &parts {
+                    names.add(*file, declarations, first.items);
+                }
+                names.find_repeated();
+            },
+            || {
+                for (_, _, declarations) in &parts[..project_files] {
+                    for item in &declarations.items {
+                        if !namespaces.contains(&item.namespace) {
+                            namespaces.insert(item.namespace.clone());
+                        }
+                        for name in item.last_names() {
+                            if !declared_names.contains(name) {
+                                declared_names.insert(name.into());
+                            }
+                        }
+                    }
+                }
+            },
+        );
         parts
             .par_iter_mut()
             .for_each(|(file, first, declarations)| {
