@@ -365,8 +365,13 @@ fn server_info_enables_resources_and_prompts() {
         instructions.contains("Before using shell `rg`, `grep`, `find`, `fd`, `cat`, or `sed`")
     );
     assert!(instructions.contains("Shell tools are fallback only"));
-    assert!(instructions.contains("restricted core tool surface"));
-    assert!(instructions.contains("Set `FRIGG_MCP_TOOL_SURFACE_PROFILE=extended`"));
+    assert!(instructions.contains("Tool surface: `core`"));
+    assert!(instructions.contains("`explore`"));
+    assert!(!instructions.contains("to expose `explore`"));
+    assert_eq!(
+        instructions.contains("FRIGG_MCP_TOOL_SURFACE_PROFILE=extended"),
+        cfg!(feature = "playbook")
+    );
 }
 
 #[test]

@@ -446,22 +446,18 @@ impl From<AdoptAgentsPolicy> for frigg::agent_directive::AgentsPolicy {
     }
 }
 
-/// An agent client to set up, named by intent rather than by the files it happens to use.
-///
-/// `--target` names files; picking the right ones means knowing that Claude wants three of the
-/// seven and which three. `--client` names the tool and lets Frigg answer that question, which
-/// also keeps the answer current as a host's integration shape changes.
+/// Expands `--client` into the host's file targets and skill provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum AdoptClient {
     /// `CLAUDE.md` plus the skills-directory plugin, which carries the MCP server and hook.
     Claude,
-    /// `AGENTS.md` and `.mcp.json`, plus the Codex skill copy.
+    /// `AGENTS.md` and the Codex skill. Register MCP separately with `codex mcp add`.
     Codex,
     /// `AGENTS.md` plus the Amp skill copy, which carries Amp's bundled MCP config.
     Amp,
-    /// Cursor rules and Cursor MCP config.
+    /// Cursor rules, MCP config and skill.
     Cursor,
-    /// Copilot instructions and `.mcp.json`.
+    /// Copilot instructions and skill. The editor manages MCP configuration.
     Copilot,
 }
 
@@ -470,11 +466,9 @@ impl AdoptClient {
         match self {
             // The Claude plugin already registers the MCP server and PreToolUse hook.
             Self::Claude => &[AdoptTarget::ClaudeMd],
-            // Codex registers MCP servers through its CLI, not a project `.mcp.json`.
             Self::Codex => &[AdoptTarget::AgentsMd],
             Self::Amp => &[AdoptTarget::AgentsMd],
             Self::Cursor => &[AdoptTarget::Cursor, AdoptTarget::McpCursor],
-            // Copilot reads its editor's MCP config, not `.mcp.json`.
             Self::Copilot => &[AdoptTarget::Copilot],
         }
     }

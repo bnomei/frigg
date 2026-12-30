@@ -2664,23 +2664,16 @@ impl ServerHandler for FriggMcpServer {
     fn get_info(&self) -> ServerConfig {
         let tool_surface_profile = self.tool_surface_profile.as_str();
         let runtime_profile = self.runtime_state.runtime_profile.as_str();
-        let tool_surface_note = if self.tool_surface_profile == ToolSurfaceProfile::Extended {
+        let tool_surface_note = if !cfg!(feature = "playbook") {
+            "Both profiles expose the same tools, including `explore`.".to_owned()
+        } else if self.tool_surface_profile == ToolSurfaceProfile::Extended {
             format!(
-                "The extended tool surface is enabled by default. Set `{TOOL_SURFACE_PROFILE_ENV}=core` to restrict the runtime to the stable core subset."
-            )
-        } else if cfg!(feature = "playbook") {
-            format!(
-                "The runtime is pinned to the restricted core tool surface. Set `{TOOL_SURFACE_PROFILE_ENV}=extended` to expose `explore` and compiled-in playbook tools."
+                "Use playbook tools only for explicit trace workflows. Set `{TOOL_SURFACE_PROFILE_ENV}=core` to hide them."
             )
         } else {
             format!(
-                "The runtime is pinned to the restricted core tool surface. Set `{TOOL_SURFACE_PROFILE_ENV}=extended` to expose `explore`."
+                "The core profile includes `explore`. Set `{TOOL_SURFACE_PROFILE_ENV}=extended` to expose playbook tools for trace workflows."
             )
-        };
-        let playbook_guidance = if cfg!(feature = "playbook") {
-            " Use playbook tools only for explicit trace workflows when those tools are present in the active profile."
-        } else {
-            ""
         };
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -2696,7 +2689,7 @@ impl ServerHandler for FriggMcpServer {
                     .with_description("Local-first code search + navigation MCP server"),
             )
             .with_instructions(agent_directive::mcp_instructions(&format!(
-                "Runtime profile: `{runtime_profile}`. Tool surface: `{tool_surface_profile}`. Omit repository_id in normal single-repo work; call workspace for compact status or to open a repository by path. Clients without an MCP session share the open repositories, so pass repository_id when several are open. Detailed routing lives in `{SUPPORT_MATRIX_RESOURCE_URI}`, `{SEMANTIC_MODELS_RESOURCE_URI}`, `{TOOL_SURFACE_RESOURCE_URI}`, `{SHELL_REPLACEMENT_MAP_RESOURCE_URI}`, `{SHELL_GUIDANCE_RESOURCE_URI}`, optional local stats `{ROUTING_STATS_RESOURCE_URI}` (enable FRIGG_ROUTING_STATS=1), and prompt `{ROUTING_GUIDE_PROMPT_NAME}`.{playbook_guidance} {tool_surface_note}"
+                "Runtime profile: `{runtime_profile}`. Tool surface: `{tool_surface_profile}`. Omit repository_id in normal single-repo work; call workspace for compact status or to open a repository by path. Clients without an MCP session share the open repositories, so pass repository_id when several are open. Detailed routing lives in `{SUPPORT_MATRIX_RESOURCE_URI}`, `{SEMANTIC_MODELS_RESOURCE_URI}`, `{TOOL_SURFACE_RESOURCE_URI}`, `{SHELL_REPLACEMENT_MAP_RESOURCE_URI}`, `{SHELL_GUIDANCE_RESOURCE_URI}`, optional local stats `{ROUTING_STATS_RESOURCE_URI}` (enable FRIGG_ROUTING_STATS=1), and prompt `{ROUTING_GUIDE_PROMPT_NAME}`. {tool_surface_note}"
             )))
     }
 
