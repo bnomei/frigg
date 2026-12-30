@@ -728,6 +728,7 @@ dependencies = [
  "frigg-grammar-rust",
  "frigg-grammar-typescript",
  "frigg-scip",
+ "frigg-scip-codec",
  "frigg-scip-go",
  "frigg-scip-goose",
  "frigg-scip-jvm",
@@ -875,6 +876,15 @@ dependencies = [
  "hashbrown 0.17.1",
  "rayon",
  "rustc-hash",
+]
+
+[[package]]
+name = "frigg-scip-codec"
+version = "0.11.0"
+dependencies = [
+ "frigg-scip",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

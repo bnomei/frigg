@@ -1,14 +1,20 @@
 //! Protobuf codec for the SCIP fields Frigg uses. The reader and writer process
 //! documents independently within a single index message.
 
-pub(super) mod reader;
-pub(super) mod wire;
+pub mod reader;
+mod resolver;
+mod wire;
 mod writer;
 
-pub(crate) use writer::put_document;
+pub use resolver::{ReadText, Resolver, TakeDocument};
+pub use wire::{WireError, WireErrorReason};
 pub use writer::{
-    ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipRelationship, ScipSymbol, ScipWriter,
+    ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipRelationship, ScipSymbol,
+    ScipWriter, put_document,
 };
+
+/// SCIP symbol-role bit marking a definition occurrence.
+pub const SCIP_SYMBOL_ROLE_DEFINITION: u32 = 0x1;
 
 /// Declares the symbol kinds of the SCIP schema once, for reading, writing, and display.
 macro_rules! scip_symbol_kinds {

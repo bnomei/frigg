@@ -14,13 +14,13 @@ const FIXED32: u8 = 5;
 /// Wire errors use absolute offsets even within nested messages.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[error("{reason} at byte {offset}")]
-pub(crate) struct WireError {
+pub struct WireError {
     pub offset: usize,
     pub reason: WireErrorReason,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WireErrorReason {
+pub enum WireErrorReason {
     #[error("message ends in the middle of a value")]
     Truncated,
     #[error("varint is longer than 64 bits")]

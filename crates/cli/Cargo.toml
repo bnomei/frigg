@@ -38,6 +38,7 @@ frigg-grammar-roc.workspace = true
 frigg-grammar-rust.workspace = true
 frigg-grammar-typescript.workspace = true
 frigg-scip.workspace = true
+frigg-scip-codec.workspace = true
 frigg-scip-go.workspace = true
 frigg-scip-goose.workspace = true
 frigg-scip-jvm.workspace = true

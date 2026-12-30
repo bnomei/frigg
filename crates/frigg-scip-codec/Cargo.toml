@@ -1,0 +1,18 @@
+[package]
+name = "frigg-scip-codec"
+authors.workspace = true
+categories.workspace = true
+description = "Streaming SCIP reader, writer and document encoding for Frigg's name resolvers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-scip.workspace = true
+serde.workspace = true
+thiserror.workspace = true

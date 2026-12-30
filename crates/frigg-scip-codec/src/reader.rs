@@ -12,7 +12,7 @@ use super::field;
 use super::wire::{Message, Value, WireError};
 
 #[derive(Debug, Error)]
-pub(crate) enum ScipReadError {
+pub enum ScipReadError {
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -20,18 +20,18 @@ pub(crate) enum ScipReadError {
 }
 
 /// Finds and reads the documents of a protobuf SCIP index.
-pub(crate) struct ScipIndexReader<R> {
+pub struct ScipIndexReader<R> {
     payload: R,
     size: usize,
 }
 
 impl<R: Read + Seek> ScipIndexReader<R> {
-    pub(crate) fn new(payload: R, size: usize) -> Self {
+    pub fn new(payload: R, size: usize) -> Self {
         Self { payload, size }
     }
 
     /// Counts all documents without decoding them and retains byte ranges for the first `limit`.
-    pub(crate) fn find_documents(
+    pub fn find_documents(
         &mut self,
         limit: usize,
     ) -> Result<(usize, Vec<Range<usize>>), ScipReadError> {
@@ -58,7 +58,7 @@ impl<R: Read + Seek> ScipIndexReader<R> {
     }
 
     /// Replaces the buffer contents with the requested range. Short reads are errors.
-    pub(crate) fn read(&mut self, part: Range<usize>, bytes: &mut Vec<u8>) -> io::Result<()> {
+    pub fn read(&mut self, part: Range<usize>, bytes: &mut Vec<u8>) -> io::Result<()> {
         bytes.clear();
         bytes.reserve(part.len());
         self.payload.seek(SeekFrom::Start(part.start as u64))?;
@@ -75,7 +75,7 @@ impl<R: Read + Seek> ScipIndexReader<R> {
 
 /// Unit of the document's line-relative column offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ColumnUnit {
+pub enum ColumnUnit {
     Byte,
     Utf16,
     Char,
@@ -83,20 +83,20 @@ pub(crate) enum ColumnUnit {
 
 /// Independent passes over one borrowed document for metadata, occurrences and symbols.
 #[derive(Clone, Copy)]
-pub(crate) struct ScipDocumentReader<'a> {
+pub struct ScipDocumentReader<'a> {
     body: Message<'a>,
 }
 
 impl<'a> ScipDocumentReader<'a> {
     /// `offset` anchors wire errors to the start of the full payload.
-    pub(crate) fn new(bytes: &'a [u8], offset: usize) -> Self {
+    pub fn new(bytes: &'a [u8], offset: usize) -> Self {
         Self {
             body: Message::new(bytes, offset),
         }
     }
 
     /// The path and position encoding can follow the records they describe.
-    pub(crate) fn path_and_column_unit(self) -> Result<(&'a str, ColumnUnit), WireError> {
+    pub fn path_and_column_unit(self) -> Result<(&'a str, ColumnUnit), WireError> {
         let mut body = self.body;
         let mut found = ("", ColumnUnit::Byte);
         while let Some(field) = body.next_field()? {
@@ -116,15 +116,13 @@ impl<'a> ScipDocumentReader<'a> {
         Ok(found)
     }
 
-    pub(crate) fn occurrences(
-        self,
-    ) -> impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>> {
+    pub fn occurrences(self) -> impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>> {
         let mut body = self.body;
         std::iter::from_fn(move || next_message(&mut body, field::document::OCCURRENCES))
             .map(|message| ScipOccurrenceRecord::decode(message?))
     }
 
-    pub(crate) fn symbols(self) -> impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>> {
+    pub fn symbols(self) -> impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>> {
         let mut body = self.body;
         std::iter::from_fn(move || next_message(&mut body, field::document::SYMBOLS))
             .map(|message| ScipSymbolRecord::decode(message?))
@@ -150,7 +148,7 @@ fn next_message<'a>(
 
 /// Unvalidated symbol occurrence from protobuf or JSON input.
 #[derive(Debug, Deserialize)]
-pub(crate) struct ScipOccurrenceRecord<'a> {
+pub struct ScipOccurrenceRecord<'a> {
     #[serde(borrow)]
     pub symbol: Cow<'a, str>,
     pub range: ScipRangeRecord,
@@ -198,7 +196,7 @@ impl<'a> ScipOccurrenceRecord<'a> {
 /// Retains up to four coordinates and the full count so validation can reject excess values.
 #[derive(Debug, Default, Deserialize)]
 #[serde(from = "Vec<u32>")]
-pub(crate) struct ScipRangeRecord {
+pub struct ScipRangeRecord {
     values: [i64; 4],
     length: usize,
 }
@@ -226,7 +224,7 @@ impl ScipRangeRecord {
     }
 
     /// Returns `None` rather than truncating an oversized range.
-    pub(crate) fn values(&self) -> Option<&[i64]> {
+    pub fn values(&self) -> Option<&[i64]> {
         self.values.get(..self.length)
     }
 }
@@ -243,7 +241,7 @@ impl From<Vec<u32>> for ScipRangeRecord {
 
 /// Unvalidated symbol description and outgoing relationships.
 #[derive(Debug, Deserialize)]
-pub(crate) struct ScipSymbolRecord<'a> {
+pub struct ScipSymbolRecord<'a> {
     #[serde(borrow)]
     pub symbol: Cow<'a, str>,
     #[serde(default, borrow)]
@@ -287,7 +285,7 @@ impl<'a> ScipSymbolRecord<'a> {
 /// Symbol kind: a schema number, or free text in JSON input.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum ScipKindRecord<'a> {
+pub enum ScipKindRecord<'a> {
     Number(i64),
     #[serde(borrow)]
     Text(Cow<'a, str>),
@@ -295,7 +293,7 @@ pub(crate) enum ScipKindRecord<'a> {
 
 /// Relationship from the enclosing symbol to another one, before validation.
 #[derive(Debug, Deserialize)]
-pub(crate) struct ScipRelationshipRecord<'a> {
+pub struct ScipRelationshipRecord<'a> {
     #[serde(borrow)]
     pub symbol: Cow<'a, str>,
     #[serde(default)]

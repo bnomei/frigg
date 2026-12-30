@@ -12,12 +12,11 @@ use super::precise_store::{
     PackedOccurrence, Partition, PreciseRepository, StoredOccurrence, StoredRelationship,
     SymbolLabels, WidePlace,
 };
-use super::scip::ScipSymbolKind;
 use super::scip::reader::{
     ColumnUnit, ScipDocumentReader, ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord,
     ScipRangeRecord, ScipReadError, ScipRelationshipRecord, ScipSymbolRecord,
 };
-use super::scip::wire::WireError;
+use super::scip::{ScipSymbolKind, WireError};
 use super::string_table::{Interner, TableFull};
 use super::symbol_table::{DocumentSymbols, SymbolInterner};
 use super::*;

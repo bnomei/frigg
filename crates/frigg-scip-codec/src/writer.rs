@@ -4,8 +4,8 @@
 //! [`ScipWriter::finish`]. Only the document being written is held in memory.
 //!
 //! ```
-//! use frigg::graph::SCIP_SYMBOL_ROLE_DEFINITION;
-//! use frigg::graph::scip::{
+//! use frigg_scip_codec::{
+//!     SCIP_SYMBOL_ROLE_DEFINITION,
 //!     ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipSymbol, ScipSymbolKind,
 //!     ScipWriter,
 //! };
@@ -169,7 +169,7 @@ impl<W: io::Write> ScipWriter<W> {
 }
 
 /// Includes the index field tag so independently encoded documents can be concatenated.
-pub(crate) fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
+pub fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
     put_message(out, field::index::DOCUMENTS, |out| {
         put_text(out, field::document::RELATIVE_PATH, document.relative_path);
         for occurrence in document.occurrences {
