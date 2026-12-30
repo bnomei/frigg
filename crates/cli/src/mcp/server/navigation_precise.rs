@@ -312,8 +312,10 @@ impl FriggMcpServer {
                 if let Some(namespace) = namespace {
                     location.stable_symbol_id = Some(namespace.stable_id.to_string());
                 } else if (nim_field
-                    || (SymbolLanguage::Rust.matches_path(Path::new(&occurrence.path))
-                        && !crate::graph::is_local_symbol(&occurrence.symbol)
+                    || (matches!(
+                        SymbolLanguage::from_path(Path::new(&occurrence.path)),
+                        Some(SymbolLanguage::Rust | SymbolLanguage::Rattle)
+                    ) && !crate::graph::is_local_symbol(&occurrence.symbol)
                         && graph.is_file_of_own_index(&corpus.repository_id, &occurrence.path))
                     || Self::function_needs_outline_span(
                         &graph,
@@ -324,11 +326,13 @@ impl FriggMcpServer {
                     && let Some(symbol) =
                         Self::corpus_symbol_of(corpus, &graph, &precise_target, &occurrence)
                     && (!nim_field || symbol.kind == SymbolKind::Field)
-                    && (symbol.language != SymbolLanguage::Rust
-                        || Self::source_span_contains_precise_range(
-                            &symbol.span,
-                            &occurrence.range,
-                        ))
+                    && (!matches!(
+                        symbol.language,
+                        SymbolLanguage::Rust | SymbolLanguage::Rattle
+                    ) || Self::source_span_contains_precise_range(
+                        &symbol.span,
+                        &occurrence.range,
+                    ))
                 {
                     location.stable_symbol_id = Some(symbol.stable_id.to_string());
                     (location.container, location.signature) =
@@ -975,6 +979,7 @@ impl FriggMcpServer {
                     | SymbolLanguage::Php
                     | SymbolLanguage::Python
                     | SymbolLanguage::Rust
+                    | SymbolLanguage::Rattle
                     | SymbolLanguage::Blood
                     | SymbolLanguage::TypeScript
             ) {
@@ -1085,12 +1090,13 @@ impl FriggMcpServer {
                                 "string" | "string_fragment" | "comment"
                             )
                             | (
-                                SymbolLanguage::Rust,
+                                SymbolLanguage::Rust | SymbolLanguage::Rattle,
                                 "line_comment"
                                     | "block_comment"
                                     | "string_literal"
                                     | "raw_string_literal"
                             )
+                            | (SymbolLanguage::Rattle, "proof_block")
                             | (
                                 SymbolLanguage::Blood,
                                 "string_content"
@@ -2702,16 +2708,17 @@ impl CallSources {
                         || suffix.starts_with(['#', '\\', ')'])
                 });
         // `Variant(x)` can construct or destructure.
-        let possible_constructor =
-            matches!(language, Some(SymbolLanguage::Rust | SymbolLanguage::Roc))
-                && looks_called
-                && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
-                && target.is_none_or(|target| {
-                    matches!(
-                        target.kind.as_str(),
-                        "struct" | "enum_member" | "constructor" | "unknown"
-                    )
-                });
+        let possible_constructor = matches!(
+            language,
+            Some(SymbolLanguage::Rust | SymbolLanguage::Rattle | SymbolLanguage::Roc)
+        ) && looks_called
+            && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
+            && target.is_none_or(|target| {
+                matches!(
+                    target.kind.as_str(),
+                    "struct" | "enum_member" | "constructor" | "unknown"
+                )
+            });
         if let Some(language) = language
             && (language == SymbolLanguage::TypeScript
                 || kotlin_lambda

@@ -1,0 +1,75 @@
+//! Source-only Rattle navigation. The Rust-family resolver sees the Rattle tree,
+//! including contract boundaries, and only the program's own crate graph.
+
+use std::borrow::Cow;
+
+use frigg_scip::{Budget, Language, Role, Source, Symbols, View, Writer};
+use frigg_scip_rust::{Answer, Dialect, Facts, Known, Question, Rust};
+
+mod bazel;
+
+/// Resolver for `.rt` sources. Neither Bazel nor the proof checker runs.
+pub struct Rattle;
+
+fn dialect() -> Dialect {
+    Dialect {
+        grammar: frigg_grammar_rattle::LANGUAGE.into(),
+        extension: ".rt",
+        max_item_expansions_per_file: 512,
+    }
+}
+
+impl Language for Rattle {
+    const NAME: &'static str = "rattle";
+    // The shared resolver and the Rattle-specific workspace rules can change independently.
+    const VERSION: u64 = (Rust::VERSION << 32) | 1;
+
+    type Facts = Facts;
+    type Project = Known;
+    type Question = Question;
+    type Answer<'p> = Answer<'p>;
+
+    fn role(&self, path: &str) -> Option<Role> {
+        match path.rsplit('/').next()? {
+            "BUILD.bazel" | "BUILD" | "MODULE.bazel" => Some(Role::Manifest),
+            name if name.ends_with(".rt") => Some(Role::Source),
+            _ => None,
+        }
+    }
+
+    fn library(&self) -> &[(&str, &str)] {
+        // Reserve the engine's three library roots without importing Rust's APIs.
+        &[("std.rt", "pub mod core_crate {} pub mod alloc_crate {}")]
+    }
+
+    fn open_name<'n>(&self, written: &'n str) -> Cow<'n, str> {
+        Rust.open_name(written)
+    }
+
+    fn declare(&self, path: &str, text: &str, _: &Budget) -> Option<Facts> {
+        dialect().declare(self.role(path)?, text)
+    }
+
+    fn project(
+        &self,
+        sources: Vec<Source<Facts>>,
+        symbols: &mut Symbols,
+        budget: &Budget,
+    ) -> Known {
+        let workspace = bazel::workspace(&sources[1..]);
+        dialect().project(sources, symbols, budget, Some(workspace))
+    }
+
+    fn answer<'p>(
+        &self,
+        known: &'p Known,
+        question: &Question,
+        budget: &Budget,
+    ) -> Option<Answer<'p>> {
+        Rust.answer(known, question, budget)
+    }
+
+    fn resolve(&self, path: &str, text: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
+        frigg_scip_rust::resolve(path, text, view, out);
+    }
+}

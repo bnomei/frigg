@@ -7,7 +7,7 @@ use frigg_syntax::{KindTable, Language, Parser, Query};
 use frigg_syntax_tables::LanguageFn;
 
 /// Each grammar with a file, and the kind of its first named node.
-const GRAMMARS: [(LanguageFn, &str, &str); 13] = [
+const GRAMMARS: [(LanguageFn, &str, &str); 14] = [
     (
         frigg_grammar_blood::LANGUAGE,
         "const A: u32 = 1u32\n",
@@ -40,6 +40,11 @@ const GRAMMARS: [(LanguageFn, &str, &str); 13] = [
         frigg_grammar_python::LANGUAGE,
         "def a():\n  pass\n",
         "function_definition",
+    ),
+    (
+        frigg_grammar_rattle::LANGUAGE,
+        "fn a(n: u8) -> u8 requires { n < 8 } ensures { result ≡ n } { n }",
+        "function_item",
     ),
     (frigg_grammar_roc::LANGUAGE, "a = 1\n", "value_declaration"),
     (
@@ -78,6 +83,47 @@ fn files_parse_without_errors() {
         let query = Query::new(language, &format!("({kind}) @a"), Arc::default()).unwrap();
         assert_eq!(query.captures(&tree, source.as_bytes()).count(), 1);
     }
+}
+
+#[test]
+fn rattle_keeps_embedded_proofs_out_of_executable_syntax() {
+    let language = frigg_grammar_rattle::LANGUAGE.into();
+    let mut parser = Parser::new(language);
+    let source = r#"
+ghost { from proof.A use valid };
+pub struct Slot<T> { pin data: T, pub ghost ready: { valid data } }
+trait Read { ghost value: { Self → ℕ }; final fn check(&self) ensures { value self.now ≡ 1 } { } }
+impl Read for Slot<u8> as ReadByte { ghost value = { λ it. it.data }; }
+fn run<level l>(slot: &pin mut Slot<u8>) logic l
+    ghost start: { ℕ }
+    requires* owns { record { field = "}"; {- {- } -} -} f(slot) } }
+    ensures answer { result ≡ 1 -- } and fake()
+    }
+{
+    prove! { g(slot) };
+    let f = |x: u8| -> u8 requires { x < 8 } { real(x) };
+    f(1);
+}
+"#;
+    let tree = parser.parse(source).unwrap();
+    assert!(!tree.root_node().has_error());
+    let query = Query::new(language, "(function_item (contract_clause \"ensures\" name: (identifier) @label body: (proof_block)))", Arc::default()).unwrap();
+    assert_eq!(query.captures(&tree, source.as_bytes()).count(), 1);
+    let calls: Vec<_> = tree
+        .root_node()
+        .descendants()
+        .filter(|n| n.kind() == "call_expression")
+        .map(|n| &source[n.byte_range()])
+        .collect();
+    assert_eq!(calls, ["real(x)", "f(1)"]);
+    let broken = parser.parse("fn run() ensures { f() { ").unwrap();
+    assert!(broken.root_node().has_error());
+    assert!(
+        !broken
+            .root_node()
+            .descendants()
+            .any(|n| n.kind() == "call_expression")
+    );
 }
 
 #[test]

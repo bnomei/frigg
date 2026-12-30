@@ -17,8 +17,8 @@ static TEST_MENTION_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
     let roots = [
         r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
         crate::path_class::JVM_TEST_SOURCE_ROOT,
-        r"(?:^|[/_])tests?\.(?:go|blood|goose|rs|py)$",
-        r"(?:^|/)test_[^/]+\.py$",
+        r"(?:^|[/_])tests?\.(?:go|blood|goose|rs|rt|py)$",
+        r"(?:^|/)test_[^/]+\.(?:py|rt)$",
         r"_spec\.lua$",
         r"\.(?:test|spec)\.[cm]?[jt]sx?$",
     ];

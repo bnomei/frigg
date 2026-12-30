@@ -1,0 +1,68 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "anthropics/rattle",
+  "repo_url": "https://github.com/anthropics/rattle",
+  "language_family": "rattle-compiler",
+  "source_profile": "rattle-compiler",
+  "notes": [
+    "Expected paths were chosen by reading commit 3237c1496bb7566637d2bacf51c67d8c984d4e56."
+  ],
+  "cases": [
+    {
+      "case_id": "function-contract-clauses",
+      "question": "Where does the parser recognize requires and ensures clauses on a function and read the AnTT inside the braces?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "rattle/compiler/syntax/src/parser/signatures.rt",
+        "rattle/compiler/syntax/src/parser/types.rt"
+      ],
+      "expected_paths_should": ["rattle/compiler/syntax/src/parser/items.rt"],
+      "expected_kinds": ["parser", "contracts"]
+    },
+    {
+      "case_id": "incremental-build-retry",
+      "question": "How does the incremental build notice edited sources, and when does it retry a failed link?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": ["rattle/compiler/cli/rattle/src/build/incremental.rt"],
+      "expected_paths_should": [
+        "rattle/compiler/cli/rattle/src/build/kept.rt",
+        "rattle/compiler/cli/rattle/src/build/round.rt"
+      ],
+      "expected_kinds": ["cli", "incremental-build"]
+    },
+    {
+      "case_id": "borrow-conflict-diagnostics",
+      "question": "Where does the borrow checker detect a loan conflict and decide whether to report a move, a read or a write?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "rattle/compiler/borrowck/src/loans.rt",
+        "rattle/compiler/borrowck/src/error.rt"
+      ],
+      "expected_paths_should": ["rattle/compiler/borrowck/src/lib.rt"],
+      "expected_kinds": ["borrow-checker", "diagnostics"]
+    },
+    {
+      "case_id": "vector-growth",
+      "question": "When Vec.push runs out of space, how does the allocator choose a new capacity and reallocate the buffer?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": ["rattle/library/alloc/src/vec/buffer.rt"],
+      "expected_paths_should": ["rattle/library/alloc/src/vec.rt"],
+      "expected_kinds": ["standard-library", "allocation"]
+    },
+    {
+      "case_id": "postfix-to-executable",
+      "question": "In the exprc example, how does a postfix expression become an executable that prints the result?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "rattle/examples/exprc/cli/src/parse.rt",
+        "rattle/examples/exprc/src/lib.rt",
+        "rattle/examples/exprc/src/link.rt"
+      ],
+      "expected_paths_should": [
+        "rattle/examples/exprc/src/evaluate.rt",
+        "rattle/examples/exprc/src/elf.rt"
+      ],
+      "expected_kinds": ["example", "code-generation"]
+    }
+  ]
+}

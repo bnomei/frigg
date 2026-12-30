@@ -684,7 +684,7 @@ impl FriggMcpServer {
                     if graph.has_precise_file(repository, &path)
                         && let Some(source) = target_corpus.source_within_root(&symbol.path)
                         && let Ok(mut parser) =
-                            crate::languages::parser_for_path(SymbolLanguage::Rust, &symbol.path)
+                            crate::languages::parser_for_path(symbol.language, &symbol.path)
                         && let Some(tree) = parser.parse(&source)
                     {
                         receivers.extend(tree.root_node().descendants().filter_map(receiver));

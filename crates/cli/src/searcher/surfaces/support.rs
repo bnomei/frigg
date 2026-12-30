@@ -7,7 +7,8 @@ use std::path::Path;
 
 use crate::domain::{PathClass, SourceClass};
 use crate::languages::{
-    LanguageCapability, is_blood_test_path, is_goose_test_path, supported_language_for_path,
+    LanguageCapability, is_blood_test_path, is_goose_test_path, is_rattle_test_path,
+    supported_language_for_path,
 };
 use crate::path_class::{
     classify_repository_path, is_jvm_test_source, lower_path, without_current_folder,
@@ -191,6 +192,7 @@ pub(in crate::searcher) fn is_test_support_path(path: &str) -> bool {
         || is_jvm_test_source(path)
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
+        || is_rattle_test_path(Path::new(normalized))
 }
 
 pub(in crate::searcher) fn is_fixture_support_path(path: &str) -> bool {

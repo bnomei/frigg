@@ -22,6 +22,23 @@ const STANDARD_LIBRARY: &[(&str, &str)] = &[("std.rs", include_str!("../std/std.
 /// Source-only Rust resolver for `.rs` files and `Cargo.toml` manifests.
 pub struct Rust;
 
+/// A compatible grammar and its module filename suffix, including the dot.
+#[derive(Clone, Copy, Debug)]
+pub struct Dialect {
+    pub grammar: frigg_syntax::Language,
+    pub extension: &'static str,
+    /// Keep a branching item macro in one file from spending the entire project's budget.
+    pub max_item_expansions_per_file: usize,
+}
+
+fn rust() -> Dialect {
+    Dialect {
+        grammar: frigg_grammar_rust::LANGUAGE.into(),
+        extension: ".rs",
+        max_item_expansions_per_file: usize::MAX,
+    }
+}
+
 stored! {
     /// Persisted input to workspace and module construction.
     pub enum Facts {
@@ -58,7 +75,7 @@ impl Written for Answer<'_> {
 
 impl Language for Rust {
     const NAME: &'static str = "rust";
-    const VERSION: u64 = 15;
+    const VERSION: u64 = 16;
 
     type Facts = Facts;
     type Project = Known;
@@ -88,18 +105,7 @@ impl Language for Rust {
 
     /// Declaration parsing uses its own limits rather than the shared step counter.
     fn declare(&self, path: &str, text: &str, _: &Budget) -> Option<Facts> {
-        if self.role(path) == Some(Role::Manifest) {
-            return Some(Facts::Manifest(text.into()));
-        }
-        let (tree, left_out) = parse_file(text)?;
-        let mut items = read_items(tree.root_node(), text, &Origin::Offset(0));
-        // Skipped code can declare any identifier it contains.
-        for span in left_out {
-            let name = &text[span.start as usize..span.end as usize];
-            let name = items.names.intern(&self.open_name(name));
-            items.mentioned.push(name);
-        }
-        Some(Facts::Code(items))
+        rust().declare(self.role(path)?, text)
     }
 
     fn project(
@@ -107,6 +113,51 @@ impl Language for Rust {
         sources: Vec<Source<Facts>>,
         symbols: &mut Symbols,
         budget: &Budget,
+    ) -> Known {
+        rust().project(sources, symbols, budget, None)
+    }
+
+    fn answer<'p>(&self, known: &'p Known, question: &Question, _: &Budget) -> Option<Answer<'p>> {
+        let fingerprint = *known.answers.get(&question.key)?;
+        Some(Answer { known, fingerprint })
+    }
+
+    fn resolve(
+        &self,
+        path: &str,
+        text: &str,
+        asked: &frigg_scip::View<'_, Self>,
+        out: &mut Writer<'_, Self>,
+    ) {
+        resolve(path, text, asked, out);
+    }
+}
+
+impl Dialect {
+    /// Parse directly in this dialect, retaining source byte positions.
+    pub fn declare(self, role: Role, text: &str) -> Option<Facts> {
+        if role == Role::Manifest {
+            return Some(Facts::Manifest(text.into()));
+        }
+        let (tree, left_out) = parse_file(self.grammar, text)?;
+        let mut items = read_items(tree.root_node(), text, &Origin::Offset(0));
+        // Skipped code can declare any identifier it contains.
+        for span in left_out {
+            let name = &text[span.start as usize..span.end as usize];
+            let name = items.names.intern(&Rust.open_name(name));
+            items.mentioned.push(name);
+        }
+        Some(Facts::Code(items))
+    }
+
+    /// The first source supplies the library roots. Without a supplied workspace,
+    /// discover Cargo packages from the repository manifests.
+    pub fn project(
+        self,
+        sources: Vec<Source<Facts>>,
+        symbols: &mut Symbols,
+        budget: &Budget,
+        workspace: Option<cargo::Workspace>,
     ) -> Known {
         let mut manifests = FxHashMap::default();
         let mut code = Vec::new();
@@ -127,14 +178,15 @@ impl Language for Rust {
                 Some(Facts::Code(items)) => code.push((path, items)),
                 None => {
                     unread.any = true;
-                    unread.manifests |= self.role(&path) == Some(Role::Manifest);
+                    unread.manifests |= !path.ends_with(self.extension);
                 }
             }
         }
 
         let work = Work::for_project(budget);
-        let workspace = cargo::read_workspace(&paths, |path| manifests.get(path), &work);
-        let mut project = Project::new(workspace, library, code, unread, &work);
+        let workspace = workspace
+            .unwrap_or_else(|| cargo::read_workspace(&paths, |path| manifests.get(path), &work));
+        let mut project = Project::new(self, workspace, library, code, unread, &work);
         let left = work.left();
         let (steps, ids) = rayon::join(|| project.read_types(left), || Ids::new(&project, symbols));
         if !work.spend(steps) {
@@ -146,40 +198,35 @@ impl Language for Rust {
             ids,
         }
     }
+}
 
-    fn answer<'p>(&self, known: &'p Known, question: &Question, _: &Budget) -> Option<Answer<'p>> {
-        let fingerprint = *known.answers.get(&question.key)?;
-        Some(Answer { known, fingerprint })
-    }
-
-    fn resolve(
-        &self,
-        path: &str,
-        text: &str,
-        asked: &frigg_scip::View<'_, Self>,
-        out: &mut Writer<'_, Self>,
-    ) {
-        let ask = |key| asked.ask(Question { key });
-        let Some(Answer { known, .. }) = ask(key_of_file(path)) else {
-            return;
-        };
-        let Known { project, ids, .. } = known;
-        let file = project
-            .files
-            .binary_search_by(|other| other.as_str().cmp(path));
-        let Ok(file) = file else {
-            return;
-        };
-        let work = match project.is_spent {
-            true => Work::new(0),
-            false => Work::for_file(project.files.len(), text.len()),
-        };
-        let view = View::new(project, work);
-        let mut names = LocalNames::new(&project.names);
-        let links = resolve_file(&view, &mut names, file as FileId, text);
-        write_links(&view, ids, text, project.module_of_file[file], &links, out);
-        for question in view.into_asked() {
-            ask(ids.key(question, |name| names.text(name)));
-        }
+/// Resolve a file using the graph and dependency fingerprints of its own language.
+pub fn resolve<'p, L: Language<Question = Question, Answer<'p> = Answer<'p>>>(
+    path: &str,
+    text: &str,
+    asked: &frigg_scip::View<'p, L>,
+    out: &mut Writer<'_, L>,
+) {
+    let ask = |key| asked.ask(Question { key });
+    let Some(Answer { known, .. }) = ask(key_of_file(path)) else {
+        return;
+    };
+    let Known { project, ids, .. } = known;
+    let file = project
+        .files
+        .binary_search_by(|other| other.as_str().cmp(path));
+    let Ok(file) = file else {
+        return;
+    };
+    let work = match project.is_spent {
+        true => Work::new(0),
+        false => Work::for_file(project.files.len(), text.len()),
+    };
+    let view = View::new(project, work);
+    let mut names = LocalNames::new(&project.names);
+    let links = resolve_file(&view, &mut names, file as FileId, text);
+    write_links(&view, ids, text, project.module_of_file[file], &links, out);
+    for question in view.into_asked() {
+        ask(ids.key(question, |name| names.text(name)));
     }
 }

@@ -54,11 +54,11 @@ These are rounded medians of ten runs on an eight-core Linux machine, starting w
 | Who uses this API? | `search_symbol`, then `find_references` or `impact_bundle` |
 | Which functions match this syntax pattern? | `inspect_syntax_tree` and `search_structural` |
 
-Frigg parses **Rust, Blood, Python, Go, TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Java, Kotlin, PHP, Blade, Lua, Roc, Nim and Goose**. Text search also works on other file types. When Frigg cannot resolve a name, it distinguishes likely matches from precise links.
+Frigg parses **Rust, Blood, Python, Go, TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Java, Kotlin, PHP, Blade, Lua, Roc, Nim, Goose and [Rattle](docs/reference.md#rattle)**. Text search also works on other file types. When Frigg cannot resolve a name, it distinguishes likely matches from precise links.
 
 ### Moving to v1
 
-Earlier versions relied on separate indexers for precise navigation. Frigg now ships a parser written in Rust, language grammars and built-in SCIP indexers for all 13 languages. You can remove the separate indexing step. Existing [SCIP files and external indexers](docs/reference.md#precise-navigation-with-scip) remain optional, and a supplied index takes priority for its language.
+Earlier versions relied on separate indexers for precise navigation. Frigg now ships a parser written in Rust, language grammars and built-in SCIP indexers for all 14 languages. You can remove the separate indexing step. Existing [SCIP files and external indexers](docs/reference.md#precise-navigation-with-scip) remain optional, and a supplied index takes priority for its language.
 
 ## What stays local
 

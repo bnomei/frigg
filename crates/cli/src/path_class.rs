@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::domain::PathClass;
 use crate::languages::{
     LanguageCapability, is_blood_manifest_path, is_blood_path, is_blood_test_path, is_goose_path,
-    is_goose_test_path, supported_language_for_path,
+    is_goose_test_path, is_rattle_test_path, supported_language_for_path,
 };
 
 /// Strip repeated `./` prefixes without setting up a substring search for each predicate.
@@ -88,6 +88,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
+        || is_rattle_test_path(Path::new(normalized))
     {
         PathClass::Support
     } else if is_blood_manifest_path(Path::new(normalized)) {
@@ -112,6 +113,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         || python_package
         || is_blood_path(Path::new(normalized))
         || is_goose_path(Path::new(normalized))
+        || normalized.ends_with(".rt")
     {
         PathClass::Runtime
     } else {

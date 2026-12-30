@@ -61,10 +61,45 @@ pub(crate) enum Dependency {
     External,
 }
 
+/// Crate roots and their explicit edges, supplied by Cargo or a dialect's build system.
 #[derive(Debug, Default)]
-pub(crate) struct Workspace {
-    pub packages: Vec<Package>,
-    pub targets: Vec<Target>,
+pub struct Workspace {
+    pub(crate) packages: Vec<Package>,
+    pub(crate) targets: Vec<Target>,
+}
+
+impl Workspace {
+    /// Register one standalone build rule. Dependency indices refer to the insertion
+    /// order of these rules, including forward references.
+    pub fn add_crate(
+        &mut self,
+        directory: String,
+        name: String,
+        root: String,
+        is_library: bool,
+        dependencies: BTreeMap<String, usize>,
+    ) {
+        self.targets.push(Target {
+            kind: if is_library {
+                TargetKind::Lib
+            } else {
+                TargetKind::Bin
+            },
+            name: name.clone(),
+            root,
+            package: self.packages.len(),
+        });
+        self.packages.push(Package {
+            directory,
+            name,
+            edition: 2021,
+            dependencies: dependencies
+                .into_iter()
+                .map(|(name, id)| (name, Dependency::Package(id)))
+                .collect(),
+            ..Package::default()
+        });
+    }
 }
 
 struct Manifest {

@@ -285,8 +285,8 @@ pub(crate) fn assign_goose_containers(
     }
 }
 
-/// Classifies qualified matches for queries such as `image::blur`, `::main` or `Shape.Circle`.
-pub(crate) fn goose_symbols_named(
+/// Classifies Goose and Rattle paths such as `image::blur`, `::main` or `Shape.Circle`.
+pub(crate) fn scoped_symbols_named(
     query: &str,
     symbols: &[SymbolDefinition],
     symbols_by_name: SymbolsByName<'_>,
@@ -301,15 +301,21 @@ pub(crate) fn goose_symbols_named(
         None => (query, false),
     };
     let query_lower = query.to_ascii_lowercase();
-    // `Shape.Circle` can omit the enum's namespace; a leading `::` requires a global match.
-    let is_tail = |name: &str, tail: &str| {
-        name.strip_suffix(tail)
-            .is_some_and(|rest| rest.is_empty() || (!is_global && rest.ends_with("::")))
-    };
     symbols_by_name
         .starting_with(leaf)
-        .filter(|index| symbols[*index].language == SymbolLanguage::Goose)
         .filter_map(|index| {
+            let rooted = match symbols[index].language {
+                SymbolLanguage::Goose => false,
+                SymbolLanguage::Rattle => query.starts_with("crate::"),
+                _ => return None,
+            };
+            let start = if rooted { "crate::".len() } else { 0 };
+            let query = &query[start..];
+            let is_tail = |name: &str, tail: &str| {
+                name.strip_suffix(tail).is_some_and(|rest| {
+                    rest.is_empty() || (!is_global && !rooted && rest.ends_with("::"))
+                })
+            };
             let name = full_names[index].as_deref()?;
             let name_match = if name == query {
                 BloodNameMatch::Whole
@@ -318,7 +324,7 @@ pub(crate) fn goose_symbols_named(
             } else {
                 let name = name.to_ascii_lowercase();
                 let unmatched = symbols[index].name.len() - leaf.len();
-                if !is_tail(&name[..name.len() - unmatched], &query_lower) {
+                if !is_tail(&name[..name.len() - unmatched], &query_lower[start..]) {
                     return None;
                 }
                 if unmatched == 0 {

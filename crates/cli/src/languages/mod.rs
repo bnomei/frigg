@@ -12,6 +12,7 @@ mod lua;
 mod nim;
 mod php;
 mod python;
+mod rattle;
 mod registry;
 mod resolvers;
 mod roc;
@@ -35,7 +36,7 @@ pub(crate) use blood::{
 pub(crate) use goose::{
     GooseImport, GooseImports, GooseReferences, GooseSymbols, assign_goose_containers,
     goose_declarations, goose_imports, goose_signature_suffixes, goose_symbol_names,
-    goose_symbols_at, goose_symbols_named, is_goose_path, is_goose_test_path,
+    goose_symbols_at, is_goose_path, is_goose_test_path, scoped_symbols_named,
 };
 pub(crate) use lua::is_called as lua_is_called;
 #[allow(unused_imports)]
@@ -49,6 +50,7 @@ pub(crate) use php::{
     php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
     resolve_target_evidence_edges as resolve_php_target_evidence_edges,
 };
+pub(crate) use rattle::{is_rattle_test_path, rattle_program_names, rattle_symbol_names};
 pub(crate) use registry::{
     HeuristicImplementationStrategy, LanguageCapability, LanguageSupportCapability, SymbolLanguage,
     heuristic_implementation_strategy, parse_supported_language, parser_for_path,

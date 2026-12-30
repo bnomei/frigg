@@ -15,7 +15,7 @@ use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseSymbols, PhpSourceEvidence, RustIndexedSourceAnalysis,
     RustSymbolContext, analyze_rust_indexed_source, assign_blood_containers,
     assign_goose_containers, blood_symbol_names, goose_imports, goose_signature_suffixes,
-    goose_symbol_names,
+    goose_symbol_names, rattle_symbol_names,
 };
 use crate::manifest_validation::{
     ValidatedManifestSnapshot, forget_file_checks, latest_validated_manifest_snapshot, live_files,
@@ -67,7 +67,7 @@ struct OpenFile<'a> {
 
 /// Per-file analysis that depends on final corpus positions rather than file-local offsets.
 enum SymbolFacts {
-    Rust(RustIndexedSourceAnalysis),
+    Rust(RustIndexedSourceAnalysis, Vec<(usize, String)>),
     Blood(Vec<(usize, String)>),
     Goose {
         names: Vec<(usize, String)>,
@@ -582,7 +582,7 @@ impl RepositorySymbolCorpus {
                     name_order(&symbols[left].name, &symbols[right].name)
                 });
             });
-            // Only PHP supplies full names during extraction. Blood and Goose add theirs later.
+            // Only PHP supplies full names during extraction. Other languages add theirs later.
             scope.spawn(move |_| {
                 let added = read_symbols().filter(|position| names[*position].is_some());
                 update_positions(
@@ -624,7 +624,10 @@ impl RepositorySymbolCorpus {
                 let language = supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
                 matches!(
                     language,
-                    SymbolLanguage::Rust | SymbolLanguage::Blood | SymbolLanguage::Goose
+                    SymbolLanguage::Rust
+                        | SymbolLanguage::Rattle
+                        | SymbolLanguage::Blood
+                        | SymbolLanguage::Goose
                 )
                 .then_some((*file, language))
             })
@@ -637,7 +640,8 @@ impl RepositorySymbolCorpus {
                 .collect::<Vec<_>>();
             for (file, facts) in batch {
                 match facts {
-                    SymbolFacts::Rust(analysis) => {
+                    SymbolFacts::Rust(analysis, names) => {
+                        self.set_full_names(names);
                         for (position, context) in analysis.symbol_contexts_by_index {
                             self.rust_symbol_context_by_index[position] = Some(context);
                         }
@@ -728,11 +732,21 @@ impl RepositorySymbolCorpus {
             return Some(SymbolFacts::Outdated);
         }
         Some(match language {
-            SymbolLanguage::Rust => SymbolFacts::Rust(analyze_rust_indexed_source(
-                &source,
-                &self.symbols,
-                file_symbol_indices,
-            )),
+            SymbolLanguage::Rust | SymbolLanguage::Rattle => {
+                let names = if language == SymbolLanguage::Rattle {
+                    rattle_symbol_names(
+                        &FriggMcpServer::relative_display_path(&self.root, path),
+                        &self.symbols,
+                        file_symbol_indices,
+                    )
+                } else {
+                    Vec::new()
+                };
+                SymbolFacts::Rust(
+                    analyze_rust_indexed_source(&source, &self.symbols, file_symbol_indices),
+                    names,
+                )
+            }
             SymbolLanguage::Goose => SymbolFacts::Goose {
                 names: goose_symbol_names(&source, &self.symbols, file_symbol_indices),
                 imports: goose_imports(&source),

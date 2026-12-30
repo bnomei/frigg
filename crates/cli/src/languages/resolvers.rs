@@ -27,6 +27,7 @@ pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Php, &frigg_scip_php::Php),
     (SymbolLanguage::Python, &frigg_scip_python::Python),
     (SymbolLanguage::Blood, &frigg_scip_blood::Blood),
+    (SymbolLanguage::Rattle, &frigg_scip_rattle::Rattle),
     // The test resolver needs a language without a production resolver or generator.
     #[cfg(test)]
     (SymbolLanguage::Blade, &toy::Toy),

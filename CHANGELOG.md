@@ -33,7 +33,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   project that we know has either.
 - Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and
   overloads, structural search, and ranking of entry points and tests.
-- Navigation in Rust, Go, TypeScript, Java, Kotlin, PHP, Python, Lua, Roc, Nim, Goose and Blood is
+- Added Rattle (`.rt`): outlines, qualified names, navigation across modules and local Bazel
+  dependencies, and structural queries for contracts and proofs. Proof text contributes no program calls.
+- Navigation in Rust, Go, TypeScript, Java, Kotlin, PHP, Python, Lua, Roc, Nim, Goose, Blood and Rattle is
   precise without an external tool, also from Blade templates to PHP code and between Java and
   Kotlin. TypeScript includes TSX, but not JavaScript. In Laravel applications it follows factories,
   queries, scopes, relations and collections to the models without `vendor/`, and the names of
@@ -46,7 +48,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   files have to do with each other. These rows are marked `heuristic`. An index of the same language
   in `.frigg/scip/` wins, and the order of `search_hybrid` answers stays as it was. To switch it
   off, list the languages in `.frigg/precise.json`, as in `"disabled_generators": ["rust", "go",
-  "typescript", "kotlin", "php", "python", "lua", "roc", "nim", "goose", "blood"]`, where `kotlin`
+  "typescript", "kotlin", "php", "python", "lua", "roc", "nim", "goose", "blood", "rattle"]`, where `kotlin`
   stands for Java too.
 - Frigg skips its own Java and Kotlin index when it estimates that the run will need more than
   1.5 GB of memory, as in the repositories of Kotlin and IntelliJ IDEA. It estimates that from the

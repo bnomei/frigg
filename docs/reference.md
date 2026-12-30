@@ -675,7 +675,7 @@ To supply an index, put a SCIP protobuf (`.scip`) or JSON (`.json`) file in `.fr
 - For platform-specific Go declarations, Frigg prefers the source file's platform and otherwise defaults to Linux.
 - Java and Kotlin share `.frigg/jvm/` and the `"kotlin"` setting. Frigg uses an installed `scip-java` for Gradle projects with Kotlin sources and its built-in index for Java-only projects.
 
-To disable generation for a language, add `rust`, `go`, `typescript`, `kotlin`, `php`, `python`, `lua`, `roc`, `nim`, `goose` or `blood` to `disabled_generators`.
+To disable generation for a language, add `rust`, `go`, `typescript`, `kotlin`, `php`, `python`, `lua`, `roc`, `nim`, `goose`, `blood` or `rattle` to `disabled_generators`.
 
 Frigg skips its own Java and Kotlin index if it estimates that the run will need more than 1.5 GB of memory. The estimate depends on the number and size of the files. When `workspace` reports this in `precise_left_out`, navigation stays heuristic until you add a SCIP file to `.frigg/scip/` or exclude enough directories with `generation_excludes`.
 
@@ -701,13 +701,21 @@ Useful SCIP starting points:
 - [Sourcegraph indexers](https://sourcegraph.com/docs/code-search/code-navigation/references/indexers)
 - Rust: built in, or [rust-analyzer](https://github.com/rust-lang/rust-analyzer)
 - Go: built in, or [scip-go](https://github.com/sourcegraph/scip-go)
-- Lua, Roc, Nim, Goose and Blood: built in
+- Lua, Roc, Nim, Goose, Blood and Rattle: built in
 - PHP: built in, or [scip-php](https://github.com/davidrjenni/scip-php)
 - Laravel: [scip-laravel](https://github.com/bnomei/scip-laravel)
 - TypeScript: built in, or [scip-typescript](https://github.com/sourcegraph/scip-typescript)
 - JavaScript: [scip-typescript](https://github.com/sourcegraph/scip-typescript)
 - Python: built in, or [scip-python](https://github.com/sourcegraph/scip-python)
 - Java and Kotlin: built in, or [scip-java](https://sourcegraph.github.io/scip-java/docs/getting-started.html)
+
+### Rattle
+
+Use `rattle` or `rt` to filter `.rt` files. `search_symbol` accepts qualified names such as `ledger::Book::post`. Navigation follows program modules, imports, aliases and local scopes. Across crates, Frigg reads literal `rattle_library` and `rattle_binary` targets and local dependency labels from `BUILD.bazel` or `BUILD`. It never runs Bazel. Computed dependencies and ambiguous imports can leave a name unresolved.
+
+Use `inspect_syntax_tree` to see the boundary between a contract and executable code. For example, `search_structural` with `language: "rattle"` and `(contract_clause body: (proof_block) @condition)` finds the proof blocks of contracts. `(prove_statement) @proof` finds inline proofs. `(call_expression) @call` finds program calls without treating proof text as calls. Use `search_text` to search inside proofs. Frigg neither checks proofs nor indexes standalone AnTT symbols.
+
+The [Rattle grammar](../crates/grammars/rattle/UPSTREAM) extends the MIT-licensed Rust grammar with rules based on the [Rattle language documentation and examples](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56).
 
 ## GitHub Actions
 

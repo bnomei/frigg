@@ -96,7 +96,7 @@ Check `repository.watch.active` and `repository.watch.lease_count` for the selec
 
 ## Navigation coverage
 
-Frigg builds its own SCIP indexes under language directories such as `.frigg/rust/`. Its [built-in resolvers](../crates/cli/src/languages/resolvers.rs) cover Rust, Go, TypeScript, Java and Kotlin, PHP including Blade, Python, Lua, Roc, Nim, Goose and Blood. They read source and manifests without building the project. Frigg can also run an installed external generator for a matching project. Supplied `.scip` or SCIP `.json` files in `.frigg/scip/` take precedence for the languages they cover.
+Frigg builds its own SCIP indexes under language directories such as `.frigg/rust/`. Its [built-in resolvers](../crates/cli/src/languages/resolvers.rs) cover Rust, Go, TypeScript, Java and Kotlin, PHP including Blade, Python, Lua, Roc, Nim, Goose, Blood and Rattle. They read source and manifests without building the project. Frigg can also run an installed external generator for a matching project. Supplied `.scip` or SCIP `.json` files in `.frigg/scip/` take precedence for the languages they cover.
 
 Check `workspace` for `precise_hint` while generation runs. `precise_left_out` identifies languages omitted because the estimated memory cost exceeds the budget. Reduce the input with `precise.generation_excludes` in `.frigg/precise.json` or supply a SCIP artifact. Also check `precise.disabled_generators` and `precise.ingest_excludes` if expected coverage is missing.
 

@@ -12,6 +12,7 @@ members = [
   "crates/frigg-scip-nim",
   "crates/frigg-scip-php",
   "crates/frigg-scip-python",
+  "crates/frigg-scip-rattle",
   "crates/frigg-scip-roc",
   "crates/frigg-scip-rust",
   "crates/frigg-scip-typescript",
@@ -33,6 +34,7 @@ default-members = [
   "crates/frigg-scip-nim",
   "crates/frigg-scip-php",
   "crates/frigg-scip-python",
+  "crates/frigg-scip-rattle",
   "crates/frigg-scip-roc",
   "crates/frigg-scip-rust",
   "crates/frigg-scip-typescript",
@@ -75,6 +77,7 @@ frigg-grammar-lua = { path = "crates/grammars/lua", version = "0.11.0" }
 frigg-grammar-nim = { path = "crates/grammars/nim", version = "0.11.0" }
 frigg-grammar-php = { path = "crates/grammars/php", version = "0.11.0" }
 frigg-grammar-python = { path = "crates/grammars/python", version = "0.11.0" }
+frigg-grammar-rattle = { path = "crates/grammars/rattle", version = "0.11.0" }
 frigg-grammar-roc = { path = "crates/grammars/roc", version = "0.11.0" }
 frigg-grammar-rust = { path = "crates/grammars/rust", version = "0.11.0" }
 frigg-grammar-typescript = { path = "crates/grammars/typescript", version = "0.11.0" }
@@ -88,6 +91,7 @@ frigg-scip-lua = { path = "crates/frigg-scip-lua", version = "0.11.0" }
 frigg-scip-nim = { path = "crates/frigg-scip-nim", version = "0.11.0" }
 frigg-scip-php = { path = "crates/frigg-scip-php", version = "0.11.0" }
 frigg-scip-python = { path = "crates/frigg-scip-python", version = "0.11.0" }
+frigg-scip-rattle = { path = "crates/frigg-scip-rattle", version = "0.11.0" }
 frigg-scip-roc = { path = "crates/frigg-scip-roc", version = "0.11.0" }
 frigg-scip-rust = { path = "crates/frigg-scip-rust", version = "0.11.0" }
 frigg-scip-typescript = { path = "crates/frigg-scip-typescript", version = "0.11.0" }
@@ -158,6 +162,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.frigg-scip-python]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-rattle]
 opt-level = 2
 
 [profile.dev.package.frigg-scip-roc]

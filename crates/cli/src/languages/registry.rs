@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::domain::{FriggError, FriggResult};
 use crate::indexer::SymbolKind;
 
-use super::{blade, blood, go, goose, java, kotlin, lua, nim, php, python, roc, rust, typescript};
+use super::{
+    blade, blood, go, goose, java, kotlin, lua, nim, php, python, rattle, roc, rust, typescript,
+};
 
 const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -29,6 +31,7 @@ const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Nim,
     SymbolLanguage::Blood,
     SymbolLanguage::Goose,
+    SymbolLanguage::Rattle,
 ];
 const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -50,6 +53,7 @@ const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".nims",
     ".blood",
     ".goose",
+    ".rt",
 ];
 const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -65,6 +69,7 @@ const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Nim,
     SymbolLanguage::Blood,
     SymbolLanguage::Goose,
+    SymbolLanguage::Rattle,
 ];
 const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -86,6 +91,7 @@ const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".nims",
     ".blood",
     ".goose",
+    ".rt",
 ];
 const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -101,6 +107,7 @@ const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Nim,
     SymbolLanguage::Blood,
     SymbolLanguage::Goose,
+    SymbolLanguage::Rattle,
 ];
 const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -122,6 +129,7 @@ const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".nims",
     ".blood",
     ".goose",
+    ".rt",
 ];
 const SOURCE_FILTER_VALUES: &[&str] = &[
     "rust",
@@ -148,6 +156,8 @@ const SOURCE_FILTER_VALUES: &[&str] = &[
     "nims",
     "blood",
     "goose",
+    "rattle",
+    "rt",
 ];
 const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
     "rust",
@@ -163,6 +173,7 @@ const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
     "nim",
     "blood",
     "goose",
+    "rattle",
 ];
 
 thread_local! {
@@ -184,11 +195,12 @@ enum ParserPoolKey {
     Nim,
     Blood,
     Goose,
+    Rattle,
 }
 
 impl ParserPoolKey {
-    /// Reader tables use contiguous discriminants ending at `Goose`.
-    const COUNT: usize = Self::Goose as usize + 1;
+    /// Reader tables use contiguous discriminants ending at `Rattle`.
+    const COUNT: usize = Self::Rattle as usize + 1;
 
     /// Fails for Blade, which Frigg parses without Tree-sitter.
     fn for_language(language: SymbolLanguage) -> FriggResult<Self> {
@@ -205,6 +217,7 @@ impl ParserPoolKey {
             SymbolLanguage::Nim => Self::Nim,
             SymbolLanguage::Blood => Self::Blood,
             SymbolLanguage::Goose => Self::Goose,
+            SymbolLanguage::Rattle => Self::Rattle,
             SymbolLanguage::Blade => {
                 return Err(FriggError::Internal(
                     "blade has no tree-sitter grammar".to_owned(),
@@ -235,6 +248,7 @@ impl ParserPoolKey {
             Self::Nim => frigg_grammar_nim::LANGUAGE.into(),
             Self::Blood => frigg_grammar_blood::LANGUAGE.into(),
             Self::Goose => frigg_grammar_goose::LANGUAGE.into(),
+            Self::Rattle => frigg_grammar_rattle::LANGUAGE.into(),
         }
     }
 }
@@ -388,10 +402,11 @@ pub enum SymbolLanguage {
     Nim,
     Blood,
     Goose,
+    Rattle,
 }
 
 impl SymbolLanguage {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Rust,
         Self::Php,
         Self::Blade,
@@ -405,6 +420,7 @@ impl SymbolLanguage {
         Self::Nim,
         Self::Blood,
         Self::Goose,
+        Self::Rattle,
     ];
 
     /// Resolves the language adapter key from a repository-relative file path.
@@ -444,6 +460,7 @@ impl SymbolLanguage {
         }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("rs") => Some(Self::Rust),
+            Some("rt") => Some(Self::Rattle),
             Some("php") => Some(Self::Php),
             None if frigg_scip_php::is_artisan_path(path) => Some(Self::Php),
             _ => None,
@@ -479,6 +496,7 @@ impl SymbolLanguage {
             "nim" | "nims" => Some(Self::Nim),
             "blood" => Some(Self::Blood),
             "goose" => Some(Self::Goose),
+            "rattle" | "rt" => Some(Self::Rattle),
             _ => None,
         }
     }
@@ -499,6 +517,7 @@ impl SymbolLanguage {
             Self::Nim => "nim",
             Self::Blood => "blood",
             Self::Goose => "goose",
+            Self::Rattle => "rattle",
         }
     }
 
@@ -517,6 +536,7 @@ impl SymbolLanguage {
             Self::Nim => "Nim",
             Self::Blood => "Blood",
             Self::Goose => "Goose",
+            Self::Rattle => "Rattle",
         }
     }
 
@@ -541,7 +561,7 @@ impl SymbolLanguage {
     pub(crate) const fn supports_semantic_chunking(self) -> bool {
         matches!(
             self,
-            Self::Rust | Self::Php | Self::Blade | Self::Blood | Self::Goose
+            Self::Rust | Self::Php | Self::Blade | Self::Blood | Self::Goose | Self::Rattle
         )
     }
 
@@ -646,6 +666,9 @@ pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static s
     if extension.eq_ignore_ascii_case("rs") {
         return Some(SymbolLanguage::Rust.as_str());
     }
+    if extension == "rt" {
+        return Some(SymbolLanguage::Rattle.as_str());
+    }
     if extension.eq_ignore_ascii_case("php") {
         return Some(SymbolLanguage::Php.as_str());
     }
@@ -685,7 +708,9 @@ pub(crate) fn heuristic_implementation_strategy(
     language: SymbolLanguage,
 ) -> Option<HeuristicImplementationStrategy> {
     match language {
-        SymbolLanguage::Rust => Some(HeuristicImplementationStrategy::RustImplBlocks),
+        SymbolLanguage::Rust | SymbolLanguage::Rattle => {
+            Some(HeuristicImplementationStrategy::RustImplBlocks)
+        }
         SymbolLanguage::Php => Some(HeuristicImplementationStrategy::PhpDeclarationRelations),
         SymbolLanguage::Blood => Some(HeuristicImplementationStrategy::BloodImplsAndLayers),
         SymbolLanguage::Blade
@@ -744,6 +769,7 @@ pub(crate) fn symbol_readers(
     Ok(READERS[key as usize].get_or_init(|| {
         let reader_for_kind = match key {
             ParserPoolKey::Rust => rust::symbol_reader,
+            ParserPoolKey::Rattle => rattle::symbol_reader,
             ParserPoolKey::Php => php::symbol_reader,
             ParserPoolKey::TypeScript | ParserPoolKey::Tsx => typescript::symbol_reader,
             ParserPoolKey::Python => python::symbol_reader,

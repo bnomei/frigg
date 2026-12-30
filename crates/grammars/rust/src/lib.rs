@@ -9,6 +9,7 @@ mod scanner;
 use std::sync::LazyLock;
 
 use frigg_syntax_tables::{LanguageFn, LanguageTables};
+pub use scanner::create as create_scanner;
 
 pub const LANGUAGE: LanguageFn = LanguageFn::from_fn(|| &TABLES);
 

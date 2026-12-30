@@ -4,8 +4,8 @@ use super::*;
 use crate::indexer::{StoredSourceFacts, SymbolKind};
 use crate::languages::{
     BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
-    blood_receiver_type, blood_symbols_named, goose_symbols_at, goose_symbols_named,
-    is_blood_manifest_path, is_member_of_rust_type, rust_name_after_keyword, rust_self_at,
+    blood_receiver_type, blood_symbols_named, goose_symbols_at, is_blood_manifest_path,
+    is_member_of_rust_type, rust_name_after_keyword, rust_self_at, scoped_symbols_named,
 };
 use crate::mcp::server::precise_graph::read_text;
 use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
@@ -296,7 +296,10 @@ impl FriggMcpServer {
     ) -> Option<ResolvedNavigationTarget> {
         let (line, column) = (anchor.line, anchor.column?);
         let path = Path::new(&anchor.path);
-        if !SymbolLanguage::Rust.matches_path(path) {
+        if !matches!(
+            SymbolLanguage::from_path(path),
+            Some(SymbolLanguage::Rust | SymbolLanguage::Rattle)
+        ) {
             return None;
         }
         let kind = match snapshot
@@ -388,7 +391,7 @@ impl FriggMcpServer {
             return None;
         };
         let column = column + (after.len() - name.len());
-        let name = if language == SymbolLanguage::Rust {
+        let name = if matches!(language, SymbolLanguage::Rust | SymbolLanguage::Rattle) {
             name.strip_prefix("r#").unwrap_or(name)
         } else {
             name
@@ -464,6 +467,7 @@ impl FriggMcpServer {
                     | SymbolLanguage::Java
                     | SymbolLanguage::Kotlin
                     | SymbolLanguage::TypeScript
+                    | SymbolLanguage::Rattle
                     | SymbolLanguage::Rust) = SymbolLanguage::from_path(Path::new(&anchor.path))?
                     else {
                         return None;
@@ -905,10 +909,12 @@ impl FriggMcpServer {
         rank: u8,
     ) -> SymbolCandidate {
         let relative_path = Self::relative_display_path(&corpus.root, &symbol.path);
-        let path_class = if symbol.language == SymbolLanguage::Rust
-            && corpus
-                .symbol_index(symbol.stable_id)
-                .is_some_and(|i| Self::is_inline_rust_test(corpus, i))
+        let path_class = if matches!(
+            symbol.language,
+            SymbolLanguage::Rust | SymbolLanguage::Rattle
+        ) && corpus
+            .symbol_index(symbol.stable_id)
+            .is_some_and(|i| Self::is_inline_rust_test(corpus, i))
         {
             "support"
         } else {
@@ -1090,7 +1096,7 @@ impl FriggMcpServer {
             &corpus.canonical_symbol_names,
         )
         .into_iter()
-        .chain(goose_symbols_named(
+        .chain(scoped_symbols_named(
             query,
             &corpus.symbols,
             corpus.symbols_by_name(),
@@ -1670,7 +1676,10 @@ impl FriggMcpServer {
         let [(root, file)] = &files[..] else {
             return None;
         };
-        if SymbolLanguage::of_names_in(file) != Some(SymbolLanguage::Rust) {
+        if !matches!(
+            SymbolLanguage::of_names_in(file),
+            Some(SymbolLanguage::Rust | SymbolLanguage::Rattle)
+        ) {
             return None;
         }
         rust_self_at(file, &read_text(root, file)?, line, column)
@@ -2046,7 +2055,10 @@ impl FriggMcpServer {
             }
             let language =
                 supported_language_for_path(&absolute_path, LanguageCapability::StructuralSearch);
-            if language == Some(SymbolLanguage::Rust) {
+            if matches!(
+                language,
+                Some(SymbolLanguage::Rust | SymbolLanguage::Rattle)
+            ) {
                 let Ok(source) = workspace_file::read_to_string(&corpus.root, &absolute_path)
                 else {
                     continue;
@@ -2077,7 +2089,9 @@ impl FriggMcpServer {
                         resolution_source: "location_token",
                         helper_kind: None,
                         rust_hint: None,
-                        scoped_selection: None,
+                        // A word outside Rattle program tokens can be embedded proof text.
+                        scoped_selection: (language == Some(SymbolLanguage::Rattle))
+                            .then_some(NavigationTargetSelection::Unresolved(None)),
                     });
                 }
                 continue;

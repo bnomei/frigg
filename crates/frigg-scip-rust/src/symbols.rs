@@ -7,7 +7,6 @@ use std::ops::Range;
 use frigg_scip::{Definition, Key, Suffix, SymbolKind, Symbols, Writer};
 use rustc_hash::FxHashMap;
 
-use crate::Rust;
 use crate::ast::{Ast, Field, Item, ItemData, List, Name, SelfKind, Span, Type, TypeId};
 use crate::cargo::TargetKind;
 use crate::cfg::Removal;
@@ -246,7 +245,7 @@ pub(crate) fn write_links(
     text: &str,
     module: Option<ModuleId>,
     links: &FileLinks,
-    out: &mut Writer<'_, Rust>,
+    out: &mut Writer<'_, impl frigg_scip::Language>,
 ) {
     let itself = module.map(|module| (Span::NONE, Target::Module(module)));
     for (span, target) in itself.iter().chain(&links.definitions) {

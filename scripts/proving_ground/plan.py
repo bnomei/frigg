@@ -30,6 +30,7 @@ EXTENSIONS = {
     ".roc": "roc",
     ".blood": "blood",
     ".goose": "goose",
+    ".rt": "rattle",
 }
 
 DEFINITIONS = {
@@ -47,6 +48,7 @@ DEFINITIONS = {
     "roc": r"^([a-z]\w*!?)\s*[:=]",
     "blood": r"^\s*(?:(?:pub|priv)\s+)?(?:fn|struct|enum|trait)\s+(?:\w+\.)*([A-Za-z_]\w*)",
     "goose": r"^\s*(?:private\s+)?(?:fn|struct|enum)\s+([A-Za-z_]\w*)",
+    "rattle": r"^\s*(?:pub(?:\([^)]+\))?\s+)?(?:(?:const|unsafe|async)\s+)*(?:fn|struct|enum|trait)\s+([A-Za-z_]\w*)",
 }
 
 STRUCTURAL = {
@@ -87,6 +89,11 @@ STRUCTURAL = {
     "roc": ["(annotation_type_def) @annotation", "(expect) @expect"],
     "blood": ["(fn_item) @function", "(struct_item) @struct"],
     "goose": ["(function_declaration) @function", "(struct_declaration) @struct"],
+    "rattle": [
+        "(function_item name: (identifier) @name)",
+        "(struct_item name: (type_identifier) @name)",
+        "(contract_clause body: (proof_block) @proof) @clause",
+    ],
 }
 
 LANGUAGE_PATH_REGEX = {
@@ -109,10 +116,12 @@ VARIABLES = {
     "roc": r"^\s+([a-z]\w{2,})\s*=[^=]",
     "blood": r"^\s+let\s+(?:mut\s+)?([a-z]\w{2,})",
     "goose": r"^\s+let\s+(?:mut\s+)?([a-z]\w{2,})",
+    "rattle": r"\blet\s+(?:mut\s+)?([a-z]\w{2,})",
 }
 # Prefer self/this field accesses. Other languages fall back to ANY_FIELD.
 FIELDS = {
     "rust": r"\bself\.([a-z]\w{2,})\b(?!\s*[(:])",
+    "rattle": r"\bself\.((?!(?:now|old|new)\b)[a-z]\w{2,})\b(?!\s*[(:])",
     "php": r"\$this->([a-z]\w{2,})\b(?!\s*\()",
     "typescript": r"\bthis\.([a-z]\w{2,})\b(?!\s*[(<])",
     "python": r"\bself\.([a-z]\w{2,})\b(?!\s*\()",

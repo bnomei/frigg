@@ -826,6 +826,11 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::StructExpression => self.struct_expression(s, node),
             Kind::Block => self.block(s, node, expected),
+            Kind::DoExpression => {
+                let result = self.part(s, node, Field::Body, expected);
+                self.part(s, node, Field::Alternative, &Ty::unit());
+                result
+            }
             Kind::UnsafeBlock | Kind::ConstBlock => {
                 let block = node.part(Kind::Block);
                 block.map_or(Ty::Unknown, |block| self.block(s, block, expected))
@@ -2288,7 +2293,7 @@ impl<'b, 'p> Body<'b, 'p> {
         is_strict: bool,
         read: fn(&mut Self, Text<'_>, Node<'_>, &Ty) -> Ty,
     ) -> Option<Ty> {
-        let tree = parse(&snippet.text)?;
+        let tree = parse(self.view.unrecorded().dialect.grammar, &snippet.text)?;
         let root = tree.root_node();
         if is_strict && root.has_error() {
             return None;
@@ -2672,7 +2677,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let Some(snippet) = snippet else {
             return;
         };
-        let Some(tree) = parse(&snippet.text) else {
+        let Some(tree) = parse(self.view.unrecorded().dialect.grammar, &snippet.text) else {
             return;
         };
         let body = tree

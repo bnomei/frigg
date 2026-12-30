@@ -131,15 +131,22 @@ impl<'a> HeuristicReferenceResolver<'a> {
 
     /// Excludes the target's declaration line from lexical matches.
     pub fn ingest_source(&mut self, path: &Path, source: &str) {
+        let rattle = path.extension().is_some_and(|extension| extension == "rt");
         if !is_identifier_token(&self.target_symbol.name)
             || (self.blood_target.is_some() && !is_blood_path(path))
+            || (self.target_symbol.language == SymbolLanguage::Rattle) != rattle
         {
             return;
         }
-        let goose_mentions = self
+        let program_mentions = self
             .goose_references
             .as_ref()
-            .map(|references| references.offsets_in(path, source));
+            .map(|references| references.offsets_in(path, source))
+            .or_else(|| {
+                rattle.then(|| {
+                    crate::languages::rattle_program_names(source, &self.target_symbol.name)
+                })
+            });
 
         let symbols_for_path = self
             .symbols_by_path
@@ -188,7 +195,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
                     }
                 }
 
-                if let Some(mentions) = &goose_mentions {
+                if let Some(mentions) = &program_mentions {
                     let line_start = line.as_ptr() as usize - source.as_ptr() as usize;
                     if !mentions.contains(&(line_start + column - 1)) {
                         continue;

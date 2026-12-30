@@ -173,6 +173,13 @@ impl<'tree> Node<'tree> {
         self.index as usize
     }
 
+    /// The grammar that assigned this node its numeric kind.
+    #[inline]
+    #[must_use]
+    pub fn language(&self) -> Language {
+        self.tree.language
+    }
+
     /// The name of the node in the grammar. Tokens without a name have their text.
     #[inline]
     #[must_use]

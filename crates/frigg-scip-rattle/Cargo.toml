@@ -1,0 +1,20 @@
+[package]
+name = "frigg-scip-rattle"
+authors.workspace = true
+categories.workspace = true
+description = "Incremental source navigation for Rattle programs and modules."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-python.workspace = true
+frigg-grammar-rattle.workspace = true
+frigg-scip.workspace = true
+frigg-scip-rust.workspace = true
+frigg-syntax.workspace = true

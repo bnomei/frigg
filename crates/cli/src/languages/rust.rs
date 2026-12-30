@@ -136,10 +136,15 @@ impl RustExternalModule {
             base.push(stem);
         }
         base.push(symbol.name.trim_start_matches("r#"));
+        let extension = symbol.path.extension()?;
         paths
-            .binary_search(&base.with_extension("rs"))
+            .binary_search(&base.with_extension(extension))
             .ok()
-            .xor(paths.binary_search(&base.join("mod.rs")).ok())
+            .xor(
+                paths
+                    .binary_search(&base.join("mod").with_extension(extension))
+                    .ok(),
+            )
     }
 }
 
@@ -281,7 +286,7 @@ pub(crate) fn heuristic_implementation_candidates<'a>(
 
     let mut matches = Vec::new();
     for symbol in symbols {
-        if symbol.kind != SymbolKind::Impl {
+        if symbol.kind != SymbolKind::Impl || symbol.language != target_symbol.language {
             continue;
         }
 
@@ -382,7 +387,10 @@ pub(crate) fn analyze_indexed_source(
             .then(left.index.cmp(&right.index))
     });
 
-    let (file_gate, module_gates) = rust_inner_test_gates(source).unwrap_or_default();
+    let (file_gate, module_gates) = entries
+        .first()
+        .and_then(|entry| rust_inner_test_gates(source, symbols[entry.index].language))
+        .unwrap_or_default();
     let file_context = RustSymbolContext {
         inside_cfg_test: file_gate,
         ..RustSymbolContext::default()
@@ -454,6 +462,9 @@ pub(crate) fn implementation_candidates_from_facts<'a>(
         let Some(source_symbol) = symbols.get(fact.source_symbol_index) else {
             continue;
         };
+        if source_symbol.language != target_symbol.language {
+            continue;
+        }
 
         if target_is_trait {
             let Some(implemented_trait) = fact.trait_name.as_deref() else {
@@ -501,10 +512,14 @@ pub(crate) fn navigation_query_hint_from_source(
     line: usize,
     column: usize,
 ) -> Option<RustNavigationQueryHint> {
-    let mut parser = parser_for_path(SymbolLanguage::Rust, path).ok()?;
+    let language = SymbolLanguage::from_path(path)?;
+    let mut parser = parser_for_path(language, path).ok()?;
     let tree = parser.parse(source)?;
     let offset = byte_offset_for_line_column(source, line, column)?;
     let focus = rust_focus_node_for_offset(tree.root_node(), offset);
+    if language == SymbolLanguage::Rattle && !super::rattle::is_program_name(focus) {
+        return None;
+    }
 
     let mut ancestors = Vec::new();
     let mut cursor = Some(focus);
@@ -550,7 +565,7 @@ pub(crate) fn name_after_keyword<'a>(
     column: usize,
 ) -> Option<(usize, &'a str)> {
     let offset = byte_offset_for_line_column(source, line, column)?;
-    let tree = parser_for_path(SymbolLanguage::Rust, path)
+    let tree = parser_for_path(SymbolLanguage::from_path(path)?, path)
         .ok()?
         .parse(source)?;
     // Look inside the keyword, not at the inclusive end of a preceding comment.
@@ -584,7 +599,7 @@ pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> 
     let near = source.as_bytes().get(offset.saturating_sub(WORD.len())..)?;
     let mut words = near.windows(WORD.len()).take(WORD.len() + 1);
     words.find(|word| *word == WORD.as_bytes())?;
-    let mut parser = parser_for_path(SymbolLanguage::Rust, path).ok()?;
+    let mut parser = parser_for_path(SymbolLanguage::from_path(path)?, path).ok()?;
     let tree = parser.parse(source)?;
     let word = rust_focus_node_for_offset(tree.root_node(), offset);
     let is_name = matches!(word.kind(), "identifier" | "type_identifier");
@@ -605,7 +620,7 @@ pub(crate) fn whole_item_macro<'a>(
     column: usize,
 ) -> Option<&'a str> {
     let offset = byte_offset_for_line_column(source, line, column)?;
-    let tree = parser_for_path(SymbolLanguage::Rust, path)
+    let tree = parser_for_path(SymbolLanguage::from_path(path)?, path)
         .ok()?
         .parse(source)?;
     let name = rust_focus_node_for_offset(tree.root_node(), offset);
@@ -1092,7 +1107,10 @@ fn rust_focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
 
 /// Inner attributes gate their entire file or inline module, not the next item.
 /// Check only the opening attributes of each scope, never strings or macro bodies.
-fn rust_inner_test_gates(source: &str) -> Option<(bool, BTreeSet<usize>)> {
+fn rust_inner_test_gates(
+    source: &str,
+    language: SymbolLanguage,
+) -> Option<(bool, BTreeSet<usize>)> {
     // Reparse only files with a possible support gate, not every file with a cfg_attr.
     if !source
         .split("#![")
@@ -1102,9 +1120,7 @@ fn rust_inner_test_gates(source: &str) -> Option<(bool, BTreeSet<usize>)> {
     {
         return None;
     }
-    let tree = parser_for_language(SymbolLanguage::Rust)
-        .ok()?
-        .parse(source)?;
+    let tree = parser_for_language(language).ok()?.parse(source)?;
     let gated = |scope: Node<'_>| {
         scope
             .named_children()

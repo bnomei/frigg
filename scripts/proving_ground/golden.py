@@ -84,6 +84,7 @@ ADDED_SOURCE = {
     "roc": "\nfrigg_proving_added = |value| value + 1\n",
     "blood": "\npub fn frigg_proving_added(value: u64) -> u64 { value + 1 }\n",
     "goose": "\nfn frigg_proving_added(value: i64) -> i64 { return value + 1; }\n",
+    "rattle": "\npub fn frigg_proving_added(value: u64) -> u64 ensures { result ≡ value } { value }\n",
 }
 
 

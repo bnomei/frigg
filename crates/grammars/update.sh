@@ -7,6 +7,7 @@
 #
 # Requires git and cargo. A `generator` pin also requires npx to build parser.c.
 # A `grammar` entry names the upstream source for the local grammar.js override.
+# `extends` makes another local grammar available to that override.
 # After editing the override, rerun this script without a commit.
 #
 # For external scanners, the upstream diff runs after writing the parser and
@@ -24,10 +25,11 @@ fetch() { git -C "$1" fetch --quiet --depth 1 --filter=blob:none origin "$2"; }
 
 update() {
   local language="$1" crate="$here/$1" source="$work/$1"
-  local commit="${2:-$(field "$1" commit)}" generator directory grammar scanner translated from to
+  local commit="${2:-$(field "$1" commit)}" generator directory grammar scanner translated from to base
   generator="$(field "$language" generator)"
   grammar="$(field "$language" grammar)"
   scanner="$(field "$language" scanner)"
+  base="$(field "$language" extends)"
 
   git init --quiet "$source"
   git -C "$source" remote add origin "$(field "$language" repository)"
@@ -41,6 +43,10 @@ update() {
         [[ -e "$source/$directory/tree-sitter.json" ]] ||
           git -C "$source" checkout --quiet "$commit" -- tree-sitter.json
         cp "$crate/grammar.js" "$source/$directory/"
+        if [[ -n "$base" ]]; then
+          mkdir -p "$work/$base"
+          cp "$here/$base/grammar.js" "$work/$base/"
+        fi
       fi
       (cd "$source/$directory" && npx --yes "$generator" generate --abi 15)
     done < <(field "$language" directory)

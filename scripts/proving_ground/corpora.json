@@ -9,6 +9,7 @@
     {"slug": "android/nowinandroid", "url": "https://github.com/android/nowinandroid", "commit": "2982e63cb691ad49cd009aab43dc206fee6699c2", "files": 715, "languages": {"kotlin": 350}, "tier": "full"},
     {"slug": "anomalyco/blood", "url": "https://github.com/anomalyco/blood", "commit": "a063899b551315d6c1f7d45cb735c668f032b554", "files": 7715, "languages": {"blood": 6339, "typescript": 87, "rust": 13, "go": 13, "lua": 5, "java": 4}, "tier": "full"},
     {"slug": "anomalyco/thorn", "url": "https://github.com/anomalyco/thorn", "commit": "09cbc7b63f8d21a33768423d40206fd404f372fa", "files": 182, "languages": {"blood": 37, "go": 2, "python": 1}, "tier": "full"},
+    {"slug": "anthropics/rattle", "url": "https://github.com/anthropics/rattle", "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56", "files": 59151, "languages": {"rattle": 8002, "rust": 2057, "python": 74, "java": 1}, "tier": "full"},
     {"slug": "astral-sh/ruff", "url": "https://github.com/astral-sh/ruff", "commit": "1bc40e755464d5e39792f956cbdb7e1f42545281", "files": 9565, "languages": {"rust": 2064, "python": 1869, "typescript": 53}, "tier": "full"},
     {"slug": "bagisto/bagisto", "url": "https://github.com/bagisto/bagisto", "commit": "4be81120c8b133a7732ff1cf1f28c74ea7b8d7e3", "files": 4441, "languages": {"php": 2667, "blade": 573, "typescript": 310}, "tier": "full"},
     {"slug": "BenGFly/retina", "url": "https://github.com/BenGFly/retina", "commit": "f131d6615f0762b4f7fc7999925e65d26977a39c", "files": 428, "languages": {"blood": 135, "python": 23}, "tier": "full"},

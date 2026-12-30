@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn types_that_share_too_many_parts_are_not_sound() {
         let text = "const ONE: u8 = 1;";
-        let tree = parse(text).expect("this is Rust");
+        let tree = parse(frigg_grammar_rust::LANGUAGE.into(), text).expect("this is Rust");
         let is_sound = |shares: u32| {
             let mut file = read_items(tree.root_node(), text, &Origin::Offset(0));
             let first = file.ast.types.len() as u32;

@@ -22,7 +22,7 @@ QUESTIONS_PER_SESSION = 4
 CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
 # Generator IDs in .frigg/precise.json. The Rust registry test reads this list directly.
-OWN_GENERATORS = ["rust", "go", "typescript", "kotlin", "lua", "goose", "roc", "nim", "php", "python", "blood"]
+OWN_GENERATORS = ["rust", "go", "typescript", "kotlin", "lua", "goose", "roc", "nim", "php", "python", "blood", "rattle"]
 # Java and Kotlin share a generator, as do Blade and PHP.
 SHARED_GENERATORS = {"java": "kotlin", "blade": "php"}
 # During a precise rebuild the server can report temporary status fields and

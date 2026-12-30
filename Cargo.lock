@@ -724,6 +724,7 @@ dependencies = [
  "frigg-grammar-nim",
  "frigg-grammar-php",
  "frigg-grammar-python",
+ "frigg-grammar-rattle",
  "frigg-grammar-roc",
  "frigg-grammar-rust",
  "frigg-grammar-typescript",
@@ -737,6 +738,7 @@ dependencies = [
  "frigg-scip-nim",
  "frigg-scip-php",
  "frigg-scip-python",
+ "frigg-scip-rattle",
  "frigg-scip-roc",
  "frigg-scip-rust",
  "frigg-scip-typescript",
@@ -846,6 +848,14 @@ dependencies = [
 name = "frigg-grammar-python"
 version = "0.11.0"
 dependencies = [
+ "frigg-syntax-tables",
+]
+
+[[package]]
+name = "frigg-grammar-rattle"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-rust",
  "frigg-syntax-tables",
 ]
 
@@ -984,6 +994,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-rattle"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-python",
+ "frigg-grammar-rattle",
+ "frigg-scip",
+ "frigg-scip-rust",
+ "frigg-syntax",
+]
+
+[[package]]
 name = "frigg-scip-roc"
 version = "0.11.0"
 dependencies = [
@@ -1029,6 +1050,7 @@ dependencies = [
  "frigg-grammar-nim",
  "frigg-grammar-php",
  "frigg-grammar-python",
+ "frigg-grammar-rattle",
  "frigg-grammar-roc",
  "frigg-grammar-rust",
  "frigg-grammar-typescript",

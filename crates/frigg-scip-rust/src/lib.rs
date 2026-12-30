@@ -33,4 +33,5 @@ mod toml;
 mod types;
 mod work;
 
-pub use language::Rust;
+pub use cargo::Workspace;
+pub use language::{Answer, Dialect, Facts, Known, Question, Rust, resolve};

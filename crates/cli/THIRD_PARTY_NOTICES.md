@@ -22,11 +22,14 @@ Grammars, in `crates/grammars`. The commit of each is in its `UPSTREAM` file:
 | `frigg-grammar-nim` | <https://github.com/alaviss/tree-sitter-nim> | 2022, 2023 Leorize | MPL-2.0 |
 | `frigg-grammar-php` | <https://github.com/tree-sitter/tree-sitter-php> | 2017 Josh Vera, GitHub; 2019 Max Brunsfeld, Amaan Qureshi, Christian Frøystad, Caleb White | MIT |
 | `frigg-grammar-python` | <https://github.com/tree-sitter/tree-sitter-python> | 2016 Max Brunsfeld | MIT |
+| `frigg-grammar-rattle` | Frigg's extension of <https://github.com/tree-sitter/tree-sitter-rust> | 2017 Maxim Sokolov | MIT |
 | `frigg-grammar-roc` | <https://github.com/faldor20/tree-sitter-roc> | 2024 Eli Dowling | MIT |
 | `frigg-grammar-rust` | <https://github.com/tree-sitter/tree-sitter-rust> | 2017 Maxim Sokolov | MIT |
 | `frigg-grammar-typescript` | <https://github.com/tree-sitter/tree-sitter-typescript> and <https://github.com/tree-sitter/tree-sitter-javascript> | 2017 and 2014 Max Brunsfeld | MIT |
 
 The scanners of the Python, Rust and TypeScript grammars are Mesquite's translations.
+Rattle reuses the Rust scanner outside embedded proof text. Its additional rules follow the
+[Rattle language reference](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/REFERENCE.md).
 
 Frigg changed the Blood, Go, Kotlin, PHP, Roc, Rust and TypeScript grammars, to read more of the
 code that each language's own compiler accepts. The changes are in `grammar.js`, and for Blood,

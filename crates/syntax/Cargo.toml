@@ -27,6 +27,7 @@ frigg-grammar-lua = { path = "../grammars/lua" }
 frigg-grammar-nim = { path = "../grammars/nim" }
 frigg-grammar-php = { path = "../grammars/php" }
 frigg-grammar-python = { path = "../grammars/python" }
+frigg-grammar-rattle = { path = "../grammars/rattle" }
 frigg-grammar-roc = { path = "../grammars/roc" }
 frigg-grammar-rust = { path = "../grammars/rust" }
 frigg-grammar-typescript = { path = "../grammars/typescript" }

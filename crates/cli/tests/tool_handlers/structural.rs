@@ -4,6 +4,110 @@ use super::*;
 use frigg::mcp::types::{StructuralAnchorSelection, StructuralResultMode};
 
 #[tokio::test]
+async fn rattle_outlines_and_queries_distinguish_contracts_from_calls() {
+    use serde_json::{from_value, json};
+
+    let root = temp_workspace_root("rattle-contracts");
+    let path = "src/ledger.rt";
+    fs::create_dir_all(root.join("src")).expect("create source directory");
+    fs::write(
+        root.join(path),
+        "pub struct Book { pub pages: u32, ghost proof: { True } }\n\
+        impl Book {\n\
+            pub fn post(&self)\n\
+            requires { check() }\n\
+            { prove! { check() }; check(); }\n\
+        }\n\
+        fn check() {}\n",
+    )
+    .expect("Rattle module");
+    fs::write(root.join("src/ledger_test.rt"), "fn check() {}").expect("test module");
+    fs::write(root.join("src/ledger.rs"), "fn check() {}").expect("unrelated Rust");
+    let server = server_for_workspace_root(&root).await;
+    let files = server
+        .list_files(Parameters(ListFilesParams {
+            language: Some("rt".into()),
+            path_class: Some(SearchSymbolPathClass::Support),
+            ..Default::default()
+        }))
+        .await
+        .expect("Rattle test filter")
+        .0
+        .files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "src/ledger_test.rt");
+    let outline = server
+        .document_symbols(Parameters(DocumentSymbolsParams {
+            path: path.into(),
+            top_level_only: Some(false),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("Rattle outline")
+        .0
+        .symbols;
+    let children = |name| {
+        &outline
+            .iter()
+            .find(|item| item.symbol == name)
+            .expect("container")
+            .children
+    };
+    assert_eq!(children("Book").len(), 1);
+    assert_eq!(children("Book")[0].symbol, "pages");
+    assert_eq!(children("impl Book")[0].symbol, "post");
+    let methods = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "crate::ledger::Book::post".into(),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("qualified method")
+        .0
+        .matches;
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].signature.as_deref(), Some("ledger::Book::post"));
+    let tree = server
+        .inspect_syntax_tree(Parameters(
+            from_value(json!({
+                "path": path, "line": 4, "column": 13
+            }))
+            .expect("inspect parameters"),
+        ))
+        .await
+        .expect("inspect proof")
+        .0;
+    assert_eq!(tree.language, "rattle");
+    assert!(
+        tree.ancestors
+            .iter()
+            .any(|node| node.kind == "contract_clause")
+    );
+    for (language, query, line) in [
+        ("rt", "(contract_clause body: (proof_block) @condition)", 4),
+        ("rattle", "(call_expression) @call", 5),
+    ] {
+        let result = server
+            .search_structural(Parameters(
+                from_value(json!({
+                    "language": language, "query": query
+                }))
+                .expect("query parameters"),
+            ))
+            .await
+            .expect("Rattle syntax query")
+            .0;
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].path, path);
+        assert_eq!(result.matches[0].line, line);
+        assert_eq!(result.metadata.expect("metadata")["language"], "rattle");
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn search_structural_returns_deterministic_rust_matches() {
     let server = server_for_fixture().await;
     let repository_id = public_repository_id(&server).await;
@@ -505,7 +609,8 @@ async fn search_structural_rejects_unsupported_language_with_typed_error() {
             "roc",
             "nim",
             "blood",
-            "goose"
+            "goose",
+            "rattle"
         ])
     );
 }

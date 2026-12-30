@@ -1,0 +1,13 @@
+repository: https://github.com/tree-sitter/tree-sitter-rust
+version: 0.24.2
+commit: 77a3747266f4d621d0757825e6b11edcbf991ca5
+directory: .
+generator: tree-sitter-cli@0.25.8
+grammar: grammar.js
+extends: rust
+parser: src/parser.c src
+copy: LICENSE LICENSE
+
+Rattle rules written for Frigg from the guide, reference and examples of
+https://github.com/anthropics/rattle at 3237c1496bb7566637d2bacf51c67d8c984d4e56.
+Regenerate after changes to either grammar with `crates/grammars/update.sh rattle`.

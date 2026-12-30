@@ -42,11 +42,11 @@ pub(crate) fn resolve_file<'p>(
         out: Links::default(),
         definitions: Vec::new(),
     };
-    let Some((tree, left_out)) = parse_file(text) else {
+    let project = view.unrecorded();
+    let Some((tree, left_out)) = parse_file(project.dialect.grammar, text) else {
         return FileLinks::default();
     };
     let mut origin = Origin::Offset(0);
-    let project = view.unrecorded();
     for unit in project.units_in_file(file) {
         let snippet;
         let (tree, text) = match unit.call {
@@ -56,7 +56,7 @@ pub(crate) fn resolve_file<'p>(
                     continue;
                 };
                 snippet = expanded;
-                let Some(tree) = parse(&snippet.text) else {
+                let Some(tree) = parse(project.dialect.grammar, &snippet.text) else {
                     continue;
                 };
                 origin = snippet.origin;

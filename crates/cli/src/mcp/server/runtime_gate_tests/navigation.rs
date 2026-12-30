@@ -815,7 +815,7 @@ fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
 
 #[test]
 fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
-    const FILES: [(&str, &[&str]); 14] = [
+    const FILES: [(&str, &[&str]); 15] = [
         ("README.md", &["# One\n", "# Two\n"]),
         ("src/a.rs", RUST),
         ("src/b.rs", RUST),
@@ -833,6 +833,14 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
         ("shop/total.blood", BLOOD),
         ("bank/account.goose", GOOSE),
         ("bank/main.goose", GOOSE),
+        (
+            "src/ledger.rt",
+            &[
+                "pub struct Book; impl Book { fn read(&self) ensures { True } {} }",
+                "mod inner { pub fn write() { prove! { read() }; } }",
+                "",
+            ],
+        ),
     ];
     const RUST: &[&str] = &[
         "pub trait Send {}\npub struct Mail;\nimpl Send for Mail {}\n",

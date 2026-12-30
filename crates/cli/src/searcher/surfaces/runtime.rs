@@ -293,10 +293,10 @@ pub(in crate::searcher) fn is_roc_entrypoint_runtime_path(path: &str) -> bool {
         || normalized.ends_with("/platform/main.roc")
 }
 
-pub(in crate::searcher) fn is_blood_or_goose_entrypoint_runtime_path(path: &str) -> bool {
+fn is_named_main_runtime_path(path: &str) -> bool {
     let normalized = &*lower_path(path);
     let file_name = normalized.rsplit('/').next().unwrap_or_default();
-    matches!(file_name, "main.blood" | "main.goose")
+    matches!(file_name, "main.blood" | "main.goose" | "main.rt")
         && !is_test_support_path(normalized)
         && !is_example_support_path(normalized)
         && !is_bench_support_path(normalized)
@@ -354,7 +354,7 @@ pub(in crate::searcher) fn is_entrypoint_runtime_path(path: &str) -> bool {
     let normalized = &*lower_path(normalized);
     is_go_entrypoint_runtime_path(normalized)
         || is_roc_entrypoint_runtime_path(normalized)
-        || is_blood_or_goose_entrypoint_runtime_path(normalized)
+        || is_named_main_runtime_path(normalized)
         || is_lua_entrypoint_runtime_path(normalized)
         || is_python_entrypoint_runtime_path(normalized)
         || is_typescript_entrypoint_runtime_path(normalized)

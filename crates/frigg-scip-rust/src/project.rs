@@ -360,6 +360,7 @@ pub(crate) struct ImplHeader {
 }
 
 pub(crate) struct Project {
+    pub dialect: crate::Dialect,
     pub names: Names,
     pub files: Vec<String>,
     pub workspace: Workspace,
@@ -502,6 +503,7 @@ const MAX_SUPERS: usize = 200;
 impl Project {
     /// Requires path-sorted source declarations for file ID lookup.
     pub(crate) fn new(
+        dialect: crate::Dialect,
         workspace: Workspace,
         standard_library: FileItems,
         sources: Vec<(String, FileItems)>,
@@ -509,6 +511,7 @@ impl Project {
         work: &Work,
     ) -> Self {
         let project = Self {
+            dialect,
             names: Names::default(),
             files: Vec::with_capacity(sources.len()),
             workspace,
@@ -1308,7 +1311,9 @@ impl Project {
             return None;
         }
         // Accept inferred external declarations only if they parse as items.
-        let has_error = parse(&snippet.text)?.root_node().has_error();
+        let has_error = parse(self.dialect.grammar, &snippet.text)?
+            .root_node()
+            .has_error();
         (!has_error).then_some(snippet)
     }
 
@@ -1526,7 +1531,9 @@ impl Builder<'_> {
                             .is_some_and(|rest| rest.starts_with('/'))
                 })
                 .max_by_key(|(_, package)| package.directory.len());
-            let name = file_name(&path).trim_end_matches(".rs").replace('-', "_");
+            let name = file_name(&path)
+                .trim_end_matches(self.project.dialect.extension)
+                .replace('-', "_");
             let target = Target {
                 kind: TargetKind::Loose,
                 name,
@@ -1548,10 +1555,11 @@ impl Builder<'_> {
         let path = self.project.files[file as usize].clone();
         let is_root = self.project.module(module).parent.is_none();
         let name = file_name(&path);
-        let directory = if is_root || name == "mod.rs" {
+        let extension = self.project.dialect.extension;
+        let directory = if is_root || name.strip_suffix(extension) == Some("mod") {
             parent(&path).to_owned()
         } else {
-            path.trim_end_matches(".rs").to_owned()
+            path.trim_end_matches(extension).to_owned()
         };
         self.project.modules[module.0 as usize].directory = directory.as_str().into();
         let condition = self.project.units[file as usize + 1].items.cfg.as_deref();
@@ -1778,6 +1786,7 @@ impl Builder<'_> {
         if is_inline || self.project.module(scope).depth >= MAX_MODULE_DEPTH {
             return self.add_module(new(None));
         }
+        let extension = self.project.dialect.extension;
         let candidates = match path {
             // Explicit paths are relative to the source file, not its child module directory.
             Some(path) => {
@@ -1796,14 +1805,17 @@ impl Builder<'_> {
                 vec![join(base, path)]
             }
             None => vec![
-                join(directory, &format!("{written}.rs")),
-                join(directory, &format!("{written}/mod.rs")),
+                join(directory, &format!("{written}{extension}")),
+                join(directory, &format!("{written}/mod{extension}")),
             ],
         };
-        let found = candidates
+        let mut matches = candidates
             .iter()
-            .find_map(|path| self.file_numbers.get(path));
-        let found = found.copied();
+            .filter_map(|path| self.file_numbers.get(path));
+        let found = matches
+            .next()
+            .copied()
+            .filter(|_| extension == ".rs" || matches.next().is_none());
         // Multiple targets can include a file, but resolution assigns it one module.
         if let Some(existing) = found.and_then(|file| self.project.module_of_file[file as usize]) {
             return existing;
@@ -2178,6 +2190,17 @@ impl Builder<'_> {
         self.work.spend(calls.len());
         let mut has_changed = false;
         for (module, def) in calls {
+            let file = self.project.file_of(def);
+            let limit = self.project.dialect.max_item_expansions_per_file;
+            if self
+                .project
+                .expanded_units
+                .get(&file)
+                .is_some_and(|units| units.len() >= limit)
+            {
+                self.unread.push((module, def));
+                continue;
+            }
             let item = self.project.item(def);
             if let ItemData::MacroCall { path, .. } = &item.data
                 && only_known
@@ -2192,7 +2215,7 @@ impl Builder<'_> {
             let depth = self.project.unit_of(def).depth;
             let snippet = self.project.expand_call(module, def, self.work);
             let items = snippet.and_then(|snippet| {
-                let tree = parse(&snippet.text)?;
+                let tree = parse(self.project.dialect.grammar, &snippet.text)?;
                 Some(read_items(tree.root_node(), &snippet.text, &snippet.origin))
             });
             let Some(mut items) = items.filter(|items| !items.items.is_empty()) else {
@@ -2200,7 +2223,6 @@ impl Builder<'_> {
                 continue;
             };
             items.rename(&mut self.project.names);
-            let file = self.project.file_of(def);
             let removal = self.project.def(def).removal;
             let directory = self.project.module(module).directory.as_ref().into();
             let unit = self.add_unit(file, items, depth + 1, Some(def));
@@ -2482,15 +2504,19 @@ impl Project {
                     is_negative: false,
                 } => {
                     let head = self.head_of(id, ty, 0);
-                    // An unresolved concrete type is not a blanket impl.
-                    if head.is_none() && !self.is_open_type(id, ty) {
-                        continue;
-                    }
                     let header = ImplHeader {
                         implemented: implemented.and_then(|path| self.trait_at(id, path)),
                         is_trait: implemented.is_some(),
                         head,
                     };
+                    // Keep the trait link for navigation without dispatching an
+                    // unresolved concrete receiver as a blanket impl.
+                    if head.is_none() && !self.is_open_type(id, ty) {
+                        if header.implemented.is_some() {
+                            self.headers.insert(id, header);
+                        }
+                        continue;
+                    }
                     headers.push((id, header));
                 }
                 ItemData::Struct { ref derives, .. } | ItemData::Enum { ref derives, .. } => {

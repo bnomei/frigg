@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use frigg_grammar_rust::LANGUAGE;
-use frigg_syntax::{Node, Parser, Tree};
+use frigg_syntax::{Language, Node, Parser, Tree};
 
 use crate::ast::Span;
 
@@ -51,6 +51,7 @@ node_kinds! {
     ContinueExpression = "continue_expression",
     Crate = "crate",
     DeclarationList = "declaration_list",
+    DoExpression = "do_expression",
     DynamicType = "dynamic_type",
     ElseClause = "else_clause",
     EmptyStatement = "empty_statement",
@@ -253,6 +254,14 @@ impl<'t> NodeExt<'t> for Node<'t> {
         if self.is_error() {
             return Kind::Error;
         }
+        // A derived grammar shares node names, not Rust's numeric kind IDs.
+        if self.language() != LANGUAGE.into() {
+            return if self.is_named() {
+                kind_from_name(self.kind())
+            } else {
+                Kind::Other
+            };
+        }
         let kind = kinds().get(usize::from(self.kind_id()));
         kind.copied().unwrap_or(Kind::Other)
     }
@@ -290,14 +299,14 @@ impl<'t> NodeExt<'t> for Node<'t> {
 pub(crate) const MAX_DEPTH: usize = 400;
 
 /// Parse expansion text without retaining identifiers from skipped subtrees.
-pub(crate) fn parse(text: &str) -> Option<Tree> {
-    parse_file(text).map(|(tree, _)| tree)
+pub(crate) fn parse(language: Language, text: &str) -> Option<Tree> {
+    parse_file(language, text).map(|(tree, _)| tree)
 }
 
 /// Return skipped identifier spans alongside the bounded tree. Reject the file
 /// if one replacement pass still leaves excessively deep subtrees.
-pub(crate) fn parse_file(text: &str) -> Option<(Tree, Vec<Span>)> {
-    let tree = parse_all(text)?;
+pub(crate) fn parse_file(language: Language, text: &str) -> Option<(Tree, Vec<Span>)> {
+    let tree = parse_all(language, text)?;
     let deep = find_deep(&tree);
     if deep.is_empty() {
         return Some((tree, Vec::new()));
@@ -318,7 +327,7 @@ pub(crate) fn parse_file(text: &str) -> Option<(Tree, Vec<Span>)> {
         let inside = node.descendants().filter(|node| node.k().is_name());
         names.extend(inside.map(NodeExt::place));
     }
-    let tree = parse_all(std::str::from_utf8(&left).ok()?)?;
+    let tree = parse_all(language, std::str::from_utf8(&left).ok()?)?;
     find_deep(&tree).is_empty().then_some((tree, names))
 }
 
@@ -360,9 +369,15 @@ fn find_deep(tree: &Tree) -> Vec<Node<'_>> {
     deep
 }
 
-fn parse_all(text: &str) -> Option<Tree> {
+fn parse_all(language: Language, text: &str) -> Option<Tree> {
     thread_local! {
-        static PARSER: RefCell<Parser> = RefCell::new(Parser::new(LANGUAGE.into()));
+        static PARSER: RefCell<Option<Parser>> = const { RefCell::new(None) };
     }
-    PARSER.with_borrow_mut(|parser| parser.parse(text))
+    PARSER.with_borrow_mut(|slot| {
+        let parser = match slot {
+            Some(parser) if parser.language() == language => parser,
+            _ => slot.insert(Parser::new(language)),
+        };
+        parser.parse(text)
+    })
 }

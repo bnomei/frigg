@@ -1,0 +1,16 @@
+[package]
+name = "frigg-grammar-rattle"
+description = "The Rattle grammar for Frigg's Rust syntax runtime."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-rust.workspace = true
+frigg-syntax-tables = { path = "../../syntax-tables", version = "0.11.0" }

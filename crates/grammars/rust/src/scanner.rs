@@ -339,6 +339,7 @@ impl ExternalScanner for Scanner {
     }
 }
 
-pub(crate) fn create() -> Box<dyn ExternalScanner> {
+/// For grammars that extend Rust's external token list in order, including Rattle.
+pub fn create() -> Box<dyn ExternalScanner> {
     Box::new(Scanner::default())
 }

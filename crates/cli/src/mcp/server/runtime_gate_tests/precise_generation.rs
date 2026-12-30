@@ -3579,6 +3579,93 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
 }
 
 #[test]
+fn rattle_navigation_follows_program_imports_but_not_proof_text() {
+    let path = "src/lib.rt";
+    let source = "mod ledger;\n\
+                  use ledger::post as record;\n\
+                  ghost { from specs.Ledger use post };\n\
+                  pub fn run()\n\
+                  requires { post() } ensures { record() }\n\
+                  {\n\
+                      prove! { post() };\n\
+                      record();\n\
+                      missing::post();\n\
+                  }\n";
+    let files = [
+        (path, source),
+        ("src/ledger.rt", "pub fn post() {}\n"),
+        ("src/lib.rs", "pub fn post() {}\n"),
+    ];
+    with_indexed_files(&files, |server| {
+        let at = |line, name| json!({"path": path, "line": line, "column": column_of(source, line, name)});
+        let answers = navigation_answers(server, &at(8, "record"));
+        let matches = |tool| {
+            answers
+                .iter()
+                .find(|(name, _)| *name == tool)
+                .expect("navigation answer")
+                .1["matches"]
+                .as_array()
+                .expect("navigation matches")
+        };
+        let definitions = matches("go_to_definition");
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0]["path"], "src/ledger.rt");
+        assert_eq!(definitions[0]["precision"], "precise");
+        let mut references = matches("find_references")
+            .iter()
+            .map(|hit| {
+                (
+                    hit["path"].as_str().expect("path"),
+                    hit["line"].as_u64().expect("line"),
+                    hit["column"].as_u64().expect("column"),
+                )
+            })
+            .collect::<Vec<_>>();
+        references.sort_unstable();
+        assert_eq!(
+            references,
+            [
+                ("src/ledger.rt", 1, 8),
+                (path, 2, 13),
+                (path, 2, 21),
+                (path, 8, 1)
+            ]
+        );
+        let callers = matches("incoming_calls");
+        assert_eq!(callers.len(), 1);
+        assert_eq!(callers[0]["source_symbol"], "run");
+        assert_eq!(callers[0]["call_line"], 8);
+        let run = navigation_answers(server, &at(4, "run"));
+        let calls = run
+            .iter()
+            .find(|(name, _)| *name == "outgoing_calls")
+            .expect("outgoing calls")
+            .1["matches"]
+            .as_array()
+            .expect("call matches");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["target_symbol"], "post");
+        assert_eq!(calls[0]["call_line"], 8);
+        for (line, name) in [
+            (3, "post"),
+            (5, "post"),
+            (5, "record"),
+            (7, "post"),
+            (9, "post"),
+        ] {
+            for (tool, answer) in navigation_answers(server, &at(line, name)) {
+                assert_eq!(
+                    answer["matches"],
+                    json!([]),
+                    "{tool} at {line}:{name}: {answer}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn goose_implicit_block_parameters_have_no_source_declaration_or_shared_references() {
     use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
 
