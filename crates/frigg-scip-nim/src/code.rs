@@ -101,16 +101,19 @@ impl<'a, 'p> Engine<'a, 'p> {
         }))
     }
 
-    pub(crate) fn declare_local(&mut self, node: Node<'_>, kind: SymbolKind, ty: Ty, is_var: bool) {
+    pub(crate) fn declare_local(
+        &mut self,
+        node: Node<'_>,
+        kind: SymbolKind,
+        ty: Ty,
+        is_var: bool,
+    ) -> Option<Id> {
         let node = match node.k() {
-            Kind::Exported => match node.parts().next() {
-                Some(name) => name,
-                None => return,
-            },
+            Kind::Exported => node.parts().next()?,
             _ => node,
         };
         if !node.is_name() || self.placeholder(node) {
-            return;
+            return None;
         }
         let name = self.name_in(node);
         let twin = self.twin(name).map(|twin| (twin.id, twin.meaning.clone()));
@@ -124,6 +127,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             .for_each(|twin| meaning.join(&twin, self.budget()));
         let decl = self.local_decl(id, name, meaning);
         self.bind_decl(decl);
+        Some(id)
     }
 
     pub(crate) fn define(&mut self, node: Node<'_>, id: Id, kind: SymbolKind, ty: &Ty) {
@@ -242,6 +246,28 @@ impl<'a, 'p> Engine<'a, 'p> {
                 found.push((name, path.to_vec()));
             },
         );
+        // Read `let arg = arg` before the new local shadows the macro parameter.
+        let mut alias = if !self.splice_objects.is_empty()
+            && section == Kind::Let
+            && self.macros == 0
+            && self.branches.is_empty()
+            && self.placeholders.is_empty()
+            && !node.has_error()
+            && node.field("type").is_none()
+            && let [(name, path)] = found.as_slice()
+            && name.k() == Kind::Identifier
+            && path.is_empty()
+            && !names
+                .parts()
+                .any(|symbol| symbol.part(Kind::Pragmas).is_some())
+            && let Some(source) = node.field("value")
+            && source.k() == Kind::Identifier
+        {
+            let candidates = self.candidates(self.name_in(source), false);
+            self.splice_object(&candidates)
+        } else {
+            None
+        };
         for (name, path) in found {
             let ty = path
                 .iter()
@@ -266,7 +292,10 @@ impl<'a, 'p> Engine<'a, 'p> {
                 Kind::Const => SymbolKind::Constant,
                 _ => SymbolKind::Variable,
             };
-            self.declare_local(name, kind, ty, section == Kind::Var);
+            let id = self.declare_local(name, kind, ty, section == Kind::Var);
+            if let (Some(id), Some(object)) = (id, alias.take()) {
+                self.splice_objects.insert(id, object);
+            }
         }
     }
 
@@ -463,9 +492,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             .flat_map(NodeExt::parts);
         let mut bound = 0;
         for part in parameters.filter(|part| part.k() == Kind::Parameter) {
-            part.field("type")
-                .into_iter()
-                .for_each(|ty| _ = self.item_type(ty));
+            let written = part.field("type").map(|ty| self.item_type(ty));
             if let Some(value) = part.field("value") {
                 let known = routine.parameters.get(bound);
                 let ty = known.map_or(Ty::Unknown, |known| known.ty.with(&[], self.budget()));
@@ -476,6 +503,22 @@ impl<'a, 'p> Engine<'a, 'p> {
                 .part(Kind::Symbols)
                 .map_or(0, |names| names.parts().count());
             for parameter in routine.parameters.iter().skip(bound).take(count) {
+                // Macro code sees NimNode. Only a splice can use the original
+                // explicit annotation, never a type inferred from a default.
+                if kind == RoutineKind::Macro
+                    && !part.has_error()
+                    && let Some(object @ Ty::Named { id, arguments }) = &written
+                    && arguments.is_empty()
+                    && object == &parameter.ty
+                    && let Some(decl) = self.type_decl(*id)
+                    && !decl.is_library
+                    && !decl.is_maybe
+                    && !decl.is_generic
+                    && matches!(decl.meaning, Meaning::Type(Nominal::Object { .. }))
+                {
+                    self.splice_objects
+                        .insert(parameter.id, (parameter.id, object.clone()));
+                }
                 let ty = match (&parameter.ty, kind) {
                     (Ty::Typedesc(_), _) => Ty::Typedesc(Ty::Unknown.into()),
                     (_, RoutineKind::Macro) => node_type.clone(),

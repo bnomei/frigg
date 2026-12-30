@@ -46,6 +46,8 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .iter()
         .any(|component| is_non_first_party_boundary_component(component));
     let go_source = normalized.ends_with(".go");
+    // Cargo can place a crate root beside a language binding instead of under src/.
+    let rust_root = matches!(components.last(), Some(&"lib.rs" | &"main.rs"));
     let python_source = normalized.ends_with(".py") || normalized.ends_with(".pyi");
     // Count the import package, not build scripts directly under its source root.
     let python_package = python_source
@@ -65,6 +67,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
+        || (rust_root && src_index.is_none() && components.contains(&"fixtures"))
         || python_test
         || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
@@ -88,6 +91,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     } else if src_index.is_some()
         || is_repo_root_supported_source_file(normalized)
         // These languages keep package sources outside a `src/` directory too.
+        || rust_root
         || go_source
         || python_package
         || is_blood_path(Path::new(normalized))
@@ -253,6 +257,16 @@ mod tests {
             classify_repository_path("crates/cli/src/mcp/server.rs"),
             PathClass::Runtime
         );
+        for (path, class) in [
+            ("lib/bindings/lib.rs", PathClass::Runtime),
+            ("cli/app/main.rs", PathClass::Runtime),
+            ("lib/bindings/build.rs", PathClass::Project),
+            ("test/fixtures/wasm/lib.rs", PathClass::Support),
+            ("fixtures/demo/main.rs", PathClass::Support),
+            ("vendor/package/lib.rs", PathClass::Support),
+        ] {
+            assert_eq!(classify_repository_path(path), class, "{path}");
+        }
         assert_eq!(
             classify_repository_path("crates/cli/examples/server.rs"),
             PathClass::Support

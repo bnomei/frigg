@@ -2533,10 +2533,10 @@ impl FriggMcpServer {
         self.search_structural_impl(params.0).await
     }
 
-    /// Fail-closed impact bundle (sections + proof handles); test mentions opt-in; navigation stays authoritative.
+    /// Report impact only for a resolved target. Test mentions are opt-in.
     #[tool(
         name = "impact_bundle",
-        description = "Fail-closed impact planning with section completeness and proof. Test mentions are opt-in; navigation remains authoritative.",
+        description = "Check impact and section completeness. Pass a row's target_ref as target or give a symbol, not path/line. Test mentions are opt-in.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

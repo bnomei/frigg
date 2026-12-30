@@ -680,6 +680,57 @@ compiler.parse {
 }
 
 #[test]
+fn nested_keys_in_a_class_fallback_refer_to_the_declared_shape() {
+    let shape = "{ line_map: table<number, string>, id_map: table<string, number> }";
+    let main = "\
+---@param given Output?
+local function render(given)
+    ---@class Output
+    ---@field cursors SHAPE
+    local output = given or {
+        cursors = { line_map = {}, id_map = {} },
+    }
+    return output.cursors.line_map, output.cursors.id_map
+end
+";
+    let main = main.replace("SHAPE", shape);
+    let spec = "check { cursors = { line_map = {}, id_map = {} } }";
+    let run = resolve(&[("main.lua", &main), ("tests/ui_spec.lua", spec)]);
+    let doc = &run.documents["main.lua"];
+    let other = &run.documents["tests/ui_spec.lua"];
+    for name in ["line_map", "id_map"] {
+        let field = doc
+            .declarations
+            .iter()
+            .find(|d| d.name == name)
+            .expect("shape field");
+        let uses = doc
+            .occurrences
+            .iter()
+            .filter(|o| o.symbol == field.symbol)
+            .map(|o| (o.place.start_line + 1, o.is_definition))
+            .collect::<Vec<_>>();
+        assert_eq!(uses, [(4, true), (6, false), (8, false)], "{name}");
+        assert!(other.declarations.iter().any(|d| d.name == name));
+        assert!(!other.symbols.contains(&doc.symbols[field.symbol as usize]));
+    }
+    for suffix in [
+        " | unknown",
+        " | { line_map: string }",
+        "\n    ---@field cursors unknown",
+    ] {
+        let edited = main.replace(shape, &format!("{shape}{suffix}"));
+        let run = resolve(&[("main.lua", &edited)]);
+        let keys = &run.documents["main.lua"].declarations;
+        assert_eq!(
+            keys.iter().filter(|d| d.name == "id_map").count(),
+            2,
+            "{suffix}"
+        );
+    }
+}
+
+#[test]
 fn nested_keys_require_a_unique_annotation_at_each_step() {
     let main = "\
 ---@class Leaf

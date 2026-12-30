@@ -399,6 +399,53 @@ macro build(): untyped =
 }
 
 #[test]
+fn quote_splices_recover_declared_objects_through_immutable_aliases() {
+    let code = r#"import std/macros
+type Cfg = object
+  sep: char
+proc flags(c: NimNode): int = 0
+proc flags(c: Cfg): int = 1
+proc sep(c: Cfg): char = ','
+macro build(cf: Cfg = Cfg()): untyped =
+  discard cf.flags
+  result = quote do: discard `cf`.flags
+  let cf = cf
+  let copy = copyNimTree(cf)
+  var other = cf
+  other = ident("x")
+  result = quote do:
+    proc parser() =
+      discard `cf`.flags
+      discard `cf`.sep
+      discard `copy`.flags
+      discard `other`.flags
+  discard cf.flags
+  let alias = cf
+  alias[0] = ident("y")
+  result = quote do: discard `cf`.flags
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 8..).replace("app.nim/", ""),
+        "\
+8: build!(cf) flags().
+9: build!(cf) flags(+1).
+10: build!(cf)
+11: 10:6
+12: 10:6
+13: 12:6
+16: 10:6 flags(+1).
+17: 10:6 Cfg#sep.
+18: 11:6 ?flags
+19: 12:6 ?flags
+20: 10:6 flags().
+21: 10:6
+22: 21:6
+23: 10:6 ?flags"
+    );
+}
+
+#[test]
 fn an_optional_macro_field_is_not_a_routine_value_from_the_includer() {
     let schema = "\
 import pkg/schema

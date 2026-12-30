@@ -364,7 +364,9 @@ impl<'p> Engine<'_, 'p> {
             && matches!(ty.plain(), Ty::Named { id, .. } if *id == node_type)
             && node.parts().count() == 1
         {
-            return Ty::Unknown;
+            return self
+                .splice_object(&candidates)
+                .map_or(Ty::Unknown, |(_, ty)| ty);
         }
         ty
     }
@@ -2006,6 +2008,23 @@ impl<'p> Engine<'_, 'p> {
         let (Some(left), Some(right)) = (node.field("left"), node.field("right")) else {
             return self.inside(node);
         };
+        // Even a `let` can refer to a mutable syntax tree. A write through
+        // any alias invalidates its original type, unlike a generated write.
+        if !self.splice_objects.is_empty() && self.quote_node.is_none() && !self.is_silent {
+            let mut target = left;
+            while matches!(target.k(), Kind::Dot | Kind::Bracket)
+                && self.budget().spend(1)
+                && let Some(base) = target.field("left")
+            {
+                target = base;
+            }
+            if target.is_name() {
+                let candidates = self.candidates(self.name_in(target), false);
+                if let Some((source, _)) = self.splice_object(&candidates) {
+                    self.splice_objects.remove(&source);
+                }
+            }
+        }
         // In macro input an infix assignment target can declare syntax such
         // as `param? int = 1`, rather than calling a binary operator.
         if self.macros > 0 && left.k() == Kind::Infix {

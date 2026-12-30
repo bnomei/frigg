@@ -2206,7 +2206,17 @@ impl<'p> Eval<'p> {
         let Expr::ExpectedField { table, name } = field else {
             return None;
         };
-        Some((self.facts.tables[table as usize].expected, name))
+        let Expr::Table(id) = self.facts.exprs[table as usize] else {
+            return None;
+        };
+        let parent = self.facts.tables[id as usize];
+        // An `@class` literal declares its own keys, but its nested literals can
+        // initialize declared fields. Never infer an owner from an untyped table.
+        let owner = match parent.class {
+            NONE => parent.expected,
+            _ => table,
+        };
+        Some((owner, name))
     }
 
     /// Follow the exact default literal or a closed `T`, `T[]` or `T | T[]`.

@@ -63,8 +63,8 @@ stored! {
         Parameter { callee: ExprId, position: u32 },
         /// Expected element type of a list literal or an indexed field assignment.
         ExpectedElement(ExprId),
-        /// Type declared for this key on the enclosing constructor's expected type.
-        ExpectedField { table: TableId, name: Name },
+        /// Field of the enclosing constructor's expected type or declared class.
+        ExpectedField { table: ExprId, name: Name },
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,7 +406,9 @@ impl Facts {
                         )
                 }
                 Expr::ExpectedField { table, name } => {
-                    is_in(table, self.tables.len()) && real_name(name)
+                    table < id
+                        && matches!(self.exprs[table as usize], Expr::Table(_))
+                        && real_name(name)
                 }
             })
             && self.locals.iter().all(|local| {

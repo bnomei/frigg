@@ -1359,7 +1359,7 @@ impl<'a> Lower<'a> {
             // The parent's expectation arrives after its children have been lowered.
             // Preserve explicit annotations and share one projection per list.
             if is_literal && ty == NONE && name != NONE && !field.has_error() {
-                self.expect_table(value, Expr::ExpectedField { table: id, name });
+                self.expect_table(value, Expr::ExpectedField { table, name });
             } else if is_literal
                 && key.is_none()
                 && ty == NONE

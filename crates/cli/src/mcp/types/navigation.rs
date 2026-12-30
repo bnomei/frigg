@@ -636,10 +636,9 @@ impl JsonSchema for ImpactBundleParams {
                 },
                 "response_mode": response_mode
             },
-            "oneOf": [
-                { "required": ["target"], "not": { "required": ["symbol"] } },
-                { "required": ["symbol"], "not": { "required": ["target"] } }
-            ]
+            "if": { "required": ["target"] },
+            "then": { "not": { "required": ["symbol"] } },
+            "else": { "required": ["symbol"] }
         }))
         .expect("impact bundle schema must be valid")
     }

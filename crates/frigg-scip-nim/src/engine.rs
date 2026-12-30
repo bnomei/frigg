@@ -213,6 +213,9 @@ pub(crate) struct Engine<'a, 'p> {
     pub macros: u32,
     /// The compiler's `NimNode` type while reading a standard `quote do` body.
     pub quote_node: Option<Id>,
+    /// Binding to original macro parameter and its declared object type.
+    /// Removing the parameter invalidates all aliases of the same syntax tree.
+    pub splice_objects: FxHashMap<Id, (Id, Ty)>,
     converters: OnceCell<Converters<'p>>,
 }
 
@@ -278,6 +281,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             guards: FxHashMap::default(),
             macros: 0,
             quote_node: None,
+            splice_objects: FxHashMap::default(),
             converters: OnceCell::new(),
         }
     }
@@ -661,6 +665,19 @@ impl<'a, 'p> Engine<'a, 'p> {
                 _ => None,
             },
         }
+    }
+
+    pub(crate) fn splice_object(&self, candidates: &Candidates<'p>) -> Option<(Id, Ty)> {
+        let [(_, decl)] = candidates.all.as_slice() else {
+            return None;
+        };
+        if !candidates.maybe.is_empty() || candidates.implicit.is_some() || candidates.is_behind {
+            return None;
+        }
+        let (source, object) = self.splice_objects.get(&decl.id)?;
+        self.splice_objects
+            .contains_key(source)
+            .then(|| (*source, object.clone()))
     }
 
     /// Refine unknown value types without losing mutability.

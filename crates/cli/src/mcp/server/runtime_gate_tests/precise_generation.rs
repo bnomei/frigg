@@ -6531,6 +6531,67 @@ read('1');
 }
 
 #[test]
+fn roc_annotated_local_calls_follow_the_body_in_its_own_scope() {
+    let source = "step = |n| n
+run = |n| {
+    step : U64 -> U64
+    step = |x| if x == 0 { x } else { step(x - 1) }
+    step(n)
+}
+other = step(1)
+";
+    with_indexed_files(&[("main.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hit = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "step".into(),
+                ..Default::default()
+            })))
+            .expect("search")
+            .0
+            .matches
+            .into_iter()
+            .find(|hit| hit.line == 3)
+            .expect("annotated local");
+        let definition = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("main.roc".into()),
+                line: Some(5),
+                column: Some(5),
+                ..Default::default()
+            })))
+            .expect("local definition")
+            .0;
+        assert_eq!(definition.matches[0].line, 4);
+        for target in [hit.target_ref, definition.matches[0].target_ref.clone()] {
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    target: target.clone(),
+                    ..Default::default()
+                })))
+                .expect("local callers")
+                .0;
+            let mut lines = incoming
+                .matches
+                .iter()
+                .map(|m| m.call_line)
+                .collect::<Vec<_>>();
+            lines.sort_unstable();
+            assert_eq!(lines, [Some(4), Some(5)]);
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target,
+                    ..Default::default()
+                })))
+                .expect("recursive call")
+                .0;
+            assert_eq!(outgoing.matches.len(), 1);
+            assert_eq!(outgoing.matches[0].call_line, Some(4));
+        }
+    });
+}
+
+#[test]
 fn roc_nested_inspection_keeps_both_hooks_selectable() {
     let source = r#"Cmd := [].{
     Err := [TimedOut].{ to_inspect : Err -> Str }

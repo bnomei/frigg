@@ -309,7 +309,7 @@ impl FriggMcpServer {
                     || (SymbolLanguage::Rust.matches_path(Path::new(&occurrence.path))
                         && !crate::graph::is_local_symbol(&occurrence.symbol)
                         && graph.is_file_of_own_index(&corpus.repository_id, &occurrence.path))
-                    || Self::is_own_goose_function(
+                    || Self::function_needs_outline_span(
                         &graph,
                         &corpus.repository_id,
                         &occurrence.path,
@@ -1266,20 +1266,22 @@ impl FriggMcpServer {
         ) && graph.is_file_of_own_index(repository_id, path)
     }
 
-    /// Goose outlines start at modifiers or `fn`, while SCIP indexes just the name.
-    /// Several overloads can share a line, so use the same span check in both directions.
-    fn is_own_goose_function(
+    /// Goose outlines can start at a modifier and Roc locals at a type annotation.
+    /// Match the indexed name to the same enclosing span in both directions.
+    fn function_needs_outline_span(
         graph: &SymbolGraph,
         repository_id: &str,
         path: &str,
         kind: &str,
     ) -> bool {
-        kind == "function"
-            && SymbolLanguage::from_path(Path::new(path)) == Some(SymbolLanguage::Goose)
+        matches!(kind, "function" | "method" | "static_method")
+            && matches!(
+                (SymbolLanguage::from_path(Path::new(path)), kind),
+                (Some(SymbolLanguage::Goose), "function") | (Some(SymbolLanguage::Roc), _)
+            )
             && graph.is_file_of_own_index(repository_id, path)
     }
 
-    /// JVM and PHP outlines may start at an annotation above the indexed name.
     /// Match the nearest preceding declaration by span, name, and kind to exclude shadowing locals.
     fn annotated_outline<'c>(
         corpus: &'c RepositorySymbolCorpus,
@@ -1295,6 +1297,9 @@ impl FriggMcpServer {
         });
         let symbol = &corpus.symbols[*symbols[..end].last()?];
         let fits = symbol.kind.as_str() == target.kind
+            || (symbol.language == SymbolLanguage::Roc
+                && symbol.kind == SymbolKind::Function
+                && matches!(target.kind.as_str(), "method" | "static_method"))
             || matches!(
                 (symbol.kind, target.kind.as_str()),
                 (SymbolKind::Method, "static_method" | "constructor")
@@ -1345,7 +1350,7 @@ impl FriggMcpServer {
             return None;
         }
         if Self::is_own_jvm_file(graph, &corpus.repository_id, &definition.path)
-            || Self::is_own_goose_function(
+            || Self::function_needs_outline_span(
                 graph,
                 &corpus.repository_id,
                 &definition.path,
@@ -1690,7 +1695,7 @@ impl FriggMcpServer {
             let symbol = Self::corpus_symbol_of(corpus, graph, precise_target, site)?;
             // TypeScript outlines start at `async` or `function`, SCIP at the name.
             (symbol.span.start_column == site.range.start_column
-                || Self::is_own_goose_function(
+                || Self::function_needs_outline_span(
                     graph,
                     &corpus.repository_id,
                     &site.path,
@@ -1953,7 +1958,12 @@ impl FriggMcpServer {
         let mut named =
             graph.matching_precise_symbols_for_navigation(repository_id, symbol_query, name);
         if Self::is_own_jvm_file(graph, repository_id, &file)
-            || Self::is_own_goose_function(graph, repository_id, &file, target_symbol.kind.as_str())
+            || Self::function_needs_outline_span(
+                graph,
+                repository_id,
+                &file,
+                target_symbol.kind.as_str(),
+            )
             || target_symbol.language == SymbolLanguage::Php
                 && matches!(
                     target_symbol.kind,
