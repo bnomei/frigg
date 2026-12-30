@@ -7,10 +7,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use frigg_blade_syntax::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
 use regex::Regex;
 
-/// Per-pattern work budget for combinatorial matches among unanchored siblings.
+/// Per top-level pattern and template, charge shape attempts and captures collected
+/// for repetitions and successful matches, before deduplication.
 const MAX_STEPS: usize = 5_000_000;
 
-/// Limits recursion by query size rather than template length.
+/// Bounds recursion by counting all pattern items across the query, including nested
+/// items and alternatives. Captures and predicates do not count.
 const MAX_PARTS: usize = 200;
 
 /// Captured nodes of one match, as (capture index, node index).
@@ -155,8 +157,9 @@ impl Query {
         &self.captures
     }
 
-    /// Returns distinct captures per pattern, dropping subsumed matches for greedy quantifiers.
-    /// Exceeding the work budget returns an error rather than partial results.
+    /// Matches `tree` against the exact `source` it was parsed from. Deduplicates capture
+    /// lists per pattern and drops subsumed matches for greedy quantifiers. If any pattern
+    /// exceeds its work budget, the whole query fails rather than returning partial results.
     pub(crate) fn matches(&self, tree: &Tree, source: &str) -> Result<Vec<Captures>, String> {
         let mut found = Vec::new();
         for pattern in &self.patterns {
@@ -499,7 +502,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// A predicate holds when it holds for every node its capture has in this match.
+    /// Test every captured text. Capture comparisons zip the two lists, ignoring unpaired nodes.
     fn predicates_hold(&self, captures: &Captures) -> bool {
         let texts = |capture: usize| {
             captures

@@ -114,10 +114,8 @@ impl Storage {
         ))
     }
 
-    /// Fails unless the on-disk schema matches this build's [`CURRENT_SCHEMA_VERSION`].
-    ///
-    /// Incompatible or uninitialized databases are rejected so callers rebuild regenerable
-    /// index state rather than migrating in place.
+    /// Rejects a missing or mismatched schema version without creating or rebuilding
+    /// the database. Use [`Self::initialize`] to replace an older Frigg schema.
     pub fn require_current_schema(&self) -> FriggResult<()> {
         let conn = open_existing_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)
@@ -291,7 +289,8 @@ impl Storage {
         })
     }
 
-    /// Checks the schema, repository writes and relational invariants without scanning vectors.
+    /// Checks the schema and relational invariants without scanning vectors. The repository
+    /// write probe runs in a transaction that is rolled back.
     pub fn verify_runtime_readiness(&self) -> FriggResult<()> {
         let mut conn = open_existing_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)?;
@@ -312,11 +311,8 @@ impl Storage {
         self.verify_embeddings_with_connection(&conn)
     }
 
-    /// Applies the full admission gate for a staged portable cache database.
-    ///
-    /// Requires the current schema and tables, SQLite integrity and foreign-key checks, writable
-    /// repository behavior, relational invariants, and a valid embedding for every semantic chunk.
-    /// Callers may install the database only after this succeeds.
+    /// Before installing a staged portable cache, check SQLite integrity and foreign keys
+    /// in addition to runtime readiness and the full embedding audit.
     pub fn verify_portable_cache(&self) -> FriggResult<()> {
         let mut conn = open_existing_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)?;
@@ -359,10 +355,8 @@ impl Storage {
         self.validate_embeddings()
     }
 
-    /// Returns the durable repository partition when the database contains zero or one.
-    ///
-    /// Multiple partitions are rejected because portable storage and single-workspace command
-    /// paths cannot safely infer which identity should receive subsequent reads and writes.
+    /// Returns `None` when no repository is registered. Multiple repositories are an
+    /// error because a single-workspace caller cannot infer which partition to update.
     pub fn sole_repository_id(&self) -> FriggResult<Option<String>> {
         let conn = open_existing_read_only_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)?;

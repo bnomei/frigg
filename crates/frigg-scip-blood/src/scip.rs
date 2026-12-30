@@ -1,6 +1,5 @@
-//! Incremental Blood SCIP indexing without a Blood toolchain. Collect declarations across
-//! the project before resolving references. Reuse a file's document only while its text
-//! and the answers to its project lookups remain unchanged.
+//! Blood's two-pass indexer persists declarations and lookup fingerprints separately.
+//! A dependency change can require new references without reparsing declarations.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -50,7 +49,9 @@ const SYMBOL_BYTES_PER_BYTE: usize = 64;
 const MAX_STATE_BYTES_PER_FILE: u64 = 64 << 10;
 const MAX_STATE_BYTES_PER_BYTE: u64 = 64;
 
-/// Built-in resolver for Blood source files and package entry points.
+/// Blood implements [`Resolver`] directly, with its own incremental state and work limits.
+/// `package.blood` establishes a package root and gets a document for its entry point.
+/// `workspace.blood` and paths over 512 bytes are skipped.
 pub struct Blood;
 
 impl Resolver for Blood {
@@ -91,8 +92,9 @@ impl Resolver for Blood {
         true
     }
 
-    /// Skip unreadable files and files over the declaration budget without ruling out
-    /// declarations they may contain. Syntax errors still allow recovered declarations.
+    /// Keep declarations recovered from syntax errors. Unreadable files and files over
+    /// the declaration limit yield no document but may still hide project names. A read
+    /// failure or edit between passes omits the document and forces a retry next run.
     fn update(
         &self,
         threads: usize,

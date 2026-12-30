@@ -1,8 +1,5 @@
 //! Streaming SCIP writer for built-in indexers.
 //!
-//! Create a [`ScipWriter`], write one [`ScipDocument`] per source file, then call
-//! [`ScipWriter::finish`]. Only the document being written is held in memory.
-//!
 //! ```
 //! use frigg_scip_codec::{
 //!     SCIP_SYMBOL_ROLE_DEFINITION,
@@ -35,9 +32,6 @@
 //! # assert!(!bytes.is_empty());
 //! # Ok::<(), std::io::Error>(())
 //! ```
-//!
-//! The writer does not validate records. Ingest requires nonempty symbols, repository-relative
-//! paths without parent escapes, ordered range endpoints and at least one flag per relationship.
 
 use std::io;
 
@@ -127,7 +121,9 @@ pub struct ScipRelationship<'a> {
     pub is_definition: bool,
 }
 
-/// Writes a SCIP index to `out`, one document at a time.
+/// Streams a SCIP index without validating records. Supply nonempty symbols,
+/// project-relative paths without parent escapes, ordered range endpoints and at
+/// least one flag per relationship. Call [`Self::finish`] to flush the output.
 #[derive(Debug)]
 pub struct ScipWriter<W> {
     out: W,
@@ -168,7 +164,7 @@ impl<W: io::Write> ScipWriter<W> {
     }
 }
 
-/// Includes the index field tag so independently encoded documents can be concatenated.
+/// Appends one `Index.documents` field, including the tag and length but no index metadata.
 pub fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
     put_message(out, field::index::DOCUMENTS, |out| {
         put_text(out, field::document::RELATIVE_PATH, document.relative_path);

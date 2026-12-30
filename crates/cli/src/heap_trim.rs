@@ -7,14 +7,14 @@ const INDEX_INTERVAL: Duration = Duration::from_millis(500);
 // RSS includes freed arena memory. Use process CPU time to skip idle intervals.
 const TRIM_AFTER_CPU_TIME: Duration = Duration::from_millis(100);
 
-/// Starts the thread that trims the heap of a long-running server.
+/// Start periodic heap trimming for a long-running MCP server.
 pub fn start_for_server() -> std::io::Result<()> {
     // Pin the automatic trim threshold for arena tails that malloc_trim skips.
     set(libc::M_TRIM_THRESHOLD, 128 << 10);
     start(SERVER_INTERVAL)
 }
 
-/// Starts the thread that trims the heap of a command that indexes and then ends.
+/// Use a shorter trim interval for one-shot `frigg index` runs.
 pub fn start_for_index_run() -> std::io::Result<()> {
     // Setting M_TOP_PAD disables dynamic thresholds but leaves room for bursts of allocations.
     set(libc::M_TOP_PAD, 8 << 20);
@@ -58,7 +58,7 @@ pub(crate) fn trim() {
     unsafe { libc::malloc_trim(0) };
 }
 
-/// CPU time that all threads of this process have used.
+/// Cumulative CPU time across all process threads.
 #[allow(unsafe_code)]
 fn cpu_time() -> Duration {
     let mut time = libc::timespec {

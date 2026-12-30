@@ -19,7 +19,9 @@ use self::texts::NeededTexts;
 use crate::language::{Language, symbol_count};
 use crate::tree::{Node, Tree};
 
-/// A set of patterns for the trees of one grammar.
+/// Compiled patterns for one grammar. Pass [`Query::matches`] and [`Query::captures`]
+/// a tree of that grammar and the exact bytes used to parse it. Predicates index
+/// those bytes by node range; a shorter source can panic.
 #[derive(Debug)]
 pub struct Query {
     patterns: Patterns,
@@ -70,11 +72,15 @@ enum Condition {
 }
 
 impl Query {
-    /// Compiles a query for `language`. Setting `stop` interrupts pattern analysis and
-    /// search, so the analysis and any results may be incomplete.
+    /// Compiles a query for `language`. Setting `stop` can shorten pattern analysis
+    /// and end searches early without reporting a cancellation error.
+    ///
+    /// Each step keeps at most three captures and each node pattern checks at most
+    /// eight negated fields. Additional entries are parsed but ignored when matching.
     ///
     /// # Errors
-    /// Invalid syntax or predicates, unknown grammar names, or structurally impossible patterns.
+    /// Invalid syntax, malformed built-in predicates, unknown grammar names or
+    /// patterns proven impossible. Unknown predicate functions do not filter matches.
     pub fn new(
         language: Language,
         source: &str,
@@ -118,7 +124,7 @@ impl Query {
         })
     }
 
-    /// The names after the `@` signs, in the order in which they first come.
+    /// Capture names without `@`, in order of first appearance.
     #[must_use]
     pub fn capture_names(&self) -> &[Box<str>] {
         &self.patterns.captures.0
@@ -131,8 +137,7 @@ impl Query {
         self.needed_texts.are_in(source)
     }
 
-    /// The captures of each match, in the order in which the matches end. Read them with
-    /// [`Matches::next_match`].
+    /// Groups captures by match in completion order. Read each group with [`Matches::next_match`].
     #[must_use]
     pub fn matches<'a, 'tree>(&'a self, tree: &'tree Tree, source: &'a [u8]) -> Matches<'a, 'tree> {
         Matches {
@@ -276,8 +281,7 @@ impl<'tree> Capture<'tree> {
 
 // ---- Predicates
 
-/// Reads the predicates of a pattern. The caller's own ones have no effect on the matches, but
-/// `set!`, `is?` and `is-not?` must have the right arguments.
+/// Compile text filters and check property arguments without evaluating properties.
 fn predicates(patterns: &Patterns, range: Range<usize>) -> Result<Box<[Predicate]>, String> {
     let (names, strings) = (&patterns.captures, &patterns.strings);
     let mut predicates = Vec::new();

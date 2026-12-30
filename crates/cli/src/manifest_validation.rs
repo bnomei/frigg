@@ -614,7 +614,7 @@ impl ValidatedManifestCandidateCache {
         entry.read_files = Arc::new(files);
     }
 
-    /// Lets later lookups use the last check without looking at the live files.
+    /// Only clean, watched roots can serve later requests without another walk.
     fn trust_checked(&mut self, root: &Path) {
         if !self.is_dirty_root(root) {
             let entry = self.entries.entry(Self::cache_key(root)).or_default();
@@ -792,7 +792,8 @@ pub(crate) fn latest_validated_manifest_snapshot(
     Ok(checked.map(|checked| (&*checked).into()))
 }
 
-/// Like [`latest_validated_manifest_snapshot`], but looks at the live files of watched roots too.
+/// Checks the latest snapshot against this request's file list, bypassing watch status
+/// even for dirty roots.
 pub(crate) fn recheck_latest_manifest_snapshot(
     storage: &Storage,
     repository_id: &str,
@@ -1097,8 +1098,8 @@ fn last_check_of(
     last.filter(|last| last.snapshot_id == snapshot_id)
 }
 
-/// Computes manifest and semantic freshness. A trusted check of the latest snapshot
-/// avoids another live file comparison.
+/// Checks manifest metadata and semantic coverage for the active model, not file hashes.
+/// A trusted watch result skips the metadata comparison too.
 pub(crate) fn repository_freshness_status<F>(
     storage: &Storage,
     repository_id: &str,

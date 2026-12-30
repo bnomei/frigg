@@ -138,20 +138,19 @@ pub struct LanguageMetadata {
 /// A function that creates a grammar's external scanner (C's `external_scanner.create`).
 pub type ScannerCreateFn = fn() -> Box<dyn ExternalScanner>;
 
-/// An external scanner with the same `scan`, `serialize`, and `deserialize` callbacks
-/// as a C scanner. The scanner keeps its state in `self` instead of C's `void *payload`.
-/// Dropping the scanner replaces `destroy`.
+/// One scanner serves all stack versions of a single parse. Before each scan the
+/// parser restores that version's state. Lookahead caches that depend only on the
+/// source can survive backtracking without being serialized.
 pub trait ExternalScanner: Send {
-    /// Scans for an external token (`scan(payload, lexer, valid_symbols)`).
-    /// `valid_symbols` has `external_token_count` flags, one per external token in
-    /// the order of the grammar's external token enum.
+    /// On success, call [`Lexer::set_result_symbol`] with the external token index,
+    /// not its grammar symbol. `valid_symbols` has one flag per token in external
+    /// enum order. Returning `false` discards the attempted token.
     fn scan(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> bool;
-    /// Writes the scanner state into `buffer` and returns the number of bytes written
-    /// (`serialize(payload, buffer)`). The buffer holds [`SERIALIZATION_BUFFER_SIZE`]
-    /// bytes.
+    /// After a successful scan, write at most [`SERIALIZATION_BUFFER_SIZE`] bytes
+    /// and return the length. The parser compares these bytes to detect state changes.
     fn serialize(&mut self, buffer: &mut [u8]) -> usize;
-    /// Restores the state saved by `serialize` (`deserialize(payload, buffer, length)`).
-    /// An empty `buffer` means no saved state; reset behavior follows the grammar's scanner.
+    /// Restore a saved state. An empty buffer means no saved state; reset behavior
+    /// follows the grammar's scanner.
     fn deserialize(&mut self, buffer: &[u8]);
 }
 
@@ -203,8 +202,7 @@ pub struct LanguageTables {
     pub parse_actions: Table<ParseActionEntry>,
     /// `symbol_names`: `symbol_count + alias_count` names.
     pub symbol_names: Vec<&'static str>,
-    /// An array of `field_count + 1` names with `None` at `field_names[0]`.
-    /// The array is empty when `field_count` is 0.
+    /// Field IDs start at 1; slot 0 is `None`. Grammars without fields may omit the array.
     pub field_names: Vec<Option<&'static str>>,
     /// `field_map_slices`: one per production id (empty when `field_count` is 0).
     pub field_map_slices: Vec<MapSlice>,
@@ -295,13 +293,14 @@ impl LanguageTables {
         }
     }
 
-    /// Reads a blob and attaches the grammar's external scanner.
+    /// Reads an embedded grammar blob and attaches its scanner constructor.
     ///
-    /// Checks the layout, array lengths and lexer tables. Use [`LanguageTables::validate`]
-    /// to check values in the remaining tables.
+    /// Checks the layout, array lengths and lexer tables. [`LanguageTables::validate`]
+    /// also scans the parse tables. Neither check verifies that the Rust scanner
+    /// uses the same external token order as the blob.
     ///
-    /// Panics if the blob is malformed or has another format version, or if a scanner is missing or
-    /// unexpected.
+    /// # Panics
+    /// If decoding fails, including a format or ABI mismatch or a missing or unexpected scanner.
     #[must_use]
     #[allow(clippy::panic)]
     pub fn decode(blob: &'static [u8], scanner_create: Option<ScannerCreateFn>) -> LanguageTables {
@@ -509,14 +508,8 @@ impl LanguageTables {
         Ok(tables)
     }
 
-    /// Checks the tables for consistency. The runtime can index the tables the
-    /// same way C does without panicking if these conditions hold:
-    ///
-    /// - Each array's length matches its counts.
-    /// - Every offset and index falls within the corresponding array.
-    /// - `parse_actions` consists of headers followed by their actions. Each action
-    ///   is well formed.
-    /// - Every terminal entry in the parse tables points to a header.
+    /// Checks table consistency, including action lists, terminal references to
+    /// list headers, successor states and offsets into compressed parse tables.
     ///
     /// Runtime integration tests perform this full scan instead of charging it to first use.
     pub fn validate(&self) -> Result<(), DecodeError> {

@@ -30,7 +30,7 @@ type WorkspaceTargetResolution = Result<
 >;
 
 impl FriggMcpServer {
-    /// HTTP session factory: shares process runtime/caches, allocates fresh session adoption state.
+    /// Shares the router and repository caches, but starts with no adoptions or result bindings.
     pub(super) fn clone_for_new_session(&self) -> Self {
         Self {
             config: Arc::clone(&self.config),
@@ -43,8 +43,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Invalidates session anchors by path when known, otherwise by repository. File edits
-    /// invalidate graphs but leave cached index rows intact until the index changes.
+    /// Watch events invalidate matching anchors across sessions and expire continuations for
+    /// the affected repository. Source edits drop projection graphs, not the stored index rows.
     pub fn repository_cache_invalidation_callback(
         &self,
     ) -> crate::watch::RepositoryCacheInvalidationCallback {
@@ -87,7 +87,7 @@ impl FriggMcpServer {
         })
     }
 
-    /// Installs or clears the process watch runtime used for dirty-path invalidation and leases.
+    /// Changes the watcher used for leases by all sessions of this server.
     pub fn set_watch_runtime(&self, watch_runtime: Option<Arc<crate::watch::WatchRuntime>>) {
         let mut state = self
             .runtime_state
@@ -528,8 +528,8 @@ impl FriggMcpServer {
                 Err(err) => return (false, false, Some(err)),
             };
 
-        // The second flag bypasses a second repository walk. Semantic refresh runs in the
-        // background; this is not a check that embeddings are current.
+        // `semantic_ready` lets attach proceed without a second walk. Embeddings may still
+        // be refreshing in the background.
         (lexical_ready, true, None)
     }
 

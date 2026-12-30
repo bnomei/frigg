@@ -1,5 +1,6 @@
-//! Match SCIP occurrences to source locations and corpus symbols for navigation.
-//! Keep unresolved names and heuristic matches distinct from indexed targets.
+//! Resolve navigation targets by SCIP identity, even when the outline omits the symbol.
+//! Built-in resolvers can suggest references at unresolved names without turning those
+//! guesses into indexed occurrences.
 
 use frigg_scip::Guess;
 
@@ -361,9 +362,9 @@ impl FriggMcpServer {
         }
     }
 
-    /// Built-in indexes already passed freshness checks. For an external index, accept a
-    /// matching cursor token or require all checkable definitions in the file to still match.
-    /// The latter allows aliases and `Self` without trusting stale positions.
+    /// Screen external SCIP hits only when a column is known. Aliases and `Self` can differ
+    /// from the indexed name, so accept a token mismatch if all checkable definitions in the
+    /// file still match their ranges. Built-in indexes already passed freshness checks.
     fn is_name_there(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -527,8 +528,8 @@ impl FriggMcpServer {
         (precise_graph, target)
     }
 
-    /// Resolve external names across the requested columns. Only a single identifiable
-    /// external symbol can provide a reference list.
+    /// A resolver can recognize an external name without identifying a unique symbol.
+    /// Reference lookup requires one shared identity, not a generic outside placeholder.
     pub(in crate::mcp::server) fn outside_target_at(
         corpora: &[Arc<RepositorySymbolCorpus>],
         precise_graph: Option<&CachedPreciseGraph>,

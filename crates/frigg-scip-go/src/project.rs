@@ -1229,7 +1229,7 @@ impl Project {
             Question::Import { file: path, name } => {
                 let file = file(path)?;
                 let import = self.import(file, *name)?;
-                // The package cannot declare the name of an import, too.
+                // A package-level declaration conflicts with a file's import of the same name.
                 let is_known = matches!(import, Import::Known(_));
                 let is_repeated = is_known && self.is_declared(file, *name, budget)?;
                 Answer::Import(match is_repeated {

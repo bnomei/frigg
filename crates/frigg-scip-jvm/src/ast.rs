@@ -201,10 +201,10 @@ impl Flags {
     pub(crate) const GETTER: Self = Self(1 << 28);
     /// An override that forbids further overrides.
     pub(crate) const FINAL: Self = Self(1 << 29);
-    /// Its contract says what the types of its arguments are after a call.
+    /// A Kotlin `implies` contract may change argument types after the call.
     pub(crate) const CONTRACT: Self = Self(1 << 30);
 
-    /// Kotlin calls it only if nothing else fits, because of `@LowPriorityInOverloadResolution`.
+    /// `@LowPriorityInOverloadResolution` yields to other applicable overloads.
     pub(crate) const LAST: Self = Self(1 << 31);
 
     // Classes only.
@@ -252,7 +252,7 @@ stored! {
         Object,
         /// `new T() { .. }`, `object : T { .. }`, or the body of an enum constant.
         Anonymous,
-        /// What Java sees of the functions and properties at the top of a Kotlin file.
+        /// JVM facade exposing top-level Kotlin functions and properties to Java.
         File,
     }
 
@@ -271,7 +271,7 @@ stored! {
         pub kind: ClassKind,
         pub flags: Flags,
         pub owner: Owner,
-        /// The local class before this one in the blocks around it, whose name is known here too.
+        /// Most recent local class visible at this declaration.
         pub previous: Option<ClassIndex>,
         pub parameters: Box<[TypeParameter]>,
         pub supers: Box<[Super]>,
@@ -314,11 +314,10 @@ stored! {
         pub kind: MemberKind,
         pub name: Word,
         pub flags: Flags,
-        /// The class, or the member whose code a local function is in.
+        /// Enclosing class or, for a local function, enclosing member.
         pub owner: Owner,
         pub values: Box<[Parameter]>,
-        /// The type of a value or result, or what an alias stands for. Without one it is `void`,
-        /// inferred or unknown.
+        /// Declared value, return or alias type. `None` covers `void`, inferred and unknown types.
         pub ty: Option<TypeId>,
         pub body: Option<Body>,
         pub more: Option<Box<More>>,
@@ -848,11 +847,11 @@ stored! {
         pub imports: Vec<Import>,
         pub classes: Vec<Class>,
         pub members: Vec<Member>,
-        /// The types of all declarations, and the code that gives a declaration its type.
+        /// Declaration types and expressions needed to infer them.
         pub code: Code,
-        /// Set if the declarations are not known. Then the lists are empty.
+        /// Recovered names in place of declaration lists when parsing fails.
         pub gap: Option<Gap>,
-        /// All words of the file, if one of its classes has members that could not be read.
+        /// Candidate names when a class has unreadable members.
         pub words: Vec<Name>,
         pub made: Vec<Made>,
     }
@@ -860,7 +859,7 @@ stored! {
     /// Possible name of an annotation-generated member.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Made {
-        /// `None` for a member of a class that the annotation makes, too.
+        /// `None` when the annotation also generates the enclosing class.
         pub class: Option<ClassIndex>,
         pub name: Name,
     }
@@ -1026,7 +1025,7 @@ impl Facts {
                     None => break 0,
                     Some(at) if depths[at] > 0 => break depths[at],
                     Some(here) => {
-                        // Readers go no deeper than a budget does, with two levels for each.
+                        // An ownership cycle in saved facts would otherwise never terminate.
                         if way.len() > MAX_LEVELS {
                             return false;
                         }

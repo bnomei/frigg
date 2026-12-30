@@ -1,5 +1,5 @@
 //! Install or remove the bundled `frigg-first-code-search` skill in a host's skills directory.
-//! Only the `skills` leaf under an existing `~/.claude` may be created.
+//! The parent skills directory must exist unless the installer can add `skills/` to `~/.claude`.
 
 use std::fs;
 use std::io;
@@ -262,7 +262,7 @@ pub(crate) fn plan_skill_install(
         dest: Some(dest),
         action,
         reason: match &parent_to_create {
-            // Include home-directory creation in dry-run output.
+            // Dry runs must disclose creation of the skills parent as well as the skill itself.
             Some(path) => format!("{reason} creating-skills-parent:{}", path.display()),
             None => reason.to_owned(),
         },
@@ -349,7 +349,7 @@ fn provider_files(provider: SkillProvider) -> impl Iterator<Item = SkillFile> {
     SKILL_FILES.iter().copied().chain(host_files)
 }
 
-/// True when `dest` holds exactly the files that `provider` gets. Symlinks do not count.
+/// Compare regular file paths and contents with the provider's bundle, ignoring symlinks.
 fn is_current(dest: &Path, provider: SkillProvider) -> bool {
     let Ok(installed) = collect_relative_files(dest) else {
         return false;

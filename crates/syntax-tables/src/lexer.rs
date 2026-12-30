@@ -46,7 +46,8 @@ impl<'a> Lexer<'a> {
         lexer
     }
 
-    /// The current character, or 0 at the end of the file, or -1 if the file is not UTF-8 here.
+    /// Current code point, or -1 for invalid UTF-8. Both NUL and end of input
+    /// yield 0; [`Lexer::eof`] distinguishes them.
     #[inline(always)]
     #[must_use]
     pub fn lookahead(&self) -> i32 {
@@ -110,8 +111,9 @@ impl<'a> Lexer<'a> {
         self.load();
     }
 
-    /// Advances to a previously scanned byte offset without charging for a second read.
-    /// `skip` moves the token start to that offset.
+    /// Jumps forward over cached lookahead without charging the parser for a second read.
+    /// `position` must be at or after the current byte offset, on a character boundary.
+    /// `skip` also moves the token start there.
     pub fn pass_to(&mut self, position: usize, skip: bool) {
         self.unread += position - self.position;
         if skip {

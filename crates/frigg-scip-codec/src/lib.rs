@@ -1,5 +1,6 @@
-//! Protobuf codec for the SCIP fields Frigg uses. The reader and writer process
-//! documents independently within a single index message.
+//! SCIP protobuf I/O and the [`Resolver`] interface for built-in indexers.
+//! [`ScipWriter`] writes a complete index. [`put_document`] appends a single tagged
+//! document; [`reader`] locates and decodes document bodies without loading the index.
 
 pub mod reader;
 mod resolver;

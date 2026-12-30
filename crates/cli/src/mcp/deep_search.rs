@@ -152,7 +152,7 @@ pub struct DeepSearchFileSpan {
     pub end_column: usize,
 }
 
-/// Runs deep-search playbooks against a dedicated MCP server instance.
+/// Deep-search playbook steps share the supplied server's session, including workspace changes.
 #[derive(Clone)]
 pub struct DeepSearchHarness {
     server: FriggMcpServer,

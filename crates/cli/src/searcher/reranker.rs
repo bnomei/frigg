@@ -1,7 +1,5 @@
-//! Hybrid reranker: coverage grouping and intent-aware diversification.
-//!
-//! Builds coverage-grouped pools from ranked anchors and selects the final match list using
-//! policy-backed selection scores and surface-family spread constraints.
+//! Groups ranked documents by coverage and greedily diversifies the result set.
+//! Each pick can change the scores of remaining candidates before post-selection repairs.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};

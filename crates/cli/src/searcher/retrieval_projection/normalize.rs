@@ -1,7 +1,5 @@
-//! Deterministic normalization and per-path caps for retrieval projection rows.
-//!
-//! Sorts, deduplicates, and bounds relation, anchor-sketch, and surface-term projections before
-//! they are persisted or loaded into the projection service cache.
+//! Selects the strongest relations, anchors and term weights per path. Exact terms
+//! survive the weight cutoff, and identical AST relations count separately.
 
 use std::cmp::Reverse;
 
@@ -153,7 +151,7 @@ fn flush_bounded_relations(
             .then(left.relation_kind.cmp(&right.relation_kind))
             .then(left.evidence_source.cmp(&right.evidence_source))
     });
-    // SCIP rows have their own limit, so they do not push out rows found from paths.
+    // Path and AST relations share a limit per source. SCIP has its own.
     let (mut scip, mut others) = std::mem::take(group)
         .into_iter()
         .partition::<Vec<_>, _>(|row| row.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP);

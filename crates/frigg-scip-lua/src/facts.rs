@@ -19,7 +19,7 @@ pub(crate) type EntityId = u32;
 /// Reserved expression IDs in every file.
 pub(crate) const UNKNOWN: ExprId = 0;
 pub(crate) const PLAIN: ExprId = 1;
-/// The table of global variables, as the target of an assignment to one.
+/// Global assignments write fields of this table.
 pub(crate) const GLOBALS: ExprId = 2;
 
 /// Reserved type ID for an unknown type.

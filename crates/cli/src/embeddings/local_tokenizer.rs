@@ -44,14 +44,13 @@ pub(super) struct LocalTokenizer {
     /// Pieces that continue a word, without their `##`.
     next: HashMap<Box<str>, u32>,
     longest_piece: usize,
-    /// Longest id sequence, with `[CLS]` and `[SEP]`. The rest of a text is not embedded.
+    /// Token budget including `[CLS]` and `[SEP]`.
     max_ids: usize,
 }
 
 impl LocalTokenizer {
-    /// Reads the vocabulary from `tokenizer.json`. For compatibility with stored vectors,
-    /// only `model_max_length` in `tokenizer_config.json` controls truncation (256 or 512 IDs).
-    /// Ignore the vocabulary file's padding and truncation settings.
+    /// Reads only the vocabulary from `tokenizer.json`. To match stored vectors,
+    /// truncate at `tokenizer_config.json`'s `model_max_length`, capped at 512 IDs.
     pub(super) fn from_json(json: &str, config: &str) -> Result<Self, String> {
         let read = |error: serde_json::Error| format!("failed to read tokenizer.json: {error}");
         let max_ids = serde_json::from_str::<Value>(config)
@@ -89,7 +88,7 @@ impl LocalTokenizer {
         })
     }
 
-    /// The ids of `text`, from `[CLS]` to `[SEP]`.
+    /// Returns unpadded WordPiece IDs, reserving the final slot for `[SEP]` even on truncation.
     pub(super) fn encode(&self, text: &str) -> Vec<u32> {
         let mut ids = vec![START];
         let mut rest = text;
@@ -113,7 +112,7 @@ impl LocalTokenizer {
         ids
     }
 
-    /// Appends the ids of a text without special tokens, and stops once `ids` is full.
+    /// A word can overshoot the budget; `encode` trims the final sequence.
     fn encode_text(&self, text: &str, ids: &mut Vec<u32>) {
         let mut word = String::new();
         for character in text.chars() {

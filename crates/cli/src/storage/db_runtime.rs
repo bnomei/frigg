@@ -172,7 +172,7 @@ pub(crate) struct RequestConnection(Option<OpenDatabase>);
 struct OpenDatabase {
     conn: Connection,
     path: PathBuf,
-    /// A replacement at the same path must not reuse the old file's connection.
+    /// On Unix, device and inode distinguish a replacement at the same path.
     file: Option<(u64, u64)>,
 }
 

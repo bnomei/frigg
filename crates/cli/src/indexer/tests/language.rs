@@ -453,7 +453,7 @@ fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
     Ok(())
 }
 
-/// Generated Blood sources exercise independent symbol-count and input-size limits.
+/// The indexer caps Blood declarations per file; an oversized source yields no outline.
 #[test]
 fn symbols_blood_leaves_out_what_no_project_contains() -> FriggResult<()> {
     let count = |source: &str| -> FriggResult<usize> {

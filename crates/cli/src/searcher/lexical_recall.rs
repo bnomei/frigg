@@ -1,7 +1,5 @@
-//! Broad lexical recall tokenization for hybrid search widening passes.
-//!
-//! Derives a bounded alternation regex from query terms so the lexical channel can seed graph and
-//! path-witness channels without requiring exact full-string matches.
+//! Hybrid recall widens the search with a bounded, case-insensitive alternation of query
+//! terms. Code identifiers keep their spelling and have a separate token budget.
 
 use std::collections::BTreeSet;
 

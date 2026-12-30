@@ -91,7 +91,8 @@ impl Info {
     }
 }
 
-/// The syntax tree of a file.
+/// Owns visible nodes and line offsets, not the source bytes. Keep the original
+/// source for text lookups and query predicates.
 #[derive(Clone)]
 pub struct Tree {
     language: Language,
@@ -118,7 +119,8 @@ impl Tree {
         self.parser_gave_up
     }
 
-    /// Looks up a [`Node::id`] from this tree.
+    /// Reconstructs a handle from this tree's [`Node::id`] without checking bounds.
+    /// Reading a node with an out-of-range index panics.
     #[inline]
     #[must_use]
     pub fn node(&self, index: u32) -> Node<'_> {
@@ -165,7 +167,7 @@ impl<'tree> Node<'tree> {
         self.record().info
     }
 
-    /// A number that no other node of the tree has.
+    /// Preorder index, unique only within this tree.
     #[inline]
     #[must_use]
     pub fn id(&self) -> usize {
@@ -214,7 +216,8 @@ impl<'tree> Node<'tree> {
         self.info().has(Info::MISSING)
     }
 
-    /// Whether the node or a descendant is an error with children or a missing token.
+    /// Whether the subtree carries a recovery cost, including missing tokens and
+    /// whole-file errors. Use [`Node::is_error`] to test the node's own kind.
     #[inline]
     #[must_use]
     pub fn has_error(&self) -> bool {
@@ -249,7 +252,8 @@ impl<'tree> Node<'tree> {
         self.tree.lines.point(self.record().end)
     }
 
-    /// The text of the node in the file.
+    /// Decodes the node's byte range in the original source. Panics if the range
+    /// extends past `source`; invalid UTF-8 within it returns an error.
     pub fn utf8_text<'a>(&self, source: &'a [u8]) -> Result<&'a str, Utf8Error> {
         std::str::from_utf8(&source[self.byte_range()])
     }
@@ -284,10 +288,8 @@ impl<'tree> Node<'tree> {
         names.get(usize::from(self.info().field())).copied()?
     }
 
-    /// The first child with a field.
-    ///
-    /// As in C, this can be a node below a child that is a hidden rule with an alias, and an error
-    /// has no children with fields.
+    /// Resolves the first node the grammar assigns to `name`, even through an
+    /// aliased hidden rule. An `ERROR` node exposes no fields through this lookup.
     #[must_use]
     pub fn child_by_field_name(&self, name: &str) -> Option<Self> {
         let field = self.field_id_for_name(name);
@@ -313,6 +315,8 @@ impl<'tree> Node<'tree> {
         }
     }
 
+    /// Filters direct children by [`Node::field_name`]. Hidden rules can make
+    /// the first result differ from [`Node::child_by_field_name`].
     pub fn children_by_field_name(&self, name: &str) -> impl Iterator<Item = Self> + use<'tree> {
         let field = self.field_id_for_name(name);
         self.children()

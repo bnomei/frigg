@@ -1,4 +1,4 @@
-//! Process-wide cache eviction, repository invalidation, and watch status reporting.
+//! Shared repository cache eviction, file revisions for result anchors, and watch status.
 
 use super::*;
 use crate::mcp::server_cache::ResultHandleSourceRevision;
@@ -50,7 +50,7 @@ impl FriggMcpCacheState {
 }
 
 impl FriggMcpServer {
-    /// TextSearcher wired to process-wide manifest-candidate and projection-store caches.
+    /// Request-local searcher backed by the runtime's shared manifest and projection caches.
     pub(super) fn runtime_text_searcher(&self, config: FriggConfig) -> TextSearcher {
         TextSearcher::with_runtime_projection_store_service(
             config,
@@ -69,7 +69,6 @@ impl FriggMcpServer {
             .with_repository_ids(repository_ids)
     }
 
-    /// Increments process telemetry counters for one runtime-cache family event.
     pub(super) fn record_runtime_cache_event(
         &self,
         family: RuntimeCacheFamily,

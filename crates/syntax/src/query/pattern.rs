@@ -15,7 +15,7 @@ const MAX_NEGATED_FIELD_COUNT: usize = 8;
 pub(super) const DONE: u16 = u16::MAX;
 /// No alternative, or no capture.
 pub(super) const NONE: u16 = u16::MAX;
-/// The symbol of `_` and `(_)`, which any node matches.
+/// `_` accepts named and anonymous nodes; `(_)` requires a named node. Both exclude `ERROR`.
 pub(super) const WILDCARD: Symbol = 0;
 
 #[derive(Clone, Copy, Debug)]

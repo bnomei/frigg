@@ -27,8 +27,9 @@ pub fn extract_symbols_from_source_with_identity_path(
         .map(|(symbols, _)| symbols)
 }
 
-/// Shares the parse tree with evidence extraction. Without `identity_path`, callers must
-/// not rely on the returned ids.
+/// Shares the parse tree with evidence extraction. Blade returns no tree; Blood can return
+/// a declaration outline with bodies masked by `frigg-scip-blood`. Without `identity_path`,
+/// the caller must assign stable ids.
 pub(crate) fn extract_symbols_and_tree(
     language: SymbolLanguage,
     path: &Path,
@@ -197,7 +198,6 @@ fn collect_symbols_from_tree(
 ) -> FriggResult<()> {
     let mut push = |kind, name: String, span: SourceSpan| {
         symbols.push(SymbolDefinition {
-            // The caller sets it from the path in the repository.
             stable_id: StableSymbolId::default(),
             language,
             kind,

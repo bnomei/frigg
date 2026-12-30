@@ -144,7 +144,7 @@ fn matches_part(pattern: &str, name: &str, budget: &Budget) -> bool {
     pattern[at..].iter().all(|sign| *sign == b'*')
 }
 
-/// Puts a path behind a directory and resolves `.` and `..`. `None` leads out of the repository.
+/// Normalize a repository-relative path, rejecting absolute paths, URLs and escapes above root.
 pub(crate) fn join(directory: &str, path: &str) -> Option<String> {
     let mut parts = Vec::new();
     if path.starts_with(['/', '\\'])
@@ -524,7 +524,7 @@ impl<'p> Resolver<'p> {
                 match base {
                     Some(base) => self.read_config(&base, texts, config, depth + 1),
                     None => {
-                        // <https://github.com/tsconfig/bases> says it for these.
+                        // Assume `strict` for these presets per <https://github.com/tsconfig/bases>.
                         let known = [
                             "@tsconfig/node",
                             "@tsconfig/recommended",
@@ -925,8 +925,7 @@ impl<'p> Resolver<'p> {
         {
             return Found::File(file);
         }
-        // Styles and images have no symbols. Other unsupported files may contain declarations.
-        // read.
+        // Treat known asset formats as external. Other extensions may hide declarations.
         let last = path.rsplit('/').next().unwrap_or("");
         let ending = last.rsplit_once('.').map_or("", |(_, ending)| ending);
         match ending {
@@ -1523,7 +1522,7 @@ fn strip_ending(path: &str) -> &str {
     stem.unwrap_or(path)
 }
 
-/// Patterns with `!` in front take packages out again.
+/// A leading `!` excludes matching workspace packages.
 fn workspace_globs<'t>(directory: &str, globs: impl Iterator<Item = &'t str>) -> Vec<(Glob, bool)> {
     let globs = globs.filter_map(|glob| {
         let (glob, is_wanted) = match glob.strip_prefix('!') {

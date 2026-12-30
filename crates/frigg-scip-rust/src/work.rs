@@ -1,5 +1,5 @@
-//! Rust-specific step limits for project construction and per-file resolution.
-//! These counters bound superlinear work independently of `frigg_scip::Budget`.
+//! Rust-specific step limits. Project work scales with the remaining SCIP budget
+//! without drawing from it. File work scales with file count and source bytes.
 
 use std::cell::Cell;
 

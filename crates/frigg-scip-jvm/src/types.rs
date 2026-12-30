@@ -17,7 +17,7 @@ stored! {
     pub struct PathId { number: u64 }
 }
 
-/// [`Mixer`] keeps path IDs stable across versions.
+/// Use [`Mixer`] for reproducible path IDs in persisted queries.
 struct Numbers(Mixer);
 
 impl Hasher for Numbers {
@@ -261,7 +261,7 @@ impl Ty {
         Args::new([element]).map_or(Self::Unknown, Self::Array)
     }
 
-    /// `Array<out T>`, or something that also is an `Array<T>`.
+    /// `Array<out T>` or, for Java arrays, also `Array<T>`.
     pub(crate) fn array_like(element: Self, is_both: bool) -> Self {
         let ins = is_both.into();
         let wild = Wild { outs: 1, ins };

@@ -111,7 +111,7 @@ pub(super) enum Choice<'p> {
 struct Bindings {
     free: Vec<Key>,
     found: Vec<Option<Ty>>,
-    /// Whether the code says it, as in `listOf<Any>(..)`.
+    /// Explicit type arguments such as `listOf<Any>(..)` disable inference.
     is_written: bool,
 }
 
@@ -385,7 +385,7 @@ impl<'p> Coder<'_, '_, 'p> {
         };
         let ty = types.values.get(place).cloned().unwrap_or_default();
         let is_vararg = found.info.values[place].is_vararg;
-        // Java writes the type of the array, and Kotlin that of an element.
+        // Java stores the vararg array type; Kotlin stores its element type.
         let is_written_as_array = found.info.language == crate::ast::Language::Java;
         match (is_vararg, is_written_as_array, is_element) {
             (true, true, true) => match ty {
@@ -492,7 +492,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let pairs = pairs.filter_map(|(value, written)| Some((value, written.as_ref()?)));
         pairs.fold(Likely::Yes, |all, (value, written)| {
             all.and(match value.mentions(&is_own) {
-                // The call decides what the type parameter stands for.
+                // Inference can narrow the bound to the explicit lambda parameter type.
                 true => {
                     let value = self.free_bounds(found, value);
                     match self.view.is_subtype(written, &value) {
@@ -564,7 +564,6 @@ impl<'p> Coder<'_, '_, 'p> {
 
     /// Check dependent bounds such as `V : T` in `<T, E : Id<T>, V : T> List<E>.find(id: V)`.
     /// A shared supertype for `T` can still satisfy an apparent mismatch.
-    /// above both.
     fn follows_others(
         &self,
         found: &Candidate<'p>,
@@ -628,7 +627,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let takes = |values: &[Ty]| {
             let passed = calling.passed.iter().zip(values);
             passed.fold(Likely::Yes, |all, (argument, wanted)| {
-                // Function types do not say here which of their parts can be `null`.
+                // Function types omit per-parameter nullability.
                 let is_null = matches!(&argument.what, What::Value(value) if value.ty == Ty::Null);
                 let most = Likely::when(!is_null).or(Likely::Maybe);
                 all.and(self.takes(&argument.what, wanted, 1)).and(most)
@@ -643,7 +642,7 @@ impl<'p> Coder<'_, '_, 'p> {
         if let ([receiver, rest @ ..], true) = (values, has_receiver)
             && count == rest.len()
         {
-            // The receiver can also be an object around the code. But its members come first.
+            // An implicit receiver may match, but its own members take precedence.
             let levels = self.levels.iter().map(|level| match level.is_possible {
                 true => Likely::Maybe,
                 false => self.view.is_subtype(&level.ty, receiver),
@@ -920,7 +919,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 break;
             }
             if count > 0 {
-                // In `A & B`, something of `B` can override what `A` has from an interface.
+                // In `A & B`, a member of `B` can override one `A` inherits from an interface.
                 let is_hidden = |other: &Candidate<'p>| {
                     self.is_below(candidate, other) && self.hides(candidate, other)
                 };
@@ -1050,7 +1049,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 rivals = plain;
             }
         }
-        // `List<T>` and `List<T?>` are different for the compiler, and it depends on that.
+        // Erasing type parameters can hide distinctions such as `List<T>` versus `List<T?>`.
         let is_like = |one: &(Candidate<'p>, Fit), other: &(Candidate<'p>, Fit)| {
             let types = |found: &Candidate<'p>| {
                 let types = found.types?;
@@ -1068,7 +1067,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 let mut others = rivals[index + 1..].iter();
                 others.any(|other| is_like(one, other))
             });
-        // A class further down could override it with parameters whose types are not known.
+        // Unknown parameter types can hide a subclass override.
         let is_overridden = |best: &Candidate<'p>, before: &[&(Candidate<'p>, Fit)]| {
             let is_member = best.info.owner.is_some() && !best.info.is_top;
             let mut before = before.iter().filter(|_| is_member);
@@ -1130,7 +1129,7 @@ impl<'p> Coder<'_, '_, 'p> {
         })
     }
 
-    /// The type of functions that an interface of Kotlin stands for.
+    /// Function type for a Kotlin call's functional interface conversion.
     fn as_function(&self, ty: Ty) -> Option<Ty> {
         match ty {
             Ty::Class(..) if self.view.is_kotlin() && !self.view.is_reflected(&ty) => {
@@ -1146,7 +1145,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let passed = calling.passed.iter().enumerate();
         let mut functions = passed.filter(|(_, passed)| match passed.what {
             What::Value(_) => false,
-            // Kotlin chooses before it looks into a lambda.
+            // Kotlin overload selection here does not inspect lambda bodies.
             What::Lambda { .. } => !self.view.is_kotlin(),
             What::Reference { .. } => true,
         });
@@ -1154,7 +1153,7 @@ impl<'p> Coder<'_, '_, 'p> {
             let wanted = fitting.iter().map(|(found, fit)| {
                 let ty = self.wanted(found, fit.places[index], true);
                 let (values, result) = self.view.function_type(&ty)?;
-                // Java looks whether what a lambda returns is in the limits of a type parameter.
+                // Java checks lambda results against type parameter bounds.
                 let limits = match self.view.is_kotlin() {
                     true => Vec::new(),
                     false => self.limits(found),
@@ -1172,7 +1171,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 });
                 Some(parts.collect::<Vec<_>>())
             });
-            // In Kotlin, `Any` is meant if a reference does not have the other type.
+            // An unresolved Kotlin callable reference may still select an `Any` overload.
             let is_unknown = matches!(
                 calling.passed[index].what,
                 What::Reference { behind: None, .. }
@@ -1232,7 +1231,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 let types = found.0.types?;
                 types.values_null.get(found.1.places[index]?).copied()
             };
-            // For functions, `suspend` comes before that.
+            // Untracked `suspend` differences can outrank function nullability.
             if self.view.is_kotlin() && own == others && !matches!(own, Ty::Function { .. }) {
                 nulls.push((null(one), null(other)));
             }
@@ -1254,7 +1253,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 nulls.push((null(&one.0), null(&other.0)));
             }
         }
-        // For Java, the next parameter says something if both take any number of values.
+        // Java varargs specificity can depend on the next unsupplied parameter.
         let count = calling.passed.len();
         if !self.view.is_kotlin() && one.1.first(Likely::Yes) == Some(2) {
             let next = |found: &(Candidate<'p>, Fit)| {
@@ -1285,7 +1284,7 @@ impl<'p> Coder<'_, '_, 'p> {
                     let is_generic = !found.0.info.parameters.is_empty();
                     (has_vararg, found.1.missing, is_generic)
                 };
-                // Whether `T` takes `null` is only known if it is all of a type.
+                // Nested uses of `T` lose nullability information.
                 let is_vague = |found: &(Candidate<'p>, Fit)| {
                     let types = found.0.types.into_iter();
                     let mut types = types.flat_map(|types| {
@@ -1410,7 +1409,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 What::Reference { .. } => {}
             }
         }
-        // `S` of `<S, T : S>` is at least what `T` is.
+        // In `<S, T : S>`, infer an unbound `S` from `T`.
         let bounds = found.types.map_or(&[][..], |types| &types.bounds);
         for (own, bound) in found.info.parameters.iter().zip(bounds) {
             let Ty::Parameter(above) = bound else {
@@ -1433,7 +1432,7 @@ impl<'p> Coder<'_, '_, 'p> {
             if let Ty::Function { parts, .. } = wanted
                 && let Some(first @ Ty::Parameter(_)) = parts.get(wanted.contexts())
             {
-                // What `run`, `let` and `with` hand on.
+                // `run`, `let` and `with` propagate receiver or argument nullability to the lambda.
                 let passed = calling.passed.iter().zip(&all_wanted);
                 let passed = passed.filter(|(_, wanted)| *wanted == first);
                 let passed = passed.map(|(passed, _)| match &passed.what {
@@ -2077,7 +2076,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return ty;
         };
         let found = match new.class {
-            // That is a constructor for the class behind it.
+            // An anonymous subclass calls a constructor of the named superclass.
             Some(_) => self.view.own_members(*class, args, Name::of(CONSTRUCTOR)),
             None => self.view.constructors(*class, args),
         };

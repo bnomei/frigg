@@ -24,7 +24,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        // A server only opens directories below its own working directory.
+        // Without configured roots, the server authorizes paths under its current Git root.
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("sessionless-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&root).expect("create fixture directory");

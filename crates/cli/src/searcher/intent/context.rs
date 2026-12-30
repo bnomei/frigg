@@ -1,7 +1,5 @@
-//! Normalized query phrase context for intent rule evaluation.
-//!
-//! Lowercases and tokenizes hybrid queries so intent rules can match multi-word phrases and
-//! surface-specific term clusters deterministically.
+//! Intent rules match substrings or whole tokens after ASCII case folding.
+//! Whole tokens retain dots, underscores and hyphens.
 
 #[derive(Debug, Clone)]
 pub(super) struct QueryContext {

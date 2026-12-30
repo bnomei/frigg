@@ -1,7 +1,5 @@
-//! Path-witness recall search over the candidate universe.
-//!
-//! Ranks path-only candidates from retrieval projections and overlay seeds, resolves in-file
-//! anchor lines, and emits path-witness channel hits for ranker fusion.
+//! Ranks path witnesses and selects excerpts for hybrid search. Reads live files when
+//! a projected anchor is missing or fails to show the requested build flow.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,14 +102,12 @@ impl PathWitnessRecall<'_> {
     }
 }
 
+/// All three vectors follow the repository's candidate order, including intent supplements.
 pub(super) struct PathWitnessScores {
-    /// Recall score of each candidate before boosts, in candidate order.
     pub(super) base: Vec<Option<f32>>,
-    /// Boost of each candidate, in candidate order.
     pub(super) overlay_boosts: Vec<PathOverlayBoost>,
-    /// The relations that some of the boosts come from.
+    /// Retained to explain relation boosts after ranking.
     pub(super) relations: Arc<PathRelations>,
-    /// How the terms of each candidate match, in candidate order.
     pub(super) term_matches: Vec<TermMatch>,
 }
 

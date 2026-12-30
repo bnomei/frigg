@@ -1,5 +1,5 @@
-//! Project-wide Python bindings, class hierarchies and module exports.
-//! [`rounds`] resolves cyclic dependencies between inferred types.
+//! Project-wide Python bindings, class hierarchies and module exports. Inference rounds
+//! revisit dependent scopes when a binding changes, including across import cycles.
 
 mod changes;
 mod graph;

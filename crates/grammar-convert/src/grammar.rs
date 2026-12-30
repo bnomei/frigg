@@ -552,6 +552,8 @@ impl<'a> Reader<'a> {
                     Some([self.fit(major)?, self.fit(minor)?, self.fit(patch)?]);
             }
             "external_scanner" => {
+                // Keep the validity rows and symbol map from the static arrays.
+                // The grammar crate supplies the Rust callbacks when decoding the blob.
                 self.grammar.has_scanner = true;
                 self.tokens.expect("{")?;
                 while !self.tokens.eat("}")? {

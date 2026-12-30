@@ -673,17 +673,17 @@ pub(crate) enum Mention {
     Declaration(u32),
     /// [`Expr::Name`], [`Expr::Member`] or [`Expr::Picked`].
     Value(u32),
-    /// The name of a class behind `new`, which also means the constructor.
+    /// `new` can reference both the class and its constructor.
     Constructed(u32),
     /// [`Type::Name`] or [`Type::Qualified`], used as a type or as the namespace of one.
     Type(u32, Meaning),
     /// The text in `T["x"]`.
     Key(u32),
-    /// The name of a property of an object, by its declaration.
+    /// Object property by declaration index.
     ObjectKey(u32),
-    /// The name of an element that is not a component.
+    /// Intrinsic JSX element, not a component.
     Tag(Name),
-    /// A name in an import or export: the number of the specifier and what is taken from it.
+    /// Module specifier index and imported binding for an import or re-export.
     Imported(u32, Imported),
     /// A name of the module itself in an export.
     Exported(Name),

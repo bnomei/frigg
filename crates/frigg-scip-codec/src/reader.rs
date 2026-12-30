@@ -26,11 +26,13 @@ pub struct ScipIndexReader<R> {
 }
 
 impl<R: Read + Seek> ScipIndexReader<R> {
+    /// `size` is the index length in bytes, measured from the start of `payload`.
     pub fn new(payload: R, size: usize) -> Self {
         Self { payload, size }
     }
 
-    /// Counts all documents without decoding them and retains byte ranges for the first `limit`.
+    /// Scans all top-level fields, returning the total document count and the first
+    /// `limit` body ranges, excluding tags and lengths. The caller enforces any count limit.
     pub fn find_documents(
         &mut self,
         limit: usize,
@@ -88,14 +90,15 @@ pub struct ScipDocumentReader<'a> {
 }
 
 impl<'a> ScipDocumentReader<'a> {
-    /// `offset` anchors wire errors to the start of the full payload.
+    /// Pass a document body and its start offset in the index for absolute wire errors.
     pub fn new(bytes: &'a [u8], offset: usize) -> Self {
         Self {
             body: Message::new(bytes, offset),
         }
     }
 
-    /// The path and position encoding can follow the records they describe.
+    /// Scans the entire document. Missing paths default to `""`; missing or unknown
+    /// position encodings default to byte offsets.
     pub fn path_and_column_unit(self) -> Result<(&'a str, ColumnUnit), WireError> {
         let mut body = self.body;
         let mut found = ("", ColumnUnit::Byte);
@@ -106,7 +109,6 @@ impl<'a> ScipDocumentReader<'a> {
                     found.1 = match number {
                         2 => ColumnUnit::Utf16,
                         3 => ColumnUnit::Char,
-                        // Missing or unrecognized encodings default to byte offsets.
                         _ => ColumnUnit::Byte,
                     };
                 }

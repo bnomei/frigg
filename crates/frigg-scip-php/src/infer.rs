@@ -19,7 +19,7 @@ const MAX_DEPTH: usize = 6;
 /// Generic bindings inferred for one call, keyed by scope and parameter name.
 pub(crate) type Solution = Vec<((Scope, Name), Ty)>;
 
-/// A name behind `->` or `::`.
+/// Member lookup after `->` or `::`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Wanted<'n> {
     pub space: Space,

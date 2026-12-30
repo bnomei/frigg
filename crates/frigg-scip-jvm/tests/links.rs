@@ -82,7 +82,7 @@ fn check_unfinished(files: &[(&str, &str)], count: usize) {
             let at = format!("{path}:{}:{column} §{word}", line + 1);
             let others = others.iter().map(|other| symbol(other.symbol));
             let mut others = others.collect::<BTreeSet<_>>();
-            // `new T()` is about the class too.
+            // `new T()` also references the class; compare only the constructor when present.
             let made = others
                 .iter()
                 .filter_map(|symbol| symbol.split_once("`<init>`"));
@@ -647,7 +647,7 @@ fun f(a: A, b: Any, c: Any, d: Any, e: Any, maybe: A?) {
     )]);
 }
 
-// Modifiers alone would belong to the next member, and nothing would be wrong.
+// A modifier alone attaches to the next member and does not trigger recovery.
 #[test]
 fn a_member_that_somebody_types_misleads_nobody() {
     let java = |typed: &str| {
@@ -2076,7 +2076,7 @@ fun use(all: List<Rows§table>) {
   data§_.idn§_.Table§table(1); Timeout§-(); GENERATED§-.rows§?; TODO().rows§?
   search§find(\"\")?.rows§rows; unknown().search§?()
 }";
-    // An annotation cannot be called, so the class beside this file could be meant.
+    // `@Timeout` uses the import, but `Timeout()` could refer to the test package's class.
     let timeout = "package data.idn\nimport org.junit.Rule\nimport org.junit.Timeout
 @Timeout§-(5) fun test() { Timeout§?() }";
     let java = "package app§_;
@@ -2345,7 +2345,7 @@ fun use(style: lib.Style) {
   style.copy§-(history§- = 1)
   lib.around<Helper> { \"42\".dump§?; 1.size§? = 2; 1.nobody§- }
 }";
-    // With such a long comment, the grammar puts the second constant into the first one.
+    // With the missing comma and long Javadoc, the parser nests `STRING` inside `D`.
     let policy = "package q;
 /** What to do with it. */
 public enum Policy {
@@ -2394,7 +2394,7 @@ fun use(v: Unit2, b: Byte) {
 fn what_an_unknown_function_returns_is_not_the_value_in_front() {
     let known = "package p\nfun <A, B> Pair<A, B>.both§both() = 1";
     let shadow = "package p\nfun use() { (1 to 2).both§both(); (1 with§- 2).both§?() }";
-    // The line without an end is a comment for the rest of the class.
+    // The missing closing brace of `path` obscures the class member `write`.
     let half = "package p
 class Half(val a: Int) {
   fun path(): String {

@@ -247,8 +247,8 @@ impl FriggMcpServer {
         Ok((offset, binding))
     }
 
-    /// Turn a recomputed, over-fetched active-mode result into one page. The cache binding owns
-    /// only the next offset; rows are always recomputed from the current snapshot.
+    /// Each page recomputes its rows. The continuation binds the next offset to the request
+    /// and file versions.
     pub(super) fn paginate_navigation_rows<T>(
         &self,
         rows: &mut Vec<T>,
@@ -287,8 +287,8 @@ impl FriggMcpServer {
         );
     }
 
-    /// Build the shared navigation envelope without allowing an exhausted row page to imply
-    /// semantic precision. `total` is the active-mode pre-page cardinality when known.
+    /// `total` counts rows in the selected mode before paging. Exhausting heuristic or
+    /// partially indexed results never implies full coverage.
     pub(super) fn navigation_completeness(
         unit: ResultUnit,
         returned: usize,
@@ -1227,7 +1227,7 @@ impl FriggMcpServer {
         response
     }
 
-    /// Prefer disambiguation recovery over SCIP-missing when target_selection says so.
+    /// An ambiguous target needs disambiguation even when SCIP coverage is missing.
     fn navigation_zero_hit_recovery(
         tool: &'static str,
         mode: NavigationMode,

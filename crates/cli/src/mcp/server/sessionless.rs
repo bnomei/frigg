@@ -1,7 +1,7 @@
 //! Shared repositories and request-scoped state for sessionless MCP HTTP.
 //!
-//! HTTP versions without `initialize` provide no persistent client identity. Match ids,
-//! continuations, and close keys carry server-checked bindings instead of indexing a client cache.
+//! Without `initialize`, HTTP clients share the server's open roots but not a default root.
+//! Match ids refer to per-repository file revisions; continuations carry their own offsets.
 
 use super::workspace::WorkspaceResolutionGuard;
 use super::*;
@@ -33,7 +33,7 @@ pub(super) struct SessionlessState {
     /// A fresh key invalidates tokens from earlier server instances.
     key: [u8; 32],
     issued_handles: AtomicU64,
-    /// Last number given to a repository, a revision or an opening. None is ever used twice.
+    /// Shared sequence for repository identities, revisions, and individual openings.
     numbers: AtomicU64,
     open: Mutex<BTreeMap<String, Opened>>,
     /// An explicit client opening disables working-directory fallback, even after close.
@@ -61,7 +61,7 @@ struct OpenRepository {
     /// A change invalidates every continuation scoped to this repository.
     revision: AtomicU64,
     files: Mutex<HandleFiles>,
-    /// Holds the shared watch lease until idle release, independently of explicit closes.
+    /// One adoption holds the watch lease for all clients until idle eviction or final drop.
     watching: Mutex<Option<FriggMcpSessionState>>,
     /// Keeps the workspace registered even when idle release drops its watcher.
     _registered: Option<WorkspaceResolutionGuard>,
@@ -292,7 +292,7 @@ impl SessionlessState {
         checksum
     }
 
-    /// Returns the key that takes back one opening. `scope` is the session it belongs to.
+    /// Binds one opening to its session or to the shared `server` scope.
     pub(super) fn close_key(&self, scope: &str, repository: u64, opening: u64) -> String {
         let numbers = [repository, opening];
         let checksum = self.checksum([
@@ -303,7 +303,7 @@ impl SessionlessState {
         encode_token(&numbers, &checksum)
     }
 
-    /// Returns the repository and the opening of a key that this server issued for `scope`.
+    /// Validates the issuer and scope, not whether the opening is still live.
     pub(super) fn opening_of_key(&self, scope: &str, close_key: &str) -> Option<(u64, u64)> {
         let ([repository, opening], _) = decode_token(close_key)?;
         (self.close_key(scope, repository, opening) == close_key).then_some((repository, opening))
@@ -408,7 +408,7 @@ impl SessionlessState {
         }
     }
 
-    /// Ends the continuations of a repository whose files changed.
+    /// Invalidates every page in scope without discarding unrelated file anchors.
     pub(super) fn report_change(&self, repository_id: &str) {
         if let Some(opened) = lock(&self.open).get(repository_id) {
             let revision = self.next_number();
@@ -442,7 +442,7 @@ fn listed(open: &[Arc<OpenRepository>]) -> Vec<OpenRepositorySummary> {
 }
 
 impl SessionlessCall {
-    /// Returns the first open repositories and how many there are.
+    /// The count includes open roots beyond the response limit.
     pub(super) fn open_repositories(&self) -> (Vec<OpenRepositorySummary>, usize) {
         let open = self.state.repositories();
         (listed(&open), open.len())
@@ -487,8 +487,8 @@ impl SessionlessCall {
         ])
     }
 
-    /// Returns a handle and one match id per anchor. Each id holds its anchor and only works
-    /// together with the handle.
+    /// Each match id binds coordinates, file number, and symbol number to the issuing handle.
+    /// The repository retains paths and revisions rather than a row per match.
     pub(super) fn issue_match_ids(
         &self,
         origin_tool: &'static str,
@@ -803,7 +803,7 @@ impl FriggMcpServer {
         Ok(workspace)
     }
 
-    /// Lets a call that gives an absolute path and no repository use the one that contains it.
+    /// An absolute path can select an open root when the call omits `repository_id`.
     pub(super) fn use_repository_of_path(
         &self,
         call: &SessionlessCall,
@@ -840,8 +840,7 @@ impl FriggMcpServer {
         Ok(())
     }
 
-    /// Opens or selects the repository of a `workspace` call without a session. Returns the key
-    /// that closes it again when this call opened it by path.
+    /// A path can create a new opening. Selection by id never creates a close key.
     pub(super) async fn select_workspace_without_session(
         &self,
         call: &SessionlessCall,

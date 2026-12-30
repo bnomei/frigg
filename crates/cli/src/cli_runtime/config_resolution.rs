@@ -97,7 +97,7 @@ pub(crate) fn resolve_lexical_runtime_config(cli: &Cli) -> LexicalRuntimeConfig 
     }
 }
 
-/// Maps CLI watch flags onto transport-aware debounce and retry defaults.
+/// Apply explicit watch flags after selecting the transport's default watch mode.
 pub(crate) fn resolve_watch_config(
     cli: &Cli,
     watch_default_transport: Option<RuntimeTransportKind>,

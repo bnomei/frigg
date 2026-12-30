@@ -64,7 +64,7 @@ fn is_written_below(root: &Path, path: &Path) -> bool {
         .is_some_and(|rest| rest.split(|byte| *byte == b'/').all(|part| part != b".."))
 }
 
-/// Fails if any part of `path` is a link.
+/// Reject symlinks in every path component, even when `openat2` is unavailable.
 #[cfg(target_os = "linux")]
 fn open_without_links(path: &Path) -> io::Result<File> {
     use std::sync::OnceLock;
@@ -82,7 +82,7 @@ fn open_without_links(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Fails if any part of `path` is a link. Versions before macOS 11 ignore that.
+/// `O_NOFOLLOW_ANY` rejects symlinks in every path component on macOS 11 and later.
 #[cfg(target_os = "macos")]
 fn open_without_links(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -108,12 +108,13 @@ mod linux {
 
     pub(super) fn open_without_links(path: &Path) -> io::Result<File> {
         let path = CString::new(path.as_os_str().as_bytes())?;
-        // SAFETY: zeros are valid for this struct of numbers.
+        // SAFETY: All fields of `open_how` are integers that admit zero.
         let mut how = unsafe { std::mem::zeroed::<libc::open_how>() };
         how.flags = (libc::O_RDONLY | libc::O_CLOEXEC) as u64;
         how.resolve = libc::RESOLVE_NO_SYMLINKS;
         opened(|| {
-            // SAFETY: the path ends with a zero, and the size is that of the struct.
+            // SAFETY: The NUL-terminated path and `how` remain live for the call, which
+            // receives the exact size of `how`.
             let file = unsafe {
                 libc::syscall(
                     libc::SYS_openat2,
@@ -148,7 +149,8 @@ mod linux {
     fn open_at(directory: RawFd, name: &OsStr, flags: i32) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
         let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: the name ends with a zero, and the directory stays open during the call.
+        // SAFETY: `name` is NUL-terminated and live for the call. Neither caller sets
+        // O_CREAT or O_TMPFILE, so openat needs no mode argument.
         opened(|| unsafe { libc::openat(directory, name.as_ptr(), flags) })
     }
 
@@ -156,7 +158,7 @@ mod linux {
         loop {
             let file = open();
             if file >= 0 {
-                // SAFETY: the system has just opened the file for this call alone.
+                // SAFETY: Each successful open returns a fresh descriptor owned by this call.
                 return Ok(unsafe { File::from_raw_fd(file) });
             }
             let error = io::Error::last_os_error();
@@ -179,7 +181,7 @@ mod tests {
         let name = format!("frigg-workspace-file-{}", std::process::id());
         let base = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&base);
-        // A folder next to the workspace whose name begins in the same way.
+        // A shared byte prefix must not make a sibling directory part of the workspace.
         let (root, outside) = (base.join("work"), base.join("work-outside"));
         fs::create_dir_all(root.join("src/deep")).expect("workspace");
         fs::create_dir_all(outside.join("deep")).expect("outside");
@@ -201,7 +203,7 @@ mod tests {
             symlink(target, root.join(link)).expect("link");
         }
 
-        // The temporary directory of macOS is behind a link.
+        // On macOS the temporary directory path can contain a symlink.
         for root in [root.clone(), root.canonicalize().expect("workspace")] {
             for (path, is_inside) in [
                 ("src/a.txt", true),

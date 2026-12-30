@@ -85,7 +85,7 @@ impl ManifestSnapshotPlan {
         }
     }
 
-    /// Allows rollback on semantic failure only if no other run intervened.
+    /// Whether the plan allows rollback. Execution must also rule out intervening runs.
     pub fn rollback_on_semantic_failure(&self) -> bool {
         match self {
             Self::ReuseExisting { .. } => false,

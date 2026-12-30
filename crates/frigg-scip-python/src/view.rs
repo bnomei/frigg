@@ -18,7 +18,7 @@ use crate::types::{Atom, Form, List, ModuleId, ScopeId, Ty, VariableId};
 const MIN_STEPS: u64 = 50_000;
 const STEPS_PER_OP: u64 = 50;
 
-/// File budget scales with source bytes. Observed workloads used at most one sixth.
+/// File resolution charges both this source-size allowance and the shared SCIP budget.
 const MIN_FILE_STEPS: u64 = 300_000;
 const FILE_STEPS_PER_BYTE: u64 = 5;
 
@@ -347,7 +347,7 @@ impl<'p> View<'p> {
             || self.ask(|| question(self.project.types.scope_hash(scope)))
     }
 
-    /// Counts what an answer took. For a file, asking the question has done that.
+    /// Charge lookups only in inference rounds. File queries already pay through `ask`.
     fn count(&self, steps: usize) {
         if matches!(self.mode, Mode::Round(_)) {
             _ = self.spend(steps);

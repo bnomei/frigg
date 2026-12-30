@@ -1,8 +1,5 @@
-//! Scans JavaScript, Vue, Svelte, Astro and Angular templates for possible TypeScript uses.
-//!
-//! Each matching project name stays open at its first occurrence, even in comments, strings
-//! or generated code. This flags incomplete references without claiming a resolved target.
-//! See the crate documentation for missed cases.
+//! Scans non-TypeScript consumers and embedded templates for possible project references.
+//! Export aliases and Vue spellings can each yield several open names at one source span.
 
 use std::borrow::Cow;
 use std::ops::Range;

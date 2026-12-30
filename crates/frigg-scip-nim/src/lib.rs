@@ -1,9 +1,7 @@
-//! Resolves Nim references for SCIP navigation.
+//! Resolves Nim references against repository sources and bundled standard library declarations.
 //!
-//! [`lower`] extracts per-file declarations. [`project`] resolves imports, visibility
-//! and types using repository sources and bundled [`library`](mod@library) declarations.
-//! [`code`] and [`expressions`] resolve names in source order using [`engine`] for
-//! scope and [`overloads`] for call resolution.
+//! Lookup follows source order and ignores underscores and ASCII case after the first
+//! character of an identifier. Argument types, constraints and scope determine overload rank.
 //!
 //! # Known limits
 //!

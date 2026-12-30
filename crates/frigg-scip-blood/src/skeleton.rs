@@ -5,8 +5,9 @@ use std::ops::Range;
 
 use frigg_syntax::{Parser, Tree};
 
-/// Parses a Blood outline with the caller's pooled [`crate::parser`].
-/// Falls back to parsing the full source if scanning fails or the skeleton has syntax errors.
+/// Parses declarations with a Blood [`crate::parser`], masking bodies without shifting
+/// source positions. Falls back to the full source on scan failure or syntax errors.
+/// Use a full parse for references inside functions and tests.
 pub fn parse_blood_declarations(parser: &mut Parser, source: &str) -> Option<Tree> {
     if let Some(skeleton) = skeleton(source.as_bytes()) {
         let tree = parser.parse(&skeleton)?;

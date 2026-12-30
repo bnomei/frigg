@@ -899,7 +899,7 @@ impl FriggMcpServer {
         self.maybe_spawn_precise_prewarm(workspace);
     }
 
-    /// Loads the SCIP data of a repository, so that it is ready for the next request.
+    /// Preloads existing SCIP artifacts only when no conflicting repository task is active.
     pub(in crate::mcp::server) fn maybe_spawn_precise_prewarm(
         &self,
         workspace: &AttachedWorkspace,

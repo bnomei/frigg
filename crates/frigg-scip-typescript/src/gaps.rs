@@ -221,7 +221,7 @@ impl Finder<'_> {
             }
             return false;
         }
-        // The smaller part first: if it is whole, there is no need to parse the other one.
+        // If the smaller half parses, subdivide the larger one without parsing it as a whole.
         let middle = place.start + place.len() / 2;
         let end = pieces.partition_point(|piece| self.place(piece.clone()).end <= middle);
         let (one, other) = pieces.split_at(end.clamp(1, pieces.len() - 1));

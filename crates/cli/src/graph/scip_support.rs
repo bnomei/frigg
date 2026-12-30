@@ -1,5 +1,6 @@
-//! SCIP validation and ingest into the precise graph. Protobuf documents decode in
-//! parallel batches and merge in input order. JSON ingest reads the entire artifact.
+//! Validates SCIP records and merges them into the precise graph in input order.
+//! The CLI batches protobuf documents for parallel decoding with `frigg-scip-codec`.
+//! JSON ingest reads the whole artifact.
 
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -67,9 +68,9 @@ pub(crate) fn scip_index_covers(
 
 /// Merges SCIP artifacts with a repository's existing precise graph.
 ///
-/// Later artifacts override symbol labels and occurrence roles at matching sites.
-/// The overlay holds the original graph data until [`ScipOverlay::finish`]. Call it
-/// even after a failed [`ScipOverlay::add`] to restore the accepted data.
+/// Later artifacts replace labels for the same symbol and roles at the same site.
+/// Call [`ScipOverlay::finish`] even after a failed [`ScipOverlay::add`]. Dropping the
+/// overlay without finishing discards the original data as well as accepted additions.
 #[must_use = "the repository has no precise data until `finish` is called"]
 pub struct ScipOverlay<'g> {
     /// Scope local symbol IDs to their defining file. See [`local_symbol_file`].
@@ -154,7 +155,8 @@ impl<'g> ScipOverlay<'g> {
         }
     }
 
-    /// Merges one artifact or rolls back its changes on error.
+    /// Merges one artifact or rolls back its changes on error. Time checks run between
+    /// document merges and at the end, not during decoding.
     pub fn add(
         &mut self,
         artifact_label: &str,

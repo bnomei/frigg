@@ -982,12 +982,12 @@ impl<'s> Reader<'s> {
             flags.add(Flags::ABSTRACT);
         }
         if kind(node) == Kind::CompactConstructor {
-            // The list of components has declared it already.
+            // A compact constructor reuses the canonical constructor from the record header.
             let Owner::Class(class) = self.b.owner else {
                 return;
             };
             let ast = &self.b.ast.facts;
-            // It comes right after the fields of the components.
+            // Only component fields precede the canonical constructor.
             let members = ast.classes[class.at()].members.iter().copied();
             let mut members = members.take(MAX_PARAMETERS + 1);
             let is_primary =
@@ -1137,7 +1137,7 @@ impl<'s> Reader<'s> {
         };
         self.member(member, |reader, index| {
             let list = node.child_by_field_name("arguments");
-            // In `A B(1) { .. }` something is missing, and `B` is not read.
+            // A missing comma in `A B(1) { .. }` can hide the enum constant `B`.
             if has_error_outside(node, node.child_by_field_name("body")) {
                 reader.b.broken();
             }

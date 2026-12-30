@@ -64,7 +64,7 @@ struct OpenFile<'a> {
     old_hash: Option<blake3::Hash>,
 }
 
-/// Facts of one file that need the merged symbol list, computed in parallel, merged in path order.
+/// Per-file analysis that depends on final corpus positions rather than file-local offsets.
 enum SymbolFacts {
     Rust(RustIndexedSourceAnalysis),
     Blood(Vec<(usize, String)>),
@@ -73,7 +73,7 @@ enum SymbolFacts {
     Outdated,
 }
 
-/// Locks `mutex` and reports whether another thread held it first.
+/// A contended build lock signals that another request may have refreshed the corpus.
 fn lock_reporting_wait<T>(mutex: &Mutex<T>) -> (MutexGuard<'_, T>, bool) {
     match mutex.try_lock() {
         Ok(guard) => (guard, false),
@@ -143,8 +143,7 @@ impl ReportedFiles {
     }
 }
 
-/// Lets `positions`, which are in the order of `order`, follow the symbols to `new_positions` and
-/// merges `added` into them.
+/// Retained symbols keep their relative order, so only the new positions need sorting.
 fn update_positions(
     positions: &mut Vec<usize>,
     new_positions: Option<&[usize]>,
@@ -172,7 +171,7 @@ fn update_positions(
 }
 
 impl RepositorySymbolCorpus {
-    /// Position of the symbol with this id. Of symbols that share an id, the last counts.
+    /// The last definition in corpus order wins when stable ids collide.
     pub(super) fn symbol_index(&self, stable_id: StableSymbolId) -> Option<usize> {
         let positions = &self.positions_by_stable_id;
         let id = |position: usize| self.symbols[position].stable_id;
@@ -211,7 +210,7 @@ impl RepositorySymbolCorpus {
         }
     }
 
-    /// Relations between symbols that PHP and Blade files state, such as parent types and handlers.
+    /// Builds the PHP and Blade relation graph on first use from declaration and target evidence.
     pub(super) fn relations(&self) -> &SymbolGraph {
         self.relations.get_or_init(|| {
             let php = &self.php_evidence_by_relative_path;
@@ -254,7 +253,8 @@ impl RepositorySymbolCorpus {
             positions.sort_unstable();
             positions.dedup();
             let mut graph = SymbolGraph::default();
-            // Of symbols that share an id, the last counts.
+            // Edges require registered endpoints. Resolve each id through the corpus even
+            // when its winning definition did not contribute an edge.
             let symbols = positions
                 .into_par_iter()
                 .filter_map(|position| Some(&self.symbols[self.symbol_index(id(position))?]))
@@ -571,7 +571,7 @@ impl RepositorySymbolCorpus {
                     name_order(&symbols[left].name, &symbols[right].name)
                 });
             });
-            // Only PHP has names at this point.
+            // Only PHP supplies full names during extraction. Blood and Goose add theirs later.
             scope.spawn(move |_| {
                 let added = read_symbols().filter(|position| names[*position].is_some());
                 update_positions(
@@ -591,7 +591,7 @@ impl RepositorySymbolCorpus {
         });
     }
 
-    /// Adds the Rust, Blood and Goose facts of `read_files`, which refer to positions of symbols.
+    /// Analyze files in parallel, then merge language facts in path order.
     fn add_symbol_facts(&mut self, read_files: &[usize]) {
         let read_files = read_files
             .iter()
@@ -631,7 +631,7 @@ impl RepositorySymbolCorpus {
                             .by_file
                             .insert(self.source_paths[file].clone(), imports);
                     }
-                    // Without a hash, the next request that hears of the edit reads it again.
+                    // Force a reread on the next reported edit instead of reusing stale facts.
                     SymbolFacts::Outdated => self.source_files[file].hash = None,
                 }
             }
@@ -650,7 +650,7 @@ impl RepositorySymbolCorpus {
             .symbols_by_relative_path
             .get(&FriggMcpServer::relative_display_path(&self.root, path))
             .map(Vec::as_slice)
-            // A Goose file that declares nothing still imports others.
+            // Goose files can import symbols without declaring any.
             .or((language == SymbolLanguage::Goose).then_some(&[]))?;
         if !FriggMcpServer::navigation_path_within_root(&self.root, path) {
             return None;
@@ -858,9 +858,8 @@ impl FriggMcpServer {
             })
     }
 
-    /// Returns the cached corpus if the reported files still have the content it was built from.
-    /// Two quick edits can leave a file with the same size and time, so the manifest alone does
-    /// not tell. Call this only while holding `builds.latest`.
+    /// Recheck reported paths by content: rapid edits can preserve both size and timestamp.
+    /// The caller must hold `builds.latest` throughout the comparison.
     fn unchanged_symbol_corpus(
         &self,
         builds: &SymbolCorpusBuilds,
@@ -931,7 +930,7 @@ impl FriggMcpServer {
                     match manifest_diagnostic.kind {
                         ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
                         ManifestDiagnosticKind::Read => diagnostics.manifest_read_count += 1,
-                        // Only index runs report it.
+                        // A live manifest walk does not parse source files.
                         ManifestDiagnosticKind::Parse => {}
                     }
                 }
@@ -973,7 +972,6 @@ impl FriggMcpServer {
         })
     }
 
-    /// Brings the repository's cached corpus up to date with the manifest, or builds the first one.
     fn update_symbol_corpus(
         &self,
         builds: &SymbolCorpusBuilds,
@@ -984,7 +982,7 @@ impl FriggMcpServer {
         answer_by: Instant,
     ) -> Arc<RepositorySymbolCorpus> {
         let cached = self.take_cached_symbol_corpus(&repository_id);
-        // Copied only while another request still uses the old state.
+        // A concurrent reader must keep its original snapshot throughout navigation.
         let mut corpus = cached.map_or_else(
             || RepositorySymbolCorpus {
                 repository_id: repository_id.clone(),
@@ -1032,7 +1030,7 @@ impl FriggMcpServer {
         corpus
     }
 
-    /// Runs `check` on the storage of `root`, or returns nothing when it has none yet.
+    /// An absent database selects the live manifest without creating storage on a read.
     fn with_manifest_storage(
         root: &Path,
         check: impl FnOnce(&Storage) -> FriggResult<Option<ValidatedManifestSnapshot>>,

@@ -1205,7 +1205,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
             ),
         ],
     )?;
-    // A single artifact can consume the shared SCIP byte budget.
+    // A multi-megabyte artifact still fits within the shared SCIP byte budget.
     let artifact = root.join(".frigg/scip/fixture.json");
     let mut json = fs::read(&artifact).map_err(FriggError::Io)?;
     json.resize(3 << 20, b' ');

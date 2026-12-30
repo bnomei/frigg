@@ -3,7 +3,7 @@
 use frigg_scip::check::{self, Texts};
 use frigg_scip_jvm::Jvm;
 
-/// A file in which the declarations are nested too deep to be known.
+/// The initializer exceeds the parser's nesting limit.
 const TOO_DEEP: &str = concat!(
     "package lib;\nclass Deep { int[] a = ",
     include_str!("deep.txt"),
@@ -515,7 +515,7 @@ fun each@(a: (Circle) -> Circle): Circle = Circle()
 class Main(val seed@: Circle) {
 ";
 
-/// Every line is code around `<<before|middle|after>>`, in which `before` and `after` are repeated.
+/// `<<before|middle|after>>` repeats both sides around a single `middle` at each depth.
 const JAVA_NESTED: &[&str] = &[
     "void run() { <<(|seed|).size>>; }",
     "void run() { <<(|seed.size|).grow()>>.size.grow(); }",
@@ -594,7 +594,7 @@ fn repeated(line: &str, depth: usize) -> String {
     text + rest
 }
 
-/// Checks all lines at once, because every run reads the library.
+/// Batch the cases to load the library only once per depth.
 fn nested(end: &str, around: &str, lines: &[&str]) {
     check::nesting(&Jvm, |depth| {
         let files = lines.iter().enumerate().map(|(number, line)| {

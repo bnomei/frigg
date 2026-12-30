@@ -1264,7 +1264,7 @@ impl Project {
         }
     }
 
-    /// Whether a module includes only one of two files, because a `when` chooses between them.
+    /// Files included by mutually exclusive `when` branches cannot conflict.
     fn are_apart(&self, one: u32, other: u32, budget: &Budget) -> bool {
         let include = |file: u32| self.files[file as usize].included_by;
         let (Some((around, one)), Some((other_around, other))) = (include(one), include(other))
@@ -1282,7 +1282,7 @@ impl Project {
         budget.spend(one.len()) && excludes(one, other)
     }
 
-    /// A module as another one sees it, or as it sees itself.
+    /// Private access depends on the caller's module, `{.all.}` imports and shared includes.
     fn module(&self, found: Found, from: u32) -> Option<ModuleAnswer> {
         let Found::File(number) = found else {
             return None;

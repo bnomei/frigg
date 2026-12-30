@@ -1,5 +1,6 @@
-//! Persists the manifest and retrieval projections before refreshing embeddings and pruning
-//! snapshots. A semantic failure can roll back a new snapshot only if no run intervened.
+//! Indexing publishes the manifest before its retrieval projections and embeddings.
+//! A failed projection refresh rolls back a new snapshot. Semantic rollback also requires
+//! the plan's permission and no intervening holder of the process-local index lock.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -940,10 +941,9 @@ struct AffectedRelations {
     linked: Vec<String>,
 }
 
-/// Changes to declarations can invalidate unchanged callers as well as the edited file.
-/// All relation kinds compete for one per-file limit, so rebuild them together for each
-/// affected source. `None` requests a full rebuild when prior links are unknown or path
-/// changes may affect SCIP edges.
+/// Changed declarations can invalidate untouched callers. Path and AST relations compete
+/// for the same per-source slots; SCIP has a separate limit. Missing prior links or a
+/// changed path set with SCIP inputs require a full rebuild (`None`).
 fn affected_relations(
     repository_id: &str,
     workspace_root: &Path,

@@ -1,5 +1,5 @@
-//! Parses Kotlin according to the language specification. Missing a declaration such as
-//! `fun interface` during syntax recovery could redirect references to a namesake.
+//! Parses Kotlin declarations and expressions into the shared JVM AST. Recovery must
+//! account for declarations such as `fun interface` that could shadow a namesake.
 
 use std::cell::Cell;
 
@@ -444,7 +444,7 @@ impl<'s> Reader<'s> {
                 return None;
             }
         }
-        // Only what is in parentheses can be the parameters of a function.
+        // Only a parenthesized type list can introduce a function type.
         let mut is_list = self.is_at(at, "(");
         if is_list {
             at = self.scan_brackets(at)?;
@@ -542,15 +542,14 @@ impl<'s> Reader<'s> {
         if self.is_at(at, "<") {
             at = self.scan_type_arguments(at, depth)?;
         }
-        // In front of a type, what follows after a space belongs to the type.
+        // In type position, a space separates the annotation from a parenthesized type.
         if self.is_at(at, "(") && (depth == 0 || self.is_glued(at)) {
             at = self.scan_brackets(at)?;
         }
         Some(at)
     }
 
-    /// Whether a modifier is there. These words are names if nothing follows that they can belong
-    /// to, as in `(data: Buffer)`.
+    /// Contextual modifiers can be identifiers, as in `(data: Buffer)`.
     fn is_modifier(&self, at: usize) -> bool {
         let lexeme = self.peek(at);
         lexeme.token == Token::Word
@@ -1159,7 +1158,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Refers to a type that has no other effect here.
+    /// Record a type reference without adding a dependency to shared declaration facts.
     fn mention(&mut self, name: Ident) {
         let owner = self.b.owner;
         self.placed(false, |reader| {
@@ -1174,7 +1173,6 @@ impl<'s> Reader<'s> {
 
     // Declarations.
 
-    /// Reads a declaration, and returns it in the form for code.
     fn declaration(&mut self) -> Option<ExprId> {
         self.deeper(|reader| {
             let mut modifiers = reader.modifiers();
@@ -1344,7 +1342,7 @@ impl<'s> Reader<'s> {
             if self.eat(";") {
                 continue;
             }
-            // What is in the block belongs to the class.
+            // A `companion { ... }` block declares static members of the enclosing class.
             if !is_static && self.at("companion") && self.is_at(1, "{") {
                 self.bump();
                 self.bump();
@@ -2729,7 +2727,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// The value behind `return`, which has to be in the same line.
+    /// A return expression must start on the same line as `return`.
     fn jump_value(&mut self) -> Option<ExprId> {
         let lexeme = self.peek(0);
         let is_over = lexeme.is_first

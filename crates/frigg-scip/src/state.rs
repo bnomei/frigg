@@ -36,7 +36,7 @@ pub struct File {
 /// Indexing work and reuse for one [`update`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Summary {
-    /// Files with a document.
+    /// Source and consumer files, including unreadable ones. Excludes [`Role::Manifest`].
     pub files: usize,
     /// New or changed texts processed, including manifests and consumers.
     pub read: usize,

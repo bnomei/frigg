@@ -1,9 +1,8 @@
 //! SCIP name resolution for Lua without executing project code.
 //!
-//! [`lower`] records assignments, expressions and LuaCATS annotations as file-local
-//! [`Facts`]. [`project`] evaluates them in rounds because other files can add fields
-//! to the same table. [`links`] maps the resulting targets back to source locations.
-//! Expressions with more than four candidate values lose their concrete targets.
+//! Files can add fields to the same table, so the resolver evaluates assignments,
+//! expressions and LuaCATS annotations in rounds across the project. An expression
+//! with more than four distinct candidate values loses all concrete targets.
 
 mod annotations;
 mod eval;

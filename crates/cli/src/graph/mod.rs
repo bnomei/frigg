@@ -180,7 +180,8 @@ impl std::fmt::Display for PreciseRelationshipKind {
     }
 }
 
-/// One-based SCIP coordinates. Cursor matching accepts the end position as well.
+/// One-based graph coordinates converted from zero-based SCIP ranges. Cursor matching
+/// includes the otherwise exclusive end position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PreciseRange {
     pub start_line: usize,
@@ -294,7 +295,7 @@ pub struct PreciseGraphCounts {
     pub relationships: usize,
 }
 
-/// Counts produced by a SCIP ingest or overlay pass into the symbol graph.
+/// Counts processed for one artifact, not the net change in graph size after merging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScipIngestSummary {
     pub artifact_label: String,
@@ -304,7 +305,7 @@ pub struct ScipIngestSummary {
     pub relationships_upserted: usize,
 }
 
-/// Resource ceilings enforced during SCIP decode and document application.
+/// Per-artifact SCIP ingest limits. Elapsed time is checked cooperatively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScipResourceBudgets {
     pub max_payload_bytes: usize,
@@ -313,7 +314,7 @@ pub struct ScipResourceBudgets {
 }
 
 impl ScipResourceBudgets {
-    /// Disables all SCIP ingest ceilings (payload, documents, elapsed time).
+    /// Removes configured limits, not the graph's 32-bit storage limits.
     pub const fn unbounded() -> Self {
         Self {
             max_payload_bytes: usize::MAX,

@@ -1,4 +1,4 @@
-//! Vectors of x86-64 CPUs.
+//! AVX2/FMA and AVX-512 vector operations for x86-64.
 
 use std::arch::x86_64::*;
 

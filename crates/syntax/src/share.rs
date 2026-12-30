@@ -1,4 +1,5 @@
-//! Shared memory budget for concurrent parses.
+//! Shared memory budget for concurrent parses. Reservations track the highest
+//! compaction threshold requested since the first compaction, not heap usage.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -34,7 +35,7 @@ pub(crate) struct Share {
 }
 
 impl Share {
-    /// Reserves `bytes` in total, waiting for other parses if necessary.
+    /// Wait for room to grow to `bytes` unless this parse can bypass the limit.
     pub(crate) fn grow(&mut self, bytes: usize) {
         if bytes <= self.bytes || self.is_unlimited {
             return;

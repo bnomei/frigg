@@ -683,7 +683,8 @@ fn a_new_file_that_cannot_be_read_does_not_make_the_index_outdated() {
     cleanup_workspace(&root);
 }
 
-/// A future check time hides same-size, same-mtime edits from all but the watcher.
+/// A future check time lets changed-only indexing reuse the old digest for an unreported
+/// edit that preserves size and mtime.
 fn set_clock_back(db_path: &Path) {
     let year_2200_ns = 7_258_118_400_000_000_000_i64;
     rusqlite::Connection::open(db_path)

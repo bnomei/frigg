@@ -323,7 +323,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     // --- Names ---
 
-    /// `reduce` and `par` are names for the parser, but not here.
+    /// The parser treats `reduce` and `par` modifiers as identifiers, not keywords.
     fn skip_words(&mut self, node: Node<'a>) {
         let words = node
             .children()
@@ -543,7 +543,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             "optional_type" => {
                 match field("target").map_or(Type::Unknown, |target| self.ty(target)) {
-                    // An index that can be missing is still no reference.
+                    // Optional indices remain numeric, not references.
                     Type::Number => Type::Number,
                     target => target.optional(),
                 }
@@ -600,7 +600,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// The variant of an enum, or the only one with the name if the enum is not known.
+    /// An unknown enum requires a unique variant name across visible declarations.
     fn variant(&mut self, of: &Type, name: Node<'a>) -> Type {
         let text = self.text(name);
         // `const for <N, V> in variants<Shape>` declares names for variants.
@@ -642,7 +642,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         Type::Unknown
     }
 
-    /// The variable, or the list in one, that an index belongs to.
+    /// Resolve the variable or field path that owns an index.
     fn storage(&mut self, node: Node<'a>) {
         let mut parts = node.named_children();
         let Some(first) = parts.next() else {
@@ -853,8 +853,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         types.resize(names.len(), Type::Unknown);
         let is_constant = node.children().all(|child| child.kind() != "var");
         for (name, ty) in names.into_iter().zip(types) {
-            // In `let a == b` the parser leaves out `a ==`, and in `let a::b` it does not know that
-            // no variable here has a namespace.
+            // Recovery can drop `a ==` from `let a == b` or accept an invalid `let a::b`.
             if name.kind() != "identifier" || gap.is_some_and(|gap| gap < name.start_byte()) {
                 let source = self.source;
                 let names = name.descendants().filter(|part| is_name(*part, source));
@@ -1001,7 +1000,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             "block_expression" | "loop_expression" => {
                 let body = node.child_by_field_name("body");
                 let ty = body.map_or(Type::Unknown, |body| self.block(body));
-                // `break` can leave it with a value too, which has the same type.
+                // A loop can yield a value through `break` rather than its final expression.
                 if node.kind() == "loop_expression" {
                     Type::Unknown
                 } else {

@@ -1,4 +1,4 @@
-//! Process-wide workspace catalog keyed by canonical repository root.
+//! Workspace catalog shared by a server's sessions, keyed by canonical repository root.
 //!
 //! Leases, tasks, caches, and results use the path-derived public id. A copied index can share
 //! its SQLite partition id with another checkout, so that id is local to the database.
@@ -11,8 +11,8 @@ use crate::storage::{Storage, resolve_provenance_db_path};
 
 /// Workspace identity and storage routing shared by MCP sessions and background tasks.
 ///
-/// `repository_id` is path-derived and unique in this process. `runtime_repository_id` names the
-/// rows inside `db_path` and can be the same for several workspaces.
+/// `repository_id` identifies the checkout. `runtime_repository_id` selects rows inside
+/// `db_path` and can be the same for several workspaces.
 #[derive(Debug, Clone)]
 pub(crate) struct AttachedWorkspace {
     pub repository_id: String,
@@ -22,7 +22,7 @@ pub(crate) struct AttachedWorkspace {
     pub db_path: PathBuf,
 }
 
-/// Process-wide workspace catalog keyed by canonical repository root.
+/// Registration keeps a root discoverable by the runtime but does not grant session access.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WorkspaceRegistry {
     workspaces: Vec<AttachedWorkspace>,
@@ -71,7 +71,7 @@ impl WorkspaceRegistry {
         self.workspaces.clone()
     }
 
-    /// Workspaces that originated from process config rather than late attach.
+    /// Roots configured at server startup, excluding later path attachments.
     pub(crate) fn startup_workspaces(&self) -> Vec<AttachedWorkspace> {
         self.workspaces
             .iter()
@@ -171,7 +171,8 @@ impl WorkspaceRegistry {
         (workspace, !already_known)
     }
 
-    /// Marks a resolved workspace as pending while attach/index setup decides whether to adopt it.
+    /// Pins a newly resolved path before releasing the registry lock. A sessionless open
+    /// retains this pin even when idle eviction releases its adoption.
     pub(crate) fn mark_workspace_pending(&mut self, repository_id: &str) -> usize {
         let count = self
             .pending_workspace_counts
@@ -181,7 +182,7 @@ impl WorkspaceRegistry {
         *count
     }
 
-    /// Releases a pending workspace guard after attach succeeds, rolls back, or errors.
+    /// Releases one path registration without changing the adoption count.
     pub(crate) fn mark_workspace_pending_released(&mut self, repository_id: &str) -> usize {
         let Some(count) = self.pending_workspace_counts.get_mut(repository_id) else {
             return 0;
@@ -194,7 +195,6 @@ impl WorkspaceRegistry {
         remaining
     }
 
-    /// Pending guard count used to keep ephemeral workspaces alive until resolution finishes.
     pub(crate) fn pending_workspace_count(&self, repository_id: &str) -> usize {
         self.pending_workspace_counts
             .get(repository_id)
@@ -202,7 +202,7 @@ impl WorkspaceRegistry {
             .unwrap_or(0)
     }
 
-    /// Increment active-session refcount so watch leases can be shared across MCP sessions.
+    /// Counts adoptions, not calls. Sessionless clients share one adoption per repository.
     pub(crate) fn mark_session_adopted(&mut self, repository_id: &str) -> usize {
         let sessions = self
             .active_sessions
@@ -212,7 +212,7 @@ impl WorkspaceRegistry {
         sessions.count
     }
 
-    /// Decrement active-session refcount and drop tracking when no sessions remain adopted.
+    /// The last release also discards the resolver names used for watcher recovery.
     pub(crate) fn mark_session_released(&mut self, repository_id: &str) -> usize {
         let Some(sessions) = self.active_sessions.get_mut(repository_id) else {
             return 0;
@@ -240,7 +240,7 @@ impl WorkspaceRegistry {
             .map(|sessions| &mut sessions.resolvers)
     }
 
-    /// Removes an ephemeral workspace only after no startup, pending, or adopted session references remain.
+    /// Startup roots persist. Other roots need a pending registration or an active adoption.
     pub(crate) fn prune_inactive_ephemeral_workspace(
         &mut self,
         repository_id: &str,
@@ -271,7 +271,7 @@ impl WorkspaceRegistry {
         Some(workspace)
     }
 
-    /// Active MCP sessions that currently have this repository adopted.
+    /// A sessionless root can remain open with no active adoption after idle eviction.
     pub(crate) fn active_session_count(&self, repository_id: &str) -> usize {
         self.active_sessions
             .get(repository_id)

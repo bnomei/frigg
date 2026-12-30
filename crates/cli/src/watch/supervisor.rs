@@ -1,5 +1,5 @@
-//! Watch supervisor: leases repository roots to MCP sessions, dispatches debounced index work,
-//! and uses per-repository epochs to drop stale completions after a lease is released.
+//! Shares repository watches across MCP sessions and dispatches debounced index work.
+//! Ending a watch advances its epoch so old workers cannot update a new lease's queue.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -45,11 +45,11 @@ const WATCH_STALE_DISPATCH_EPOCH_MESSAGE: &str =
 /// Why MCP caches of a repository are out of date. Paths are repository-relative when available.
 #[derive(Debug, Clone, Copy)]
 pub enum RepositoryCacheInvalidation<'a> {
-    /// These files changed. The stored index is still the same.
+    /// File events received before the watch refresh completes.
     FilesChanged(&'a [String]),
-    /// Paths covered by the completed refresh. An empty slice indicates no changes.
+    /// Changed and deleted paths reported by the refresh, not the full list of indexed files.
     IndexChanged(&'a [String]),
-    /// Lost events or a failed refresh prevent path-specific invalidation.
+    /// A full rescan or failed refresh leaves the affected paths unknown.
     Unknown,
 }
 
@@ -312,7 +312,7 @@ pub struct WatchRuntime {
 }
 
 impl WatchRuntime {
-    /// The first lease starts the watch. Returns `true` if a replacement root invalidated caches.
+    /// The first lease starts the watch. Returns `true` if an active lease needed a new watch.
     pub(crate) fn acquire_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<bool> {
         let mut watcher = self.lock_watcher();
         let is_replacement = self.watch_current_directory(&mut watcher, workspace)?;
@@ -784,6 +784,7 @@ async fn run_supervisor(
                                     current_epoch,
                                 },
                             );
+                            // The worker may have committed before the watch ended.
                             invalidate_caches_for_stale_completion(
                                 &repository_id,
                                 &result,

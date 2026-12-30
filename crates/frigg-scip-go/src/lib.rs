@@ -1,74 +1,61 @@
 //! Resolves Go names from repository sources, `go.mod`, `go.work` and bundled standard library
 //! declarations. No Go toolchain, module cache or build step is required.
 //!
-//! # Build selection
+//! # Build and package selection
 //!
-//! Each file uses one build. The resolver tries default tags on each target, starting with
-//! `linux/amd64`, `darwin/arm64` and `windows/amd64`, then searches for tag overrides. Defaults
-//! include cgo, Go experiments and release tags through the version in `std/std.txt`.
-//! **Links do not record the build.** A portable file normally links to the Linux variant.
+//! Each file selects at most one build. Default tags (cgo, Go experiments and release tags
+//! through the version in `std/std.txt`) are tried across targets before any tag overrides.
+//! Target order starts with `linux/amd64`, `darwin/arm64` and `windows/amd64`. Links omit
+//! the build, so a portable file normally links to the Linux variant.
 //!
-//! Only a unique declaration in the selected build resolves. Declarations exclusive to other
-//! builds leave the name open (unlinked). If no build matches, a single candidate must share the
-//! file's constraint or match the default build. Among multiple candidates only an unconditional
-//! or identically constrained declaration can match, and both constraints must be readable.
+//! Only a unique declaration in the selected build resolves. Without a known build, a lone
+//! candidate must share the file's constraint or match the default build. Multiple candidates
+//! require readable constraints and a unique unconditional or identically constrained match.
 //!
-//! Go ignores filenames starting with `_` or `.`. Only tests see test declarations in their
+//! Files starting with `_` or `.` are ignored. Only tests see test declarations in their
 //! package, but implementation searches include test methods and interfaces.
 //!
-//! # Imports
-//!
-//! Lookup prefers the importing module, then workspace modules, local replacements (`go.work`
-//! before `go.mod`), the nearest `vendor` copy and finally a matching repository module. This
-//! favors editable source over vendored or released versions. Workspace modules share replacements;
-//! conflicting replacements leave imports open. So do ambiguous package directories, unresolved
-//! module paths and multiple directory matches outside a module.
-//!
-//! Unknown external types expose no declarations. A selector on an unknown receiver stays open
-//! only if the project declares a field or method of that name. Otherwise it counts as external.
+//! Standard library imports prefer the repository's own `std` module over bundled declarations.
+//! Other imports prefer the importing module, workspace modules, local replacements (`go.work`
+//! before `go.mod`), the nearest `vendor` copy, then a matching repository module. Conflicting
+//! workspace replacements, ambiguous packages and unknown module paths leave imports open
+//! (unlinked). Outside a module, a path suffix match alone cannot identify a local package.
 //!
 //! # Ambiguity and incomplete source
 //!
-//! Duplicate declarations in one block or build, import/package and field/method collisions,
+//! Duplicate declarations in one block or build, import/package or field/method collisions
 //! and conflicting type arguments leave dependent names open. Equally near embedded members
-//! conflict. An unknown external embedding at the same or shallower depth can also hide an
-//! exported member, but not a direct declaration or an unexported name.
+//! conflict. An unknown external embedding at the same or shallower depth can hide an exported
+//! member, but not a direct declaration or an unexported name. On an unknown receiver, a selector
+//! stays open if the project declares a matching field or method; otherwise it counts as external.
 //!
-//! The parser tracks skipped text and possible declarations to avoid false fallback links:
+//! Skipped text can shadow later uses or change their scope. Missing braces, `case` or `if`
+//! can invalidate bindings; malformed signatures can obscure parameters or whole declarations.
+//! Unclosed delimiters can change a receiver (`f(a.b` versus `f(a).b`) or assignment type.
+//! Incomplete structs and interfaces retain only direct members; incomplete interfaces have
+//! no known implementations. Top-level errors or conflicting package names can also obscure
+//! promoted members and dot imports.
 //!
-//! - Incomplete structs and interfaces retain direct members only. Incomplete interfaces have
-//!   no known implementations. Top-level errors or conflicting package names also make promoted
-//!   members and dot imports uncertain.
-//! - Missing braces invalidate function scopes. Malformed signatures leave possible parameters
-//!   open in the body, or all names for a function literal. Invalid receivers or type parameter
-//!   lists can invalidate the entire declaration.
-//! - Unclosed delimiters can change a selector's receiver (`f(a.b` versus `f(a).b`) or the type
-//!   of an assignment target. Trailing fragments can invalidate a type or variable's members.
-//! - A bare function or type name, or a variable without type or value, need not be a complete
-//!   declaration. A partial statement can shadow later uses in its block. Missing `case` or `if`
-//!   can change the scope of preceding declarations. Only names present in the text are affected.
-//!
-//! A listed but unreadable file may declare any name in its directory. Unresolved package names,
-//! dot imports and promoted members stay open; predeclared names retain their meaning. A directory
-//! with no readable files blocks fallback to `vendor`. An unreadable `go.mod` leaves potential
-//! imports of that module open. **Omitted files provide no such protection.** Missing generated
-//! declarations can appear external or allow a different declaration to resolve.
+//! A listed but unreadable file may declare any name in its directory. Unresolved package
+//! names, dot imports and promoted members stay open; predeclared names retain their meaning.
+//! An unreadable package blocks `vendor` fallback and an unreadable `go.mod` leaves potential
+//! imports open. Omitted files provide no such protection: missing generated declarations can
+//! appear external or allow a different declaration to resolve.
 //!
 //! # Limits
 //!
-//! In addition to the [`frigg_scip`] work budget, files exceeding 1,000,000 tokens or 2,000
-//! nonlocal names plus one per ten bytes (maximum 100,000) count as unreadable. Further limits
-//! leave dependent names open:
+//! Files count as unreadable above 1,000,000 tokens or 100,000 nonlocal names. The
+//! [`frigg_scip`] work budget allows 2,000 such names plus one per ten bytes, up to that cap.
+//! Further limits can leave names open:
 //!
 //! - 150 nesting levels, 1,000 bytes per module or import path, 4,096 bytes per build constraint.
 //! - 200 embedded types across at most 50 levels, 100 type parameters and 20 inference rounds.
 //! - 50,000 steps per build-specific lookup and 500 tokens per shared declaration for inference.
 //!
-//! Implementation searches reserve part of the budget for other work and apply the same limits
-//! to embedding types. Truncation can omit links and marks the file unfinished. The caps are
-//! 200 interfaces per type and 1,000 per method. Results exclude interfaces unavailable in the
-//! type's build and implementations that rely on unknown external methods. Interfaces list only
-//! their embedded interfaces, not every structurally compatible interface.
+//! Implementation searches reserve budget for other work and cap results at 200 interfaces
+//! per concrete type and 1,000 links per method. Truncation marks the file unfinished. Results
+//! exclude interfaces unavailable in the type's build and implementations that rely on unknown
+//! external methods. Interfaces list only their embedded interfaces.
 
 use std::sync::LazyLock;
 

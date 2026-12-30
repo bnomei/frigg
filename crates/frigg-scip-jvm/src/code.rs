@@ -203,7 +203,7 @@ pub(super) struct Level {
 }
 
 impl Level {
-    /// here on.
+    /// Nested scopes retain access to Kotlin objects, but not to unconstructed instances.
     pub(super) fn is_static_here(&self, is_static_only: bool) -> bool {
         is_static_only && !self.is_object || self.is_unmade
     }
@@ -241,7 +241,7 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     /// Bodies excluded from shared declaration facts.
     bodies: &'c Code,
     code: &'c Code,
-    /// The last expression of the code that is followed.
+    /// Root expression of the current body.
     root: ExprId,
     pub(super) place: Place,
     pub(super) levels: Vec<Level>,
@@ -249,7 +249,7 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     /// Context parameters of enclosing functions.
     pub(super) contexts: Vec<Ty>,
     names: FxHashMap<Name, Vec<u32>>,
-    /// The names of the variables that the current scopes added.
+    /// Binding stack for restoring shadowed names on scope exit.
     added: Vec<Name>,
     /// Length of `added` on entry to the innermost scope.
     scope: usize,
@@ -1863,8 +1863,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.leave(&outer);
         self.apply_hints(&after);
         let is_group = when.entries.iter().any(|entry| entry.falls_through);
-        // `default: return;` leaves the code, and so does what falls through to it. The other types
-        // are what `yield` hands on.
+        // A fallthrough into `default: return;` also exits. A `yield` can supply a value instead.
         let is_left = values.last().is_some_and(|last| last.ty == Ty::Nothing) && {
             let mut values = values.iter();
             values.all(|value| matches!(value.ty, Ty::Nothing | Ty::Void))
@@ -2670,7 +2669,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let types = class.and_then(|class| self.view.header(class)?.1);
         match types {
             Some(types) => {
-                // In Java it is never an interface.
+                // Unqualified Java `super` excludes interfaces.
                 let is_super = |ty: &&Ty| match ty {
                     Ty::Class(class, _) if !self.view.is_kotlin() => {
                         let info = self.view.info(*class);
@@ -2700,7 +2699,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
     }
 
-    /// Follows an annotation. Its arguments belong to what the annotation declares.
+    /// Resolve an annotation in its owner's scope and its arguments against the annotation type.
     pub(crate) fn annotation(&mut self, annotation: &Annotation) {
         let mut classes = Vec::new();
         let mut owner = annotation.owner;

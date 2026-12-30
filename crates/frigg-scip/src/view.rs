@@ -87,8 +87,9 @@ impl<'p, L: Language> View<'p, L> {
         }
     }
 
-    /// Caches a lookup for this file. `None` means absent or out of budget;
-    /// [`crate::Writer`] leaves subsequent references open on exhaustion.
+    /// Caches hits and misses for this file. Even a cache hit costs one step.
+    /// `None` means a miss unless `self.budget().is_spent()`: a work or answer-size
+    /// cutoff exhausts the file budget and forces subsequent references open.
     pub fn ask(&self, question: L::Question) -> Option<L::Answer<'p>> {
         if !self.budget.spend(1) {
             return None;

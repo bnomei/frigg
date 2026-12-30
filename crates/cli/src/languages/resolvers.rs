@@ -1,4 +1,4 @@
-//! Maps source languages and SCIP symbol prefixes to the installed built-in resolvers.
+//! CLI registry of built-in SCIP resolvers by generator language and symbol prefix.
 
 use frigg_scip::{OUTSIDE_PREFIX, SYMBOL_PREFIX};
 pub(crate) use frigg_scip_codec::{ReadText, Resolver};
@@ -9,8 +9,9 @@ use super::SymbolLanguage;
 #[path = "../../../frigg-scip/tests/toy/language.rs"]
 mod toy;
 
-/// Built-in resolvers replace external tools or serve as standalone index generators.
-/// At most one resolver may claim a file as source.
+/// The registry key selects a generator, not every language it indexes. The JVM
+/// resolver is registered under Kotlin but also handles Java. At most one resolver
+/// may claim a given path as source.
 pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Rust, &frigg_scip_rust::Rust),
     (SymbolLanguage::Go, &frigg_scip_go::Go),

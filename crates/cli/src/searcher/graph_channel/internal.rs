@@ -1,7 +1,5 @@
-//! Graph channel expansion from lexical anchors and retrieval projections.
-//!
-//! Builds a bounded candidate pool by walking symbol definitions, PHP/Blade evidence edges, and
-//! projected path relations, then emits graph-channel hits with deterministic ordering.
+//! Expands lexical seeds through projected path relations. When projections are unavailable,
+//! a live graph supplies PHP and Blade symbol relations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -76,7 +74,7 @@ const HYBRID_GRAPH_WAIT_POLL: Duration = Duration::from_millis(10);
 struct HybridGraphKey {
     repository_id: String,
     root: PathBuf,
-    /// Hash of the path, modification time and size of every file.
+    /// Paths, mtimes and sizes of the PHP and Blade candidates after query filtering.
     files: [u8; 32],
 }
 
@@ -86,8 +84,8 @@ struct HybridGraph {
     graph: SymbolGraph,
     symbols: Vec<SymbolDefinition>,
     symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
-    /// Full listing fingerprint for invalidation without a watcher, independent of query filters.
-    /// `None` when a watcher supplies invalidations instead.
+    /// Fingerprint of all `.php` paths and file states before query filtering, absent
+    /// when no request-local listing was available at build time.
     listed_files: Option<u64>,
 }
 
@@ -143,7 +141,7 @@ impl HybridGraphStore {
         lock(&self.graphs).keys().count()
     }
 
-    /// Returns the graph of the repository's files as they are now, from the cache if possible.
+    /// Requests for the same root serialize builds but can cache different candidate sets.
     fn graph(
         &self,
         repository: &super::RepositoryCandidateUniverse,

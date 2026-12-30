@@ -43,11 +43,11 @@ stored! {
         Member(Key),
         /// Declared or inferred member type.
         Type(Key),
-        /// What a type parameter extends.
+        /// Upper bound of a type parameter.
         Bound(Key),
         /// Single abstract method of a functional interface.
         Function(Key),
-        /// Whether anything in the project has this name, or could have it.
+        /// Possible project declaration, including names in parse gaps.
         Declared(Name),
         /// Narrow top-level and nested lookup to the packages and classes containing this name.
         Places(Name),
@@ -55,13 +55,13 @@ stored! {
         OnlyMember(Name),
         /// Member extensions with this name.
         Extensions(Name),
-        /// Whether a file that cannot be read mentions this name, or could.
+        /// A parse gap contains this name or a file is unreadable.
         Gap(Name),
         /// Possible packages of files with no readable text.
         Blanks,
-        /// The `actual` declarations that a source set has for an `expect` one.
+        /// Platform implementations of an `expect` declaration visible to this source set.
         Actuals { from: Name, key: Key },
-        /// The `expect` declaration for an `actual` one.
+        /// Common declaration for a platform implementation.
         Expected(Key),
     }
 }
@@ -155,12 +155,12 @@ written! {
         pub has_alias: bool,
     }
 
-    /// The types in the declaration of a class.
+    /// Resolved class header.
     #[derive(Debug, Default)]
     pub struct ClassTypes {
         /// Classes come before interfaces.
         pub supers: Box<[Ty]>,
-        /// What each type parameter extends.
+        /// Upper bounds in type parameter order.
         pub bounds: Box<[Ty]>,
     }
 
@@ -174,7 +174,7 @@ written! {
         pub outside: Vec<Path>,
         /// `expect` classes paired with platform-specific `actual typealias` targets.
         pub aliased: Vec<(Key, Ty)>,
-        /// Whether one of the classes is an `expect` one, which platforms can add to.
+        /// An `expect` class may gain platform-specific members.
         pub is_expected: bool,
         /// The supertype list may be incomplete.
         pub is_open: bool,
@@ -229,19 +229,18 @@ written! {
         pub parameters: Box<[Named]>,
         pub values: Box<[ValueInfo]>,
         pub is_std: bool,
-        /// Whether it is at the top of a Kotlin file.
+        /// Top-level Kotlin declaration.
         pub is_top: bool,
-        /// Whether the property `isX` and its method `isX()` are one thing in both languages.
+        /// A property and its accessor share the same spelling, as in `isX` and `isX()`.
         pub has_one_name: bool,
     }
 
-    /// The types in the declaration of a member.
+    /// Resolved member signature before call-site substitution.
     #[derive(Debug, Default)]
     pub struct Signature {
         pub values: Box<[Ty]>,
         pub values_null: Box<[Null]>,
         /// Declared value, return or alias type. Absent types may require inference.
-        /// decides.
         pub ty: Option<Ty>,
         pub null: Null,
         pub receiver: Option<Box<Ty>>,
@@ -488,7 +487,7 @@ impl<'s> ShortModules<'s> {
         }
     }
 
-    /// The module that a file is in, the name of the directory there, and where the packages start.
+    /// Module path, source-set directory and byte offset of the source root's end.
     fn of<'t>(&self, path: &'t str) -> Option<(&'t str, &'t str, usize)> {
         if !self.is_used {
             return None;
@@ -511,8 +510,8 @@ fn is_language(name: &str) -> bool {
 }
 
 impl SourceSet {
-    /// Finds `src/main/java` in the directories of a file, or `src/main` at their end if that is
-    /// not what the file calls its package.
+    /// Locate `src` in layouts like `src/main/java`. A trailing `src/main` also
+    /// qualifies unless `main` is the final package component.
     fn marked(parts: &[&str], package: &[&str]) -> Option<usize> {
         (0..parts.len().saturating_sub(1)).rev().find(|at| {
             parts[*at] == "src"
@@ -654,7 +653,7 @@ impl SourceSet {
             return true;
         }
         match (is_own(best), is_own(other)) {
-            // `integrationTest` may use `test`, and then it is that one.
+            // `integrationTest` may see a `test` declaration that shadows one in `main`.
             (true, true) => {
                 self.sees(other) == Likely::Yes
                     || (best.purpose, other.purpose) != (Purpose::Main, Purpose::Test)
@@ -884,7 +883,7 @@ pub struct Project {
     functions_at: Lists<PathId, Spot>,
     pub classes: Table<ClassEntry>,
     pub members: Table<MemberEntry>,
-    /// What declares a type parameter, and its position there.
+    /// Declaring symbol and parameter index by type parameter key.
     pub parameters: FxHashMap<Key, (Key, u32)>,
     named: Lists<(Key, Name), MemberName>,
     /// The members of an interface without a body.
@@ -901,7 +900,7 @@ pub struct Project {
     /// Member extensions indexed by name.
     extensions_named: Lists<Name, Key>,
     gaps: Gaps,
-    /// The `expect` declaration for each `actual` one, and the other way around.
+    /// `actual` to `expect` mapping and its reverse index.
     pub expected: FxHashMap<Key, Key>,
     pub actuals: FxHashMap<Key, Vec<Key>>,
     pub known: Option<Known>,
@@ -966,8 +965,7 @@ impl Gaps {
 }
 
 impl Above {
-    /// Adds a supertype that is not in the project. A single name says that its package is not
-    /// known.
+    /// An unqualified external supertype leaves its package unknown.
     pub(crate) fn add_outside(&mut self, path: Path) {
         self.is_open = true;
         self.is_unknown |= path.len() == 1;
@@ -976,12 +974,12 @@ impl Above {
 }
 
 impl MemberInfo {
-    /// Whether a name is what the other language calls this.
+    /// Does this lookup use the member's spelling in the other JVM language?
     pub(crate) fn is_known_as(&self, name: Name) -> bool {
         self.name != name || self.has_one_name
     }
 
-    /// Whether this can override a getter or setter of Java, which stays a property for Kotlin.
+    /// A Kotlin override of a Java accessor can still expose a property.
     fn is_kotlin_accessor(&self) -> bool {
         self.kind == MemberKind::Method
             && self.language == Language::Kotlin
@@ -1538,7 +1536,7 @@ impl Project {
                     return Some(Answer::Cut);
                 }
                 let found = self.closest(*from, spots, budget);
-                // No module declares a class twice, so one that this code certainly sees counts.
+                // Assume a visible class in this module has no duplicate in an unreadable file.
                 let place = self.set_numbers.get(from);
                 let place = place.map(|set| self.sets[*set as usize].place);
                 let is_sure = |(spot, is_far): &(Spot, bool)| {
@@ -1809,7 +1807,7 @@ impl Project {
             }
             let info = &self.classes.get(class)?.info;
             let is_same = info.language == language;
-            // What is `actual` was found in the `expect` class.
+            // Avoid counting an `actual` member twice via its `expect` declaration.
             let is_known = info.flags.has(Flags::ACTUAL) && !found.is_empty();
             let is_far = |key: &Key| {
                 let member = self.members.get(key);

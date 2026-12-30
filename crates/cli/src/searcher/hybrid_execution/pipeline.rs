@@ -414,7 +414,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         &ranking_intent,
         &query_text,
     );
-    // Files that contain one of the names are ranked, and the others only fill empty rows.
+    // Named hits replace broad text hits for initial ranking, not for backfill or diagnostics.
     let ranking_text_matches = if named_matches.is_empty() {
         &lexical_output.matches
     } else {
@@ -724,8 +724,8 @@ fn file_of(document: &HybridDocumentRef) -> (&str, &str) {
     (&document.repository_id, &document.path)
 }
 
-/// Restore named files ahead of unrelated hits. Promote only the best definition per symbol
-/// to the front so duplicate definitions do not crowd out callers or tests.
+/// Restore named files ahead of unrelated hits. Promote the first defining file for each
+/// name in query order so duplicate definitions do not crowd out callers or tests.
 fn lead_with_named_files(
     matches: &mut Vec<HybridRankedEvidence>,
     named_matches: &[TextMatch],

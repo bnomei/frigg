@@ -1,20 +1,21 @@
 //! Incremental SCIP indexing from repository text and bundled declarations.
 //! Builders must not run project code, build the project, or read external files.
 //!
-//! [`update`] collects per-file facts, builds a shared project, and resolves files in parallel.
-//! It reuses documents when the file text and all recorded answers are unchanged and budgets permit.
+//! [`update`] builds a shared project from per-file facts, resolves files in parallel
+//! and passes each [`Document`] to the caller's encoder. `frigg-scip-codec` provides
+//! the SCIP wire format.
 //!
 //! # Resolver contracts
 //!
 //! Report every reference. Link certain targets with [`Writer::refer`], mark uncertain ones
 //! with [`Writer::open`], and use [`Writer::outside`] only when no project declaration can match.
 //! For known external packages, [`Writer::outside_in`] and [`Symbols::outside_package`] let
-//! Frigg group uses. Do not omit possible uses.
+//! Frigg group uses.
 //!
-//! In [`Language::resolve`], access other files only through [`View`]. Any change to an answer
-//! invalidates every document that requested it, even if only an unused field changed.
-//! Keep answers narrow and deterministic. Prefer [`Key`] and [`Name`] to positions or list
-//! indices, and never depend on hash map iteration order.
+//! In [`Language::resolve`], access other files only through [`View`]. Even misses are
+//! dependencies: a changed answer or rounded lookup cost invalidates every document
+//! that requested it. Keep answers narrow and deterministic. Prefer [`Key`] and [`Name`]
+//! to positions or list indices, and never depend on hash map iteration order.
 //!
 //! Keep positions out of facts so moving code does not invalidate other files. Facts must
 //! own their children: indices into untrusted saved state could introduce cycles.

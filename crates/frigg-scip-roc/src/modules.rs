@@ -121,7 +121,7 @@ impl<'a> Modules<'a> {
         &self.owners[file as usize]
     }
 
-    /// The file at a path from the directory of another one.
+    /// Paths above the repository root are outside; missing files inside it remain unknown.
     fn at(&self, from: &str, path: &str) -> Place {
         if !self.budget.spend(4 + (from.len() + path.len()) / 8) {
             return Place::Unknown;

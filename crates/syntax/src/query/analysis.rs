@@ -67,8 +67,8 @@ struct Analysis {
     did_abort: bool,
 }
 
-/// Marks the steps that cannot fail, or returns an error for a pattern that no tree can match.
-/// After `stop`, no step counts as certain.
+/// Rejects impossible patterns and marks guaranteed steps for early capture delivery.
+/// Cancellation or an analysis limit clears guarantees for the affected children.
 pub(super) fn analyze(patterns: &mut Patterns, stop: &AtomicBool) -> Result<(), PatternError> {
     let parents = mark_children(patterns)?;
     let nonterminals = nonterminals(patterns, &parents);
@@ -103,7 +103,6 @@ pub(super) fn analyze(patterns: &mut Patterns, stop: &AtomicBool) -> Result<(), 
         analysis.run(patterns, &nonterminals, stop);
         let depth = patterns.steps[parent].depth;
         if analysis.did_abort {
-            // Then nothing is certain, but the pattern may match.
             let children = patterns.steps[parent + 1..].iter_mut();
             for step in children.take_while(|step| step.depth > depth && step.depth != DONE) {
                 if !step.is_dead_end {

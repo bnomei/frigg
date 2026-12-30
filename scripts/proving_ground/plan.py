@@ -95,7 +95,7 @@ LANGUAGE_PATH_REGEX = {
 }
 LANGUAGE_PATH_REGEX["blade"] = r"\.blade\.php$"
 
-# A local variable that gets a value. Its next use within a few lines is asked about.
+# Local bindings seed navigation probes at the next use within 400 characters.
 VARIABLES = {
     "rust": r"\blet\s+(?:mut\s+)?([a-z]\w{2,})",
     "php": r"\$([a-z]\w{2,})\s*=[^=>]",
@@ -110,7 +110,7 @@ VARIABLES = {
     "blood": r"^\s+let\s+(?:mut\s+)?([a-z]\w{2,})",
     "goose": r"^\s+let\s+(?:mut\s+)?([a-z]\w{2,})",
 }
-# A field that is read or written, on the object itself where the language has a word for that.
+# Prefer self/this field accesses. Other languages fall back to ANY_FIELD.
 FIELDS = {
     "rust": r"\bself\.([a-z]\w{2,})\b(?!\s*[(:])",
     "php": r"\$this->([a-z]\w{2,})\b(?!\s*\()",
@@ -139,7 +139,7 @@ SUPPORT_PATH = re.compile(
     re.IGNORECASE,
 )
 
-# search_hybrid reads such a word in a question as a name from the code: snake_case or camelCase.
+# Use snake_case or camelCase names to exercise identifier ranking in search_hybrid.
 CODE_NAME = re.compile(r"[A-Za-z0-9]_+[A-Za-z0-9]|[a-z][A-Z]")
 
 
@@ -170,7 +170,7 @@ def _load(root: pathlib.Path):
             continue
         if file.stat().st_size > MAX_SOURCE_BYTES:
             continue
-        # Frigg's own ignore rules hide dot directories; questions about them would test nothing.
+        # Match the default search scope, which excludes hidden files and directories.
         if any(part.startswith(".") for part in path.split("/")):
             continue
         sources[language][path] = file.read_text("utf-8", "replace")
@@ -225,8 +225,8 @@ def build(root: pathlib.Path, corpus: dict, showcase: dict | None) -> list[dict]
 
     _hybrid(add, slug, showcase, languages)
     for language in languages:
-        # Symbol tools look at runtime paths by default, so sample names from those. Android puts
-        # everything under com/example, which leaves only build scripts that define nothing.
+        # Prefer runtime symbols. The support filter can exclude entire Android packages
+        # under com/example, leaving too few files or no definitions to sample.
         runtime = {p: t for p, t in sources[language].items() if not SUPPORT_PATH.search(p)}
         files, definitions = runtime, _definitions(language, runtime)
         if len(runtime) < 5 or not definitions:
@@ -390,7 +390,7 @@ def _text(add, language, files, definitions, frequency) -> None:
             "limit": 40,
         },
     )
-    # A line with punctuation and, where the corpus has one, a line outside ASCII.
+    # Use a larger sample for non-ASCII text than for punctuation.
     lines = [
         line.strip()
         for path in _pick(files, 12)
@@ -478,7 +478,7 @@ def _outlines(add, language, files) -> None:
             "document_symbols",
             {"path": path, "limit": 300, "response_mode": "full"},
         )
-        # Without the flag Frigg lists only the outermost symbols, so no method.
+        # Nested methods are absent from the default top-level outline.
         add(
             f"{language}:nested:{label}",
             "document_symbols",

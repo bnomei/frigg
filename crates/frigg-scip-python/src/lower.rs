@@ -73,7 +73,7 @@ const NOT_IN_CLASS: u32 = NONE - 1;
 /// Header reference before the enclosing class binds the name.
 const NOT_YET_IN_CLASS: u32 = NONE - 2;
 
-/// Scope programs and statement boundaries for [`crate::slice`].
+/// Scope programs and statement boundaries for extracting the cross-file outline.
 pub(crate) struct Lowered {
     pub code: FileCode,
     /// Statement instruction ranges by scope, excluding control-flow scaffolding.

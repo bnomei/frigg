@@ -50,7 +50,7 @@ pub(super) struct HttpRequestDiagnostics {
 }
 
 impl HttpRequestDiagnostics {
-    /// Retains raw inputs for redaction only; `Display` omits them.
+    /// Retains raw inputs for redaction. Use `Display`, not derived `Debug`, for diagnostics.
     pub(super) fn from_request(
         provider: EmbeddingProviderKind,
         request: &EmbeddingRequest,
@@ -122,7 +122,8 @@ impl HttpTransportError {
     }
 }
 
-/// Appends redacted request context to a failure message (API keys and raw inputs scrubbed).
+/// Redacts literal secrets, whole inputs and known URL parameters from the failure
+/// message before appending request metadata. Model and trace ID are printed verbatim.
 pub(super) fn append_request_diagnostics_with_secrets(
     message: impl AsRef<str>,
     diagnostics: &HttpRequestDiagnostics,

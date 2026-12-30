@@ -68,7 +68,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         PathClass::Support
     } else if src_index.is_some()
         || is_repo_root_supported_source_file(normalized)
-        // Blood and Goose packages keep source in any folder, so there is no `src/` to look for.
+        // Blood and Goose packages do not require a `src/` directory.
         || is_blood_path(Path::new(normalized))
         || is_goose_path(Path::new(normalized))
     {
@@ -108,7 +108,7 @@ pub(crate) fn repository_path_class(relative_path: &str) -> &'static str {
     classify_repository_path(relative_path).as_str()
 }
 
-/// Rank for path-class labels; unknown labels sort after support (`3`).
+/// Unknown labels rank last (3), after support (2).
 pub(crate) fn repository_path_class_rank(path_class: &str) -> u8 {
     PathClass::from_label(path_class)
         .map(PathClass::rank)

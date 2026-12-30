@@ -206,7 +206,6 @@ impl Stack {
         self.steps = 0;
     }
 
-    /// The memory that the nodes take, also those that no version uses any more.
     #[inline]
     pub(crate) fn bytes(&self) -> usize {
         size_of_val(&self.nodes[..]) + size_of_val(&self.links[..])
@@ -561,7 +560,7 @@ impl Stack {
         self.heads.len() - 1
     }
 
-    /// Merges version `right` into version `left`, if they are in the same state.
+    /// Merge active heads only when position, parse state, error cost and scanner state agree.
     pub(crate) fn merge(&mut self, arena: &Arena, left: usize, right: usize) -> bool {
         if !self.can_merge(arena, left, right) {
             return false;
@@ -698,8 +697,7 @@ impl Stack {
 
     // ---- Popping
 
-    /// The number of nodes that walks down the stack visited since the last call. A walk also visits
-    /// all extras, and a file can have thousands in a row.
+    /// Drains the work counter for stack walks, merges, tree copies and summary comparisons.
     pub(crate) fn take_steps(&mut self) -> usize {
         std::mem::take(&mut self.steps)
     }
@@ -775,8 +773,8 @@ impl Stack {
         Some(slice.trees)
     }
 
-    /// Finds the paths from a version to the first node. An ambiguous file can have thousands, each
-    /// with most of its trees, so this returns `None` when they have more than `max_trees` together.
+    /// Returns paths to the base, or `None` if their combined tree count exceeds `max_trees`.
+    /// Shared prefixes count once per path because each candidate root needs its own child list.
     pub(crate) fn whole_paths(
         &mut self,
         version: usize,

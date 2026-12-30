@@ -1,4 +1,4 @@
-//! Regression tests for manifest upsert/load roundtrips, snapshot isolation, and retrieval projection persistence.
+//! Manifest and projection snapshots, including shared blocks and recovery from damaged rows.
 
 use super::support::*;
 use crate::context_efficiency::clear_manifest_metadata_cache_for_tests;

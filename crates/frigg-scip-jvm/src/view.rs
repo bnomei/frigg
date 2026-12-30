@@ -83,7 +83,6 @@ pub(crate) enum Meaning {
     Parameter(Key),
     Builtin(Builtin),
     /// External type. A single-component path leaves the package unknown.
-    /// known.
     Outside(Path),
     Open,
 }
@@ -92,9 +91,9 @@ pub(crate) enum Meaning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Place {
     pub owner: Owner,
-    /// The last local class before it.
+    /// Most recent local class visible at this position.
     pub previous: Option<ClassIndex>,
-    /// The class whose supertypes and bounds this is about. Only its type parameters are known.
+    /// Only the class's type parameters are in scope while resolving its header.
     pub header: Option<ClassIndex>,
 }
 
@@ -932,7 +931,7 @@ impl<'a, 'p> View<'a, 'p> {
                 Likely::Yes => continue,
             }
             let info = self.info(nested)?;
-            // Kotlin only asks whether a class can be used here, and not how it came down.
+            // Kotlin checks package visibility at the use site, not along the inheritance path.
             let is_far = || {
                 let mut near = above.classes.iter().take(above.near as usize);
                 !self.is_kotlin()
@@ -2067,7 +2066,7 @@ impl<'a, 'p> View<'a, 'p> {
                 let (one, other) = (one.as_slice(), other.as_slice());
                 let mut pairs = one.iter().zip(other);
                 let result = pairs.next_back().map_or(Maybe, |(one, other)| match other {
-                    // Java ignores what comes back.
+                    // A Java `void` target may discard the function's result.
                     Ty::Void if one.is_unknown() || !self.is_kotlin() => Yes.and(Maybe),
                     Ty::Void => Likely::when(matches!(one, Ty::Void | Ty::Nothing)),
                     _ => next(one, other),
@@ -2230,12 +2229,12 @@ impl<'a, 'p> View<'a, 'p> {
                 if self.is_kotlin() {
                     let info = self.info(*class)?;
                     if self.is_reflected(ty) {
-                        // Properties are functions that take the object they are in.
+                        // Unbound property references take the receiver as an argument.
                         let is_one_of = |names: [&str; 2]| names.map(Name::of).contains(&info.name);
                         let is_with_object = is_one_of(["KProperty1", "KMutableProperty1"]);
                         let is_alone = is_one_of(["KProperty0", "KMutableProperty0"]);
                         return match args.as_slice() {
-                            // `out` takes those of any class below it.
+                            // An `out` projection leaves the exact receiver type unknown.
                             [_, result] if is_with_object && args.wild().at(0).outs > 0 => {
                                 Some((vec![Ty::Unknown], result.clone()))
                             }
@@ -2260,7 +2259,7 @@ impl<'a, 'p> View<'a, 'p> {
                 let with = |ty: &Ty| ty.with(method.parameters, &method.args);
                 let result = match &types.ty {
                     Some(ty) => with(ty),
-                    // A function of Kotlin without a type and without code.
+                    // An abstract Kotlin method with no return annotation returns `Unit`.
                     None if method.info.language == Language::Kotlin => Ty::Void,
                     None => Ty::Unknown,
                 };
@@ -2841,7 +2840,7 @@ impl<'a, 'p> View<'a, 'p> {
             let Ty::Class(class, _) = ty else {
                 continue;
             };
-            // Only what is in the list is there on this platform.
+            // The hierarchy already excludes alias targets on other platforms.
             let Some((_, args)) = above.classes.iter().find(|(other, _)| other == class) else {
                 continue;
             };
@@ -2904,7 +2903,7 @@ impl<'a, 'p> View<'a, 'p> {
         Likely::No
     }
 
-    /// Whether a class is there for the platforms of this file. Only `actual` ones can be missing.
+    /// Platform visibility of an `actual` class. Other classes pass this check.
     pub(crate) fn is_here(&self, class: Key) -> Likely {
         let flags = self.flags_of(class);
         let Some(expected) = self.expected(class, flags) else {
@@ -2917,14 +2916,12 @@ impl<'a, 'p> View<'a, 'p> {
         let key = expected;
         match self.ask(Question::Actuals { from, key }) {
             Some(Answer::Keys(keys)) => Likely::when(keys.contains(&class)),
-            // The name of the source set does not tell its platforms.
             Some(_) => Likely::Maybe,
             None => Likely::No,
         }
     }
 
     /// Overridden project methods and properties.
-    /// overrides.
     pub(crate) fn overridden(&self, class: Key, member: Key) -> Vec<Key> {
         let mut all = self.same_above(class, member);
         all.retain(|key| self.member(*key).is_some_and(|(info, _)| !info.is_std));

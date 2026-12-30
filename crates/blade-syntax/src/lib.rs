@@ -1,15 +1,15 @@
 //! Blade template syntax trees for structural search and inspection.
 //!
-//! The rules follow the Laravel Blade documentation and the HTML standard. [`parse`] always
-//! returns a tree, pairing directives within their lexical scopes before nesting elements
-//! and blocks. Unclosed constructs end at their parent boundary.
+//! The rules follow the Laravel Blade documentation and the HTML standard. [`parse`]
+//! pairs directives within lexical scopes before nesting elements and blocks.
+//! Embedded PHP is a source span, not a PHP syntax tree.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// Cap later scans at [`SHORT_ARGUMENTS`] after this many unterminated argument lists
-/// to avoid rescanning the remaining template for every `@if(`.
+/// After this many unterminated argument lists, search only [`SHORT_ARGUMENTS`]
+/// bytes per opener to avoid rescanning the remaining template for every `@if(`.
 const MAX_UNCLOSED_ARGUMENTS: usize = 64;
 const SHORT_ARGUMENTS: usize = 512;
 
@@ -186,7 +186,8 @@ fn is_known_block(name: &str) -> bool {
         )
 }
 
-/// Whether a directive is one of Laravel or Livewire. `name` is as written, without `@`.
+/// Recognizes built-in directives and any `end` or `else` prefix, not just valid
+/// Laravel or Livewire names. Pass the name as written, without `@`.
 pub fn is_known(name: &str) -> bool {
     is_known_block(name)
         || is_end(name)
@@ -260,6 +261,7 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Direct child indices in source order, including anonymous tokens.
     pub fn children(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         let end = self.nodes[node].next;
         let mut child = node + 1;
@@ -273,7 +275,8 @@ impl Tree {
     }
 }
 
-/// Parses a template. Broken syntax becomes `ERROR` nodes around the smallest part it affects.
+/// Always returns a `document`, even for incomplete templates. Unpaired openers
+/// stand alone; unmatched HTML closing tags become `erroneous_end_tag` nodes.
 pub fn parse(source: &str) -> Tree {
     let mut lexer = Lexer {
         source,
@@ -890,8 +893,8 @@ impl Lexer<'_> {
     }
 }
 
-/// Matches every block directive with its end, innermost first. A directive without an end stands
-/// alone, so a forgotten or custom directive does not swallow the rest of the template.
+/// Prefer a matching opener in the same scope before trying other PHP `if` forms.
+/// Intervening unmatched directives stay standalone so blocks cannot cross.
 fn pair_directives(source: &str, tokens: &mut [Token]) {
     // Directives without an end so far, and where to find them by scope and name.
     let mut open = Vec::<(usize, (usize, String))>::new();

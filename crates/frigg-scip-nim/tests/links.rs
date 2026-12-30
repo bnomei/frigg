@@ -184,7 +184,7 @@ draw(unknown)
     assert_eq!(base, Some("frigg nim . . `a.nim`/name()."));
 }
 
-/// Two routines for each call. Nim 2.4.4 runs the first one.
+/// Nim 2.4.4 selects the first overload in each pair.
 #[test]
 fn a_call_means_the_routine_that_fits_better() {
     let cases = [

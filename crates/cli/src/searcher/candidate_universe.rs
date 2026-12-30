@@ -291,8 +291,8 @@ impl TextSearcher {
         candidate_universe
     }
 
-    /// Manifest-backed candidates after freshness validation. Live ignore re-check only when the
-    /// root is marked dirty (warm paths trust index-time ignore filtering).
+    /// Lexical scans need a validated manifest or a live walk. Ranked search can also
+    /// overlay live changes on an older snapshot with compatible projections.
     fn manifest_candidate_files_for_repository_with_attribution(
         &self,
         repository_id: &str,
@@ -312,8 +312,7 @@ impl TextSearcher {
 
         let storage = Storage::new(db_path);
         let freshness_started_at = Instant::now();
-        // A newer manifest can precede its projection rows, even indefinitely after interruption.
-        // Ranked search needs the newest snapshot with complete, compatible projections.
+        // An interrupted index run can leave the newest manifest without projections.
         let mut indexed_id = if ranked {
             storage.load_newest_searchable_snapshot_id(
                 storage_repository_id,

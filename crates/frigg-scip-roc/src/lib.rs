@@ -1,8 +1,7 @@
-//! Resolves Roc references for SCIP navigation.
+//! Resolves Roc imports, declarations and platform requirements across files.
 //!
-//! [`lower`] extracts declarations, [`modules`] resolves imports and [`project`] indexes
-//! definitions across files. [`read`] and [`code`] collect type constraints for [`solve`].
-//! An unknown receiver can still resolve a method if there is only one possible target.
+//! File-local type inference guides method, field and tag lookup. A method call can
+//! resolve even with an unknown receiver if there is only one possible target.
 
 mod code;
 mod facts;
@@ -30,7 +29,7 @@ use read::{At, Mention, Reader};
 use syntax::{Kind, NodeExt};
 use types::{Id, Ty};
 
-/// The language Roc, for [`frigg_scip::update`].
+/// Indexes `.roc` sources with bundled built-in declarations via [`frigg_scip::update`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Roc;
 
@@ -88,7 +87,7 @@ impl Language for Roc {
         if let (Some(mut facts), Some(Answer::File(answer))) =
             (facts, view.ask(Question::File(file)))
         {
-            // The project gave the names their symbols in the same order.
+            // Replay declaration order to recover the project's symbol keys.
             let mut keys = answer.keys.iter();
             facts::name_all(&mut facts, answer.module, &mut |_, _, name| {
                 let (known, key) = keys.next()?;

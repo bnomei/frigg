@@ -1,5 +1,6 @@
-//! MCP tool registration and dispatch over stdio and streamable HTTP. Sessions share runtime
-//! caches but track their own repositories; sessionless HTTP requests select a scope per call.
+//! MCP tool registration and dispatch over stdio and streamable HTTP.
+//! Sessions share repository caches but own their adoptions, result handles, and continuations.
+//! Sessionless HTTP calls select from a shared set of open repositories on each request.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -349,7 +350,7 @@ pub fn benchmark_precise_graph_for_server(
     })
 }
 
-/// PHP helper family detected at a navigation cursor (translation/route/config/env).
+/// PHP helper whose argument names a navigation target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::mcp::server) enum NavigationPhpHelperKind {
     Translation,
@@ -358,7 +359,7 @@ pub(in crate::mcp::server) enum NavigationPhpHelperKind {
     Env,
 }
 
-/// Token-level hint extracted from a navigation path/line used to prefer precise or helper paths.
+/// Cursor token and language-specific context for resolving it beyond a plain name lookup.
 #[derive(Debug, Clone)]
 pub(in crate::mcp::server) struct NavigationLocationTokenHint {
     symbol_query: String,
@@ -368,7 +369,7 @@ pub(in crate::mcp::server) struct NavigationLocationTokenHint {
     rust_hint: Option<crate::languages::RustNavigationQueryHint>,
 }
 
-/// Concrete streamable HTTP service type used when Frigg is exposed over MCP transport.
+/// Streamable HTTP transport with an in-process session manager.
 pub type FriggMcpService = StreamableHttpService<FriggMcpServer, LocalSessionManager>;
 
 /// Queued precise refresh. Missing indexes may require generators unrelated to the edited paths.
@@ -381,8 +382,8 @@ struct PendingPreciseGeneration {
 
 type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseGeneration>>>;
 
-/// Orchestrates Frigg's public MCP tool surface over shared config, caches, session state,
-/// provenance, and optional watch-backed refresh state.
+/// MCP request handler. Cloning preserves the current session; the HTTP service creates
+/// fresh session state for each new client session.
 #[derive(Clone)]
 pub struct FriggMcpServer {
     config: Arc<FriggConfig>,
@@ -497,7 +498,7 @@ struct FriggMcpCacheState {
     /// The last corpus of each repository, which may be older than the files on disk.
     symbol_corpus_cache: Arc<RwLock<ByteLruCache<String, Arc<RepositorySymbolCorpus>>>>,
     symbol_corpus_builds: Arc<Mutex<BTreeMap<String, Arc<SymbolCorpusBuilds>>>>,
-    /// SCIP data of each repository, which source edits leave valid.
+    /// External SCIP survives source edits. Built-in parts require a fresh source signature.
     precise_graph_cache: Arc<RwLock<ByteLruCache<String, Arc<CachedPreciseGraph>>>>,
     repository_response_freshness_cache: Arc<
         RwLock<BTreeMap<RepositoryResponseFreshnessCacheKey, CachedRepositoryResponseFreshness>>,
@@ -691,7 +692,7 @@ impl FriggMcpServer {
             .unwrap_or_else(SemanticRuntimeCredentials::from_process_env)
     }
 
-    /// Tool names currently registered on this process's MCP tool router (profile-filtered).
+    /// Tool names exposed by this server after profile and build-feature filtering.
     pub fn runtime_registered_tool_names(&self) -> Vec<String> {
         self.tool_router()
             .list_all()
@@ -781,7 +782,7 @@ impl FriggMcpServer {
         let creating_embeddings = current_workspace
             .as_ref()
             .is_some_and(|workspace| self.first_embeddings_are_being_created(workspace, &runtime));
-        // A sessionless default carries over only when exactly one repository is open.
+        // A sessionless call infers its default from the open roots, not the previous call.
         let is_default_of_next_call = open_repository_total.is_none_or(|total| total == 1);
         WorkspaceResponse {
             repository,
@@ -1173,7 +1174,7 @@ impl FriggMcpServer {
             .unwrap_or_default()
     }
 
-    /// Test/helper: record dirty paths so workspace gate can surface them without a full watch cycle.
+    /// Simulates pending generation paths for workspace freshness tests without a watcher.
     #[doc(hidden)]
     pub fn test_record_gate_dirty_paths(
         &self,
@@ -1195,7 +1196,7 @@ impl FriggMcpServer {
         );
     }
 
-    /// Test/helper: mark validated-manifest dirty root so the gate sees a lagging index.
+    /// Simulates a dirty manifest for workspace freshness tests.
     #[doc(hidden)]
     pub fn test_mark_workspace_dirty_root(&self, root: &std::path::Path) {
         self.runtime_state
@@ -1205,8 +1206,8 @@ impl FriggMcpServer {
             .mark_dirty_root(root);
     }
 
-    /// Adopts the repository of a `workspace` call. Returns the key that closes it again when the
-    /// call opened it by path.
+    /// Selects the workspace for status reporting. Only explicit path opens of nonpersistent
+    /// roots return a close key.
     async fn ensure_workspace_for_status(
         &self,
         params: &WorkspaceParams,
@@ -1314,7 +1315,7 @@ impl FriggMcpServer {
                     None,
                 ));
             }
-            // The last holder of a repository frees its caches, which takes a while.
+            // The last close can drop large repository caches on the calling thread.
             let server = self.clone();
             let close_key = close_key.clone();
             let closing = task::spawn_blocking(move || server.close_workspace(&close_key))
@@ -2551,7 +2552,7 @@ impl FriggMcpServer {
 }
 
 impl FriggMcpServer {
-    /// The tools of this server's profile. All sessions of a process share them.
+    /// All sessions of this server share one profile-filtered router.
     fn tool_router(&self) -> &ToolRouter<Self> {
         self.tool_router.get_or_init(|| {
             Self::with_optional_playbook_tools(

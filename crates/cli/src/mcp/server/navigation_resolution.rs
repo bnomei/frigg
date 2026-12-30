@@ -215,8 +215,8 @@ impl FriggMcpServer {
         )
     }
 
-    /// Check result handles against session scope before cache lookup. Resolve stable symbols
-    /// directly against the adopted corpus snapshot, never by name.
+    /// Result matches require the issuing session or shared `server` scope and a fresh anchor.
+    /// Stable symbols require the original corpus snapshot and resolve by id, never by name.
     pub(in crate::mcp::server) fn resolve_target_ref(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -377,8 +377,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Check whether a session result can resolve to a symbol. Reuse the request's storage
-    /// sessions for repositories without a loaded corpus.
+    /// Check whether a result match still identifies a symbol. Without a loaded corpus,
+    /// consult the file's stored or live facts instead of building the whole corpus.
     pub(super) fn target_names_symbol(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -411,7 +411,6 @@ impl FriggMcpServer {
         }
     }
 
-    /// Validate the anchor against current file facts without building a full corpus.
     fn anchor_file_has_symbol(
         &self,
         databases: &mut BTreeMap<String, Option<StorageSession>>,

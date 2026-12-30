@@ -1,7 +1,7 @@
 //! SCIP generation for CLI runs and background workspace tasks.
 //!
-//! Changed paths and workspace markers select built-in resolvers or external tools.
-//! External generation runs with a timeout and writes artifacts under `.frigg/`.
+//! Workspace markers, source coverage, and tool availability select an external indexer
+//! or a built-in resolver from the language registry. External indexes go in `.frigg/scip`.
 
 use super::*;
 use crate::languages::{RESOLVERS, resolver_for};
@@ -186,7 +186,7 @@ impl FriggMcpServer {
                 output_flag: None,
             },
         ];
-        // Languages with only a built-in resolver need no external tool probe.
+        // A resolver with an external counterpart is its fallback, not a second generator.
         for (language, resolver) in RESOLVERS {
             if specs.iter().all(|spec| spec.language != *language) {
                 specs.push(PreciseGeneratorSpec {
@@ -1032,14 +1032,14 @@ impl FriggMcpServer {
         let own = OwnIndex::of(&workspace.root, spec);
         let expected_artifact = Self::precise_generator_expected_output_path(&workspace.root, spec);
         let own = own.filter(|own| expected_artifact == own.path());
-        // An existing index can become active before the first navigation request.
+        // Register existing indexes for watcher recovery even before the first navigation call.
         let needs_index = |own: OwnIndex<'_>, ready: bool| {
             if ready {
                 own.set_active(self, &workspace.repository_id, true);
             }
             !ready
         };
-        // The source signature includes changes already covered by a previous run.
+        // The watcher may report an edit the last generation already covered.
         if is_about_paths && let Some(own) = own {
             return needs_index(own, own.is_current(files));
         }
@@ -1361,7 +1361,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// Reuse work from `begun`. The thread limit applies only to built-in generators.
+    /// Reuses the CLI's completed run or probe. Recovery of a missing built-in index skips
+    /// external tool discovery. The thread limit applies only to built-in generators.
     pub(super) fn run_workspace_precise_generation(
         &self,
         workspace: &AttachedWorkspace,
@@ -1733,6 +1734,8 @@ impl FriggMcpServer {
         )
     }
 
+    /// Only one generation task runs per repository. A competing request queues paths and
+    /// generator ids for the active task to recheck before prewarming the graph.
     pub(super) fn spawn_workspace_precise_generation(
         &self,
         workspace: &AttachedWorkspace,

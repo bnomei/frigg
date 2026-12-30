@@ -64,7 +64,10 @@ const BYTES_PER_SUMMARY_ENTRY: usize = 8;
 /// Bound rounds in which no stack version advances beyond the furthest input position.
 const MAX_ROUNDS_WITHOUT_PROGRESS: usize = 1 << 13;
 
-/// Reusable parser for files of one grammar.
+/// Reusable whole-file parser for one grammar.
+///
+/// A parser keeps its lookup cache and scratch buffers between files. Each parse
+/// creates a fresh external scanner if needed and returns an independent tree.
 pub struct Parser {
     language: Language,
     productions: Productions,
@@ -158,6 +161,11 @@ fn max_bytes(source_length: usize) -> usize {
 }
 
 impl Parser {
+    /// Prepares the grammar's production and node lookup tables.
+    ///
+    /// # Panics
+    /// If the grammar exceeds the packed node limits: 1,024 symbols including
+    /// aliases, 63 fields or 8 supertypes.
     #[must_use]
     pub fn new(language: Language) -> Self {
         Self {
@@ -178,7 +186,8 @@ impl Parser {
         }
     }
 
-    /// Sets a soft size limit without raising the 256 MiB hard limit.
+    /// Skips parsing above `bytes` but still builds the error tree and line index
+    /// for inputs within the 256 MiB hard limit.
     #[must_use]
     pub fn with_longest_source(mut self, bytes: usize) -> Self {
         self.longest_source = bytes;
@@ -190,9 +199,12 @@ impl Parser {
         self.language
     }
 
-    /// Parses a file, recovering from syntax errors with `ERROR` nodes and missing tokens.
-    /// Exceeding the configured size, memory or work limits produces a single `ERROR` node
-    /// with [`Tree::parser_gave_up`] set. Files over 256 MiB return `None` instead.
+    /// Recovers from syntax errors with `ERROR` nodes and missing tokens.
+    ///
+    /// Returns `None` only for inputs over 256 MiB. Hitting a soft size, memory,
+    /// work or progress limit yields one `ERROR` spanning the file with
+    /// [`Tree::parser_gave_up`] set. Waiting for other parses to release memory
+    /// does not count against the work budget.
     #[must_use]
     pub fn parse(&mut self, source: impl AsRef<[u8]>) -> Option<Tree> {
         self.parse_bytes(source.as_ref())
@@ -202,7 +214,7 @@ impl Parser {
         if source.len() > MAX_SOURCE_LENGTH {
             return None;
         }
-        // After a panic, the nodes of another file are still here.
+        // A previous parse may have panicked before clearing its nodes.
         self.clear();
         let tables = self.language.tables;
         let mut parse = Parse {
@@ -295,7 +307,8 @@ impl Parse<'_> {
         None
     }
 
-    /// The memory that the arena and the stack take.
+    /// Counts node words, serialized scanner bytes, stack nodes and links, including
+    /// unreachable entries until compaction. Spare capacity and scratch buffers don't count.
     #[inline]
     fn bytes(&self) -> usize {
         self.arena.bytes() + self.stack.bytes()
@@ -340,7 +353,7 @@ impl Parse<'_> {
         true
     }
 
-    /// Adds the walks over the stack since the last call to the work.
+    /// Charges accumulated stack work against the same budget as lexing.
     #[cold]
     fn count_steps(&mut self) {
         let steps = self.stack.take_steps();
@@ -354,7 +367,7 @@ impl Parse<'_> {
         }
     }
 
-    /// Makes the next step the last one.
+    /// Discard any partial result and force the next room check to fail.
     #[cold]
     fn give_up(&mut self) {
         (self.max_bytes, self.next_check, self.finished) = (0, 0, None);
@@ -614,8 +627,8 @@ impl Parse<'_> {
         let is_new_state = self.arena.scanner_states.get(before) != bytes;
         let (start, end) = self.lexer.finish();
         let symbol = tables.symbol_map[usize::from(self.lexer.result_symbol())];
-        // An empty token that changes nothing can come again and again. So it does not count while
-        // the parser recovers from an error, where it accepts all tokens, or if it is an extra.
+        // Without input or scanner progress, an empty token can loop during recovery
+        // or when shifting it leaves the parser in the same state.
         if end <= position as usize
             && !is_new_state
             && (is_error
@@ -1375,7 +1388,7 @@ impl Parse<'_> {
         self.push_node((BUILTIN_SYM_ERROR, flags, 0), totals, children, position)
     }
 
-    /// The tree of a file that the parser gives up.
+    /// Give the fallback root an error cost even though it has no children.
     #[cold]
     fn push_error_for_file(&mut self) -> NodeId {
         let error = Parent {

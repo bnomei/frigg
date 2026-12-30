@@ -32,6 +32,8 @@ pub(super) use surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
 pub(super) use test_subjects::{TestSubjectBlock, TestSubjectLink, TestSubjects};
 pub(super) use texts::Texts;
 
+/// Each family counts repository/root pairs, including expired rows kept for block reuse.
+/// Overflow evicts the lowest key, not the least recently used entry.
 const PROJECTION_SERVICE_CACHE_MAX_ENTRIES: usize = 16;
 
 fn trim_projection_cache<K, V>(cache: &mut BTreeMap<K, V>)
@@ -137,7 +139,7 @@ impl ProjectionStoreService {
 
     /// Release candidate lists and projection blocks when the last session detaches.
     pub(crate) fn forget_repository(&self, repository_id: &str) {
-        // Advance the epoch first so in-flight loads cannot repopulate the caches.
+        // Advance the epoch before eviction so older family loads cannot restore these rows.
         self.invalidate_repository(repository_id);
         self.forget_listed_files(repository_id);
         forget_rows(&self.test_subject_cache, repository_id);

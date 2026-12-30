@@ -559,7 +559,7 @@ impl<'p> Coder<'_, '_, 'p> {
     }
 
     fn has_other_result(&self, found: &Candidate<'p>, shape: &Shape) -> bool {
-        // Java converts numbers.
+        // Java's numeric conversions can make a non-subtype return value compatible.
         if !self.view.is_kotlin() || matches!(shape.result, Ty::Unknown | Ty::Void) {
             return false;
         }

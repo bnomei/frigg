@@ -1,7 +1,5 @@
-//! Path-heuristic builders for retrieval projection families.
-//!
-//! Derives test-subject links, entrypoint surfaces, path relations, subtree coverage, surface
-//! terms, and anchor sketches from stored path-witness projections and overlay records.
+//! Builds path relations, subtree coverage, surface terms and anchor sketches from path
+//! witnesses. Test links feed the relations; entrypoints supply extra surface terms.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -33,7 +31,7 @@ const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 const TERM_SCORE: usize = 6;
 const FILE_STEM_SCORE: usize = 10;
 
-/// Combine path-derived relations with test-subject links for the requested sources.
+/// `sources` restricts path-derived links. Callers must filter test links separately.
 pub(crate) fn build_path_relation_projection_records(
     sources: Sources<'_>,
     path_witness: &[&StoredPathWitnessProjection],

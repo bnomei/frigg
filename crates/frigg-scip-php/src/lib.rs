@@ -1,12 +1,12 @@
 //! SCIP name resolution for PHP and Blade from repository sources and Composer manifests.
 //!
-//! Native declarations, PHPDoc, PHPStan and Psalm annotations inform flow-sensitive type
-//! inference. Unresolved parents and dynamic dispatch can leave names open. `std/php.php`
-//! supplies built-ins; `std/laravel.php` models Laravel when a project depends on it but
-//! does not include the framework sources.
+//! Flow-sensitive inference uses native declarations and PHPDoc, PHPStan and Psalm
+//! annotations. Unresolved parents and dynamic dispatch can leave names open. Blade
+//! expressions map back to template spans; view references target the template file.
 //!
-//! Blade expressions use the PHP resolver with spans mapped back to the template. View
-//! references target the template file's symbol.
+//! `std/php.php` supplies built-ins. A dependency on `laravel/framework` or `illuminate/*`
+//! enables `std/laravel.php` stubs, as does an unreadable `composer.json` (not invalid JSON).
+//! Declaring Eloquent's base model in the project disables these stubs.
 
 mod blade;
 mod body;

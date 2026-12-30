@@ -43,7 +43,7 @@ stored! {
 
     #[derive(Debug)]
     pub struct Class {
-        /// Qualified names omit the leading `\`; anonymous classes use empty text.
+        /// Empty for anonymous classes.
         pub text: Box<str>,
         pub declares: Declares,
         pub header: Header,

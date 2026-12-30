@@ -1,4 +1,5 @@
-//! MCP cache budgets, freshness keys, session handles, and file snapshots.
+//! MCP cache policies, repository freshness keys, file snapshots, and session result bindings.
+//! `server::session_result_cache` manages expiry and invalidation of the session entries.
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
@@ -126,7 +127,6 @@ pub(crate) enum RuntimeCacheFamily {
 }
 
 impl RuntimeCacheFamily {
-    /// Closed set of process-tracked runtime cache families.
     pub(crate) const ALL: [Self; 8] = [
         Self::ValidatedManifestCandidate,
         Self::ProjectionFamily,
@@ -160,7 +160,6 @@ pub(crate) enum RuntimeCacheResidency {
     RequestLocal,
 }
 
-/// Reuse semantics for one runtime cache family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeCacheReuseClass {
     /// Reusable across requests only when the repository snapshot freshness key still matches.
@@ -202,7 +201,6 @@ impl RuntimeCacheBudget {
         }
     }
 
-    /// Both entry and byte bounds are required for the family.
     pub(crate) const fn entry_and_byte_bound(max_entries: usize, max_bytes: usize) -> Self {
         Self::new(Some(max_entries), Some(max_bytes))
     }
@@ -214,7 +212,7 @@ impl RuntimeCacheBudget {
     }
 }
 
-/// Policy bundle describing how one runtime cache family may be stored and invalidated.
+/// Storage and invalidation rules reported alongside each cache family's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RuntimeCacheFamilyPolicy {
     pub(crate) residency: RuntimeCacheResidency,
@@ -230,7 +228,7 @@ pub(crate) struct RuntimeCacheRegistry {
     families: BTreeMap<RuntimeCacheFamily, RuntimeCacheFamilyPolicy>,
 }
 
-/// Hit, miss, bypass, and eviction counters for runtime cache instrumentation.
+/// Cumulative counters shared by sessions of the same server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RuntimeCacheTelemetry {
     pub(crate) hits: usize,
@@ -253,7 +251,6 @@ impl RuntimeCacheTelemetry {
     }
 }
 
-/// Telemetry event recorded against one runtime cache family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeCacheEvent {
     Hit,
@@ -275,7 +272,6 @@ impl Default for RuntimeCacheRegistry {
 }
 
 impl RuntimeCacheRegistry {
-    /// Policy for one named runtime cache family, if registered.
     pub(crate) fn policy(&self, family: RuntimeCacheFamily) -> Option<&RuntimeCacheFamilyPolicy> {
         self.families.get(&family)
     }
@@ -386,7 +382,7 @@ pub(crate) struct WorkspaceSemanticRefreshPlan {
     pub(crate) reason: &'static str,
 }
 
-/// Cached precise-generation summary for one workspace generator probe.
+/// Last generation outcome for a repository and generator, distinct from tool availability.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedWorkspacePreciseGeneration {
     pub(crate) summary: WorkspacePreciseGenerationSummary,
@@ -408,7 +404,7 @@ pub(crate) struct CachedRepositoryResponseFreshness {
     pub(crate) epoch: u64,
 }
 
-/// Cache key for one precise-generator availability probe.
+/// Tool availability can differ between repositories with local installations.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PreciseGeneratorProbeCacheKey {
     pub(crate) repository_id: String,
@@ -425,7 +421,7 @@ pub(crate) struct CachedPreciseGeneratorProbe {
     pub(crate) generated_at: Instant,
 }
 
-/// Cache key for heuristic reference evidence built without precise coverage.
+/// A source scan can supplement partial SCIP coverage. Either input can change independently.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct HeuristicReferenceCacheKey {
     pub(crate) repository_id: String,
@@ -474,7 +470,7 @@ pub(crate) struct ResultHandleMatchAnchor {
     pub(crate) source: Arc<ResultHandleSourceSnapshot>,
     pub(crate) line: usize,
     pub(crate) column: Option<usize>,
-    /// Optional stable indexed identity captured atomically with the source anchor.
+    /// Symbol identity from the result row, including SCIP ids for symbols absent from the outline.
     pub(crate) stable_symbol_id: Option<String>,
 }
 
@@ -501,11 +497,11 @@ pub(crate) struct SessionResultHandleCache {
     pub(crate) entries: BTreeMap<String, SessionResultHandleEntry>,
     pub(crate) insertion_order: VecDeque<String>,
     pub(crate) next_id: u64,
-    /// Continuations share the session lifetime and receive the same invalidation events.
+    /// A path edit can spare individual anchors but invalidates every page for the repository.
     pub(crate) continuations: SessionContinuationCache,
 }
 
-/// Request identity, snapshots, and offset for replay. Handlers recompute rows after validation.
+/// Binds the replay offset to a request and its file versions without retaining rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContinuationBinding {
     pub(crate) tool: &'static str,
@@ -545,12 +541,12 @@ pub(crate) struct FileContentSnapshot {
 }
 
 impl FileContentSnapshot {
-    /// Reads a file below `root` into a shared raw+normalized line snapshot.
+    /// Reads the entire file under `root`; callers enforce any size limit.
     pub(crate) fn from_path(root: &Path, path: &Path) -> Result<Self, io::Error> {
         workspace_file::read(root, path).map(Self::from_bytes)
     }
 
-    /// Builds a snapshot from owned bytes without re-reading the filesystem.
+    /// Line ranges address decoded text without terminators, not offsets in the raw bytes.
     pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
         let mut normalized_content = String::new();
         let mut line_ranges = Vec::new();
@@ -586,7 +582,6 @@ impl FileContentSnapshot {
         }
     }
 
-    /// Length of the preserved raw byte buffer (revision proof basis).
     pub(crate) fn raw_bytes_len(&self) -> usize {
         self.raw_bytes.len()
     }
@@ -655,7 +650,7 @@ impl FileContentSnapshot {
         })
     }
 
-    /// Explore probe/refine scan over a line scope with optional matcher, page cap, and cursor.
+    /// Counts all matches from the cursor onward, including those beyond the requested page.
     pub(crate) fn scan_file_scope_lossy(
         &self,
         scope: ExploreScopeRequest,

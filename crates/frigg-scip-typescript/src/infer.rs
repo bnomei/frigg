@@ -1333,7 +1333,7 @@ impl Checker<'_, '_> {
                         return ty;
                     }
                     if self.types.is_open(object) {
-                        // `A<T>["a"]` is what `a` has as its type, with `T` in it.
+                        // `A<T>["a"]` can resolve to a member type that still contains `T`.
                         let found = match self.has_members(object) {
                             true => self.access(object, index),
                             false => Ty::UNKNOWN,

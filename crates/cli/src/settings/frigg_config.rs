@@ -21,7 +21,7 @@ pub const DEFAULT_MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// Top-level configuration shared by indexing, retrieval, watch, and MCP serving.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FriggConfig {
-    /// Git workspace roots adopted for indexing, search, and MCP serve.
+    /// Configured Git workspace roots, distinct from the repositories adopted by an MCP session.
     pub workspace_roots: Vec<PathBuf>,
     /// Hard cap on lexical/hybrid result rows returned to callers.
     pub max_search_results: usize,
@@ -29,7 +29,7 @@ pub struct FriggConfig {
     pub max_file_bytes: usize,
     /// When true, precise-graph ingest prefers full SCIP corpora over sparse fallbacks.
     pub full_scip_ingest: bool,
-    /// Debounced watch and dual-class refresh policy for long-lived runtimes.
+    /// Watch debounce and separate limits for manifest and semantic refreshes.
     pub watch: WatchConfig,
     /// Lexical backend mode (native vs ripgrep) and optional executable override.
     pub lexical_runtime: LexicalRuntimeConfig,
@@ -102,7 +102,7 @@ impl FriggConfig {
         self.validate_with_root_requirement(false)
     }
 
-    /// Fails when no workspace roots are configured (utility commands and non-serve paths).
+    /// Reject an empty root list for operations that require a workspace.
     pub fn ensure_workspace_roots_configured(&self) -> FriggResult<()> {
         if self.workspace_roots.is_empty() {
             return Err(FriggError::InvalidInput(

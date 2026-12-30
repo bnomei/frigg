@@ -1,7 +1,6 @@
-//! Stack programs for Python module, class, function and lambda scopes. [`crate::lower`]
-//! emits separate headers and bodies for [`crate::machine`] to evaluate on types.
+//! Stack programs for Python scope headers and bodies, evaluated on types rather than values.
 //!
-//! [`crate::slice`] retains cross-file operations as stored facts. Saved state is untrusted:
+//! Only cross-file outlines are persisted. Saved state is untrusted:
 //! an index need not identify an existing entry.
 
 use frigg_scip::{In, Out, Stored, Written, stored};

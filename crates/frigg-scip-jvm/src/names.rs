@@ -931,7 +931,7 @@ impl<'p> Coder<'_, '_, 'p> {
 
     fn value_field(&mut self, value: &Value, name: Ident) -> Value {
         if value.ty == Ty::Nothing {
-            // Everything can be used on it, as in `TODO().name`.
+            // `Nothing` is a subtype of every type, so `TODO().name` has no clear receiver.
             self.not_found(name, true);
             return Value::default();
         }
@@ -1117,7 +1117,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return Ty::Class(class, Args::NONE).into();
         }
         let mut is_open = own.is_open;
-        // Classes of Java inherit what is static in a companion.
+        // Java can access static companion fields through the class or a subclass.
         let companions = (!is_kotlin).then(|| self.companions(class));
         for ty in companions.into_iter().flatten() {
             let found = view.members(&ty, name.name);
@@ -1941,7 +1941,7 @@ impl<'p> Coder<'_, '_, 'p> {
     /// Check whether a value can compete with a same-named function.
     fn can_invoke(&self, ty: &Ty, calling: &Calling) -> Likely {
         match ty {
-            // The classes of Java have no `invoke`.
+            // Assume external `java`, `javax` and `android` types lack an `invoke` operator.
             Ty::Outside(path, _) if path.len() > 1 && OF_JAVA.contains(&path[0]) => Likely::No,
             Ty::Function { .. } => self.fits_value(ty, calling),
             Ty::Unknown | Ty::Outside(..) => Likely::Maybe,
@@ -1951,7 +1951,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 let tiers = self.tiers(name);
                 let extensions = tiers.iter().flat_map(|tier| &tier.found);
                 let extensions = extensions.filter(|found| self.accepts(found, ty) != Likely::No);
-                // A function around the code can come before an extension that is further away.
+                // A nearer function can take precedence over an `invoke` extension.
                 let extensions = extensions.map(|found| (found, Likely::Maybe));
                 let members = members.found.iter().map(|found| (found, Likely::Yes));
                 let found = members.chain(extensions);
@@ -2401,7 +2401,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             )
         {
-            // Behind the name of an object, a property with a function comes before its members.
+            // A property of extension function type can shadow an object's member.
             self.not_found(name, true);
             self.loose(calling);
             return Ty::Unknown;
@@ -2413,7 +2413,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return found;
         }
         let mut could_have = members.is_open || !members.found.is_empty();
-        // Classes of Java inherit what is static in a companion.
+        // Java can call static companion methods through the class or a subclass.
         let companions = (!is_kotlin).then(|| self.companions(class));
         for companion in companions.into_iter().flatten() {
             let members = view.members(&companion, name.name);

@@ -187,7 +187,7 @@ stored! {
         /// Local module name after aliasing.
         pub name: Name,
         pub choice: Choice,
-        /// `{.all.}` also shows what is not exported.
+        /// `{.all.}` exposes private names in the imported module.
         pub with_private: bool,
         /// Conditional on a `when` branch.
         pub is_maybe: bool,

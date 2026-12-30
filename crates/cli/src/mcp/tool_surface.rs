@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 
 use crate::mcp::types::PUBLIC_TOOL_NAMES;
 
-/// Environment variable selecting the registered MCP tool subset for this process.
+/// Selects the tool profile when the host does not supply one at server construction.
 pub const TOOL_SURFACE_PROFILE_ENV: &str = "FRIGG_MCP_TOOL_SURFACE_PROFILE";
 
-/// Registered MCP tool subset exposed by the running server process.
+/// Tool subset shared by all sessions of one MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToolSurfaceProfile {
     /// Includes `explore` but excludes playbook tools even when compiled in.

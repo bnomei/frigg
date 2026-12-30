@@ -1,4 +1,4 @@
-//! Workspace SCIP generation, artifact discovery, and process-wide precise graph caching.
+//! Workspace SCIP generation, artifact discovery, and repository graphs shared across sessions.
 
 use super::*;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};

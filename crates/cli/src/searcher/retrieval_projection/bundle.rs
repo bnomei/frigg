@@ -1,7 +1,5 @@
-//! Retrieval projection bundle assembly for a manifest snapshot.
-//!
-//! Orchestrates path-, AST-, and SCIP-backed builders into one `RetrievalProjectionBundle` with
-//! versioned heuristic metadata for each projection family.
+//! Combines path, AST and SCIP evidence for a manifest snapshot. An incremental bundle
+//! can replace whole projection families alongside rows for individual paths.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;

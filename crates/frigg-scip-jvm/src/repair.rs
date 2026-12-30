@@ -44,7 +44,7 @@ impl<'s> Repair<'s> {
             .map_or("", |span| self.text(span.start, span.end))
     }
 
-    /// What is between a word and the next one, without the space around it.
+    /// Trimmed source between this word and the next, or EOF.
     fn behind(&self, word: usize) -> &'s str {
         let Some(span) = self.words.get(word) else {
             return "";
@@ -79,7 +79,7 @@ impl<'s> Repair<'s> {
         }
     }
 
-    /// `00d`, `1__0`, and text blocks that end behind what looks like a comment.
+    /// Repair literals such as `00d`, `1__0` and text blocks with comment-like endings.
     fn literals(&mut self) {
         for number in lexer::java_literals(self.text, JavaPart::Number) {
             let digits = self.text(number.start, number.end).as_bytes();

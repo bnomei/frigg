@@ -437,7 +437,7 @@ impl SymbolLanguage {
         }
     }
 
-    /// Selects the name resolver independently of outline support: PHP for Blade,
+    /// Classifies names independently of outline support: PHP for Blade,
     /// TypeScript for JavaScript and Python for `.pyi` stubs.
     pub(crate) fn of_names_in(path: &Path) -> Option<Self> {
         match Self::from_path(path) {
@@ -622,7 +622,7 @@ pub(crate) fn supported_language_for_path(
     language.supports(capability).then_some(language)
 }
 
-/// Maps a manifest path to the semantic chunk language label used by embedding refresh.
+/// Maps source and documentation paths to language labels for semantic chunking.
 pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static str> {
     if blade::is_blade_path(path) {
         return Some(SymbolLanguage::Blade.as_str());

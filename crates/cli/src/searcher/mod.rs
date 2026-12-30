@@ -88,7 +88,7 @@ use query_terms::{
     hybrid_path_overlap_tokens, hybrid_query_exact_terms, hybrid_query_overlap_terms,
 };
 use ranker::RankedAnchor;
-/// Blends lexical, graph, and semantic channel hits into a bounded ranked anchor list.
+/// Ranks documents by combining evidence from their matching anchors.
 pub use ranker::rank_hybrid_evidence;
 #[cfg(test)]
 use ranker::{blend_hybrid_anchors, group_hybrid_ranked_evidence};
@@ -219,8 +219,7 @@ fn rank_hybrid_evidence_for_query_with_witness(
     ))
 }
 
-/// Coordinates Frigg's retrieval pipeline for a configured workspace set, blending lexical,
-/// graph, path-witness, and optional semantic signals into ranked evidence for higher layers.
+/// Searches configured repositories using literal, regex or hybrid queries.
 pub struct TextSearcher {
     config: FriggConfig,
     repository_ids: Vec<SearchRepositoryId>,
@@ -246,7 +245,7 @@ const HYBRID_GRAPH_MAX_ANCHORS: usize = 8;
 const HYBRID_GRAPH_MAX_NEIGHBORS_PER_ANCHOR: usize = 12;
 const HYBRID_GRAPH_CANDIDATE_POOL_MULTIPLIER: usize = 4;
 const HYBRID_GRAPH_CANDIDATE_POOL_MIN: usize = 16;
-/// Heap budget for the graphs kept between requests. The latest graph stays even when it is larger.
+/// Estimated heap budget for the live graph LRU. An oversized graph stays as the sole entry.
 pub(crate) const HYBRID_GRAPH_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const HYBRID_SEMANTIC_CANDIDATE_POOL_MULTIPLIER: usize = 6;
 const HYBRID_SEMANTIC_CANDIDATE_POOL_MIN: usize = 24;
@@ -254,7 +253,8 @@ const HYBRID_SEMANTIC_RETAINED_DOCUMENT_MULTIPLIER: usize = 8;
 const HYBRID_SEMANTIC_RETAINED_DOCUMENT_MIN: usize = 24;
 const HYBRID_SEMANTIC_RETAIN_RELATIVE_FLOOR: f32 = 0.72;
 
-/// Frigg-owned stability fingerprint for persisted search/index cache compatibility.
+/// Portable cache compatibility key for the build version, schema, index limits and
+/// projection family versions. It does not identify repository contents.
 pub fn stable_cache_fingerprint_hex() -> String {
     blake3::hash(stable_cache_fingerprint_material().as_bytes())
         .to_hex()

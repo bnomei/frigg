@@ -1,7 +1,8 @@
 //! Incremental SCIP storage, freshness checks, and rebuilds for built-in [`RESOLVERS`].
 //!
-//! Each [`Resolver`] writes to its own directory under `.frigg`, outside `.frigg/scip`
-//! because artifacts there also influence ranking.
+//! The `frigg-scip-codec` [`Resolver`] supplies encoded documents and incremental state.
+//! This module commits them under `.frigg/<resolver>/`, outside `.frigg/scip` because
+//! artifacts there also influence ranking.
 //!
 //! Treat repository paths as untrusted. Writes must not follow links outside the repository,
 //! and reads require regular files because devices and pipes can block indefinitely.
@@ -362,7 +363,8 @@ impl<'a> OwnIndex<'a> {
         self.directory().join(INDEX)
     }
 
-    /// Track resolver names for recovery until the last session releases the workspace.
+    /// Records which missing indexes the watcher may restore. The registry keeps these names
+    /// independently of graph eviction while the repository remains adopted.
     pub(super) fn set_active(&self, server: &FriggMcpServer, repository_id: &str, active: bool) {
         let mut registry = server
             .runtime_state
@@ -840,6 +842,8 @@ impl<'a> OwnIndex<'a> {
             gone.extend(paths.cloned());
         }
 
+        // A callback with no bytes reuses a live document. Only paths omitted from a
+        // changed run are deletions; an unchanged run makes no callbacks at all.
         let (state, summary) = self.resolver.update(
             threads,
             &sources.files,
@@ -873,7 +877,6 @@ impl<'a> OwnIndex<'a> {
             },
         )?;
         index.flush()?;
-        // An unchanged run emits no documents. Preserve the list and the cached SCIP payload.
         if summary.is_unchanged {
             let earlier = earlier.ok_or_else(|| io::Error::other("there is no earlier index"))?;
             list = earlier.list;

@@ -83,10 +83,10 @@ struct Chosen(Vec<(Signature, Inference)>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Rules {
-    /// The target comes from the source, so both have the same unknown types in them.
+    /// A target inferred from the source shares its unknown types.
     inferred: bool,
     missing: Missing,
-    /// The target is a part of an intersection, so it does not have all of the members.
+    /// Other parts of the target intersection can supply missing members.
     is_part: bool,
     /// For common-type selection, mutable values fit readonly targets but not vice versa.
     is_common: bool,
@@ -1081,11 +1081,10 @@ impl<'v> Checker<'v, '_> {
             }
             Data::Node(at, env) => {
                 if let Type::Conditional { yes, no, .. } = *self.type_node(at) {
-                    // The source is one of the two results.
                     for branch in [yes, no] {
                         let ty = self.type_at(at.to(branch));
                         let ty = self.substitute(ty, env);
-                        // `T extends U ? never : T` says less about `T` than anything else.
+                        // Bare parameters rank lower, as in `T extends U ? never : T`.
                         let is_only = matches!(self.types.data(ty), Data::Parameter(_));
                         let before = inference.lower(if is_only { IN_CONDITION } else { 0 });
                         self.unify(inference, ty, source, depth);
@@ -1318,7 +1317,7 @@ impl<'v> Checker<'v, '_> {
             for other in &others {
                 self.unify(inference, *other, source, depth);
             }
-            // `T | Promise<T>` takes a promise apart, and everything else as it is.
+            // For `T | Promise<T>`, unwrap promises and infer `T` directly from other values.
             let fits = others
                 .iter()
                 .any(|other| self.types.is_open(*other) && self.is_same_kind(*other, source));
@@ -1530,7 +1529,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// The type of an argument for a parameter. Arrays are tuples if the parameter wants one.
+    /// A tuple parameter can give an array literal a positional type.
     fn argument_type(&mut self, argument: At, parameter: Ty) -> Ty {
         if let Expr::Array {
             elements,
@@ -1924,8 +1923,7 @@ impl<'v> Checker<'v, '_> {
         })
     }
 
-    /// Collect permitted property names. Return `false` for unrestricted keys.
-    /// have any.
+    /// Collect permitted property names. `false` means the key set is unrestricted or incomplete.
     fn collect_names(&mut self, ty: Ty, names: &mut FxHashSet<Name>) -> bool {
         let ty = self.expand(ty);
         if let Data::Union(parts) | Data::Intersection(parts) = self.types.data(ty).clone() {
@@ -2305,7 +2303,7 @@ impl<'v> Checker<'v, '_> {
                 let ty = self.parameter_type(&signature, index as usize);
                 let is_component = parts.attributes.is_some() && signature.result.is_some();
                 possible.push(match ty {
-                    // A component without a constructor tells its attributes as `props`.
+                    // Instance `props` can supply a missing JSX attribute type.
                     Ty::UNKNOWN if is_component => {
                         let instance = self.result_type(&signature);
                         self.property_type(instance, WORDS.props)
@@ -2746,7 +2744,7 @@ impl<'v> Checker<'v, '_> {
     fn result_for(&mut self, call: At, callee: Ty) -> Ty {
         let mut all = Vec::new();
         for signature in self.settled_overloads(call, callee) {
-            // `this` is what the method was called on, which the lookup already put in.
+            // Member lookup already bound `this` to the receiver.
             all.push(self.result_type(&signature));
         }
         self.choice(all)
@@ -2822,7 +2820,7 @@ impl<'v> Checker<'v, '_> {
         self.relate(source, target, LOOSE)
     }
 
-    /// Whether a type has everything that another has, even what is optional there.
+    /// Unlike assignability, this comparison requires even optional target members.
     pub(crate) fn is_subtype(&mut self, source: Ty, target: Ty) -> Option<bool> {
         let rules = Rules {
             missing: Missing::Nowhere,
@@ -2831,7 +2829,7 @@ impl<'v> Checker<'v, '_> {
         self.relate(source, target, rules)
     }
 
-    /// Like [`Self::is_subtype`] for an object in the code. What is optional can be missing there.
+    /// Like [`Self::is_subtype`], but `object` may omit optional target members.
     pub(crate) fn has_all_of(&mut self, object: At, target: Ty) -> Option<bool> {
         let source = self.type_of_decl(object);
         let rules = Rules {
@@ -2973,7 +2971,7 @@ impl<'v> Checker<'v, '_> {
         }
     }
 
-    /// `A & C | B & C` for `(A | B) & C`, if that is not much.
+    /// Distribute `(A | B) & C` into `A & C | B & C` only within the variant limit.
     fn with_few_variants(&mut self, ty: Ty) -> Ty {
         let Data::Intersection(parts) = self.types.data(ty).clone() else {
             return ty;
@@ -3275,7 +3273,7 @@ impl<'v> Checker<'v, '_> {
                         None => is_unsure = true,
                     }
                 }
-                // The library has all members of functions, but the code can add some.
+                // Assume the library covers built-in function members, not project additions.
                 Lookup::Unknown
                     if !matches!(own, Data::Function(..)) || (wanted.is_optional && !is_called) =>
                 {

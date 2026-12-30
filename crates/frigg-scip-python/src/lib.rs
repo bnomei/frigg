@@ -1,11 +1,6 @@
-//! Resolves Python names statically from repository sources and bundled standard library stubs.
-//!
-//! [`lower`] compiles scope headers and bodies to type operations. [`slice`] retains cross-file
-//! dependencies. [`project`] resolves imports via [`modules`] and iterates [`machine`] over these
-//! summaries. [`resolve`] runs the full programs for each requested file without executing Python.
-//!
-//! Imports, bases, annotations, assignments and return types can yield several definitions for a
-//! name. Links include all known targets. Unresolved names with project candidates stay open.
+//! [`Python`] resolves names from repository sources and bundled stubs without running Python.
+//! Project-wide inference uses compact scope outlines. File resolution uses full bodies to
+//! link each occurrence to its known definitions, leaving uncertain project references open.
 
 mod code;
 mod infer;
@@ -22,7 +17,8 @@ mod view;
 
 use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
-/// Python source, stub and manifest adapter for [`frigg_scip::update`].
+/// Indexes `.py` and `.pyi` files with [`frigg_scip::update`]. Manifest paths help
+/// identify project roots without evaluating packaging configuration.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Python;
 

@@ -1,7 +1,4 @@
-//! Query intent inference for hybrid ranking and path-witness recall.
-//!
-//! Applies ordered phrase rules to derive witness goals, artifact biases, and channel preferences
-//! that tune candidate supplements, path-quality multipliers, and reranker guardrails.
+//! Ordered phrase rules infer which files and channels to favor in hybrid search.
 
 use std::collections::BTreeSet;
 
@@ -21,12 +18,9 @@ mod rules;
 #[path = "intent/tests.rs"]
 mod tests;
 
-/// Alias used by hybrid ranking and path-witness stages for the inferred query intent.
 pub(crate) type HybridRankingIntent = SearchIntent;
 
-/// Inferred hybrid ranking intent: witness goals, framework hints, and applied rule ids.
-///
-/// Built once from ordered phrase rules; policy stages read flags rather than re-parsing the query.
+/// Witness goals, framework hints and the rule ids that explain the inferred intent.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct SearchIntent {

@@ -22,7 +22,8 @@ use super::super::scan_engine::{decode, searched_text, without_byte_order_mark};
 use super::super::{Moment, SearchCandidateFile, SearchCandidateFiles};
 use super::{MAX_BITS, Needed, PieceSet};
 
-/// Shared heap budget for cached filters.
+/// Soft byte budget for cached filters, not for candidate lists or empty filter handles.
+/// Concurrent collectors can admit filters before either updates the estimate.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Target block size; extend to the next line boundary so matches cannot straddle blocks.
 const BLOCK_BYTES: usize = 64 * 1024;
@@ -420,7 +421,8 @@ impl FilePiecesStore {
         }
     }
 
-    /// Expire idle filters but retain handles still referenced by candidate lists.
+    /// Expire filters by last confirmed file state, not last lookup. Candidate lists can
+    /// keep the empty handles alive.
     fn drop_unused(&self, now: Moment) {
         let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
         let count = files.len();

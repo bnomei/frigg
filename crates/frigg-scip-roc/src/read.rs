@@ -704,7 +704,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let Some(node) = node else {
             return;
         };
-        // Code in a type is read after it, when all variables are known.
+        // Defer embedded expressions until all type variables are bound.
         let mut code = Vec::new();
         let mut end = 0;
         for part in node.descendants() {

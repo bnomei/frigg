@@ -1,7 +1,7 @@
-//! SCIP discovery and ingest into a byte-bounded, process-wide graph cache.
+//! SCIP discovery and ingest into the server's byte-bounded graph cache.
 //!
-//! External artifacts stay cached across source edits. Each built-in index occupies a
-//! separate part of the repository graph so edits invalidate only the affected languages.
+//! External artifacts share one cache key based on file metadata and ingest configuration.
+//! Each built-in resolver has its own graph part, usable only while its sources are current.
 
 use std::collections::HashMap;
 use std::io;
@@ -113,7 +113,8 @@ impl FriggMcpServer {
             .unwrap_or(false)
     }
 
-    /// Return document hashes for incremental updates of built-in indexes.
+    /// Ingest one file set within budget, retaining successful artifacts after individual
+    /// failures. Built-in indexes also supply document hashes for incremental reloads.
     fn ingest_precise_artifacts_for_repository(
         graph: &mut SymbolGraph,
         workspace_root: &Path,
@@ -498,9 +499,8 @@ impl FriggMcpServer {
         self.load_precise_graph(&corpus.repository_id, &corpus.root, lookup, budgets)
     }
 
-    /// Scope coverage and diagnostics to the file's language without filtering the graph.
-    /// Keep external discovery paths and failures when coverage is unknown: a failed artifact
-    /// or an unrecognized language cannot rule out a match.
+    /// Scope coverage to the file's language without filtering the graph. Keep external
+    /// failures in the count because the missing artifact might cover this language.
     pub(in crate::mcp::server) fn precise_graph_for_file(
         mut data: CachedPreciseGraph,
         path: &str,
@@ -556,6 +556,8 @@ impl FriggMcpServer {
         lookup: ScipLookup<'_>,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
+        // Pending resolvers can change without changing any loaded file set. Report the
+        // current lookup's pending names even on a cache hit.
         let answer = |cached: Arc<CachedPreciseGraph>, being_written| {
             let mut data = (*cached).clone();
             data.ingest_stats.being_written = being_written;

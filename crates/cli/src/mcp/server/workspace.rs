@@ -3,7 +3,7 @@
 use super::*;
 
 impl FriggMcpSessionState {
-    /// Allocates session-local adoption state and registers its result-handle cache for watch fanout.
+    /// Starts detached. The runtime tracks the session's result cache weakly for watch events.
     pub(super) fn new(
         runtime_state: &FriggMcpRuntimeState,
         cache_state: &FriggMcpCacheState,
@@ -31,8 +31,8 @@ impl FriggMcpSessionState {
         }
     }
 
-    /// Opaque session id used in display/progress events (not the MCP transport session token), or
-    /// `server` for a request without a session.
+    /// Scope for result targets, close keys, and progress events, not the transport token.
+    /// Sessionless calls share the `server` scope.
     pub(super) fn display_session_id(&self) -> String {
         match &self.call {
             Some(_) => "server".to_owned(),
@@ -104,13 +104,13 @@ impl FriggMcpSessionStateInner {
     }
 }
 
-/// Outcome of session adoption: whether this call created a new adoption refcount.
+/// Only the call that created an adoption can request its rollback.
 #[derive(Debug)]
 pub(super) struct WorkspaceAdoption {
     pub(super) newly_adopted: bool,
 }
 
-/// RAII pending-workspace guard released on drop so failed attaches do not pin ephemeral roots.
+/// Keeps an ephemeral root registered during attach or for the lifetime of a sessionless open.
 pub(super) struct WorkspaceResolutionGuard {
     workspace_registry: Arc<RwLock<WorkspaceRegistry>>,
     repository_id: String,
@@ -118,7 +118,7 @@ pub(super) struct WorkspaceResolutionGuard {
 }
 
 impl WorkspaceResolutionGuard {
-    /// Marks the repository pending until attach succeeds, rolls back, or this guard drops.
+    /// Takes ownership of a pending count already incremented under the registry lock.
     pub(super) fn new(
         workspace_registry: Arc<RwLock<WorkspaceRegistry>>,
         repository_id: String,
@@ -150,7 +150,8 @@ impl Drop for WorkspaceResolutionGuard {
     }
 }
 
-/// Rolls back partial attach (adoption + optional session default) unless [`Self::disarm`] is called.
+/// Overlapping path attaches share one adoption. The last guard rolls it back only if none
+/// succeeded. Keeping the adoption and confirming the session default are separate decisions.
 pub(super) struct WorkspaceAttachRollbackGuard {
     session_state: FriggMcpSessionState,
     repository_id: String,
@@ -187,12 +188,11 @@ impl WorkspaceAttachRollbackGuard {
         }
     }
 
-    /// Records that this attach path created a new session adoption (eligible for rollback).
     pub(super) fn mark_created_adoption(&mut self) {
         self.created_adoption = true;
     }
 
-    /// Marks attach successful so Drop will not reverse adoption or the session default.
+    /// Confirms adoption and, if requested, the new default.
     pub(super) fn disarm(mut self) {
         self.finish(true);
     }
@@ -349,7 +349,7 @@ impl Drop for FriggMcpSessionStateInner {
 }
 
 impl FriggMcpServer {
-    /// Process-wide catalog snapshot (startup + ephemeral), independent of this session's adoption.
+    /// All roots registered with this server, including other sessions' ephemeral workspaces.
     pub(super) fn known_workspaces(&self) -> Vec<AttachedWorkspace> {
         self.runtime_state
             .workspace_registry
@@ -367,7 +367,7 @@ impl FriggMcpServer {
             .startup_workspaces()
     }
 
-    /// Workspaces eligible for automatic session adoption (currently startup roots).
+    /// Only startup roots qualify. Another session's path attach cannot expand this set.
     pub(super) fn auto_adoptable_workspaces(&self) -> Vec<AttachedWorkspace> {
         self.startup_workspaces()
     }
@@ -470,7 +470,7 @@ impl FriggMcpServer {
             .contains(&workspace.repository_id)
     }
 
-    /// Adopts a workspace into this session (refcount + watch lease) and optionally sets default.
+    /// Repeated adoption can change the default without taking another watch lease.
     pub(super) fn adopt_workspace(
         &self,
         workspace: &AttachedWorkspace,
@@ -579,7 +579,7 @@ impl FriggMcpServer {
         ))
     }
 
-    /// Releases this session's adoption of a repository and may drop the watch lease.
+    /// Drops this session's opening and result bindings. Other sessions keep their leases.
     pub(super) fn detach_workspace(
         &self,
         repository_id: &str,

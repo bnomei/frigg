@@ -22,7 +22,6 @@ struct ResolvedDeepSearchPlaybookStep<'a> {
 }
 
 impl DeepSearchHarness {
-    /// Runs all steps on the supplied server.
     pub fn new(server: FriggMcpServer) -> Self {
         Self { server }
     }

@@ -1,6 +1,7 @@
 //! The Tree-sitter grammar for Roc, in Rust.
 //!
-//! `frigg-grammar-convert` writes `tables.bin` from the C parser named in `UPSTREAM`.
+//! `crates/grammars/update.sh` generates the C parser named in `UPSTREAM` from Frigg's
+//! local `grammar.js`. `frigg-grammar-convert` writes `tables.bin`, not `scanner.rs`.
 #![forbid(unsafe_code)]
 
 mod scanner;

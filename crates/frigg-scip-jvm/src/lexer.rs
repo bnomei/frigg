@@ -539,7 +539,7 @@ fn package(text: &str) -> Option<Vec<Word>> {
     let Some(mut start) = start else {
         return (!is_odd).then(Vec::new);
     };
-    // In a template such as `package ${name};`, no other file is in the same package.
+    // Keep template placeholders like `package ${name};` distinct from ordinary packages.
     let line = text.get(tokens[start].end as usize..)?.lines().next()?;
     let line = line.trim_start();
     let name = line.split(|char: char| char.is_whitespace() || matches!(char, ';' | '/'));
@@ -622,7 +622,7 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     names
 }
 
-/// The words of a text in Scala or Groovy, each with what is in front of it and with all text behind.
+/// Scala or Groovy words paired with the preceding separator and remaining source.
 fn words_between(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     let is_part = |char: char| is_name_part(char) || char == '$';
     let mut rest = text;
@@ -718,7 +718,7 @@ fn groovy_names(text: &str) -> impl Iterator<Item = &str> {
             // `Map<String, ?> name`, `int[] name`
             signs => signs.ends_with(['>', ']']) && is_only(signs, &['<', '>', '[', ']', '?', ',']),
         };
-        // A type has its name behind it. A word in a text can have a quote there.
+        // A following identifier suggests a type; a quote may indicate a string fragment.
         let next = behind.trim_start_matches([' ', '\t']).chars().next();
         let is_type = next.is_some_and(|next| is_name_part(next) || "<[.\"'`$".contains(next));
         // Constants have no type in front of them.
@@ -755,8 +755,7 @@ pub(crate) fn gap(path: &str, text: &str) -> Facts {
     }
 }
 
-/// Java code in which escapes such as `\u0061` are replaced with what they stand for. They can be
-/// anywhere, even in names and around strings.
+/// Decode Java Unicode escapes before tokenization: `\u0061` can occur in an identifier.
 fn without_escapes(text: &str) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut plain = Vec::with_capacity(units.len());
@@ -783,7 +782,7 @@ fn without_escapes(text: &str) -> String {
             plain.push(value);
             at = start + 4;
         } else if units.get(at) == Some(&unit) {
-            // The second one of two does not begin an escape.
+            // An escaped backslash cannot start a Unicode escape.
             plain.push(unit);
             at += 1;
         }
@@ -791,7 +790,7 @@ fn without_escapes(text: &str) -> String {
     String::from_utf16_lossy(&plain)
 }
 
-/// Whether escapes such as `\u0061` change the names in a Java file, and not only its strings.
+/// Escapes confined to string contents need not invalidate declaration lookup.
 pub(crate) fn has_java_escapes(text: &str) -> bool {
     fn words(text: &str) -> impl Iterator<Item = &str> {
         let spans = all_java_names(text).into_iter();
@@ -800,7 +799,7 @@ pub(crate) fn has_java_escapes(text: &str) -> bool {
     text.contains("\\u") && !words(text).eq(words(&without_escapes(text)))
 }
 
-/// Everything in a Java file that can be a name.
+/// Candidate Java identifiers, excluding keywords and jump labels.
 pub(crate) fn java_words(text: &str) -> Vec<Span> {
     let mut words = Vec::new();
     all_java_parts(text, |span, part| {
@@ -815,7 +814,7 @@ pub(crate) fn java_words(text: &str) -> Vec<Span> {
     words
 }
 
-/// All words of a Java file, with those that belong to the language.
+/// Java identifiers, keywords and labels in source order.
 pub(crate) fn all_java_names(text: &str) -> Vec<Span> {
     let mut words = Vec::new();
     all_java_parts(text, |span, part| {
@@ -929,8 +928,8 @@ fn all_java_parts(text: &str, mut found: impl FnMut(Span, JavaPart)) -> bool {
     is_closed
 }
 
-/// Where a string, a text block or a character ends. Only a text block can have no end, because
-/// others end with their line.
+/// Recover ordinary string and character literals at the line boundary. Only an
+/// unterminated text block returns `None`.
 fn end_of_text(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let is_block = text[start..].starts_with("\"\"\"");

@@ -73,9 +73,9 @@ pub(crate) struct StorageSession {
     conn: RequestConnection,
 }
 
-/// Largest embedding width that semantic storage accepts, and the width of query vectors.
+/// Maximum width for stored and query vectors. Cosine search zero-pads shorter vectors.
 pub const DEFAULT_VECTOR_DIMENSIONS: usize = 1_536;
-/// Manifest snapshot epochs retained per repository after pruning.
+/// Recent manifests kept per repository. Protected snapshots can outlive this window.
 pub const DEFAULT_RETAINED_MANIFEST_SNAPSHOTS: usize = 8;
 /// Maximum candidates retained by a vector scan before filtering.
 pub(crate) const MAX_SEMANTIC_VECTOR_MATCHES: usize = 4_096;

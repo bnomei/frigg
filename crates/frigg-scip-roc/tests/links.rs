@@ -1232,8 +1232,8 @@ after = |_| (name, other)
 
 #[test]
 fn another_file_can_mean_the_type_at_the_top_instead_of_the_one_in_the_module() {
-    // For `Bar.Foo.make` the compiler takes the `Foo` at the top, against its documentation.
-    // Annotations, values made from the type, and code in the same file mean the other one.
+    // For cross-file `Bar.Foo.make` the compiler picks top-level `Foo`; the resolver leaves
+    // it open. Annotations, record construction and same-file calls use the nested type.
     let bar = r#"Bar := [].{
     Foo := { size : U64 }.{
         make = |size| Foo.{ size }
@@ -1601,6 +1601,5 @@ fn what_is_nested_too_deep_stays_open() {
     );
     check("c : ", "[Mine(", "Mine", ")]", "\nc = a\n");
     check("c :\n    ", "(U8 -> ", "Mine", ")", "\nc = a\nd = c(1)\n");
-    // Declarations inside of others.
     check("", "T := [].{\n", "v = a.y\n", "}\n", "d = a.y\n");
 }

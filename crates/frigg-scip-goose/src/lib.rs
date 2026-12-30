@@ -1,8 +1,8 @@
 //! SCIP name resolution for Goose (specification §§7.1, 7.5 and 11.1).
 //!
-//! Imports make declarations visible program-wide. A shared file gets a link only when its
-//! [programs](programs) agree on the target. Receiver and argument types drive field lookup
-//! and overload selection: `x.f()` passes `x` as the first argument of `f`.
+//! Imports make declarations visible program-wide. A reference in a shared file resolves
+//! only when the programs that include it agree on the target. For overload selection,
+//! `x.f()` passes the receiver `x` as the first argument of `f`.
 #![forbid(unsafe_code)]
 
 mod builtins;

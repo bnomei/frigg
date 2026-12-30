@@ -350,7 +350,7 @@ impl ProjectionStoreService {
         lock(&self.listed_files).remove(repository_id);
     }
 
-    /// Frees the rows of changed files, for a repository whose files are all indexed.
+    /// Drops the shared overlay without invalidating rows held by in-flight queries.
     pub(crate) fn forget_changed_files(&self, repository_id: &str) {
         lock(&self.changed_files).remove(repository_id);
     }

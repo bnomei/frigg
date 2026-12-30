@@ -36,8 +36,8 @@ use crate::storage::{
 };
 
 impl ProjectionStoreService {
-    /// Rows of one family. `decode` turns stored rows into cached ones, and `build` makes the rows
-    /// from the files.
+    /// Cache only rows loaded from storage. Fallback rows from `build` can depend on
+    /// the current query's candidate set.
     fn family_rows<R: ProjectionRow, T: Send + Sync>(
         &self,
         cache: &FamilyCache<T>,

@@ -1,7 +1,5 @@
-//! Hybrid ranker: multi-channel evidence blending into ranked anchors.
-//!
-//! Accumulates lexical, path-witness, graph, and semantic scores per document anchor, applies
-//! channel weights, and produces the ranked pool consumed by fusion and diversification.
+//! Blends channel scores per anchor, then groups anchors by repository and path.
+//! A document keeps one representative excerpt while other anchors contribute to its score.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -71,7 +69,8 @@ fn excerpt_channel_priority(channel: EvidenceChannel) -> usize {
     }
 }
 
-/// Blends channel hits into a weighted, limit-bounded ranked anchor list.
+/// Returns at most `limit` documents, each represented by one anchor. This ranking
+/// does not apply hybrid diversification or post-selection guardrails.
 pub fn rank_hybrid_evidence(
     lexical_hits: &[HybridChannelHit],
     graph_hits: &[HybridChannelHit],

@@ -30,7 +30,7 @@ use tracing::info;
 pub(crate) struct CorpusSourceFile {
     pub size_bytes: u64,
     pub mtime_ns: Option<u64>,
-    /// Hash of the content. `None` for a file that could not be read.
+    /// `None` when no revision could be verified, including an edit during extraction.
     pub hash: Option<blake3::Hash>,
     pub parsed: bool,
     /// Symbol extraction was deferred to an active index run.
@@ -68,7 +68,7 @@ pub(crate) struct RepositorySymbolCorpus {
     pub php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
     pub blade_evidence_by_relative_path: BTreeMap<String, BladeSourceEvidence>,
     pub goose_imports: GooseImports,
-    /// Relations that PHP and Blade files state between symbols, built on first use.
+    /// Lazy PHP and Blade relation graph, independent of the repository's SCIP indexes.
     pub relations: OnceLock<SymbolGraph>,
     pub diagnostics: RepositoryDiagnosticsSummary,
 }
@@ -225,14 +225,14 @@ pub(crate) struct SymbolCandidate {
     pub path_class: &'static str,
     pub repository_id: String,
     pub root: PathBuf,
-    /// Uses the index id for symbols missing from the outline.
+    /// Stable outline id, or the SCIP symbol string for a definition absent from the outline.
     pub id: String,
     /// The index may distinguish more symbol kinds than the outline.
     pub kind: String,
     pub symbol: SymbolDefinition,
 }
 
-/// Unambiguous navigation target selected from one symbol candidate.
+/// Selected candidate and its corpus snapshot. Selection alone does not imply a precise match.
 #[derive(Clone)]
 pub(crate) struct ResolvedSymbolTarget {
     pub candidate: SymbolCandidate,
@@ -241,7 +241,7 @@ pub(crate) struct ResolvedSymbolTarget {
     pub selected_rank_candidate_count: usize,
     /// For name-only queries, one example path per other language declaring the same name.
     pub namesakes: Vec<String>,
-    /// Precise symbol at the requested cursor, if known.
+    /// SCIP identity established during target resolution, if any.
     pub precise_symbol: Option<PreciseSymbolRecord>,
 }
 
@@ -253,7 +253,7 @@ pub(crate) struct DisambiguationRequiredSymbolTarget {
     pub selected_rank_candidate_count: usize,
 }
 
-/// A target that is only in the precise data, without a symbol in the corpus.
+/// SCIP identity and graph for navigation that does not require a matching outline entry.
 #[derive(Clone)]
 pub(crate) struct DirectPreciseNavigationTarget {
     pub repository_id: String,
@@ -280,7 +280,7 @@ pub(crate) enum NavigationTargetSelection {
     Unresolved(Option<Box<UndeclaredType>>),
 }
 
-/// Navigation target resolution envelope shared by read-only navigation tools.
+/// Target selection and the evidence shared by navigation tools and impact sections.
 #[derive(Clone)]
 pub(crate) struct ResolvedNavigationTarget {
     pub symbol_query: String,
@@ -364,7 +364,7 @@ impl RuntimeTaskRegistry {
         Self::default()
     }
 
-    /// Records one repository-scoped runtime task and returns its stable task id.
+    /// Registers a task without checking for conflicts. Its id is local to this registry.
     pub fn start_task(
         &mut self,
         kind: RuntimeTaskKind,
@@ -453,7 +453,7 @@ impl RuntimeTaskRegistry {
         self.push_recent(summary);
     }
 
-    /// Returns active tasks in deterministic creation order for status responses.
+    /// Lists active tasks oldest first, breaking timestamp ties by task id.
     pub fn active_tasks(&self) -> Vec<RuntimeTaskSummary> {
         let mut tasks = self.active.values().cloned().collect::<Vec<_>>();
         tasks.sort_by(|left, right| {
@@ -482,7 +482,7 @@ impl RuntimeTaskRegistry {
             .any(|task| task.kind == kind && task.repository_id == repository_id)
     }
 
-    /// Checks active work across stable and runtime repository-id aliases.
+    /// Matches the supplied ids literally; the registry does not resolve storage aliases.
     pub fn has_active_task_for_any_repository(
         &self,
         kind: RuntimeTaskKind,
@@ -550,7 +550,7 @@ impl RuntimeTaskRegistry {
     }
 }
 
-/// Finishes a runtime task on normal completion or marks it failed if unwinding skips the owner.
+/// Marks unfinished work failed on drop, including cancellation and unwinding.
 pub struct RuntimeTaskGuard {
     registry: Arc<RwLock<RuntimeTaskRegistry>>,
     task_id: Option<String>,
@@ -602,7 +602,7 @@ impl RuntimeTaskGuard {
         })
     }
 
-    /// Returns the registry task id while the guard still owns the active task.
+    /// Returns the active task id. Panics after [`Self::finish`].
     pub fn task_id(&self) -> &str {
         self.task_id
             .as_deref()
@@ -830,7 +830,7 @@ pub(crate) struct FindReferencesResourceBudgets {
     pub source_max_elapsed_ms: u64,
 }
 
-/// SCIP data of one repository and what it was loaded from.
+/// Repository graph assembled from independently refreshed external and built-in SCIP parts.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedPreciseGraph {
     /// Combined graph of the current parts only.
@@ -932,7 +932,7 @@ impl ScipArtifactFormat {
     }
 }
 
-/// Small deterministic FNV-style hasher used for cache signatures that must not vary by process.
+/// FNV-1a cache signatures with a fixed seed and field encoding across processes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeterministicSignatureHasher {
     state: u64,
@@ -942,14 +942,12 @@ impl DeterministicSignatureHasher {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-    /// Starts a new FNV-1a hash from the fixed offset basis.
     pub(crate) fn new() -> Self {
         Self {
             state: Self::OFFSET_BASIS,
         }
     }
 
-    /// Mixes raw bytes into the running signature.
     pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.state ^= u64::from(*byte);
@@ -962,7 +960,6 @@ impl DeterministicSignatureHasher {
         self.write_bytes(&[0xff]);
     }
 
-    /// Writes a UTF-8 string followed by the field separator.
     pub(crate) fn write_str(&mut self, value: &str) {
         self.write_bytes(value.as_bytes());
         self.write_separator();

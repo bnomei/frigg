@@ -34,8 +34,8 @@ pub(super) struct ScipArtifactInput {
     payload: Vec<u8>,
 }
 
-/// Cache key over admitted artifact names and bytes, independent of mtimes and excluded
-/// artifacts. An empty input list yields an empty key.
+/// Hashes admitted names and bytes before decoding, so even malformed inputs affect
+/// cache reuse. An empty input list yields an empty key.
 pub(super) fn scip_input_key(artifacts: &[ScipArtifactInput]) -> String {
     if artifacts.is_empty() {
         return String::new();
@@ -51,12 +51,12 @@ pub(super) fn scip_input_key(artifacts: &[ScipArtifactInput]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// Key of the SCIP files that are on disk now.
+/// Recomputes the projection key from the current on-disk inputs.
 pub(crate) fn current_scip_key(workspace_root: &Path) -> String {
     scip_input_key(&read_scip_artifact_inputs(workspace_root))
 }
 
-/// Precise data of a repository, limited to symbols that are defined in an indexed file.
+/// Keeps the full overlay but selects definitions only from indexed paths.
 struct PreparedScipProjectionContext<'a> {
     repository_id: &'a str,
     graph: SymbolGraph,
@@ -81,7 +81,7 @@ fn prepare_scip_projection_context<'a>(
     let mut graph = SymbolGraph::default();
     let mut ingested = false;
     let mut overlay = graph.scip_overlay(repository_id);
-    // Ranking uses one definition per symbol. Kept apart, every local variable would be ranked.
+    // Ranking takes one definition per local ID across files. These IDs never form path relations.
     overlay.separates_local_symbols = false;
 
     for artifact in scip_artifacts {
@@ -328,7 +328,8 @@ fn precise_relation_score_hint(kind: crate::graph::PreciseRelationshipKind) -> u
     }
 }
 
-/// Reads the SCIP files that projections use, in name order and within the size limits.
+/// Applies the file count limit in name order before skipping oversized or unreadable
+/// inputs. Stops at the first payload that would exceed the remaining byte budget.
 pub(super) fn read_scip_artifact_inputs(workspace_root: &Path) -> Vec<ScipArtifactInput> {
     let scip_root = workspace_root.join(".frigg/scip");
     let Ok(read_dir) = fs::read_dir(&scip_root) else {

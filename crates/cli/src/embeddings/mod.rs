@@ -22,7 +22,7 @@ pub enum EmbeddingProviderKind {
 }
 
 impl EmbeddingProviderKind {
-    /// Stable identity string for logs, storage keys, and serialized failures.
+    /// Stable log and storage key. Serde's snake case differs for `OpenAi` and `OpenAiCompat`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",
@@ -50,7 +50,7 @@ pub struct EmbeddingProviderLimits {
     pub max_dimensions: Option<usize>,
 }
 
-/// Exponential backoff policy for retryable embedding transport failures.
+/// Exponential backoff for retryable provider and transport failures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub max_retries: usize,
@@ -289,7 +289,8 @@ impl std::fmt::Display for ProviderFailure {
     }
 }
 
-/// Transport-layer embedding failure for HTTP or vector-store operations.
+/// Failure sending a request or reading its response. HTTP error statuses
+/// are [`ProviderFailure`]s instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportFailure {
     pub provider: EmbeddingProviderKind,
@@ -300,7 +301,7 @@ pub struct TransportFailure {
 }
 
 impl TransportFailure {
-    /// Transport failure eligible for backoff retry (timeouts, connect, retryable HTTP).
+    /// Timeouts, connection failures and body errors qualify for backoff.
     pub fn retryable(
         provider: EmbeddingProviderKind,
         operation: impl Into<String>,
@@ -425,6 +426,7 @@ pub trait EmbeddingProvider: Send + Sync {
         EmbeddingProviderLimits::default()
     }
 
-    /// Validates the batch and returns vectors indexed by input position.
+    /// Validates the request and returns vectors indexed by input position.
+    /// Callers must check the vector count before pairing remote results with inputs.
     async fn embed(&self, request: EmbeddingRequest) -> EmbeddingResult<EmbeddingResponse>;
 }

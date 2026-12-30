@@ -5,6 +5,7 @@ use crate::grammar::{Grammar, ParseAction};
 use crate::lex_table::LexTable;
 use crate::lexer::Lexer;
 
+/// Must match `frigg_syntax_tables::BLOB_FORMAT_VERSION`, independent of the grammar ABI.
 const FORMAT_VERSION: u32 = 3;
 
 pub(crate) fn write_tables(grammar: &Grammar) -> Result<Vec<u8>> {

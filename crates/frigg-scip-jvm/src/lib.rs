@@ -1,92 +1,64 @@
 //! Resolves Java and Kotlin references against a shared project index.
 //!
-//! `java` and `kotlin` lower both languages to the same `ast`. `project` assigns declaration keys
-//! and `build` resolves their types. `resolve` then follows statements and types (`code`), looks
-//! up names (`names`) and selects overloads (`calls`). Both passes use the same file `view`, but
-//! only `resolve` records queries for incremental updates.
-//!
-//! # Visibility
-//!
-//! File paths determine visibility without Gradle or Maven metadata:
-//!
-//! - `src/test` is hidden from `src/main` and other modules.
-//! - Platform declarations are hidden from common code and other platforms. Recognized layouts
-//!   include `jvmMain/kotlin`, `common/src` and `jvm/test`.
-//! - Modules can reference one another. For duplicate fully qualified class names, the nearest
-//!   module wins. Ties stay open.
-//! - `testData`, resources under `src` and templates with packages like `${package}` have
-//!   separate visibility from ordinary sources.
+//! Source paths stand in for Gradle and Maven metadata. Main sources cannot see tests.
+//! Cross-module visibility is approximate: duplicate fully qualified class names favor
+//! nearby modules, with ties left open. Layouts such as `jvmMain/kotlin`, `common/src`
+//! and `jvm/test` hide platform declarations from common code and other platforms.
+//! `testData`, resources under `src` and templates with packages like `${package}`
+//! have separate visibility.
 //!
 //! # Open and outside names
 //!
-//! Open names have no definite target. Sources of ambiguity include:
-//!
-//! - Overloads distinguished by an unknown external type, lambda result or overloaded callable
-//!   reference. Kotlin lambda arity can still select an overload. `suspend` is not part of a type
-//!   here, so it cannot distinguish overloads.
-//! - `f(List<A>)` versus `f(Object)` for a `List<B>`: context may still affect type arguments.
-//! - Missing supertypes can hide inherited members but not declarations on the class itself.
-//!   A JDK superclass method takes precedence over an interface redeclaration such as `size()`;
-//!   if the superclass might declare it, the link stays open.
-//! - Possible generated declarations. Lombok contributes names, not types, and excludes names
-//!   copied by `@Delegate` or chosen by `lombok.config`.
-//! - Possible Scala and Groovy declarations, identified by name only.
-//! - Unparseable text and the package names or class members it could declare. A listed file with
-//!   no readable text may declare any name in the packages implied by its directories. A Unicode
-//!   escape such as `\u0061` in a Java identifier affects the entire file.
-//! - Values after calls to project functions with `implies` contracts.
-//!
 //! Library and language-provided names, including implicit enum `values()`, count as outside.
-//! Only bundled library signatures participate in type propagation. An unimported project class
-//! or function can keep a name open. Project packages, labels, `it` and `field` are omitted.
+//! Type propagation uses partial signatures for JDK 21, Kotlin stdlib 2.4 and coroutines
+//! core 1.9. The test libraries target Kotlin test 2.3 and coroutines test 1.10.
+//! Project packages, labels and implicit `it` and `field` produce no references.
+//!
+//! References stay open when a project target is possible but uncertain:
+//!
+//! - Unknown external types, lambda results and overloaded callable references can prevent
+//!   overload selection. Kotlin lambda arity can distinguish overloads; `suspend` cannot.
+//!   Context can affect type arguments, as in `f(List<A>)` versus `f(Object)` for a `List<B>`.
+//! - Missing supertypes can hide inherited but not directly declared members. A possible JDK
+//!   superclass method can take precedence over an interface redeclaration such as `size()`.
+//! - Scala, Groovy and Lombok contribute possible names, not types. Lombok predictions exclude
+//!   names copied by `@Delegate` or chosen by `lombok.config`.
+//! - Unimported project classes or functions, calls with `implies` contracts and parse errors
+//!   can obscure targets. A Java identifier escape such as `\u0061` affects the entire file.
+//!   A listed but unreadable file may declare any name in the packages implied by its path.
 //!
 //! # Limits
 //!
-//! In addition to the work and memory budgets of [`frigg_scip`], resolution leaves names open
-//! beyond these limits:
+//! - Lookup considers up to 400 same-name candidates per class or package and 2,000 per
+//!   package lookup across modules before visibility filtering.
+//! - Type resolution limits: 200 supertypes, 255 parameters, 64 type parameters, 64 names
+//!   per path and 120 parts per type. Kotlin limits type nesting to 40 levels and speculative
+//!   lookahead to 400 tokens (e.g. `a < b`).
+//! - Java syntax repair skips files over 512 KiB. Lombok builder class names and method
+//!   prefixes are limited to 200 bytes.
+//! - Frigg's built-in indexer treats files over 2 MiB as unreadable and skips indexing when
+//!   the [`Language::peak_memory`] estimate exceeds its memory allowance.
 //!
-//! - 400 functions with one name in a class or package, or 2,000 in the packages with one name of
-//!   all modules together.
-//! - 200 classes above one, 255 parameters, 64 type parameters, and 64 names in a path.
-//! - 120 parts in a type, 40 types inside each other in Kotlin, and 400 tokens in something that
-//!   only may be a type, as in `a < b`.
-//! - 512 KB for a Java file with valid syntax that its grammar does not know. In a longer one, the
-//!   names around it are open.
-//! - 200 letters in the name of a class with a builder of Lombok, or in the prefix of its methods.
-//! - Frigg does not read files with more than 2 MB. It only lists them, so they count as files that
-//!   cannot be read.
+//! # Known misclassifications
 //!
-//! Frigg does not begin a run at all if [`peak_memory`](Language::peak_memory) is too high.
-//!
-//! # Known gaps
-//!
-//! Valid code can produce incorrect links or outside classifications in these cases:
-//!
-//! - In `library { name }`, an unknown lambda receiver may shadow an enclosing property. Without
-//!   project arguments, resolution can still link `name` to the enclosing property.
-//! - Bundled signatures target JDK 21, Kotlin 2.4 and coroutines 1.9, not later additions.
-//! - After `e = Own()` in a `try` or a loop, a Kotlin variable `e` with the type of a library, such
-//!   as `Exception`, counts as one of that type again. Then `e.own()` is marked as from outside. A
-//!   variable with the type `Any` or a class of the project leaves it open.
+//! - In `library { name }` without project arguments, `name` can link to an enclosing property
+//!   even when an unknown lambda receiver shadows it.
+//! - After `e = Own()` in a `try` or loop, `e.own()` can count as outside for a Kotlin variable
+//!   declared as `Exception` or another library type. For `Any` or a project type it stays open.
+//! - If both `if` branches assign a `Box` to `s: Shape`, `s.name()` can link to `Shape` rather
+//!   than `Box`. A local function or object can retain `Box` despite a later reassignment.
 //! - Java calls can link to Kotlin `@JvmSynthetic` functions despite their invisibility to Java.
-//! - A Kotlin property `size` does not count as an implementation of the method `size()` that an
-//!   interface in Java declares again.
-//! - If both branches of an `if` assign a `Box` to a Kotlin variable `s: Shape`, `s.name()` leads to
-//!   the one of `Shape` instead of that of `Box`. It is the other way around in a local function or
-//!   an object, if the variable is assigned again behind it.
-//! - Kotlin can infer the type of an argument from the overload it is testing. For `f(id(1))` it
-//!   can choose `f(Byte)` where this crate takes `f(Number)`. It can also prefer a function that
-//!   takes the result of `A::property` over one that ignores it.
+//! - A Kotlin `size` property lacks an implementation link to a Java interface's `size()`
+//!   redeclaration.
+//! - Kotlin can infer argument types from candidate overloads. For `f(id(1))` it can choose
+//!   `f(Byte)` where the resolver selects `f(Number)`. Kotlin can also prefer an overload
+//!   that uses the result of `A::property` over one that ignores it.
 //! - `import lib.*` may introduce a better overload than the linked project function.
 //!
-//! These need code that does not compile, or files that cannot be read:
-//!
-//! - `Buf.In` is from outside if `Buf` is a class of the project that the file does not import.
-//! - In a class with a mistake in it, the name of a nested class can lead to one with the same name
-//!   that the class inherits.
-//! - If no file of a module can be read, and its directories do not name the whole package, its
-//!   names are from outside in other modules.
-//! - A syntax error in one file can redirect a call in another file to the wrong overload.
+//! In broken code, an unimported project class can make `Buf.In` appear external. Parse errors
+//! can redirect nested class references to inherited namesakes or calls in other files to the
+//! wrong overload. An entirely unreadable module can appear external when its directories
+//! omit part of the package name.
 
 mod ast;
 mod build;

@@ -47,7 +47,7 @@ fn bytes_of(work: impl FnOnce()) -> (usize, usize) {
     (most - before, after.saturating_sub(before))
 }
 
-/// Frigg keeps a parser for each thread and grammar.
+/// The CLI caches the last parser on each thread, so retained buffers outlive the tree.
 #[test]
 fn a_parser_takes_little_memory_and_keeps_less() {
     let _alone = alone();

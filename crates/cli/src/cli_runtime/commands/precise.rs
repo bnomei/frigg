@@ -1,4 +1,4 @@
-//! Finish MCP server SCIP generation runs and report progress for `index` and `init`.
+//! Finish the SCIP runs started by `index` and `init` and report each generator's outcome.
 
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use frigg::mcp::{FriggMcpServer, PreciseGenerationRun};
 
 use crate::cli_runtime::{CliOutput, OutputField, OutputLevel, field};
 
-/// Roll-up counters for precise-generator progress emitted during one CLI command run.
+/// Per-repository SCIP outcomes combined into the command summary.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CliPreciseGenerationCounters {
     pub(crate) generators: usize,

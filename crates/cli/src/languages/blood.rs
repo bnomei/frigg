@@ -1,5 +1,6 @@
-//! Blood outlines, file roles and heuristic navigation. Blood has no imports: each `namespace`
-//! applies until the next, and `fn Type.name` can declare a method outside its type's file.
+//! Blood outlines and heuristic navigation for the CLI. `frigg-scip-blood` supplies the
+//! declaration parser and handles precise resolution. Each `namespace` applies until the
+//! next, and `fn Type.name` can declare a method outside its type's file.
 
 #[cfg(test)]
 mod scip_tests;
@@ -344,8 +345,8 @@ pub(crate) fn blood_path_at(line: &str, offset: usize) -> Option<&str> {
     line.get(start..end)?.rsplit("..").next()
 }
 
-/// Checks exact, namespace-relative and prelude spellings following the Blood compiler's
-/// `compiler/resolve/names.blood` lookup rules.
+/// Approximates the compiler's `compiler/resolve/names.blood` lookup rules for one candidate.
+/// Unlike precise resolution, this accepts any capitalized suffix under `std`.
 pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) -> bool {
     let Some(prefix) = full_name.strip_suffix(written) else {
         return false;
@@ -353,7 +354,6 @@ pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) 
     prefix.is_empty()
         || prefix.strip_suffix('.').is_some_and(|prefix| {
             prefix == namespace
-                // `Vec`, `Map` and other prelude types need no path, wherever `std` declares them.
                 || (starts_uppercase(written) && (prefix == "std" || prefix.starts_with("std.")))
         })
 }

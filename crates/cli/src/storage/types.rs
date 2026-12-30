@@ -8,6 +8,7 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestEntry {
     pub path: String,
+    /// The indexer stores a BLAKE3 digest despite the field name.
     pub sha256: String,
     pub size_bytes: u64,
     pub mtime_ns: Option<u64>,
@@ -56,7 +57,7 @@ pub struct SemanticChunkEmbeddingRecord {
     pub embedding: Vec<f32>,
 }
 
-/// Semantic chunk projection containing path coordinates and embedding vector only.
+/// Chunk identity, location and embedding without the source text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemanticChunkEmbeddingProjection {
     pub chunk_id: String,
@@ -203,7 +204,7 @@ pub(crate) struct LinkNames {
 /// Atomic bundle of retrieval projection families written per manifest snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RetrievalProjectionBundle {
-    /// Identity of the input SCIP artifacts, empty when none were used.
+    /// Fingerprint of the SCIP inputs selected before decoding, empty if none were read.
     pub scip_key: String,
     /// Files that changed between manifest capture and projection extraction.
     pub outdated_paths: Vec<String>,

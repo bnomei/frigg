@@ -3,9 +3,9 @@
 //!
 //! # Consumer coverage limits
 //!
-//! JavaScript, Vue, Svelte, Astro and Angular templates are scanned rather than resolved.
-//! Matches to project names stay open to flag possible gaps in reference results. The scan
-//! can miss these uses entirely:
+//! The resolver scans JavaScript, JSX, Vue, Svelte, Astro, MDX and Angular HTML templates
+//! for possible uses rather than resolving them. It marks the first match for each project
+//! name as open, even in comments and strings. The scan can miss:
 //!
 //! - Default exports without a matching file name, including `import.meta.glob("./*")`,
 //!   `` import(`./${name}.ts`) ``, `all.money.default()`, Nuxt auto-imports and remapped

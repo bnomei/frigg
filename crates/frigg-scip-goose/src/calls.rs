@@ -101,7 +101,7 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
 
 /// Instantiates the argument types passed to a trailing block.
 pub fn passed(signature: &Signature, types: &[Type]) -> Option<Vec<Type>> {
-    // The last type parameter that is left stands for the block.
+    // The last unbound non-integer type parameter represents the block.
     let mut parameters = signature.type_parameters.iter().zip(types).rev();
     let block = parameters.find(|(parameter, ty)| !parameter.is_integer && **ty == Type::Unknown);
     let receives = block?.0.receives.as_ref()?;

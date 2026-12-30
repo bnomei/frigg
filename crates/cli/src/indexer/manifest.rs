@@ -42,7 +42,7 @@ impl FileState {
         None
     }
 
-    /// Whether nothing about the file has changed since `time_ns`, a Unix time in nanoseconds.
+    /// Whether ctime predates `time_ns` by more than the filesystem clock tolerance.
     pub(crate) fn is_unchanged_since(&self, time_ns: u64) -> bool {
         let (seconds, nanoseconds) = self.changed;
         let changed_ns = seconds
@@ -344,8 +344,7 @@ fn hash_manifest_path_with_diagnostic(
     })
 }
 
-/// Calls `read` with the path of every file of a manifest, on the threads of the walk. Neither the
-/// files nor the diagnostics are in order.
+/// Runs `read` on the walk's worker threads. Results and diagnostics are unordered.
 fn walk_manifest_files<T: Send>(
     root: &Path,
     follow_symlinks: bool,
@@ -652,7 +651,7 @@ pub(super) fn next_with_path<T>(
     }
 }
 
-/// Deterministic ordering for file digests so manifest snapshots sort stably by path then metadata.
+/// Metadata and hash break ties before duplicate paths are removed.
 pub(crate) fn file_digest_order(left: &FileDigest, right: &FileDigest) -> std::cmp::Ordering {
     left.path
         .cmp(&right.path)

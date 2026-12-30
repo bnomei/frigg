@@ -1,4 +1,4 @@
-//! Workspace status reporting and precise generator selection by project markers and edits.
+//! Workspace status from storage, watch leases, indexing tasks, and SCIP coverage.
 
 use super::*;
 use std::ffi::OsStr;
@@ -17,6 +17,8 @@ mod repository_summary;
 #[allow(dead_code)]
 const PRECISE_GENERATION_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// External tools understood by the dirty-hint prewarmer. Workspace status and generation
+/// use `FriggMcpServer::precise_generator_specs` for the full set, including built-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreciseGeneratorKind {
     RustAnalyzer,

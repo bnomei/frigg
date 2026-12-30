@@ -1,5 +1,5 @@
-//! Indexing and search share a process-wide provider cache. The key distinguishes
-//! models, credentials, endpoints and local artifacts.
+//! Indexing and search share a process-wide provider cache keyed by model, provider,
+//! credentials, compatible endpoint and local cache layout, not snapshot contents.
 
 use std::collections::BTreeMap;
 #[cfg(feature = "local-embeddings")]
@@ -107,7 +107,9 @@ fn build_local_embedding_provider(
     Err(local_embeddings_unavailable_error())
 }
 
-/// Reuses providers across requests and serializes construction per cache key.
+/// Builds at most one provider at a time per key. Successful providers stay cached
+/// for the process lifetime. Only a cache miss applies the local artifact policy;
+/// a hit reuses loaded weights without reopening the snapshot.
 pub fn cached_semantic_embedding_provider(
     config: SemanticEmbeddingProviderFactoryConfig<'_>,
 ) -> EmbeddingResult<Arc<dyn EmbeddingProvider>> {

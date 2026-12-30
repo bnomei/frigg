@@ -9,7 +9,8 @@ use super::*;
 use crate::indexer::IndexPlan;
 use crate::manifest_validation::{LiveFiles, with_file_checks_of_request, with_listed_files};
 
-/// Selected generators and any work started during database indexing.
+/// CLI generation plan and worker handles. Pass to `FriggMcpServer::finish_precise_generation`
+/// after database indexing to collect results and run any deferred tools.
 pub struct PreciseGenerationRun {
     pub changed: usize,
     pub deleted: usize,
@@ -22,7 +23,7 @@ pub struct PreciseGenerationRun {
 pub(super) enum BegunGeneration {
     /// The built-in generator already ran.
     Finished(WorkspacePreciseGenerationSummary),
-    /// Only the external tool probe ran.
+    /// Tool discovery finished, possibly with an error. No generator ran.
     LookedUp(PreciseToolLookup),
 }
 
@@ -77,7 +78,7 @@ impl FriggMcpServer {
                     summary.duration_ms = Some(started_at.elapsed().as_millis() as u64);
                     BegunGeneration::Finished(summary)
                 });
-                // With one thread, defer all work until database indexing finishes.
+                // A single-threaded run defers probing and generation, not selection.
                 let run = (threads > 1).then(|| std::thread::spawn(begun));
                 (spec, run)
             };

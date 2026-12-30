@@ -1,4 +1,4 @@
-//! Regression tests for semantic chunk embedding replace/load roundtrips and read-trace accounting.
+//! Embedding storage and vector search across model partitions and incremental snapshots.
 
 use super::support::*;
 

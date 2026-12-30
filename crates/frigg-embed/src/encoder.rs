@@ -53,11 +53,12 @@ struct Norm {
     bias: Vec<f32>,
 }
 
-/// Row budget per worker to bound intermediate storage.
+/// The Rayon pool size scales the row budget for a group. Never split a text
+/// between groups: attention needs all its rows in the same group.
 const GROUP_PER_THREAD: usize = 512;
 /// Maximum block height, divisible by each per-core matrix kernel's tile height.
 const BLOCK: usize = 84;
-/// Below this many rows per worker, split products by column instead.
+/// Below this many rows per worker, split products by column on per-core kernels.
 const FEW_ROWS: usize = 5;
 
 /// Token rows for one text within a batch.
@@ -309,7 +310,7 @@ fn from_panels<const N: usize>(panels: &[RwLock<Aligned>], rows: &mut [f32]) {
     }
 }
 
-/// Per-worker buffers reused across blocks.
+/// Private to one worker for one group, reused across layers and blocks.
 #[derive(Default)]
 struct Scratch {
     keys: Aligned,
@@ -322,7 +323,7 @@ struct Scratch {
 
 impl Layer {
     fn load(read: &Read, layer: usize, panel: usize) -> io::Result<Self> {
-        // The exporter numbered the matrices and named everything else.
+        // These matrix IDs belong to the supported ONNX export, not the BERT architecture.
         let matrix = |offset: usize, shape: [usize; 2]| {
             read(
                 &format!("onnx::MatMul_{}", 788 + 13 * layer + offset),

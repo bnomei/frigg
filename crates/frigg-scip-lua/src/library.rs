@@ -1,6 +1,6 @@
-//! The names of the standard library, from the reference manuals of Lua 5.1 to 5.5 and LuaJIT.
+//! Standard library names from the Lua 5.1–5.5 and LuaJIT reference manuals.
 
-/// Functions whose results say something about the code around.
+/// Built-in call behavior used to infer return values and table mutations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Known {
     Assert,
@@ -14,7 +14,7 @@ pub(crate) enum Known {
     Metatable,
     SetMetatable,
     Unpack,
-    /// Something without fields.
+    /// No result values to track.
     Plain,
     Text,
     Other,
@@ -224,12 +224,11 @@ const TABLES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// All tables with their names, which are fields of the table with the name before them.
+/// Standard tables and their fields. The empty table name denotes globals.
 pub(crate) fn tables() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     TABLES.iter().copied()
 }
 
-/// What is known about a function of a table. The table of global functions has no name.
 pub(crate) fn known(table: &str, name: &str) -> Known {
     match (table, name) {
         ("", "assert") => Known::Assert,

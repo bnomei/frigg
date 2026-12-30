@@ -1,4 +1,6 @@
-//! Generator discovery, execution, and per-repository precise refresh after indexing or attach.
+//! Workspace generator availability, last run, and repository-local side effects.
+//! `precise_graph::generation` schedules refreshes and records their outcomes separately
+//! from the short-lived tool probes used for status.
 
 use super::*;
 use crate::mcp::server::precise_graph::RepositoryFiles;

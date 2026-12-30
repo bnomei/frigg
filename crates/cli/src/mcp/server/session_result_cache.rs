@@ -1,22 +1,22 @@
-//! Expiry and invalidation of MCP session result handles and continuations.
+//! Session-local match anchors and continuation bindings, never result rows.
 //!
-//! Sessions cache match anchors and continuation bindings, not result rows. Sessionless HTTP
-//! calls use `SessionlessCall` to issue and validate tokens instead of consulting these caches.
+//! Detach affects only the current session. Watch events invalidate results across all live
+//! sessions. Sessionless HTTP uses `SessionlessCall` to issue and validate tokens instead.
 
 use super::*;
 use crate::mcp::server_cache::{ContinuationBinding, SessionContinuationCache};
 use crate::mcp::types::{ContinuationValidationError, ResultUnit};
 
-/// Outcome of resolving a session `result_handle` + `match_id` pair for `read_match`.
+/// Source anchor or failure reason for a proof read or navigation target.
 #[derive(Debug, Clone)]
 pub(super) enum SessionResultHandleLookup {
     Found(crate::mcp::server_cache::ResultHandleMatchAnchor),
-    /// Target scope belongs to a different MCP session; this is checked before cache lookup.
+    /// Not a result match in the current scope. No lookup was attempted.
     #[allow(dead_code)]
     TargetScopeMismatch,
-    /// `result_handle` is missing (expired, never issued, or invalidated).
+    /// Unknown or expired handle, or a sessionless match that no longer validates.
     StaleHandle,
-    /// Handle exists but `match_id` does not belong to it (often mixed across calls).
+    /// The session still has this handle but not the requested match under it.
     MixedHandle {
         foreign_handle_has_match: bool,
         foreign_handle: Option<String>,
@@ -77,7 +77,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Issues a continuation without retaining result rows.
+    /// Stateful tokens name a cached binding; sessionless tokens carry the offset themselves.
     #[allow(dead_code)]
     pub(super) fn store_session_continuation(&self, binding: ContinuationBinding) -> String {
         if let Some(call) = &self.session_state.call {
@@ -115,8 +115,8 @@ impl FriggMcpServer {
         token
     }
 
-    /// Estimates how many rows to collect before file versions are known. A sessionless token
-    /// must match the request before its client-supplied offset can influence allocation.
+    /// A sizing hint only. Sessionless offsets must match the request before allocation;
+    /// both modes still require [`Self::session_continuation_lookup`] before replay.
     pub(super) fn session_continuation_position(
         &self,
         token: &str,
@@ -220,7 +220,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Classifies `read_match` handle failures as stale (missing handle) vs mixed (wrong match_id).
+    /// Only a session cache can distinguish a mixed handle from a stale one.
     pub(super) fn session_result_handle_lookup(
         &self,
         result_handle: &str,
@@ -258,8 +258,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Resolve a public result target, rejecting foreign session scopes before consulting the
-    /// handle cache. The legacy lookup remains available for `read_match` compatibility.
+    /// Check the issued target's scope first: different sessions can reuse the same handle id.
     pub(super) fn session_result_target_lookup(
         &self,
         target: &crate::mcp::types::TargetRef,
@@ -385,8 +384,6 @@ impl FriggMcpServer {
         });
     }
 
-    /// Normalize paths for handle dirty-matching: slash style, strip `./`, leading `/`,
-    /// trailing `/`. Does not treat bare basenames as universal matches.
     fn normalize_handle_path(path: &str) -> String {
         let mut normalized = path.replace('\\', "/");
         while normalized.starts_with("./") {
@@ -399,8 +396,7 @@ impl FriggMcpServer {
         normalized
     }
 
-    /// True when the anchor path or a directory above it is dirty. Both sides are normalized.
-    /// Bare basenames never match nested `*/basename` paths.
+    /// Compare normalized repository-relative paths and ancestors, never basenames alone.
     fn handle_path_is_dirty(anchor_path: &str, dirty: &BTreeSet<String>) -> bool {
         Path::new(anchor_path)
             .ancestors()
@@ -408,7 +404,7 @@ impl FriggMcpServer {
             .any(|path| dirty.contains(path))
     }
 
-    /// Apply `f` to every live session's result-handle cache (prunes dead Weak entries).
+    /// The callback holds both write locks. It must not register or release a session.
     fn for_each_session_result_handle_cache(
         &self,
         mut f: impl FnMut(&mut SessionResultHandleCache),
@@ -431,7 +427,7 @@ impl FriggMcpServer {
         });
     }
 
-    /// Drop one session handle entry (used when a composer discards nested tool handles).
+    /// `search_batch` discards probe handles because clients only receive the batch results.
     pub(super) fn drop_session_result_handle(&self, result_handle: &str) {
         if result_handle.is_empty() {
             return;

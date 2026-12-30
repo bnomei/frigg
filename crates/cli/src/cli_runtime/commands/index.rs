@@ -1,5 +1,5 @@
-//! Full or changed-only indexing across workspace roots. The manifest plan's changed and
-//! deleted paths determine which SCIP generators need a refresh.
+//! Full or changed-only indexing across workspace roots. SCIP generation uses the manifest
+//! delta and checks for stale built-in indexes even when no paths changed.
 
 use std::error::Error;
 use std::time::Instant;

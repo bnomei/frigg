@@ -69,7 +69,9 @@ impl LocalEmbeddingBackend for LocalModel {
     }
 }
 
-/// Serializes inference requests against one loaded model.
+/// Serializes batches per loaded model. The async entry point runs tokenization
+/// and CPU inference synchronously. A larger requested dimension does not pad
+/// or resize the model's native vectors.
 pub struct LocalEmbeddingProvider {
     model: String,
     output_dimensions: usize,
@@ -77,7 +79,7 @@ pub struct LocalEmbeddingProvider {
 }
 
 impl LocalEmbeddingProvider {
-    /// Loads a prepared on-disk model; fails if artifacts are missing or HF_HOME is set.
+    /// Loads a prepared snapshot without downloading. Rejects nonempty `HF_HOME` overrides.
     pub fn new(model: impl Into<String>) -> EmbeddingResult<Self> {
         let model = normalize_local_model(model.into());
         let alias = resolve_model_alias(&model).map_err(local_model_error_to_embedding_error)?;

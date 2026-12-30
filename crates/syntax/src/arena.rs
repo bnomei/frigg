@@ -81,7 +81,7 @@ impl ChildRange {
     }
 }
 
-/// The memory that each array of a parser keeps for the next file.
+/// Shrink target per reusable vector, not a limit on total retained parser memory.
 const KEPT_BYTES: usize = 1 << 20;
 
 pub(crate) fn clear<T>(array: &mut Vec<T>) {
@@ -164,7 +164,6 @@ impl Arena {
         self.scanner_states.clear();
     }
 
-    /// The memory that the nodes and the states of the scanner take.
     #[inline]
     pub(crate) fn bytes(&self) -> usize {
         size_of_val(&self.words[..]) + self.scanner_states.bytes.len()

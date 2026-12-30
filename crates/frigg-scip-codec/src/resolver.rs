@@ -1,4 +1,4 @@
-//! Built-in name resolvers and SCIP document encoding for incremental navigation indexes.
+//! Adapts [`Language`] implementations to the byte-oriented [`Resolver`] interface.
 
 use std::io;
 
@@ -9,12 +9,14 @@ use crate::{
     ScipSymbol, ScipSymbolKind, put_document,
 };
 
-/// Reads a repository-relative source path, returning `None` for unavailable text.
+/// Reads a repository-relative path, returning `None` for unavailable text.
+/// Workers may read the same file more than once.
 pub type ReadText<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
-/// Publishes a replacement SCIP document or retains the previous bytes on `None`.
+/// Receives one tagged `Index.documents` field, or `None` to reuse the previous bytes.
 pub type TakeDocument<'a> = &'a mut (dyn FnMut(&str, Option<Vec<u8>>) -> io::Result<()> + Send);
 
-/// Common interface for built-in indexers. Every [`Language`] gets a SCIP encoder.
+/// Incremental SCIP indexer. [`Language`] implementations use [`frigg_scip::update`];
+/// resolvers with their own state format can implement this trait directly.
 pub trait Resolver: Sync {
     /// Resolver identifier shared by SCIP symbol prefixes and index directories.
     fn name(&self) -> &'static str;
@@ -34,7 +36,10 @@ pub trait Resolver: Sync {
     fn peak_memory(&self, _sizes: &mut dyn Iterator<Item = u64>) -> u64 {
         0
     }
-    /// Emits SCIP documents and returns the state to pass as `earlier` on the next run.
+    /// Supply `files` in path order. Pass the returned state as `earlier` on the next run
+    /// only with the matching index and resolver version. `take` receives documents in
+    /// path order unless [`Summary::is_unchanged`] is true: then retain the previous
+    /// index without any `take` calls.
     fn update(
         &self,
         threads: usize,
