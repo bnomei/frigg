@@ -6,9 +6,9 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use frigg_syntax::Node;
+use frigg_syntax::{KindTable, Node};
 use smallvec::SmallVec;
 
 use super::declarations::{
@@ -311,10 +311,8 @@ pub(super) fn resolve_file(
 }
 
 /// Named children without comments.
-fn parts(node: Node<'_>) -> Vec<Node<'_>> {
-    node.named_children()
-        .filter(|child| !child.is_extra())
-        .collect()
+fn parts(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    node.named_children().filter(|child| !child.is_extra())
 }
 
 fn is_long_path(names: &[Node<'_>]) -> bool {
@@ -493,8 +491,7 @@ impl<'a> Resolver<'a> {
                         self.value(default, &written);
                     }
                     self.settle_field(child, "name");
-                    let attributes = parts(child).into_iter();
-                    attributes
+                    parts(child)
                         .filter(|part| part.kind() == "attribute")
                         .for_each(|attribute| self.attribute(attribute));
                 }
@@ -570,7 +567,7 @@ impl<'a> Resolver<'a> {
     fn type_parameter_list(&mut self, list: Node<'a>) {
         for parameter in parts(list) {
             self.settle_field(parameter, "name");
-            for bound in parts(parameter).into_iter().filter(is_type) {
+            for bound in parts(parameter).filter(is_type) {
                 self.type_names(bound);
             }
         }
@@ -595,7 +592,7 @@ impl<'a> Resolver<'a> {
             }
             self.settle_field(argument, "key");
             let has_key = argument.child_by_field_name("key").is_some();
-            for value in parts(argument).into_iter().filter(|part| !is_name(part)) {
+            for value in parts(argument).filter(|part| !is_name(part)) {
                 match (self.path_names(value), kind_of_arguments) {
                     (Some(names), Some(kind)) if !has_key => self.attribute_name(&names, kind),
                     // A bare option like `always` is not a source reference.
@@ -704,7 +701,7 @@ impl<'a> Resolver<'a> {
         while let Some(node) = pending.pop() {
             match node.kind() {
                 "type_path" => {
-                    let segments = parts(node);
+                    let segments = parts(node).collect::<Vec<_>>();
                     let names = segments
                         .iter()
                         .filter_map(|segment| segment.children().next());
@@ -895,23 +892,47 @@ impl<'a> Resolver<'a> {
 
     /// Recovers possible project references left unresolved by the typed traversal.
     fn add_unsettled_names(&mut self, root: Node<'_>) {
+        // This pass visits every node, including punctuation. Classify the grammar's
+        // kinds once so unrelated nodes need no string comparisons or source spans.
+        #[derive(Clone, Copy)]
+        enum Kind {
+            Name,
+            Interpolation,
+            Block,
+            Error,
+        }
+        static KINDS: LazyLock<KindTable<Kind>> = LazyLock::new(|| {
+            KindTable::new(frigg_grammar_blood::LANGUAGE.into(), |kind| match kind {
+                "identifier" | "raw_identifier" => Some(Kind::Name),
+                "interpolation_name" => Some(Kind::Interpolation),
+                "block_string" => Some(Kind::Block),
+                "ERROR" => Some(Kind::Error),
+                _ => None,
+            })
+        });
+        let kinds = &*KINDS;
         let mut end_of_error = 0;
         for node in root.descendants() {
+            let Some(kind) = kinds.get(node) else {
+                continue;
+            };
             let range = node.byte_range();
             if range.start < end_of_error {
                 continue;
             }
-            match node.kind() {
-                "interpolation_name" => self.add_unsettled_word(range.start + 1..range.end),
-                "block_string" => {
+            match kind {
+                Kind::Interpolation => self.add_unsettled_word(range.start + 1..range.end),
+                Kind::Block => {
                     let places = self.interpolations_in_block(range).into_iter();
                     places.for_each(|place| self.add_unsettled_words(place));
                 }
-                _ if node.is_error() => {
+                Kind::Error if node.is_error() => {
                     end_of_error = range.end;
                     self.add_unsettled_words(range);
                 }
-                _ if is_name(&node) => self.add_unsettled(range, name_text(node, self.source)),
+                Kind::Name if !self.is_settled(range.start) => {
+                    self.add_unsettled(range, name_text(node, self.source));
+                }
                 _ => {}
             }
         }
@@ -969,13 +990,13 @@ impl<'a> Resolver<'a> {
     }
 
     fn add_unsettled_word(&mut self, word: Range<usize>) {
-        if !word.is_empty() {
+        if !word.is_empty() && !self.is_settled(word.start) {
             self.add_unsettled(word.clone(), &self.source[word]);
         }
     }
 
     fn add_unsettled(&mut self, place: Range<usize>, name: &str) {
-        if !self.is_settled(place.start) && self.project.declares(name) {
+        if self.project.declares(name) {
             let position = self.position_of(&place);
             self.names.unsettled.push((position, name.into()));
         }
@@ -1499,7 +1520,7 @@ impl<'a> Resolver<'a> {
             "question_expr" => self.question(node),
             "binary_expr" => self.binary(node, expected),
             "unary_expr" => {
-                let operand = parts(node).into_iter().next();
+                let operand = parts(node).next();
                 let found = operand.map(|operand| self.condition(operand, expected));
                 found.unwrap_or(Type::Unknown)
             }
@@ -1558,7 +1579,7 @@ impl<'a> Resolver<'a> {
                 Type::Unknown
             }
             "continue_expr" => {
-                for (index, argument) in parts(node).into_iter().enumerate() {
+                for (index, argument) in parts(node).enumerate() {
                     let state = self
                         .loops
                         .last()
@@ -1572,7 +1593,7 @@ impl<'a> Resolver<'a> {
             "block" if is_closure(node) => self.closure(node, expected),
             "block" => self.block(node, expected),
             "cast_expr" => {
-                let children = parts(node);
+                let children = parts(node).collect::<Vec<_>>();
                 for child in &children {
                     if is_type(child) {
                         self.type_names(*child);
@@ -1616,7 +1637,7 @@ impl<'a> Resolver<'a> {
             return Vec::new();
         };
         self.type_names(list);
-        let types = parts(list).into_iter().filter(is_type);
+        let types = parts(list).filter(is_type);
         types.map(|written| self.written_type(written)).collect()
     }
 
@@ -1664,8 +1685,8 @@ impl<'a> Resolver<'a> {
 
     fn list(&mut self, node: Node<'a>, expected: &Type) -> Type {
         let wanted = self.element_of(expected);
-        let children = parts(node);
-        if let Some(first) = children.first()
+        let mut children = parts(node).peekable();
+        if let Some(first) = children.peek()
             && first.kind() == "comprehension"
         {
             let own_locals = self.locals.len();
@@ -1711,7 +1732,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn tuple(&mut self, node: Node<'a>, expected: &Type) -> Type {
-        let children = parts(node);
+        let children = parts(node).collect::<Vec<_>>();
         if let [inner] = children[..] {
             return self.condition(inner, expected);
         }
@@ -1738,8 +1759,7 @@ impl<'a> Resolver<'a> {
                     node = node.child_by_field_name("object")?;
                 }
                 "path" => {
-                    let segments = parts(node).into_iter();
-                    let names = segments.filter_map(|segment| segment.children().next());
+                    let names = parts(node).filter_map(|segment| segment.children().next());
                     return Some(names.chain(members.into_iter().rev()).collect());
                 }
                 _ => return None,
@@ -1779,7 +1799,7 @@ impl<'a> Resolver<'a> {
             },
             "self_type" => (Subject::Type(self.self_type.clone()), Vec::new()),
             "implicit_variant" => {
-                let name = parts(node).into_iter().next();
+                let name = parts(node).next();
                 let subject = name.map(|name| self.implicit(name, is_called, expected));
                 (subject.unwrap_or(Subject::Value(Type::Unknown)), Vec::new())
             }
@@ -1800,7 +1820,7 @@ impl<'a> Resolver<'a> {
                 (subject, arguments)
             }
             "applied_head" => {
-                let function = parts(node).into_iter().next();
+                let function = parts(node).next();
                 let subject = function.map(|function| self.subject(function, is_called, expected));
                 let arguments = self.type_argument_names(node);
                 let (subject, _) = subject.unwrap_or((Subject::Value(Type::Unknown), Vec::new()));
@@ -1840,7 +1860,6 @@ impl<'a> Resolver<'a> {
             }
         }
         let written = parts(call)
-            .into_iter()
             .filter(|child| child.kind() == "argument")
             .collect();
         let arguments = Arguments {
@@ -2083,7 +2102,7 @@ impl<'a> Resolver<'a> {
 
     /// `Line { sku: "a", ..old }`, also with a variant or `.` in front.
     fn construct(&mut self, node: Node<'a>, expected: &Type) -> Type {
-        let children = parts(node);
+        let children = parts(node).collect::<Vec<_>>();
         let head = children
             .first()
             .filter(|child| !matches!(child.kind(), "field_initializer"));
@@ -2192,7 +2211,7 @@ impl<'a> Resolver<'a> {
 
     /// `value?` passes a failure on, or leaves early with `.None` or `.Err(e)`.
     fn question(&mut self, node: Node<'a>) -> Type {
-        match parts(node).into_iter().next() {
+        match parts(node).next() {
             Some(operand) => self.unwrapped(operand),
             None => Type::Unknown,
         }
@@ -2501,13 +2520,11 @@ impl<'a> Resolver<'a> {
 
     fn block(&mut self, node: Node<'a>, expected: &Type) -> Type {
         let own_locals = self.locals.len();
-        let statements = parts(node)
-            .into_iter()
+        let mut statements = parts(node)
             .filter(|child| child.kind() == "statement")
-            .collect::<Vec<_>>();
+            .peekable();
         let mut result = Type::Tuple(Rc::new([]));
-        let last = statements.last().copied();
-        for statement in statements {
+        while let Some(statement) = statements.next() {
             let Some(inner) = statement.children().next() else {
                 continue;
             };
@@ -2516,7 +2533,7 @@ impl<'a> Resolver<'a> {
                     self.let_binding(inner);
                     Type::Tuple(Rc::new([]))
                 }
-                _ if last == Some(statement) => self.value(inner, expected),
+                _ if statements.peek().is_none() => self.value(inner, expected),
                 _ => self.value(inner, &Type::Unknown),
             };
             if has_token(statement, ";") {
@@ -2588,9 +2605,7 @@ impl<'a> Resolver<'a> {
                     _ => &[],
                 };
                 let bindings = self.pattern_bindings(&subject, matched);
-                let arguments = parts(node)
-                    .into_iter()
-                    .filter(|child| child.kind() == "argument");
+                let arguments = parts(node).filter(|child| child.kind() == "argument");
                 for (index, argument) in arguments.enumerate() {
                     let field = fields.get(index);
                     let field_type = field.map_or(Type::Unknown, |field| {
@@ -2613,7 +2628,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             "tuple_expr" => {
-                let children = parts(node);
+                let children = parts(node).collect::<Vec<_>>();
                 if let [inner] = children[..] {
                     return self.pattern(inner, matched, binds);
                 }
@@ -2679,9 +2694,9 @@ impl<'a> Resolver<'a> {
     }
 
     fn fields_pattern(&mut self, node: Node<'a>, matched: &Type, binds: Binds) {
-        let children = parts(node);
+        let mut children = parts(node).peekable();
         let head = children
-            .first()
+            .peek()
             .filter(|child| child.kind() != "field_initializer");
         let subject = match (head, self.expand(matched)) {
             (Some(head), _) => Some(self.pattern_subject(*head, matched)),
