@@ -290,28 +290,14 @@ impl FriggMcpServer {
                     if params_for_blocking.count_only == Some(true) {
                         response.count_only = Some(true);
                     }
-                    let scope = ZeroHitScope::for_search_text(&params_for_blocking);
                     if response.total_matches == 0 {
-                        let pattern_type_is_literal = !matches!(
-                            params_for_blocking.pattern_type,
-                            Some(SearchPatternType::Regex)
+                        response.recovery = RecoveryFields::for_text_miss(
+                            &params_for_blocking,
+                            server.zero_hit_index_for_repositories(&scoped_repository_ids),
                         );
-                        response.recovery = RecoveryFields::for_zero_hit(ZeroHitInput {
-                            tool: "search_text",
-                            query: Some(params_for_blocking.query.as_str()),
-                            pattern_type_is_literal: Some(pattern_type_is_literal),
-                            scope,
-                            index: server.zero_hit_index_for_repositories(&scoped_repository_ids),
-                            reason_override: None,
-                        });
-                        if let Some(glob) = params_for_blocking.glob.as_deref() {
-                            response.recovery = response.recovery.with_non_recursive_glob_hint(
-                                params_for_blocking.query.as_str(),
-                                glob,
-                            );
-                        }
                     } else {
-                        response.recovery.scope = scope;
+                        response.recovery.scope =
+                            ZeroHitScope::for_search_text(&params_for_blocking);
                     }
                     let compact_metadata_seed = response.metadata.clone();
                     response_source_refs = json!({

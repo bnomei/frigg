@@ -412,6 +412,7 @@ impl FriggMcpServer {
                         let target = &uses.precise_target;
                         let (graph, coverage) = (&uses.graph, uses.coverage_mode);
                         let mut matches = Self::precise_incoming_matches_from_occurrences(
+                            graph,
                             corpus,
                             &uses.root,
                             &symbol_query,
@@ -535,6 +536,7 @@ impl FriggMcpServer {
                 // same file cannot prove that the related symbol invoked this target.
                 for precise_target in &precise_targets {
                     let matches = Self::precise_incoming_matches_from_occurrences(
+                        &graph,
                         target_corpus.as_ref(),
                         &target.root,
                         &target.symbol.name,
@@ -554,6 +556,7 @@ impl FriggMcpServer {
                 if let Some(precise_target) = precise_targets.first() {
                     selected_precise_symbol.get_or_insert_with(|| precise_target.symbol.clone());
                     precise_matches.extend(Self::precise_incoming_matches_from_occurrences(
+                        &graph,
                         target_corpus.as_ref(),
                         &target.root,
                         &target.symbol.name,

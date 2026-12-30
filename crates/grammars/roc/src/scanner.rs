@@ -316,10 +316,16 @@ impl Scanner {
         let mut indent = 0u32;
         let mut first_comment_indent = None;
         loop {
-            if valid(DEDENT) && sees(lexer, b')') {
+            if valid(INDENT) && valid(DEDENT) && sees(lexer, b')') {
                 lexer.advance(true);
             }
             match u8::try_from(lexer.lookahead()) {
+                // The last branch can end immediately before a call or collection delimiter.
+                Ok(b',' | b')' | b']' | b'}') if valid(DEDENT) && !valid(INDENT) => {
+                    line_ended = true;
+                    indent = 0;
+                    break;
+                }
                 Ok(b'\n') => {
                     line_ended = true;
                     indent = 0;
@@ -380,6 +386,10 @@ impl Scanner {
             if valid(INDENT) && indent > current {
                 self.indents.push(indent as u16);
                 return Some(INDENT);
+            }
+            // A deeper line continues the branch, e.g. a pipeline after a call.
+            if valid(DEDENT) && indent > current {
+                return None;
             }
             // The block ends after the comments that are indented like it.
             let after_comments = first_comment_indent.is_none_or(|comment| comment < current);

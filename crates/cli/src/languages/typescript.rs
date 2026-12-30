@@ -1,5 +1,5 @@
-//! TypeScript and TSX outline symbols. Only simple module-scope bindings contribute
-//! variable symbols: function and class expressions take precedence over `const`.
+//! TypeScript and TSX outlines include named functions at any depth so calls belong to
+//! their innermost function. Other variable bindings must be at module scope.
 
 use std::path::Path;
 
@@ -74,10 +74,6 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
 }
 
 fn variable_declarator_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    if !is_supported_module_scope_variable(node) {
-        return None;
-    }
-
     let name_node = node.child_by_field_name("name")?;
     if name_node.kind() != "identifier" {
         return None;
@@ -89,6 +85,7 @@ fn variable_declarator_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKin
 
     let kind = match node.child_by_field_name("value").map(|value| value.kind()) {
         Some("arrow_function" | "function_expression") => SymbolKind::Function,
+        _ if !is_supported_module_scope_variable(node) => return None,
         Some("class") => SymbolKind::Class,
         _ => match variable_declaration_kind(source, node) {
             Some(VariableDeclarationKind::Const) => SymbolKind::Const,

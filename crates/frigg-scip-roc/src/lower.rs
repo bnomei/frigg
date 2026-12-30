@@ -721,17 +721,29 @@ pub(crate) fn cuts(root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
 
 fn declared_names<'t>(pattern: Node<'t>, budget: &Budget) -> Vec<Node<'t>> {
     let mut found = Vec::new();
+    let mut default_end = 0;
     for part in pattern.descendants() {
         if !budget.spend(1) {
             break;
         }
+        if part.start_byte() < default_end {
+            continue;
+        }
         let is_name = match part.k() {
+            // In `{ name ?? fallback } = value`, only `name` is a declaration.
+            Kind::Body => {
+                default_end = part.end_byte();
+                continue;
+            }
             Kind::Identifier => part
                 .parent()
                 .is_some_and(|around| !matches!(around.k(), Kind::Tag)),
-            Kind::FieldName => part
-                .parent()
-                .is_some_and(|around| around.parts().count() == 1),
+            Kind::FieldName => part.parent().is_some_and(|around| {
+                around
+                    .parts()
+                    .nth(1)
+                    .is_none_or(|next| next.k() == Kind::DefaultValue)
+            }),
             _ => false,
         };
         if is_name {

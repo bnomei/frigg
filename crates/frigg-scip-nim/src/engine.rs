@@ -168,6 +168,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub is_silent: bool,
     /// Outline mode permits lookup across the entire module.
     is_outline: bool,
+    /// File items and current branch path while resolving declaration types.
+    pub outline_context: Option<(&'a [Item], &'a [Branch])>,
     /// Template bindings visible only in supplied code.
     pub lent: Vec<Name>,
     /// Module types already visited, whose enum values are in scope.
@@ -188,8 +190,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub is_loop: bool,
     pub was_iterator: bool,
     pub whens: u32,
-    /// Positive `when defined(symbol)` arms in this file, since the last symbol change.
-    pub guards: FxHashMap<Branch, Name>,
+    /// Simple `when defined(symbol)` tests by `when` ID since the last symbol change.
+    pub guards: FxHashMap<u32, Name>,
     /// Nesting depth of macros that can reinterpret their arguments.
     pub macros: u32,
     converters: OnceCell<Converters<'p>>,
@@ -240,6 +242,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             defined: Vec::new(),
             is_silent: false,
             is_outline: false,
+            outline_context: None,
             is_cut: false,
             items: FxHashMap::default(),
             found_items: Vec::new(),
@@ -461,9 +464,12 @@ impl<'a, 'p> Engine<'a, 'p> {
             twins.extend(certain.map(|(id, _)| *id));
         }
         // Separate `when`s keep distinct identities for exclusion and coverage.
-        // A matching positive guard suffices only for a directly guarded routine.
+        // Only a plain `else` without `elif` is the exact inverse of the test.
         let guard = |branches: &[Branch]| match branches {
-            [branch] => self.guards.get(branch),
+            [branch] if branch.alternative == 0 || branch.count == 2 => self
+                .guards
+                .get(&branch.when)
+                .map(|symbol| (*symbol, branch.alternative == 0)),
             _ => None,
         };
         let here = guard(&self.branches);
@@ -485,10 +491,20 @@ impl<'a, 'p> Engine<'a, 'p> {
                     return found;
                 }
                 Binding::Decl(decl) => {
-                    let is_guarded = here.is_some()
-                        && entry.depth == 1
-                        && decl.routine().is_some()
-                        && guard(&entry.branches) == here;
+                    let is_guarded = if entry.depth == 1
+                        && let Some((flag, positive)) = here
+                        && let Some((other, declared)) = guard(&entry.branches)
+                        && flag == other
+                    {
+                        match decl.meaning {
+                            Meaning::Type(_) if positive != declared => continue,
+                            Meaning::Type(_) => true,
+                            Meaning::Routine(_) => positive && declared,
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
                     let is_maybe =
                         !entry.branches.is_empty() && !twins.contains(&decl.id) && !is_guarded;
                     // An injected argument may declare an overload.
@@ -514,6 +530,19 @@ impl<'a, 'p> Engine<'a, 'p> {
         if self.is_outline {
             let before = self.before;
             for (at, decl) in self.own(name) {
+                // Field and parameter types need the same branch as their declaration.
+                let mut is_maybe = decl.is_maybe;
+                if is_maybe
+                    && matches!(decl.meaning, Meaning::Type(_))
+                    && let Some((items, path)) = self.outline_context
+                    && let Some(item) = items.get(at)
+                    && budget.spend(2 * path.len())
+                {
+                    if excludes(&item.branches, path) {
+                        continue;
+                    }
+                    is_maybe = !path.starts_with(&item.branches);
+                }
                 // Enum values follow the item list, so use the enum's declaration position.
                 let is_seen = match &decl.meaning {
                     Meaning::EnumValue { ty, .. } => self.is_before(ty, before),
@@ -524,7 +553,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                     found.all.push((1, DeclRef::Project(decl)));
                     found
                         .maybe
-                        .extend((decl.is_maybe || !is_seen).then_some(decl.id));
+                        .extend((is_maybe || !is_seen).then_some(decl.id));
                 }
             }
             let maybe = found.maybe.iter().collect::<FxHashSet<_>>();
@@ -558,13 +587,13 @@ impl<'a, 'p> Engine<'a, 'p> {
         }) {
             found.add(&names, &mut seen, budget);
         }
-        if found.all.is_empty() {
-            // Instantiation can expose later declarations.
+        if found.all.is_empty() && self.outline_context.is_none() {
+            // Instantiation can expose later declarations, not a type already excluded.
             let later = self
                 .own(name)
                 .into_iter()
                 .map(|(_, decl)| decl)
-                .filter(|decl| seen.insert(decl.id));
+                .filter(|decl| !self.read_types.contains(&decl.id) && seen.insert(decl.id));
             let later = later.map(|decl| (1, DeclRef::Project(decl))).collect();
             found.all = later;
             found.is_late |= !found.all.is_empty();

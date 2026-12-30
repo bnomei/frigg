@@ -1002,7 +1002,7 @@ impl FriggMcpServer {
                                             display_symbol: target.symbol.name.clone(),
                                             path: String::new(),
                                             line: target.symbol.line,
-                                            column: 1,
+                                            column: target.symbol.span.start_column,
                                             kind: Self::display_symbol_kind(
                                                 target.symbol.kind.as_str(),
                                             ),
@@ -1274,7 +1274,7 @@ impl FriggMcpServer {
                                         display_symbol: target.symbol.name.clone(),
                                         path: String::new(),
                                         line: target.symbol.line,
-                                        column: 1,
+                                        column: target.symbol.span.start_column,
                                         kind: Self::display_symbol_kind(
                                             target.symbol.kind.as_str(),
                                         ),
@@ -1539,7 +1539,7 @@ impl FriggMcpServer {
                                             display_symbol: target.symbol.name.clone(),
                                             path: String::new(),
                                             line: target.symbol.line,
-                                            column: 1,
+                                            column: target.symbol.span.start_column,
                                             kind: Self::display_symbol_kind(
                                                 target.symbol.kind.as_str(),
                                             ),
@@ -2143,7 +2143,7 @@ impl FriggMcpServer {
                             display_symbol: target.symbol.name.clone(),
                             path: String::new(),
                             line: target.symbol.line,
-                            column: 1,
+                            column: target.symbol.span.start_column,
                             kind: Self::display_symbol_kind(target.symbol.kind.as_str()),
                             precision: Some("heuristic".to_owned()),
                         },

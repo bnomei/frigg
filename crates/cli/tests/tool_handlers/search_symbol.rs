@@ -1068,6 +1068,60 @@ async fn search_symbol_runtime_queries_filter_inline_rust_test_symbols() {
 }
 
 #[tokio::test]
+async fn search_symbol_scopes_rust_test_attributes_to_their_item() {
+    use SearchSymbolPathClass::{Runtime, Support};
+
+    let root = temp_workspace_root("search-symbol-rust-attributes");
+    fs::create_dir_all(root.join("src")).expect("src directory");
+    let source = r#"struct ConfigWindow;
+impl ConfigWindow {
+    #[cfg(test)]
+    pub(crate) fn new(
+        _size: (f32, f32),
+        _position: (f32, f32),
+        _thumbnail_position: (f32, f32),
+    ) -> Self { Self }
+    #[cfg(not(test))]
+    pub(crate) fn sanitize(&mut self) {}
+    #[cfg(test)] fn helper() {}
+    fn resize(&mut self) {}
+}
+#[cfg(test)]
+mod fixtures {
+    use super::ConfigWindow;
+    impl ConfigWindow {
+        pub(crate) fn sanitize(&mut self) {}
+    }
+}
+"#;
+    fs::write(root.join("src/config_window.rs"), source).expect("Rust fixture");
+    let server = server_for_workspace_root(&root).await;
+    for (query, class, line) in [
+        ("sanitize", Runtime, 10),
+        ("sanitize", Support, 18),
+        ("new", Support, 4),
+        ("helper", Support, 11),
+        ("resize", Runtime, 12),
+    ] {
+        let rows = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: query.to_owned(),
+                path_class: Some(class),
+                path_regex: Some(r"^src/config_window\.rs$".to_owned()),
+                ..Default::default()
+            }))
+            .await
+            .expect("scoped symbol search")
+            .0
+            .matches;
+        assert_eq!(rows.len(), 1, "{query} in {class:?}");
+        assert_eq!(rows[0].line, line, "{query} in {class:?}");
+        assert_eq!(rows[0].path_class.as_deref(), Some(class.as_str()));
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn search_symbol_filters_by_path_class_and_path_regex() {
     let workspace_root = temp_workspace_root("search-symbol-filters");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create src fixture");

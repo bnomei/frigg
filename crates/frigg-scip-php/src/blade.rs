@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use frigg_blade_syntax::{Node, is_known, parse};
 
+use crate::facts::Space;
 use crate::lower::is_identifier;
 
 pub(crate) fn is_template(path: &str) -> bool {
@@ -57,8 +58,8 @@ pub(crate) struct Template {
     /// Component name spans exclude the `x-` or `x:` prefix.
     pub components: Vec<Range<usize>>,
     pub livewire: Vec<Range<usize>>,
-    /// Only the method identifier, never the modifier or arguments.
-    pub actions: Vec<Range<usize>>,
+    /// Only the action method or model property, not modifiers, arguments or nested keys.
+    pub wire_members: Vec<(Space, Range<usize>)>,
     /// One witness suffices to keep potential targets open for the whole template.
     pub dynamic_action: Option<Range<usize>>,
     /// Fragments with unmatched delimiters or other unsafe boundaries.
@@ -232,8 +233,8 @@ impl<'s> Reader<'s> {
                 }
             }
             "tag_name" => self.tag(nodes, at),
-            // Ordinary HTML tags can bind actions too. Embedded scripts and comments cannot.
-            "attribute" if depth == 0 => self.action(&node.range),
+            // Ordinary HTML tags can have Livewire bindings. Embedded scripts and comments cannot.
+            "attribute" if depth == 0 => self.wire(&node.range),
             _ => {}
         }
         at + 1
@@ -463,21 +464,22 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// Livewire evaluates an action separately from the PHP in any Blade echoes in its arguments.
-    fn action(&mut self, range: &Range<usize>) {
+    /// Livewire bindings are separate from the PHP in any embedded Blade echoes.
+    fn wire(&mut self, range: &Range<usize>) {
         const EVENTS: &[&str] = &[
             "click", "dblclick", "submit", "change", "input", "blur", "focus", "keydown", "keyup",
             "keypress", "init", "poll",
         ];
-        let Some((event, value)) = self
+        let Some((attribute, value)) = self
             .text(range)
             .strip_prefix("wire:")
             .and_then(|s| s.split_once('='))
         else {
             return;
         };
-        let event = event.split_once('.').map_or(event, |(event, _)| event);
-        if !EVENTS.contains(&event.trim_end()) {
+        let mut modifiers = attribute.trim_end().split('.');
+        let binding = modifiers.next().unwrap_or_default();
+        if binding != "model" && !EVENTS.contains(&binding) {
             return;
         }
         let value = value.trim_start();
@@ -491,13 +493,32 @@ impl<'s> Reader<'s> {
             }
             None => (range.end - value.len(), value),
         };
+        if binding == "model" {
+            // A static path such as `filters.0.name` refers only to `$filters` on the owner.
+            let mut path = value.split('.');
+            let name = path.next().unwrap_or_default();
+            let is_key = |key: &str| {
+                is_identifier(key) || !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())
+            };
+            let is_modifier = |part: &str| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            };
+            if is_identifier(name) && path.all(is_key) && modifiers.all(is_modifier) {
+                self.out
+                    .wire_members
+                    .push((Space::Property, start..start + name.len()));
+            }
+            return;
+        }
         let call = value
             .strip_suffix(')')
             .and_then(|call| call.split_once('('));
         let call = call.filter(|(_, args)| !args.contains(['(', ')']) || is_whole(args));
         let name = call.map_or(value, |(name, _)| name.trim_end());
         if is_identifier(name) {
-            self.out.actions.push(start..start + name.len());
+            self.out
+                .wire_members
+                .push((Space::Method, start..start + name.len()));
         } else if !matches!(
             name,
             "" | "$refresh" | "$commit" | "$set" | "$toggle" | "$dispatch" | "$emit"

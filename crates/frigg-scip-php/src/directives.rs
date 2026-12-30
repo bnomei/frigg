@@ -6,7 +6,7 @@ use frigg_syntax::Node;
 use crate::Php;
 use crate::blade::{DIRECTIVE, Template};
 use crate::body::Body;
-use crate::facts::{ClassKind, Space};
+use crate::facts::{ClassKind, Space, Visibility};
 use crate::lower::{literal, literal_place};
 use crate::project::{Answer, Origin, Question};
 use crate::syntax::{Kind, NodeExt, Span};
@@ -100,24 +100,27 @@ impl<'v> ProjectView<'v, '_> {
         found
     }
 
-    /// Resolve the actual PHP method, including trait precedence and visibility adaptations.
-    /// Livewire does not dispatch arbitrary PHPDoc or mixin methods as actions.
-    fn action(&self, owners: &[Key], name: &str) -> Option<Key> {
+    /// Livewire exposes real instance members of a single renderer, not PHPDoc or mixin members.
+    fn wire_member(&self, owners: &[Key], space: Space, name: Name) -> Option<Key> {
         let &[of] = owners else { return None };
-        let question = Question::Inherited {
-            of,
-            space: Space::Method,
-            name: class_name(name),
-        };
-        let Answer::Inherited(method) = self.ask(question)? else {
+        let question = Question::Inherited { of, space, name };
+        let Answer::Inherited(member) = self.ask(question)? else {
             return None;
         };
-        let found = method.found.as_ref()?;
-        (!method.is_open
+        let found = member.found.as_ref()?;
+        let facts = &found.member.facts;
+        let exposed = match space {
+            Space::Method => facts.is_action(found.visibility),
+            Space::Property => {
+                found.visibility == Visibility::Public && !facts.is_static && !facts.is_doc
+            }
+            Space::Constant => false,
+        };
+        (exposed
+            && !member.is_open
             && !found.is_unsure
             && found.origin == Origin::Project
-            && matches!(found.kind, ClassKind::Class | ClassKind::Trait)
-            && found.member.facts.is_action(found.visibility))
+            && matches!(found.kind, ClassKind::Class | ClassKind::Trait))
         .then_some(found.member.key)
     }
 
@@ -219,16 +222,20 @@ pub(crate) fn link_components(
             _ => out.open(place.clone()),
         }
     }
-    if template.actions.is_empty() && template.dynamic_action.is_none() {
+    if template.wire_members.is_empty() && template.dynamic_action.is_none() {
         return;
     }
     let owners = match view.ask(Question::LivewireOwners(view.path)) {
         Some(Answer::Owners(owners)) => owners,
         _ => &[],
     };
-    for place in &template.actions {
-        match view.action(owners, &source[place.clone()]) {
+    for (space, place) in &template.wire_members {
+        let name = space.name(&source[place.clone()]);
+        match view.wire_member(owners, *space, name) {
             Some(key) => out.refer(place.clone(), key),
+            None if *space == Space::Property && !view.is_declared(*space, name) => {
+                out.outside(place.clone());
+            }
             None => out.open(place.clone()),
         }
     }

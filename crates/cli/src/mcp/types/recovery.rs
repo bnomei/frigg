@@ -532,19 +532,46 @@ impl RecoveryFields {
         self.attach_scope_index(diagnostics.scope, diagnostics.index)
     }
 
-    /// When a non-recursive glob produced zero hits, suggest a recursive `**` form.
+    pub(crate) fn for_text_miss(params: &SearchTextParams, index: Option<ZeroHitIndex>) -> Self {
+        let mut recovery = Self::for_zero_hit(ZeroHitInput {
+            tool: "search_text",
+            query: Some(&params.query),
+            pattern_type_is_literal: Some(params.pattern_type != Some(SearchPatternType::Regex)),
+            scope: ZeroHitScope::for_search_text(params),
+            index,
+            reason_override: None,
+        });
+        if recovery.zero_hit_reason == Some(ZeroHitReason::IndexedSearchComplete)
+            && let Some(glob) = &params.glob
+        {
+            recovery = recovery.with_non_recursive_glob_hint(&params.query, glob);
+        }
+        // Widen the scope without changing the expression. A literal-to-regex hint sets its own mode.
+        let mut actions = std::mem::take(&mut recovery.next_actions);
+        for action in &mut actions {
+            if let NextActionTarget::SearchText(retry) = &mut action.target
+                && retry.query == params.query
+            {
+                retry.pattern_type = retry
+                    .pattern_type
+                    .take()
+                    .or_else(|| params.pattern_type.clone());
+                retry.case_sensitive = params.case_sensitive;
+                retry.ignore_case = params.ignore_case;
+                retry.word = params.word;
+                retry.repository_id.clone_from(&params.repository_id);
+            }
+        }
+        recovery.with_next_actions(actions)
+    }
+
+    /// Widen a single directory wildcard. Basenames already match at every depth.
     pub fn with_non_recursive_glob_hint(mut self, query: &str, glob: &str) -> Self {
         let glob = glob.trim();
-        if glob.is_empty() || glob.contains("**") {
+        let Some(stripped) = glob.strip_prefix("*/") else {
             return self;
-        }
-        let recursive = if glob.starts_with("**/") {
-            glob.to_owned()
-        } else if let Some(stripped) = glob.strip_prefix("*/") {
-            format!("**/{stripped}")
-        } else {
-            format!("**/{glob}")
         };
+        let recursive = format!("**/{stripped}");
         let mut actions = std::mem::take(&mut self.next_actions);
         actions.insert(
             0,
@@ -577,7 +604,7 @@ impl RecoveryFields {
             .is_none_or(|hint| !hint.contains("**"))
         {
             self.correction_hint = Some(format!(
-                "glob {glob:?} has no recursive ** segment; retry with glob={recursive:?}."
+                "To search deeper directories, retry with glob={recursive:?}."
             ));
         }
         self
@@ -590,8 +617,13 @@ impl RecoveryFields {
     ) -> Self {
         if let Some(scope) = scope.filter(|scope| !scope.is_empty()) {
             // Retries may widen the path, but inspection must show the original file set.
-            let scoped_miss =
-                self.zero_hit_reason == Some(ZeroHitReason::ScopeExcludedAllCandidates);
+            let scoped_miss = matches!(
+                self.zero_hit_reason,
+                Some(
+                    ZeroHitReason::ScopeExcludedAllCandidates
+                        | ZeroHitReason::IndexedSearchComplete
+                )
+            );
             if scope.include_hidden.is_some() || scoped_miss {
                 let mut actions = std::mem::take(&mut self.next_actions);
                 for action in &mut actions {
@@ -710,17 +742,6 @@ impl RecoveryFields {
                 .attach_scope_index(scope, index);
         }
 
-        let scope_is_tight = scope.as_ref().is_some_and(|scope| {
-            scope.path_regex.is_some() || scope.glob.is_some() || scope.path_class.is_some()
-        });
-        // Symbol ranking reports actual exclusions. An echoed filter alone is not evidence.
-        if tool != "search_symbol" && scope_is_tight {
-            let path_regex = scope.as_ref().and_then(|scope| scope.path_regex.as_deref());
-            let path_class = scope.as_ref().and_then(|scope| scope.path_class.as_deref());
-            return Self::scoped_miss(query.unwrap_or(""), path_regex, path_class)
-                .attach_scope_index(scope, index);
-        }
-
         let index_stale = index.as_ref().is_some_and(|index| {
             index.working_tree_dirty == Some(true)
                 || index.stale_warning.is_some()
@@ -732,6 +753,21 @@ impl RecoveryFields {
                 .map(|index| index.changed_paths_since_snapshot.as_slice())
                 .unwrap_or(&[]);
             return Self::stale_dirty_paths(changed).attach_scope_index(scope, index);
+        }
+
+        // A filter alone doesn't establish that any hits exist outside it.
+        if tool == "search_text"
+            && let Some(filters) = &scope
+            && (filters.path_regex.is_some()
+                || filters.glob.is_some()
+                || filters.path_class.is_some())
+        {
+            return Self::scoped_zero(
+                query.unwrap_or(""),
+                filters.path_regex.as_deref(),
+                filters.path_class.as_deref(),
+            )
+            .attach_scope_index(scope, index);
         }
 
         Self::indexed_search_complete(tool, query).attach_scope_index(scope, index)
@@ -802,7 +838,13 @@ impl RecoveryFields {
                 );
             } else if matches!(
                 tool,
-                "find_references" | "go_to_definition" | "find_declarations" | "impact_bundle"
+                "find_references"
+                    | "go_to_definition"
+                    | "find_declarations"
+                    | "find_implementations"
+                    | "incoming_calls"
+                    | "outgoing_calls"
+                    | "impact_bundle"
             ) {
                 suggested_next.push(
                     legacy_suggestion("search_symbol")
@@ -1355,8 +1397,16 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions(suggested_next))
     }
 
-    /// Scoped search returned zero; broaden path filters.
+    /// The search found candidates, all excluded by path filters.
     pub fn scoped_miss(query: &str, path_regex: Option<&str>, path_class: Option<&str>) -> Self {
+        Self {
+            error_code: Some("ZERO_HIT_SCOPE_TOO_TIGHT".to_owned()),
+            zero_hit_reason: Some(ZeroHitReason::ScopeExcludedAllCandidates),
+            ..Self::scoped_zero(query, path_regex, path_class)
+        }
+    }
+
+    fn scoped_zero(query: &str, path_regex: Option<&str>, path_class: Option<&str>) -> Self {
         let mut scope_bits = Vec::new();
         if let Some(path_regex) = path_regex.filter(|value| !value.is_empty()) {
             scope_bits.push(format!("path_regex={path_regex:?}"));
@@ -1373,7 +1423,7 @@ impl RecoveryFields {
         let mut suggested_next = vec![
             legacy_suggestion("search_text")
                 .with_query(query)
-                .with_reason("retry without tight scope filters"),
+                .with_reason("check for matches outside the current scope"),
         ];
         if let Some(path_regex) = broader_path_regex {
             suggested_next.insert(
@@ -1389,10 +1439,10 @@ impl RecoveryFields {
                 .with_reason("verify the scoped path set still has files"),
         );
         Self {
-            error_code: Some("ZERO_HIT_SCOPE_TOO_TIGHT".to_owned()),
+            error_code: Some("ZERO_HIT".to_owned()),
             message: Some(format!("No matches under {scope_desc}.")),
             correction_hint: Some(
-                "Retry with a broader path_regex, drop path_class, or verify list_files under the scope."
+                "Use list_files to check the selected paths, or retry without path filters."
                     .to_owned(),
             ),
             related_tools: vec![
@@ -1400,7 +1450,7 @@ impl RecoveryFields {
                 "search_text".to_owned(),
                 "list_files".to_owned(),
             ],
-            zero_hit_reason: Some(ZeroHitReason::ScopeExcludedAllCandidates),
+            zero_hit_reason: Some(ZeroHitReason::IndexedSearchComplete),
             scope: None,
             index: None,
             ..Self::default()
@@ -2341,7 +2391,7 @@ mod tests {
         assert_recovery_actionable(&recovery);
         assert_eq!(
             recovery.zero_hit_reason,
-            Some(ZeroHitReason::ScopeExcludedAllCandidates)
+            Some(ZeroHitReason::IndexedSearchComplete)
         );
         let scope = recovery.scope.as_ref().expect("scope echo");
         assert_eq!(scope.path_regex.as_deref(), Some("^src/catalog/"));
@@ -2366,7 +2416,7 @@ mod tests {
         );
 
         let value = serde_json::to_value(&recovery).expect("serialize zero-hit");
-        assert_eq!(value["zero_hit_reason"], "scope_excluded_all_candidates");
+        assert_eq!(value["zero_hit_reason"], "indexed_search_complete");
         assert_eq!(value["scope"]["path_regex"], "^src/catalog/");
         assert_eq!(value["index"]["index_state"], "ready");
         assert!(value["message"].as_str().is_some_and(|m| !m.is_empty()));

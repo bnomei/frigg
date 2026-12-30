@@ -722,7 +722,9 @@ impl<'a, 'p> Engine<'a, 'p> {
         };
         self.whens += 1;
         let around = self.branches.clone();
-        let mut guard = self.defined_symbol(node);
+        if let Some(symbol) = self.defined_symbol(node) {
+            self.guards.insert(when, symbol);
+        }
         let mut found = Ty::Unknown;
         let (mut alternative, count) = (0, count_of_all(node));
         let mut read = |engine: &mut Self, node: Node<'_>| {
@@ -739,9 +741,6 @@ impl<'a, 'p> Engine<'a, 'p> {
                             alternative,
                             count,
                         };
-                        if let Some(symbol) = guard.take() {
-                            engine.guards.insert(own, symbol);
-                        }
                         engine.branches = around.iter().copied().chain([own]).collect();
                         alternative += 1;
                         let ty = engine.value(part, expected);
@@ -851,6 +850,10 @@ impl<'a, 'p> Engine<'a, 'p> {
             file: self.path,
             path: Name::of(path),
         });
+        // Only bundled imports are assumed to preserve compiler symbols.
+        if !matches!(answer, Some(Answer::Module(Some(module))) if module.is_library) {
+            self.guards = Default::default();
+        }
         let mention = match answer {
             Some(Answer::Module(Some(module))) if !module.is_library => {
                 Mention::Refer(Id::Key(module.key))
@@ -918,7 +921,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 let path = format!("{before}{}", plain_path(node.text(text)));
                 self.module_name(node, &path);
             }
-            _ => {}
+            _ => self.guards = Default::default(),
         }
     }
 
@@ -933,8 +936,9 @@ impl<'a, 'p> Engine<'a, 'p> {
     }
 
     pub(crate) fn import(&mut self, node: Node<'_>) {
-        // Imported or included code can change compiler symbols.
-        self.guards = Default::default();
+        if node.k() == Kind::Include {
+            self.guards = Default::default();
+        }
         if let Some(module) = node.field("module") {
             self.module_path(module, "");
             let mut found = None;

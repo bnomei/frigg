@@ -1,6 +1,6 @@
 //! Roc declarations before import and type resolution.
 
-use frigg_scip::{In, Key, Name, Out, Stored, Suffix, Written, stored};
+use frigg_scip::{Budget, In, Key, Name, Out, Stored, Suffix, Written, stored};
 
 /// Transient source span and symbol key. Neither affects stored facts or equality,
 /// so moving a declaration alone does not invalidate dependent files.
@@ -180,6 +180,17 @@ stored! {
         pub inner: Vec<Name>,
         /// The nesting limit prevented complete declaration extraction.
         pub is_cut: bool,
+    }
+}
+
+impl Import {
+    /// The module qualifier used both in code and implicitly by `exposing`.
+    pub(crate) fn dotted_path(&self, budget: &Budget) -> Option<impl Iterator<Item = Name>> {
+        self.dotted.as_ref()?;
+        if !budget.spend(1 + self.module.len() / 16 + self.nested.len()) {
+            return None;
+        }
+        Some(std::iter::once(Name::of(&self.module)).chain(self.nested.iter().copied()))
     }
 }
 

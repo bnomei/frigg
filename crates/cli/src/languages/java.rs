@@ -1,5 +1,4 @@
 //! Java outline symbols include records as classes and constructors as methods.
-//! A field declaration contributes only its first named declarator.
 
 use std::path::Path;
 
@@ -41,11 +40,14 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "method_declaration" | "annotation_type_element_declaration" => {
             |source, node| node_name_text(node, source).map(|name| (SymbolKind::Method, name))
         }
-        "field_declaration" => |source, node| {
-            first_declarator_name(node, source).map(|name| (field_kind(node, source), name))
-        },
-        "constant_declaration" => |source, node| {
-            first_declarator_name(node, source).map(|name| (SymbolKind::Constant, name))
+        "variable_declarator" => |source, node| {
+            let declaration = node.parent()?;
+            let kind = match declaration.kind() {
+                "field_declaration" => field_kind(declaration, source),
+                "constant_declaration" => SymbolKind::Constant,
+                _ => return None,
+            };
+            node_field_text(node, source, "name").map(|name| (kind, name))
         },
         _ => return None,
     };
@@ -59,12 +61,6 @@ fn package_name_text(node: Node<'_>, source: &str) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-}
-
-fn first_declarator_name(node: Node<'_>, source: &str) -> Option<String> {
-    node.children()
-        .filter(|child| child.is_named() && child.kind() == "variable_declarator")
-        .find_map(|child| node_field_text(child, source, "name"))
 }
 
 fn field_kind(node: Node<'_>, source: &str) -> SymbolKind {

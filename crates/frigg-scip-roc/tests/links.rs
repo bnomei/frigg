@@ -245,6 +245,44 @@ fn dotted_module_paths_require_an_import_and_an_exported_type() {
 }
 
 #[test]
+fn exposing_a_dotted_module_links_only_unambiguous_exported_values() {
+    let frontend = "src/Protocol/Frontend.roc";
+    let run = resolve(&[
+        ("src/main.roc", "package [Protocol.Frontend] {}\n"),
+        (
+            frontend,
+            r#"module [encode]
+import Bytes.Encode exposing [
+    sequence,
+    hidden,
+    both,
+]
+import Other exposing [both]
+encode = |_| sequence(sequence([]))
+shadow = |sequence| sequence([])
+check = (hidden, both, omitted)
+"#,
+        ),
+        (
+            "src/Bytes/Encode.roc",
+            "module [sequence, both, omitted]\nsequence = |items| items\nhidden = 0\nboth = 1\nomitted = 2\n",
+        ),
+        ("src/Other.roc", "module [both]\nboth = 3\n"),
+    ]);
+    assert_eq!(
+        names(&run, frontend, 3..=3),
+        "3: src/Bytes/Encode/sequence()."
+    );
+    assert_eq!(
+        names(&run, frontend, 8..),
+        "\
+8: src/Bytes/Encode/sequence(). src/Bytes/Encode/sequence().
+9: 9:10
+10: ?hidden ?both ?omitted"
+    );
+}
+
+#[test]
 fn package_and_module_exports_link_each_step_of_a_forwarded_value() {
     let app = "examples/batch.roc";
     let wrapper = "src/Pg/Batch.roc";
@@ -323,6 +361,55 @@ inspect_binding = |val| val
         "8: Cmd/inspect_binding(). 7:12"
     );
     assert_eq!(names(&run, "Cmd.roc", 10..=10), "10: 4:4 5:4");
+}
+
+#[test]
+fn calls_around_a_nested_lambda_are_not_parameter_patterns() {
+    let run = resolve(&[
+        ("main.roc", "package [Frontend] {}\n"),
+        ("Bytes/Encode.roc", "module [c_str]\nc_str = |s| [s]\n"),
+        (
+            "Frontend.roc",
+            r#"module [bind]
+import Bytes.Encode exposing [c_str]
+bind : { portal ?? Str, name ?? Str, codes ?? List Str, values : List [Null, Value Str] } -> List (List Str)
+bind = |{ portal ?? "", name ?? "", codes ?? [], values }|
+    message('B', [
+        c_str(portal),
+        c_str(name),
+        array(codes, identity),
+        array(values, |value|
+            when value is
+                Null -> ""
+                Value(b) -> b,
+        ),
+        array(codes, identity),
+    ])
+identity = |s| s
+message = |_, parts| parts
+array = |items, encode| List.map(items, encode)
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "Frontend.roc", 6..=14),
+        "\
+6: Bytes/Encode/c_str(). 4:10
+7: Bytes/Encode/c_str(). 4:24
+8: Frontend/array(). 4:36 Frontend/identity().
+9: Frontend/array(). 4:49
+10: 9:23
+11: Frontend/bind().Null.
+12: Frontend/bind().Value. 12:22
+14: Frontend/array(). 4:36 Frontend/identity()."
+    );
+}
+
+#[test]
+fn a_record_default_uses_names_without_declaring_them() {
+    let code = "when = |x| x\n{ code ?? when(0) } = {}\nuse = |v| { v ?? code }\n";
+    let run = resolve(&[("M.roc", code)]);
+    assert_eq!(names(&run, "M.roc", 2..), "2: M/when().\n3: 3:7 M/code.");
 }
 
 /// Type paths prefer the module; expressions prefer the nearest type with that name.

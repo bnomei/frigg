@@ -17,6 +17,7 @@ const SECTION_LIMIT: usize = 24;
 // Scope the literal search before pagination: colocated tests can have a runtime path class.
 const TEST_MENTION_PATH_REGEX: &str = concat!(
     r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
+    r"|(?:^|/)src/androidTest/",
     r"|(?:^|[/_])tests?\.(?:go|blood|goose|rs|py)$",
     r"|(?:^|/)test_[^/]+\.py$",
     r"|\.(?:test|spec)\.[cm]?[jt]sx?$",
@@ -786,9 +787,9 @@ impl FriggMcpServer {
             let ids = symbols.map(|symbol| symbol.repository_id.as_str());
             self.announce_if_not_indexed(&mut recovery, ids, false);
         }
-        if test_response.is_some() && selected_symbol.path.ends_with(".rs") {
+        if test_response.is_some() {
             recovery.correction_hint.get_or_insert_with(|| {
-                "test_mention searches test paths only. For inline Rust tests in other files, check callers or use search_text with word=true.".to_owned()
+                "test_mention searches test paths only. For inline tests in other files, check callers or use search_text with word=true.".to_owned()
             });
         }
         self.validate_recovery_actions(&mut recovery);

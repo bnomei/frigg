@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Roc;
 use crate::facts::{
-    Annotation, Facts, HeaderKind, Ident, Item, Root, TypeCode, TypeItem, TypeKind, Value,
+    Annotation, Facts, HeaderKind, Ident, Import, Item, Root, TypeCode, TypeItem, TypeKind, Value,
     WhereCode,
 };
 use crate::lower::{Lower, cuts, is_lambda, single_name, tag_name};
@@ -263,7 +263,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 Kind::Import => {
                     // Only successfully lowered imports receive indices.
                     if let Some(import) = Lower::new(self.text, self.budget).import(node) {
-                        self.import(node, imports, &import.root);
+                        self.import(node, imports, &import);
                         imports += 1;
                     }
                 }
@@ -1132,7 +1132,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
     }
 
-    fn import(&mut self, node: Node<'t>, number: u32, root: &Root) {
+    fn import(&mut self, node: Node<'t>, number: u32, import: &Import) {
         let question = Question::Import {
             file: self.file,
             number,
@@ -1153,7 +1153,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         // The path ends with the module and the types in it.
         for (position, (_, at)) in words.iter().enumerate().rev() {
             let ty = types.next().copied();
-            match (ty, position, root) {
+            match (ty, position, &import.root) {
                 (Some(ty), ..) => self.say_type(ty, *at),
                 (None, 0, Root::Shorthand(_)) => match answer.shorthand {
                     Some(key) => self.say(*at, Mention::Refer(Id::Key(key))),
@@ -1185,6 +1185,16 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     of: key,
                     name: word,
                 },
+                (Some(TypeAnswer::Unknown), false) => {
+                    let Some(path) = import.dotted_path(self.budget) else {
+                        self.say(at, Mention::Open);
+                        continue;
+                    };
+                    Question::DottedValue {
+                        file: self.file,
+                        path: path.chain([word]).collect(),
+                    }
+                }
                 (Some(TypeAnswer::Outside), _) => {
                     self.say(at, Mention::Outside);
                     continue;

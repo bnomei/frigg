@@ -244,10 +244,8 @@ impl Project {
             };
             for import in imports {
                 let mut place = modules.import(number as u32, import);
-                if import.dotted.is_some() && budget.spend(1 + import.nested.len()) {
+                if let Some(path) = import.dotted_path(budget) {
                     let target = modules.dotted(number as u32, file.owner, import, place);
-                    let first = Name::of(&import.module);
-                    let path = std::iter::once(first).chain(import.nested.iter().copied());
                     let entry = file.dotted.entry(path.collect()).or_insert(target);
                     if *entry != target {
                         *entry = None;
@@ -927,7 +925,22 @@ impl Project {
                 .member(*around, name, budget)
                 .unwrap_or(ValueAnswer::Unknown),
             Some(Found::Outside) => ValueAnswer::Outside,
-            _ => ValueAnswer::Unknown,
+            // Legacy modules export top-level values, not members of a module type.
+            // Every import exposing this name must lead to the same declaration.
+            Some(Found::Unknown) => {
+                let mut values = imports.iter().map(|position| {
+                    let import = &file.imports[*position as usize];
+                    let path: Vec<_> = import.dotted_path(budget)?.chain([name]).collect();
+                    self.dotted(from.file, &path, Space::Value, budget)
+                });
+                match values.next()? {
+                    Some(value) if values.all(|other| other == Some(value)) => {
+                        self.value_answer(value, budget)
+                    }
+                    _ => ValueAnswer::Unknown,
+                }
+            }
+            None => ValueAnswer::Unknown,
         })
     }
 

@@ -9,7 +9,9 @@ use crate::domain::{PathClass, SourceClass};
 use crate::languages::{
     LanguageCapability, is_blood_test_path, is_goose_test_path, supported_language_for_path,
 };
-use crate::path_class::{classify_repository_path, lower_path, without_current_folder};
+use crate::path_class::{
+    classify_repository_path, is_jvm_test_source, lower_path, without_current_folder,
+};
 
 use super::artifacts::{
     is_build_config_surface_path, is_package_surface_path, is_python_named_test_module_path,
@@ -185,6 +187,7 @@ pub(in crate::searcher) fn is_test_support_path(path: &str) -> bool {
         || normalized.ends_with("_test.rs")
         || normalized.ends_with("_tests.rs")
         || is_python_named_test_module_path(normalized)
+        || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
 }

@@ -844,6 +844,43 @@ async fn core_search_text_literal_scoped_to_repository() {
 }
 
 #[tokio::test]
+async fn search_text_basename_miss_does_not_blame_the_filter() {
+    use frigg::mcp::types::{NextActionTarget, ZeroHitReason};
+
+    let server = server_for_fixture().await;
+    let params = SearchTextParams {
+        query: "hello from fixture".to_owned(),
+        glob: Some("*.rs".to_owned()),
+        ..Default::default()
+    };
+    let hit = server
+        .search_text(Parameters(params.clone()))
+        .await
+        .expect("nested hit")
+        .0;
+    assert_eq!(hit.matches[0].path, "src/lib.rs");
+    let miss = server
+        .search_text(Parameters(SearchTextParams {
+            query: "hello from another fixture".to_owned(),
+            ..params
+        }))
+        .await
+        .expect("scoped miss")
+        .0;
+    assert_eq!(miss.completeness.total, Some(0));
+    assert_eq!(
+        miss.recovery.zero_hit_reason,
+        Some(ZeroHitReason::IndexedSearchComplete)
+    );
+    assert!(miss.recovery.next_actions.iter().any(|action| matches!(
+        &action.target, NextActionTarget::ListFiles(p) if p.glob.as_deref() == Some("*.rs")
+    )));
+    assert!(!miss.recovery.next_actions.iter().any(|action| matches!(
+        &action.target, NextActionTarget::SearchText(p) if p.glob.is_some()
+    )));
+}
+
+#[tokio::test]
 async fn search_text_recovery_keeps_hidden_workflows_visible_when_widening_paths() {
     use frigg::mcp::types::NextActionTarget;
 
@@ -855,7 +892,10 @@ async fn search_text_recovery_keeps_hidden_workflows_visible_when_widening_paths
     let server = server_for_workspace_root(&root).await;
     let miss = server
         .search_text(Parameters(SearchTextParams {
-            query: "Unit and golden tests".to_owned(),
+            query: "unit|gold".to_owned(),
+            pattern_type: Some(SearchPatternType::Regex),
+            ignore_case: Some(true),
+            word: Some(true),
             include_hidden: Some(true),
             path_regex: Some(r"^\.github/workflows/differential\.yml$".to_owned()),
             ..Default::default()
@@ -874,6 +914,9 @@ async fn search_text_recovery_keeps_hidden_workflows_visible_when_widening_paths
         match action.target {
             NextActionTarget::SearchText(params) => {
                 assert_eq!(params.include_hidden, Some(true));
+                assert_eq!(params.pattern_type, Some(SearchPatternType::Regex));
+                assert_eq!(params.ignore_case, Some(true));
+                assert_eq!(params.word, Some(true));
                 if params.path_regex.as_deref() == Some(r"^\.github/") {
                     wider = Some(params);
                 }

@@ -216,6 +216,103 @@ when defined(js):
 }
 
 #[test]
+fn incompatible_types_follow_their_when_arm_and_repeated_guard() {
+    let code = "\
+import std/xmltree
+when defined(js):
+  import std/dom
+  type TagRef* = ref object of Element
+    lazyFunc*: proc(): TagRef
+else:
+  type TagRef* = ref object
+    parent*: TagRef
+when defined(js):
+  proc newElement(name: string): TagRef =
+    result = TagRef()
+  type VmTagRef = object
+proc initTag(name: string): TagRef =
+  when defined(js):
+    result = newElement(name)
+  else:
+    result = TagRef(parent: nil)
+    discard declared(VmTagRef)
+when defined(windows):
+  discard TagRef()
+discard TagRef()
+{.undef: js.}
+when defined(js):
+  discard TagRef()
+";
+    let run = resolve(&[
+        ("tag.nim", code),
+        ("app.nim", "import tag\nvar t: TagRef\n"),
+    ]);
+    assert_eq!(
+        names(&run, "tag.nim", 5..).replace("tag.nim/", ""),
+        "\
+5: TagRef#
+8: TagRef[1]#
+10: TagRef#
+11: TagRef#
+13: ?Tagref
+15: newElement(). initTag().(name)
+17: TagRef[1]# TagRef[1]#parent.
+18: ?Vmtagref
+20: ?Tagref
+21: ?Tagref
+24: ?Tagref"
+    );
+    assert_eq!(names(&run, "app.nim", 2..), "2: ?Tagref");
+}
+
+#[test]
+fn fields_and_parameters_use_the_type_in_their_own_branch() {
+    let code = "\
+when defined(js):
+  type Node = ref object
+    child: Node
+  proc first(n: Node): Node = n.child.child
+else:
+  type Node = ref object
+    parent: Node
+  proc last(n: Node): Node = n.parent.parent
+import settings
+when defined(js):
+  discard Node()
+";
+    let run = resolve(&[("tree.nim", code), ("settings.nim", "{.undef: js.}\n")]);
+    assert_eq!(
+        names(&run, "tree.nim", 4..).replace("tree.nim/", ""),
+        "\
+4: Node# Node# first().(n) Node#child. Node#child.
+7: Node[1]#
+8: Node[1]# Node[1]# last().(n) Node[1]#parent. Node[1]#parent.
+9: settings.nim/
+11: ?Node"
+    );
+}
+
+#[test]
+fn equivalent_when_types_and_forward_routines_still_share_symbols() {
+    let code = "\
+when defined(js):
+  type Box*[T] = object
+    value*: T
+else:
+  type Box*[T] = object
+    value*: T
+proc readBox*(box: Box[int]): int
+proc readBox*(box: Box[int]): int = box.value
+";
+    let app = "import boxes\nvar b: Box[int]\ndiscard readBox(b)\n";
+    let run = resolve(&[("boxes.nim", code), ("app.nim", app)]);
+    assert_eq!(
+        names(&run, "app.nim", 2..),
+        "2: boxes.nim/Box#\n3: boxes.nim/readBox(). app.nim/b."
+    );
+}
+
+#[test]
 fn only_standard_fmt_interpolates_names_in_the_callers_scope() {
     let helpers = "import std/strformat\nexport strformat\nconst SPA_MAIN_FILE* = \"main\"\n";
     let app = r#"import ./helpers
@@ -600,7 +697,7 @@ handle.leaf = 3
 18: o/Tree#
 22: o/Tree#
 23: place(). ?leaf
-24: Handle#
+24: ?Handle
 25: handle. ?leaf"
     );
 }

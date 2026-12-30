@@ -53,6 +53,12 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
                 property_name_text(node, source).map(|name| (SymbolKind::Property, name))
             }
         },
+        "class_parameter" => |source, node| {
+            // Only `val` and `var` make a primary constructor parameter a property.
+            node.named_children()
+                .find(|child| child.kind() == "binding_pattern_kind")?;
+            property_name_text(node, source).map(|name| (SymbolKind::Property, name))
+        },
         "type_alias" => |source, node| {
             declaration_name_text(node, source).map(|name| (SymbolKind::TypeAlias, name))
         },

@@ -308,7 +308,6 @@ pub(crate) fn analyze_indexed_source(
         index: usize,
         start: usize,
         end: usize,
-        self_context: RustSymbolContext,
     }
 
     #[derive(Clone, Copy)]
@@ -328,7 +327,6 @@ pub(crate) fn analyze_indexed_source(
             index: symbol_index,
             start: symbol.span.start_byte,
             end: symbol.span.end_byte,
-            self_context: rust_symbol_self_context(source, symbol),
         });
         if symbol.kind == SymbolKind::Impl
             && let Some(fact) = rust_implementation_fact_for_symbol(source, symbol, symbol_index)
@@ -345,18 +343,25 @@ pub(crate) fn analyze_indexed_source(
 
     let mut stack = Vec::<ContextStackEntry>::new();
     let mut symbol_contexts_by_index = Vec::new();
+    let mut gap_start = 0;
     for entry in entries {
         while let Some(ancestor) = stack.last() {
             if ancestor.start <= entry.start && ancestor.end >= entry.end {
                 break;
             }
+            gap_start = ancestor.end;
             stack.pop();
         }
 
+        // Rust outer attributes precede the item span. Never scan a sibling or the
+        // item's body: a test-only member must not mark its enclosing impl or module.
+        let leading = source.get(gap_start..entry.start).unwrap_or_default();
+        gap_start = entry.start;
+        let own = rust_symbol_self_context(leading, &symbols[entry.index]);
         let mut context = stack.last().map(|entry| entry.context).unwrap_or_default();
-        context.inside_test_module |= entry.self_context.inside_test_module;
-        context.inside_cfg_test |= entry.self_context.inside_cfg_test;
-        context.inside_test_fn |= entry.self_context.inside_test_fn;
+        context.inside_test_module |= own.inside_test_module;
+        context.inside_cfg_test |= own.inside_cfg_test;
+        context.inside_test_fn |= own.inside_test_fn;
         if context.is_test_context() {
             symbol_contexts_by_index.push((entry.index, context));
         }
@@ -991,15 +996,40 @@ fn rust_focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
     current
 }
 
-fn rust_symbol_self_context(source: &str, symbol: &SymbolDefinition) -> RustSymbolContext {
-    let snippet = source_for_symbol_span(source, symbol);
-    let leading = source_before_symbol(source, symbol);
+fn rust_symbol_self_context(leading: &str, symbol: &SymbolDefinition) -> RustSymbolContext {
+    let mut cfg_test = false;
+    let mut test = false;
+    // A gap can still include unindexed items such as `use` declarations. Only
+    // adjacent outer attributes belong to this item.
+    let mut rest = leading.trim_start();
+    while let Some(first) = rest.chars().next() {
+        if let Some((attr, tail)) = rest.strip_prefix("#[").and_then(|s| s.split_once(']')) {
+            let attr = attr.trim();
+            cfg_test |= attr
+                .strip_prefix("cfg")
+                .and_then(|s| s.trim_start().strip_prefix('('))
+                .and_then(|s| s.strip_suffix(')'))
+                .is_some_and(|s| s.trim().trim_end_matches(',').trim_end() == "test");
+            test |= attr.starts_with("test") || attr.ends_with("::test");
+            rest = tail;
+        } else if rest.starts_with("//") {
+            rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some((_, tail)) = rest.strip_prefix("/*").and_then(|s| s.split_once("*/")) {
+            rest = tail;
+        } else {
+            cfg_test = false;
+            test = false;
+            rest = rest[first.len_utf8()..].trim_start_matches(|c| c != '#' && c != '/');
+        }
+        rest = rest.trim_start();
+    }
+    let name = symbol.name.as_str();
     RustSymbolContext {
         inside_test_module: symbol.kind == SymbolKind::Module
-            && rust_module_looks_like_test(symbol.name.as_str(), snippet, leading),
-        inside_cfg_test: snippet.contains("#[cfg(test") || leading.contains("#[cfg(test"),
+            && (cfg_test || name == "tests" || name.ends_with("_tests")),
+        inside_cfg_test: cfg_test,
         inside_test_fn: matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
-            && rust_function_looks_like_test(symbol.name.as_str(), snippet, leading),
+            && (test || name.starts_with("test_") || name.ends_with("_test")),
     }
 }
 
@@ -1036,28 +1066,6 @@ fn source_for_symbol_span<'a>(source: &'a str, symbol: &SymbolDefinition) -> &'a
         return "";
     }
     source.get(start..end).unwrap_or("")
-}
-
-fn source_before_symbol<'a>(source: &'a str, symbol: &SymbolDefinition) -> &'a str {
-    let start = symbol.span.start_byte.min(source.len());
-    let leading_start = start.saturating_sub(128);
-    source.get(leading_start..start).unwrap_or("")
-}
-
-fn rust_module_looks_like_test(name: &str, snippet: &str, leading: &str) -> bool {
-    name == "tests"
-        || name.ends_with("_tests")
-        || snippet.contains("#[cfg(test")
-        || leading.contains("#[cfg(test")
-}
-
-fn rust_function_looks_like_test(name: &str, snippet: &str, leading: &str) -> bool {
-    name.starts_with("test_")
-        || name.ends_with("_test")
-        || snippet.contains("#[test")
-        || snippet.contains("::test]")
-        || leading.contains("#[test")
-        || leading.contains("::test]")
 }
 
 fn rust_impl_header(snippet: &str) -> &str {

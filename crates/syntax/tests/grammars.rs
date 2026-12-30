@@ -80,6 +80,47 @@ fn files_parse_without_errors() {
     }
 }
 
+#[test]
+fn lua_recovery_keeps_calls_between_long_strings() {
+    let mut parser = Parser::new(frigg_grammar_lua::LANGUAGE.into());
+    for prefix in ["", ") ", "'unfinished\nlocal t = "] {
+        let source =
+            format!("local s = {prefix}[=[one ]] hidden()]=]\napi.run()\nlocal u = [[two()]]");
+        let tree = parser.parse(&source).unwrap();
+        let root = tree.root_node();
+        assert_eq!(root.has_error(), !prefix.is_empty(), "{source}");
+        let strings: Vec<_> = root
+            .descendants()
+            .filter(|node| node.kind() == "string_content")
+            .map(|node| &source[node.byte_range()])
+            .collect();
+        assert!(strings.ends_with(&["one ]] hidden()", "two()"]), "{source}");
+        let calls: Vec<_> = root
+            .named_children()
+            .filter(|node| node.kind() == "function_call")
+            .map(|node| &source[node.byte_range()])
+            .collect();
+        assert_eq!(calls, ["api.run()"], "{source}");
+    }
+}
+
+#[test]
+fn lua_long_comments_only_start_in_code() {
+    let source =
+        "local a = '--[['\nlocal b = \"\\z\n--[=[\"\n-- --[[\n--[=[ ]]\nhidden()\n]=]\napi.run()";
+    let tree = Parser::new(frigg_grammar_lua::LANGUAGE.into())
+        .parse(source)
+        .unwrap();
+    let root = tree.root_node();
+    assert!(!root.has_error());
+    let comments: Vec<_> = root
+        .descendants()
+        .filter(|node| node.kind() == "comment")
+        .map(|node| &source[node.byte_range()])
+        .collect();
+    assert_eq!(comments, ["-- --[[", "--[=[ ]]\nhidden()\n]=]"]);
+}
+
 /// PHP ends a heredoc or nowdoc at the first line that starts with its word, unless a longer name
 /// starts with it.
 #[test]

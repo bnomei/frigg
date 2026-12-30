@@ -82,6 +82,8 @@ module.exports = grammar({
     [$.nominal_record_expr, $.nominal_record_pattern],
     [$.identifier_pattern, $.long_identifier],
     [$.list_pattern, $.list_expr],
+    // `when` is an ordinary identifier outside a legacy `when … is`.
+    [$.match_expr, $.identifier],
     // `{ name }` is a block, or a pattern in front of `=`.
     [
       $._lone_field_pattern,
@@ -384,7 +386,26 @@ module.exports = grammar({
     //PATTERN MATCHING
     _match_start: ($) => seq(alias("match", $.match), $._expr_inner),
 
-    match_expr: ($) => seq($._match_start, "{", repeat1(field("branch", $.match_branch)), "}"),
+    match_expr: ($) =>
+      choice(
+        seq($._match_start, "{", repeat1(field("branch", $.match_branch)), "}"),
+        seq(
+          alias("when", $.match),
+          $._expr_inner,
+          "is",
+          $._indent,
+          sep1(field("branch", alias($._when_branch, $.match_branch)), $._newline),
+          $._dedent,
+        ),
+      ),
+
+    // A trailing comma belongs to the enclosing call, not to the last branch.
+    _when_branch: ($) =>
+      seq(
+        field("pattern", $._pattern),
+        $.arrow,
+        field("expr", choice($.expr_body, alias($._indented_block, $.body_expression))),
+      ),
 
     match_branch: ($) =>
       seq(
@@ -558,7 +579,15 @@ module.exports = grammar({
     _record_pattern_fields: ($) =>
       sep1_tail(choice($.spread_pattern, $.record_field_pattern), ","),
 
-    record_field_pattern: ($) => seq($.field_name, optional(seq(":", $._atomic_pattern))),
+    record_field_pattern: ($) =>
+      choice(
+        seq($.field_name, optional(seq(":", $._atomic_pattern))),
+        // Keep pace with `long_identifier` and the `??` operator in `{ x ?? fallback }`.
+        prec(
+          PREC.FIELD_ACCESS_START + 1,
+          seq($.field_name, alias(token(prec(1, "??")), $.default_value), $.expr_body),
+        ),
+      ),
     //###--------####
     //### HEADER ####
     //###--------###
@@ -882,7 +911,11 @@ module.exports = grammar({
 
     record_field_type: ($) =>
       choice(
-        seq($._record_type_field_name, alias("?:", $.optional_field), $._type_annotation),
+        seq(
+          $._record_type_field_name,
+          alias(choice("?:", "??"), $.optional_field),
+          $._type_annotation,
+        ),
         seq(
           $._record_type_field_name,
           ":",
@@ -1032,6 +1065,7 @@ module.exports = grammar({
 
     identifier: ($) =>
       choice(
+        "when",
         token(prec(101, /\$?_*[\p{Ll}][\p{XID_Continue}]*!/)),
         token(prec(101, /\$?_+[\p{Ll}][\p{XID_Continue}]*/)),
         prec(100, seq(optional("$"), $._lower_identifier)),

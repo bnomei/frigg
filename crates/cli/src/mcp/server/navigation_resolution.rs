@@ -103,7 +103,7 @@ impl FriggMcpServer {
         let (loaded, found) = self.precise_target_at(corpora, path, line, column);
         let resolved = found.and_then(|(direct, resolved)| {
             resolved.or_else(|| {
-                Self::resolved_target_outside_corpus(
+                Self::resolved_target_by_precise_id(
                     &corpora[0],
                     &direct.precise_target,
                     loaded.as_ref()?,
@@ -310,7 +310,7 @@ impl FriggMcpServer {
                             .graph
                             .precise_symbol(&corpus.repository_id, id)
                             .and_then(|symbol| {
-                                Self::resolved_target_outside_corpus(corpus, &symbol, &graph)
+                                Self::resolved_target_by_precise_id(corpus, &symbol, &graph)
                             })
                     }
                     Some(_) => None,
@@ -594,6 +594,77 @@ impl FriggMcpServer {
             .get(index)
             .and_then(Option::as_ref)
             .is_some_and(crate::languages::RustSymbolContext::is_test_context)
+    }
+
+    /// A non-test outline is a search lead, not a second SCIP edge. Cursor rows may lack an ID.
+    pub(super) fn rust_runtime_namesake(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        row: &NavigationLocation,
+        precise_symbol: &str,
+    ) -> Option<usize> {
+        use crate::indexer::SymbolKind;
+
+        if crate::languages::resolver_of_symbol(precise_symbol)?.name() != "rust"
+            || Self::navigation_path_class(&row.path) != "runtime"
+        {
+            return None;
+        }
+        let corpus = corpora
+            .iter()
+            .find(|c| c.repository_id == row.repository_id)?;
+        let file = corpus.symbols_by_relative_path.get(&row.path)?;
+        let start = file.partition_point(|&i| corpus.symbols[i].line < row.line);
+        let in_line = file[start..]
+            .iter()
+            .map(|&i| (i, &corpus.symbols[i]))
+            .take_while(|(_, symbol)| {
+                symbol.line == row.line && symbol.span.start_column <= row.column
+            });
+        let index = Self::unique_symbol_at(in_line, row.line, row.column)?;
+        let selected = &corpus.symbols[index];
+        if selected.language != SymbolLanguage::Rust
+            || selected.name != row.symbol
+            || !corpus.rust_symbol_context_by_index[index]?.inside_cfg_test
+        {
+            return None;
+        }
+
+        // A test module can add an impl for the enclosing module's type. Compare the
+        // whole header (including any trait), not just the member or type's short name.
+        let parent = |i: usize| corpus.container_symbol_index_by_index[i];
+        let owner = |i| {
+            let Some(body) = parent(i).filter(|&p| corpus.symbols[p].kind == SymbolKind::Impl)
+            else {
+                return Some((parent(i), None));
+            };
+            let header = &corpus.symbols[body].name;
+            let mut scope = parent(body);
+            if let Some(module) = scope
+                && corpus.symbols[module].kind == SymbolKind::Module
+                && Self::is_inline_rust_test(corpus, module)
+            {
+                // A type declared inside the test module can shadow the outer type.
+                let (_, ty) = parse_rust_impl_signature(header)?;
+                if corpus
+                    .symbols_by_name()
+                    .named(ty)
+                    .any(|j| parent(j) == scope)
+                {
+                    return None;
+                }
+                scope = parent(module);
+            }
+            Some((scope, Some(header)))
+        };
+        let selected_owner = owner(index)?;
+        file.iter().copied().find_map(|i| {
+            let other = &corpus.symbols[i];
+            (other.name == selected.name
+                && other.kind == selected.kind
+                && !Self::is_inline_rust_test(corpus, i)
+                && owner(i) == Some(selected_owner))
+            .then_some(other.line)
+        })
     }
 
     pub(in crate::mcp::server) fn symbol_candidate(

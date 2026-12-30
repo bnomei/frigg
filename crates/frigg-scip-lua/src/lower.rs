@@ -1043,7 +1043,28 @@ impl<'a> Lower<'a> {
         let callee = self.expr(name);
         let mut arguments = Vec::new();
         if let Some(list) = node.child_by_field_name("arguments") {
-            for part in list.parts() {
+            let mut parts = list.parts().peekable();
+            while let Some(part) = parts.next() {
+                // LuaLS `items[i]?.field` splits into ERROR(items[i]) and `?.field`.
+                // Visit only an intact receiver and keep one unknown argument.
+                if part.is_error()
+                    && let Some(index) = part.part(Kind::BracketIndex)
+                    && index.byte_range() == part.byte_range()
+                    && !index.has_error()
+                    && let Some(suffix) = parts.peek()
+                    && suffix.k() == Kind::DotIndex
+                    && !suffix.has_error()
+                    && let Some(field) = suffix.child_by_field_name("field")
+                    && self.text.get(index.end_byte()..field.start_byte()) == Some("?.")
+                    // The grammar also accepts punctuation like `?` as an identifier.
+                    && field.text(self.text).chars().all(|c| c == '_' || c.is_alphanumeric())
+                {
+                    parts.next();
+                    self.expr(index);
+                    self.skip(field);
+                    arguments.push(UNKNOWN);
+                    continue;
+                }
                 // In `Base:extend { .. }`, the argument table inherits the result's name.
                 let is_named = part.k() == Kind::Table && purpose.name != NONE;
                 let purpose = match is_named {

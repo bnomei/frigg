@@ -804,9 +804,9 @@ impl FriggMcpServer {
         ) && graph.is_file_of_own_index(repository_id, path)
     }
 
-    /// JVM outlines start at the first annotation, which may share a line with another overload.
+    /// JVM and PHP outlines may start at an annotation above the indexed name.
     /// Match the nearest preceding declaration by span, name, and kind to exclude shadowing locals.
-    fn jvm_outline<'c>(
+    fn annotated_outline<'c>(
         corpus: &'c RepositorySymbolCorpus,
         graph: &SymbolGraph,
         target: &crate::graph::PreciseSymbolRecord,
@@ -824,6 +824,8 @@ impl FriggMcpServer {
                 (symbol.kind, target.kind.as_str()),
                 (SymbolKind::Method, "static_method" | "constructor")
                     | (SymbolKind::Class, "interface" | "object")
+                    | (SymbolKind::PhpTrait, "trait")
+                    | (SymbolKind::PhpEnum, "enum")
                     | (
                         SymbolKind::Property | SymbolKind::Constant,
                         "field" | "static_variable"
@@ -838,7 +840,7 @@ impl FriggMcpServer {
         }
         // Kotlin outlines omit local functions. Only the first function in this span can
         // match the outline, even if a local function shares its name.
-        if symbol.kind == SymbolKind::Function {
+        if symbol.language == SymbolLanguage::Kotlin && symbol.kind == SymbolKind::Function {
             let start = (symbol.line, symbol.span.start_column);
             let name = (range.start_line, range.start_column);
             let id = &corpus.repository_id;
@@ -863,7 +865,14 @@ impl FriggMcpServer {
         definition: &crate::graph::PreciseOccurrenceRecord,
     ) -> Option<&'c SymbolDefinition> {
         if Self::is_own_jvm_file(graph, &corpus.repository_id, &definition.path) {
-            return Self::jvm_outline(corpus, graph, precise_target, definition);
+            return Self::annotated_outline(corpus, graph, precise_target, definition);
+        }
+        if SymbolLanguage::from_path(Path::new(&definition.path)) == Some(SymbolLanguage::Php)
+            && graph.is_file_of_own_index(&corpus.repository_id, &definition.path)
+            && let Some(outline) =
+                Self::annotated_outline(corpus, graph, precise_target, definition)
+        {
+            return Some(outline);
         }
         let name = Self::precise_symbol_label(precise_target);
         let line = definition.range.start_line;
@@ -994,7 +1003,7 @@ impl FriggMcpServer {
             {
                 for meaning in &meanings {
                     if Self::is_own_jvm_file(&precise_graph.graph, id, &meaning.definition.path)
-                        && let Some(symbol) = Self::jvm_outline(
+                        && let Some(symbol) = Self::annotated_outline(
                             corpus,
                             &precise_graph.graph,
                             &meaning.target,
@@ -1168,7 +1177,7 @@ impl FriggMcpServer {
         })
     }
 
-    pub(in crate::mcp::server) fn resolved_target_outside_corpus(
+    pub(in crate::mcp::server) fn resolved_target_by_precise_id(
         corpus: &Arc<RepositorySymbolCorpus>,
         precise_target: &crate::graph::PreciseSymbolRecord,
         precise_graph: &CachedPreciseGraph,
@@ -1179,7 +1188,15 @@ impl FriggMcpServer {
             &precise_target.symbol,
         )?;
         let name = Self::precise_symbol_label(precise_target);
-        let candidate = Self::candidate_outside_corpus(corpus, precise_target, &definition, &name)?;
+        // A local function can have both a SCIP identity and an outline owning its calls.
+        // Keep the issued identity, but use the outline span only for an exact declaration.
+        let candidate =
+            Self::corpus_symbol_of(corpus, &precise_graph.graph, precise_target, &definition)
+                .filter(|symbol| symbol.span.start_column == definition.range.start_column)
+                .map(|symbol| Self::symbol_candidate(corpus, symbol.clone(), 0))
+                .or_else(|| {
+                    Self::candidate_outside_corpus(corpus, precise_target, &definition, &name)
+                })?;
         Some(Self::resolved_target_of_index(
             corpus,
             candidate,
@@ -1383,13 +1400,28 @@ impl FriggMcpServer {
         };
         let mut named =
             graph.matching_precise_symbols_for_navigation(repository_id, symbol_query, name);
-        if Self::is_own_jvm_file(graph, repository_id, &file) {
-            // A search result selects one JVM outline, not every overload with the same name.
+        if Self::is_own_jvm_file(graph, repository_id, &file)
+            || target_symbol.language == SymbolLanguage::Php
+                && matches!(
+                    target_symbol.kind,
+                    SymbolKind::Class
+                        | SymbolKind::Interface
+                        | SymbolKind::PhpTrait
+                        | SymbolKind::PhpEnum
+                        | SymbolKind::Function
+                        | SymbolKind::Method
+                        | SymbolKind::EnumCase
+                )
+                && graph.is_file_of_own_index(repository_id, &file)
+        {
+            // A search result selects one declaration, not every overload with the same name.
             named.retain(|target| {
                 graph
                     .precise_definition_occurrence_for_symbol(repository_id, &target.symbol)
                     .filter(|definition| definition.path == file)
-                    .and_then(|definition| Self::jvm_outline(corpus, graph, target, &definition))
+                    .and_then(|definition| {
+                        Self::annotated_outline(corpus, graph, target, &definition)
+                    })
                     .is_some_and(|symbol| symbol.stable_id == target_symbol.stable_id)
             });
             if named.len() > 1 {
@@ -1886,17 +1918,19 @@ impl FriggMcpServer {
     }
 }
 
-/// Occurrences arrive in path order. Keep only the current file's callee ranges, not its AST.
+/// Occurrences arrive in path order. Keep only the current file's call or pattern sites, not its AST.
 #[derive(Default)]
 pub(in crate::mcp::server) struct CallSources {
     files: OccurrenceSources,
-    typescript_path: String,
-    typescript_calls: BTreeSet<PreciseRange>,
+    parsed_path: String,
+    callees: BTreeSet<PreciseRange>,
+    pattern_ends: BTreeSet<(usize, usize)>,
 }
 
 impl CallSources {
     fn calls(
         &mut self,
+        graph: &SymbolGraph,
         root: &Path,
         occurrence: &crate::graph::PreciseOccurrenceRecord,
         target: Option<&crate::graph::PreciseSymbolRecord>,
@@ -1918,19 +1952,56 @@ impl CallSources {
             return false;
         };
         let range = &occurrence.range;
-        if language == Some(SymbolLanguage::TypeScript) {
-            if self.typescript_path != occurrence.path {
-                self.typescript_path.clone_from(&occurrence.path);
-                self.typescript_calls.clear();
-                if let Ok(mut parser) =
-                    crate::languages::parser_for_path(SymbolLanguage::TypeScript, path)
+        let looks_called = source.calls(range);
+        // Only a resolved Nim routine can turn a bare dot expression into a call.
+        // Fields (including proc-valued ones) and type conversions are not such routines.
+        let nim_dot = language == Some(SymbolLanguage::Nim)
+            && target.is_some_and(|target| {
+                target.symbol == occurrence.symbol
+                    && matches!(target.kind.as_str(), "function" | "method" | "macro")
+            })
+            && !looks_called
+            && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path);
+        // `Variant(x)` can construct or destructure. Only parse potential constructors.
+        let possible_constructor =
+            matches!(language, Some(SymbolLanguage::Rust | SymbolLanguage::Roc))
+                && looks_called
+                && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
+                && target.is_none_or(|target| {
+                    matches!(
+                        target.kind.as_str(),
+                        "struct" | "enum_member" | "constructor" | "unknown"
+                    )
+                });
+        if let Some(language) = language
+            && (language == SymbolLanguage::TypeScript || nim_dot || possible_constructor)
+        {
+            if self.parsed_path != occurrence.path {
+                self.parsed_path.clone_from(&occurrence.path);
+                self.callees.clear();
+                self.pattern_ends.clear();
+                if let Ok(mut parser) = crate::languages::parser_for_path(language, path)
                     && let Some(tree) = parser.parse(&source.text)
                 {
-                    self.typescript_calls
-                        .extend(tree.root_node().descendants().filter_map(typescript_callee));
+                    let nodes = tree.root_node().descendants();
+                    if possible_constructor {
+                        self.pattern_ends
+                            .extend(nodes.filter_map(constructor_pattern_end));
+                    } else if nim_dot {
+                        self.callees.extend(nodes.filter_map(|node| {
+                            nim_dot_callee(node, graph, &occurrence.repository_id, &occurrence.path)
+                        }));
+                    } else {
+                        self.callees.extend(nodes.filter_map(typescript_callee));
+                    }
                 }
             }
-            return self.typescript_calls.contains(range);
+            if possible_constructor {
+                return !self
+                    .pattern_ends
+                    .contains(&(range.end_line, range.end_column));
+            }
+            return self.callees.contains(range);
         }
         // Another mention on the same line may be a call even when this one isn't.
         // Keep the legacy name lookup only for external indexes without a usable word range.
@@ -1943,10 +2014,63 @@ impl CallSources {
             let name = FriggMcpServer::precise_symbol_label(target);
             return source
                 .line_calls(range.start_line.saturating_sub(1), &name)
-                .unwrap_or_else(|| source.calls(range));
+                .unwrap_or(looks_called);
         }
-        source.calls(range)
+        // `new T()` references the class even when the constructor owns the call.
+        // An implicit constructor has only the class reference.
+        if language == Some(SymbolLanguage::Java)
+            && let Some(target) = target
+            && target.kind == "class"
+            && is_symbol_of_own_index(&target.symbol)
+            && graph
+                .precise_reference_kinds_at(&occurrence.repository_id, &occurrence.path, *range)
+                .any(|kind| kind == "constructor")
+        {
+            return false;
+        }
+        looks_called
     }
+}
+
+/// Match the last name of the destructured path, before any Rust turbofish.
+fn constructor_pattern_end(node: frigg_syntax::Node<'_>) -> Option<(usize, usize)> {
+    let name = match node.kind() {
+        "tuple_struct_pattern" => {
+            let path = node.child_by_field_name("type")?;
+            path.child_by_field_name("type").unwrap_or(path)
+        }
+        "tag_pattern" => node.named_children().find(|child| child.kind() == "tag")?,
+        _ => return None,
+    };
+    let end = name.end_position();
+    Some((end.row + 1, end.column + 1))
+}
+
+/// The Nim resolver supplies the left expression as the first argument, except for
+/// module qualifiers. Only a simple name can denote a module; require a known binding
+/// in that case so that `alias.f` as a function value never becomes `f(alias)`.
+fn nim_dot_callee(
+    node: frigg_syntax::Node<'_>,
+    graph: &SymbolGraph,
+    repository_id: &str,
+    path: &str,
+) -> Option<PreciseRange> {
+    if node.kind() != "dot_expression" || node.has_error() {
+        return None;
+    }
+    let left = node.child_by_field_name("left")?;
+    let right = node.child_by_field_name("right")?;
+    if !matches!(right.kind(), "identifier" | "accent_quoted") {
+        return None;
+    }
+    if matches!(left.kind(), "identifier" | "accent_quoted") {
+        let mut kinds =
+            graph.precise_reference_kinds_at(repository_id, path, call_name_range(left));
+        if matches!(kinds.next()?, "module" | "unknown") || kinds.next().is_some() {
+            return None;
+        }
+    }
+    Some(call_name_range(right))
 }
 
 /// A method declaration also has a name followed by `(`. Only the function or constructor
@@ -1980,14 +2104,18 @@ fn typescript_callee(call: frigg_syntax::Node<'_>) -> Option<PreciseRange> {
             _ => return None,
         };
     }
-    let quoted = usize::from(callee.kind() == "string");
-    let (start, end) = (callee.start_position(), callee.end_position());
-    Some(PreciseRange {
+    Some(call_name_range(callee))
+}
+
+fn call_name_range(node: frigg_syntax::Node<'_>) -> PreciseRange {
+    let quoted = usize::from(matches!(node.kind(), "string" | "accent_quoted"));
+    let (start, end) = (node.start_position(), node.end_position());
+    PreciseRange {
         start_line: start.row + 1,
         start_column: start.column + 1 + quoted,
         end_line: end.row + 1,
         end_column: end.column + 1 - quoted,
-    })
+    }
 }
 
 impl FriggMcpServer {
@@ -2033,6 +2161,7 @@ impl FriggMcpServer {
     }
 
     pub(in crate::mcp::server) fn precise_incoming_matches_from_occurrences(
+        graph: &SymbolGraph,
         target_corpus: &RepositorySymbolCorpus,
         root: &Path,
         target_symbol_name: &str,
@@ -2045,7 +2174,7 @@ impl FriggMcpServer {
         let mut matches = occurrences
             .into_iter()
             .filter_map(|occurrence| {
-                if !sources.calls(root, &occurrence, Some(precise_target)) {
+                if !sources.calls(graph, root, &occurrence, Some(precise_target)) {
                     return None;
                 }
                 let enclosing_symbol = Self::precise_enclosing_symbol_for_occurrence(
@@ -2202,7 +2331,7 @@ impl FriggMcpServer {
                     &mut symbols_of_files,
                 )
                 .is_some_and(|enclosing| enclosing.stable_id == symbol.stable_id)
-                && sources.calls(root, occurrence, None)
+                && sources.calls(graph, root, occurrence, None)
         });
         Some(open_calls.count())
     }
@@ -2238,7 +2367,6 @@ impl FriggMcpServer {
         let mut matches = file_occurrences
             .iter()
             .filter(|occurrence| !occurrence.is_definition())
-            .filter(|occurrence| occurrence.symbol != precise_target.symbol)
             .filter_map(|occurrence| {
                 let enclosing_symbol = Self::precise_enclosing_symbol_for_occurrence(
                     target_corpus,
@@ -2252,7 +2380,7 @@ impl FriggMcpServer {
 
                 let callee_symbol =
                     graph.precise_symbol(&target_corpus.repository_id, &occurrence.symbol)?;
-                if !sources.calls(root, occurrence, Some(&callee_symbol)) {
+                if !sources.calls(graph, root, occurrence, Some(&callee_symbol)) {
                     return None;
                 }
                 let callee_definition = Self::precise_definition_occurrence_for_symbol(
@@ -2260,6 +2388,15 @@ impl FriggMcpServer {
                     &target_corpus.repository_id,
                     &occurrence.symbol,
                 )?;
+                // Call-site coordinates alone can select the class instead of the overload.
+                let target_stable_symbol_id = (callee_symbol.kind == "constructor"
+                    && enclosing_symbol.language == SymbolLanguage::Java
+                    && is_symbol_of_own_index(&callee_symbol.symbol))
+                .then(|| {
+                    Self::corpus_symbol_of(target_corpus, graph, &callee_symbol, &callee_definition)
+                        .map(|symbol| symbol.stable_id.to_string())
+                        .unwrap_or_else(|| callee_symbol.symbol.clone())
+                });
                 let (source_container, source_signature) =
                     Self::symbol_context_for_stable_id(target_corpus, enclosing_symbol.stable_id);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
@@ -2268,7 +2405,7 @@ impl FriggMcpServer {
                     match_id: None,
                     target_ref: None,
                     source_stable_symbol_id: Some(enclosing_symbol.stable_id.to_string()),
-                    target_stable_symbol_id: None,
+                    target_stable_symbol_id,
                     source_symbol: if precise_target.display_name.is_empty() {
                         source_symbol_name.to_owned()
                     } else {

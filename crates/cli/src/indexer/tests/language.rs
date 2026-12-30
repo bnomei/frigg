@@ -401,6 +401,29 @@ fn symbols_kotlin_extracts_definition_metadata() -> FriggResult<()> {
     assert!(find_symbol(&symbols, SymbolKind::Interface, "Tasks", 1).is_some());
     assert!(find_symbol(&symbols, SymbolKind::Class, "Store", 4).is_some());
 
+    let source = concat!(
+        "class TaskRepository @Inject constructor(\n",
+        "    @DefaultDispatcher private val dispatcher: CoroutineDispatcher,\n",
+        "    @Named(\"val\") label: String,\n",
+        "    var active: CoroutineDispatcher = dispatcher,\n",
+        ") {\n",
+        "    val label = label\n",
+        "}\n",
+    );
+    let symbols = extract_symbols_from_source(SymbolLanguage::Kotlin, path, source)?;
+    assert_eq!(
+        symbols
+            .iter()
+            .map(|symbol| (symbol.line, symbol.kind, symbol.name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (1, SymbolKind::Class, "TaskRepository"),
+            (2, SymbolKind::Property, "dispatcher"),
+            (4, SymbolKind::Property, "active"),
+            (6, SymbolKind::Property, "label"),
+        ]
+    );
+
     Ok(())
 }
 

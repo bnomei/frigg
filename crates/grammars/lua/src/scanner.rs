@@ -12,6 +12,9 @@ const BLOCK_COMMENT_END: u16 = 2;
 const BLOCK_STRING_START: u16 = 3;
 const BLOCK_STRING_CONTENT: u16 = 4;
 const BLOCK_STRING_END: u16 = 5;
+// Added after the generated external tokens when loading the Lua grammar.
+const DOUBLE_TEXT: u16 = 6;
+const SINGLE_TEXT: u16 = 7;
 
 #[derive(Default)]
 struct Scanner {
@@ -75,17 +78,34 @@ impl Scanner {
     /// Rules share the C scanner's cursor. A failed content scan is terminal at EOF or NUL.
     fn token(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
         let valid = |token: u16| valid_symbols[usize::from(token)];
-        if valid(BLOCK_STRING_END) && self.end(lexer) {
-            return Some(BLOCK_STRING_END);
-        }
-        if valid(BLOCK_STRING_CONTENT) {
-            return self.content(lexer).then_some(BLOCK_STRING_CONTENT);
-        }
-        if valid(BLOCK_COMMENT_END) && self.end(lexer) {
-            return Some(BLOCK_COMMENT_END);
-        }
-        if valid(BLOCK_COMMENT_CONTENT) {
-            return self.content(lexer).then_some(BLOCK_COMMENT_CONTENT);
+        // Only recovery enables both a long string's start and its content. Still
+        // recognize openers there, but never consume arbitrary code up to the next `]]`.
+        let recovering = valid(BLOCK_STRING_START) && valid(BLOCK_STRING_CONTENT);
+        if !recovering {
+            for (token, quote) in [(DOUBLE_TEXT, b'"'), (SINGLE_TEXT, b'\'')] {
+                if valid(token) {
+                    let start = lexer.position();
+                    // Lua counts LF-CR as one newline. The escape token consumes just LF.
+                    if lexer.read_from(0).ends_with(b"\\\n") {
+                        eat(lexer, b'\r');
+                    }
+                    lexer
+                        .advance_until(false, |b| b == quote || matches!(b, b'\r' | b'\n' | b'\\'));
+                    return (lexer.position() > start).then_some(token);
+                }
+            }
+            if valid(BLOCK_STRING_END) && self.end(lexer) {
+                return Some(BLOCK_STRING_END);
+            }
+            if valid(BLOCK_STRING_CONTENT) {
+                return self.content(lexer).then_some(BLOCK_STRING_CONTENT);
+            }
+            if valid(BLOCK_COMMENT_END) && self.end(lexer) {
+                return Some(BLOCK_COMMENT_END);
+            }
+            if valid(BLOCK_COMMENT_CONTENT) {
+                return self.content(lexer).then_some(BLOCK_COMMENT_CONTENT);
+            }
         }
 
         while matches!(lexer.lookahead(), 0x09..=0x0d | 0x20) {

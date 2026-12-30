@@ -5677,6 +5677,10 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
     let root = fresh_fixture_root("impact-bundle-test-paths");
     let test_files = [
         (
+            "app/src/androidTest/java/ScreenTest.kt",
+            "fun testGreeting() = greeting()\n",
+        ),
+        (
             "pkg/value_test.go",
             "package pkg\nfunc TestValue() { greeting() }\n",
         ),

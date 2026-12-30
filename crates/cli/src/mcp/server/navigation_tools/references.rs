@@ -1283,7 +1283,7 @@ impl FriggMcpServer {
                             display_symbol: target.symbol.name.clone(),
                             path: String::new(),
                             line: target.symbol.line,
-                            column: 1,
+                            column: target.symbol.span.start_column,
                             match_kind: ReferenceMatchKind::Definition,
                             precision: Some("heuristic".to_owned()),
                             fallback_reason: Some("precise_absent".to_owned()),

@@ -315,9 +315,11 @@ fn is_same(earlier: &Item, later: &Item) -> bool {
                         one.says() == other.says() && one.name.name() == other.name.name()
                     })
         }
-        (What::Type(_), What::Type(_)) | (What::Variable { .. }, What::Variable { .. }) => {
-            earlier.excludes(later)
+        // Members inherit the type's key. Only identical lowered shapes can share it.
+        (What::Type(one), What::Type(other)) => {
+            earlier.excludes(later) && earlier.generics == later.generics && one == other
         }
+        (What::Variable { .. }, What::Variable { .. }) => earlier.excludes(later),
         _ => false,
     }
 }
@@ -340,6 +342,26 @@ fn keys(facts: &Facts, module: Key, symbols: &mut Symbols, budget: &Budget) -> V
         let known = earlier.entry(item.name.name()).or_default();
         let size = match &item.what {
             What::Routine(routine) => routine.size(),
+            What::Type(body) if !known.is_empty() => {
+                let generics = item.generics.iter().map(|generic| {
+                    1 + generic.name.text.len() / 16
+                        + generic.constraint.as_ref().map_or(0, |ty| ty.size())
+                });
+                let body = match body {
+                    Body::Object { parent, fields, .. } => {
+                        let sizes = fields
+                            .iter()
+                            .map(|field| field.ty.size() + field.name.text.len() / 16);
+                        parent.as_ref().map_or(0, |ty| ty.size()) + sizes.sum::<usize>()
+                    }
+                    Body::Enum { values, .. } => {
+                        values.iter().map(|value| 1 + value.text.len() / 16).sum()
+                    }
+                    Body::Alias(ty) | Body::Distinct(ty) => ty.size(),
+                    Body::Magic | Body::Concept | Body::Unknown => 0,
+                };
+                generics.sum::<usize>() + body
+            }
             _ => 0,
         };
         if !budget.spend(1 + known.len() * (1 + size + item.branches.len())) {
@@ -1019,6 +1041,7 @@ impl Project {
                         }
                     });
                     let first = members.len();
+                    engine.outline_context = Some((&file.facts.items, &item.branches));
                     let decl = engine.declaration(item, &mut members);
                     if !item.branches.is_empty() && matches!(item.what, What::Type(_)) {
                         let names = members[first..].iter().map(|((_, name), _)| Some(*name));

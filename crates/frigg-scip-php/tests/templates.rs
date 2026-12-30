@@ -394,6 +394,7 @@ use Livewire\Component;
 use App\Traits\LivewireSort;
 class Comments extends Component {
     use LivewireSort, \Livewire\WithPagination;
+    public array $filters = [];
     final public function postComment() {}
     final public function loadMore() {}
     final public function render(): \Illuminate\Contracts\View\View {
@@ -402,7 +403,8 @@ class Comments extends Component {
 }";
     let template = r#"        <form wire:submit="postComment"></form>
 <button title="Ö" wire:click.prevent = '  loadMore  '></button>
-                        <th wire:click="sortBy('created_at')"></th>"#;
+                        <th wire:click="sortBy('created_at')"></th>
+<input title="Ö" wire:model.live.debounce.250ms = '  filters.0.name  ' />"#;
     let mut files = [
         (comments, source),
         (sort, r"<?php namespace App\Traits; trait LivewireSort { final public function sortBy(string $field) {} }"),
@@ -416,6 +418,7 @@ class Comments extends Component {
         (comments, "postComment"),
         (comments, "loadMore"),
         (sort, "sortBy"),
+        (comments, "filters"),
     ];
     let references = &doc.occurrences[1..]; // Omit the file definition.
     assert_eq!(references.len(), wanted.len());
@@ -435,15 +438,19 @@ class Comments extends Component {
         assert_eq!(reference.place.start_column, start as u32);
         assert_eq!(reference.place.end_column, (start + name.len()) as u32);
     }
-    // A competing renderer invalidates the unchanged Blade file, even for unique method names.
+    // A competing renderer invalidates the unchanged Blade file, even for unique member names.
     let other = r"<?php class Another extends \Livewire\Component {
         function render() { return view('livewire/comments'); }
     }";
     files.insert("app/Another.php".into(), other.into());
     let shared = check::run(&Php, &files, Some(&run));
     let symbols = &shared.documents[view].symbols;
-    assert!(!symbols.iter().any(|s| s.ends_with("().")));
-    for name in ["postcomment", "loadmore", "sortby"] {
+    assert!(
+        !symbols
+            .iter()
+            .any(|s| s.ends_with("().") || s.ends_with("#$filters."))
+    );
+    for name in ["postcomment", "loadmore", "sortby", "filters"] {
         assert!(symbols.contains(&format!("frigg open php . {name}.")));
     }
     files.insert(
@@ -480,6 +487,46 @@ class TorrentDownloadSearch extends \Livewire\Component {
         (
             "resources/views/preview.blade.php",
             r#"<th wire:click="sortBy('id')"></th> {{--= sortby? --}}"#,
+        ),
+    ]);
+}
+
+#[test]
+fn livewire_models_bind_only_static_paths_to_public_instance_properties() {
+    expect(&[
+        (
+            "app/Http/Livewire/Search.php",
+            r"/** @property string $virtual */
+class Search extends \Livewire\Component {
+    public string $groupBy = 'none';
+    public string $torrentDownloadType = '';
+    public string $from = '' { set(string $value) { $this->from = $value; } }
+    public string $until = '';
+    protected $hidden;
+    private $secret;
+    public static $shared;
+    function sortBy() {}
+    function render() { return view('downloads')->extends('layout')->section('content'); }
+}",
+        ),
+        (
+            "resources/views/downloads.blade.php",
+            r#"@section('page', 'downloads')
+<input id="groupBy" wire:target="groupBy" /> {{--= --}}
+<select wire:model.live="groupBy"></select> {{--= Search#$groupBy. --}}
+<input wire:model.live="torrentDownloadType" /> {{--= Search#$torrentDownloadType. --}}
+<input wire:model.live="from" /><input wire:model='until' /> {{--= Search#$from. Search#$until. --}}
+<input wire:model="GroupBy" /><input wire:model="sortBy" /> {{--= --}}
+<input wire:model="hidden" /><input wire:model="secret" /> {{--= hidden? secret? --}}
+<input wire:model="shared" /><input wire:model="virtual" /> {{--= shared? virtual? --}}
+<input wire:model="groupBy()" /><input wire:model="$parent.groupBy" /> {{--= --}}
+<input wire:model..live="groupBy" /><input wire:model="groupBy..name" /> {{--= --}}
+<input wire:model="{{ $field }}" /><input wire:model="groupBy.{{ $index }}" /> {{--= --}}
+<!-- <input wire:model="from" /> --> <script>'<input wire:model="until" />'</script> {{--= --}}"#,
+        ),
+        (
+            "resources/views/layout.blade.php",
+            r#"<input wire:model="groupBy" /> {{--= groupby? --}}"#,
         ),
     ]);
 }

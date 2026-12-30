@@ -3574,12 +3574,12 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
     let files = [
         (
             "app/Cart.php",
-            "<?php\nclass Cart {\n    public $total;\n    function total() { return $this->total; }\n}\n",
+            "<?php\n#[Lazy]\nclass Cart {\n    public $total;\n    function total() { return $this->total; }\n}\nnew Cart();\n",
         ),
         ("app/Views.php", "<?php Blade::directive('icon', $render);"),
         (
             "resources/views/cart.blade.php",
-            "@include('cart.summary')\n<span>@icon('cart')</span>\n",
+            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n",
         ),
         (
             "resources/views/cart/summary.blade.php",
@@ -3589,7 +3589,8 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
         for (name, path, line) in [
-            ("$total", "app/Cart.php", 4),
+            ("Cart", "app/Cart.php", 7),
+            ("$total", "app/Cart.php", 5),
             ("cart.summary", "resources/views/cart.blade.php", 1),
         ] {
             let search = SearchSymbolParams {
@@ -3618,6 +3619,21 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
             let usage = &references.matches[0];
             assert_eq!((usage.path.as_str(), usage.line), (path, line));
             assert_eq!(usage.precision.as_deref(), Some("precise"));
+        }
+        let section = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "cart-title".to_owned(),
+                ..Default::default()
+            })))
+            .expect("find section")
+            .0
+            .matches
+            .remove(0);
+        assert_eq!(section.column, Some(13));
+        for (tool, result) in navigation_answers(server, &json!({"target":section.target_ref})) {
+            if matches!(tool, "go_to_definition" | "find_declarations") {
+                assert_eq!(result["matches"][0]["column"], 13, "{tool}");
+            }
         }
         for query in ["@icon", "icon"] {
             let params = crate::mcp::types::SearchTextParams {
@@ -3693,6 +3709,193 @@ fn shorthand_reference_targets_preserve_the_selected_declaration() {
 }
 
 #[test]
+fn rust_test_build_limits_definition_and_declaration_coverage() {
+    let source = r#"mod other;
+pub struct Conf;
+impl Conf {
+    #[cfg(not(test))]
+    pub fn store(&self) {}
+    pub fn load(&self) {}
+}
+struct Other; impl Other { fn check(&self) {} }
+fn run(c: Conf) { c.store(); c.load(); }
+#[cfg(test)]
+mod tests {
+    use super::Conf;
+    impl Conf {
+        pub fn store(&self) {}
+        pub fn check(&self) {}
+    }
+    fn save(c: Conf) { c.store(); c.check(); }
+}
+"#;
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+        (
+            "src/other.rs",
+            "struct Conf; impl Conf { fn check(&self) {} }",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let search = crate::mcp::types::SearchTextParams {
+            query: "store".to_owned(),
+            ..Default::default()
+        };
+        let hits = runtime
+            .block_on(server.search_text(Parameters(search)))
+            .expect("store")
+            .0
+            .matches;
+        let hit = hits
+            .into_iter()
+            .find(|hit| hit.line == 9)
+            .expect("runtime call");
+        let cursor = |line, name| {
+            json!({
+                "path": "src/lib.rs", "line": line, "column": column_of(source, line, name),
+            })
+        };
+        for mut request in [
+            cursor(9, "store"),
+            json!({"target": hit.target_ref.expect("text target")}),
+        ] {
+            for mode in ["compact", "full"] {
+                request["response_mode"] = json!(mode);
+                let definition =
+                    serde_json::from_value(request.clone()).expect("definition params");
+                let declaration =
+                    serde_json::from_value(request.clone()).expect("declaration params");
+                let def = runtime
+                    .block_on(server.go_to_definition(Parameters(definition)))
+                    .expect("definition");
+                let decl = runtime
+                    .block_on(server.find_declarations(Parameters(declaration)))
+                    .expect("declaration");
+                for answer in [json!(def.0), json!(decl.0)] {
+                    assert_eq!(answer["matches"].as_array().expect("rows").len(), 1);
+                    assert_eq!(answer["matches"][0]["line"], 14);
+                    assert_eq!(answer["matches"][0]["precision"], "precise_partial");
+                    assert_eq!(answer["mode"], "precise_partial");
+                    assert_eq!(answer["completeness"]["complete"], false);
+                    assert_eq!(
+                        answer["completeness"]["incomplete_reasons"],
+                        json!(["navigation_partial_coverage"])
+                    );
+                    let hint = answer["correction_hint"].as_str().expect("build caveat");
+                    assert!(hint.contains("cfg(test)") && hint.contains("src/lib.rs:5"));
+                    let action = &answer["next_actions"][0];
+                    assert_eq!(action["tool"], "search_symbol");
+                    assert_eq!(action["arguments"]["query"], "store");
+                    assert_eq!(action["arguments"]["path_class"], "runtime");
+                    assert_eq!(action["arguments"]["path_regex"], r"^src/lib\.rs$");
+                    if mode == "full" {
+                        let metadata = &answer["metadata"];
+                        assert_eq!(metadata["precision"], answer["mode"]);
+                        assert_eq!(metadata["precise"]["rust_cfg"]["test"], true);
+                        assert_eq!(answer["note"], metadata.to_string());
+                    } else {
+                        assert!(answer.get("metadata").is_none());
+                    }
+                }
+            }
+        }
+        // Test callers still select the test impl. Namesakes on another type or path don't count.
+        for (line, name, selected, complete) in [
+            (17, "store", 14, false),
+            (17, "check", 15, true),
+            (9, "load", 6, true),
+        ] {
+            let params = serde_json::from_value(cursor(line, name)).expect("cursor params");
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("definition")
+                .0;
+            assert_eq!(answer.matches[0].line, selected);
+            assert_eq!(answer.completeness.complete, complete);
+            assert_eq!(answer.recovery.correction_hint.is_none(), complete);
+        }
+    });
+}
+
+#[test]
+fn rust_tuple_patterns_are_references_but_not_calls() {
+    let source = r#"struct Flag(bool);
+enum Message {
+    Shortcut(Flag),
+}
+fn update(message: Message) -> Message {
+    match message {
+        Message::Shortcut(Flag(on)) => Message::Shortcut(Flag(!on)),
+    }
+}
+"#;
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some("src/lib.rs".to_owned()),
+                line: Some(3),
+                column: Some(5),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("uses of Shortcut")
+            .0;
+        let uses = references.matches.iter().map(|r| (r.line, r.column));
+        assert_eq!(uses.collect::<Vec<_>>(), [(7, 18), (7, 49)]);
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("src/lib.rs".to_owned()),
+                line: Some(3),
+                column: Some(5),
+                symbol: Some("Shortcut".to_owned()),
+                ..Default::default()
+            })))
+            .expect("callers of Shortcut")
+            .0;
+        let impact = runtime
+            .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                symbol: "Shortcut".to_owned(),
+                ..Default::default()
+            })))
+            .expect("impact of Shortcut")
+            .0;
+        assert_eq!(incoming.mode, NavigationMode::Precise);
+        assert_eq!(impact.references.len(), 2);
+        for calls in [&incoming.matches, &impact.incoming_calls] {
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                (calls[0].call_line, calls[0].call_column),
+                (Some(7), Some(49))
+            );
+        }
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("src/lib.rs".to_owned()),
+                line: Some(5),
+                column: Some(4),
+                ..Default::default()
+            })))
+            .expect("calls in update")
+            .0;
+        let calls = outgoing
+            .matches
+            .iter()
+            .map(|call| (call.target_symbol.as_str(), call.call_column));
+        assert_eq!(
+            calls.collect::<Vec<_>>(),
+            [("Flag", Some(58)), ("Shortcut", Some(49))]
+        );
+    });
+}
+
+#[test]
 fn go_build_coverage_applies_only_to_the_alternate_declaration() {
     let files = [
         ("go.mod", "module example.org/app\n"),
@@ -3718,6 +3921,28 @@ fn go_build_coverage_applies_only_to_the_alternate_declaration() {
                 .0;
             assert_eq!(references.mode, mode, "{path}");
             assert_eq!(references.total_matches, uses, "{path}");
+            if mode == NavigationMode::PrecisePartial {
+                let callers = runtime
+                    .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                        path: Some(path.to_owned()),
+                        line: Some(2),
+                        column: Some(6),
+                        ..Default::default()
+                    })))
+                    .expect("callers on an alternate platform")
+                    .0;
+                for answer in [json!(references), json!(callers)] {
+                    assert_eq!(answer["zero_hit_reason"], "query_miss");
+                    let retry = answer["next_actions"]
+                        .as_array()
+                        .expect("follow-ups")
+                        .iter()
+                        .find(|action| action["tool"] == "search_text")
+                        .expect("exact search");
+                    assert_eq!(retry["arguments"]["query"], "Stop");
+                    assert!(retry["arguments"]["path_regex"].is_null());
+                }
+            }
         }
     });
 }
@@ -3813,6 +4038,83 @@ fn go_conversions_are_references_but_not_calls() {
                 ("format", Some(10), Some(15))
             ]
         );
+    });
+}
+
+#[test]
+fn recursion_is_a_call_in_both_directions_but_passing_a_function_is_not() {
+    let source =
+        "function visit(n: number): void {\n  const callback = visit;\n  if (n) visit(n - 1);\n}\n";
+    with_indexed_files(&[("tree.ts", source)], |server| {
+        let target = json!({"path":"tree.ts", "line":1, "column":10});
+        for (tool, answer) in navigation_answers(server, &target) {
+            if matches!(tool, "incoming_calls" | "outgoing_calls") {
+                assert_eq!(answer["completeness"]["total"], 1, "{tool}");
+                assert_eq!(answer["matches"][0]["call_line"], 3, "{tool}");
+            }
+        }
+    });
+}
+
+#[test]
+fn typescript_named_arrows_own_their_nested_calls() {
+    let source = concat!(
+        "function stop() {}\n",
+        "function run() {\n",
+        "  const restart = async () => {\n",
+        "    stop();\n",
+        "  };\n",
+        "  restart();\n",
+        "  stop();\n",
+        "}\n",
+    );
+    with_indexed_files(&[("app.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                symbol: Some("stop".to_owned()),
+                ..Default::default()
+            })))
+            .expect("callers")
+            .0;
+        let sites = callers
+            .matches
+            .iter()
+            .map(|m| (m.call_line, m.source_symbol.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            sites,
+            BTreeMap::from([(Some(4), "restart"), (Some(7), "run")])
+        );
+        let inner = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("app.ts".to_owned()),
+                line: Some(3),
+                column: Some(9),
+                ..Default::default()
+            })))
+            .expect("calls in arrow")
+            .0;
+        assert_eq!(inner.matches.len(), 1);
+        assert_eq!(inner.matches[0].call_line, Some(4));
+        let definition = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("app.ts".to_owned()),
+                line: Some(6),
+                column: Some(3),
+                ..Default::default()
+            })))
+            .expect("arrow definition")
+            .0;
+        let followed = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                target: definition.matches[0].target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("follow arrow definition")
+            .0;
+        assert_eq!(followed.matches.len(), 1);
+        assert_eq!(followed.matches[0].call_line, Some(4));
     });
 }
 
@@ -3925,6 +4227,83 @@ fn overload_signatures_and_body_share_only_their_own_callers() {
 }
 
 #[test]
+fn nim_receiver_calls_are_not_qualified_values_or_field_reads() {
+    let tree = "type Node* = ref object
+  child*: Node
+proc visit*(node: Node): seq[int] =
+  for item in node.child.visit:
+    discard
+  for item in node.visit:
+    discard
+";
+    let app = "import tree as lib
+type Box = object
+  visit: seq[int]
+proc run(node: lib.Node, box: Box) =
+  let bare = visit
+  let qualified = lib.visit
+  for item in box.visit:
+    discard
+  discard lib.visit(node)
+  discard node.visit
+";
+    with_indexed_files(&[("app.nim", app), ("tree.nim", tree)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let callers = |path: &str, column| {
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(path.to_owned()),
+                    line: Some(3),
+                    column: Some(column),
+                    ..Default::default()
+                })))
+                .expect("callers of visit")
+                .0;
+            assert_eq!(incoming.mode, NavigationMode::Precise);
+            incoming.matches
+        };
+        assert!(callers("app.nim", 3).is_empty(), "visit is a field here");
+        let routine = callers("tree.nim", 6);
+        let calls = routine.iter().map(|call| {
+            (
+                call.source_symbol.as_str(),
+                call.call_line,
+                call.call_column,
+            )
+        });
+        assert_eq!(
+            calls.collect::<Vec<_>>(),
+            [
+                ("run", Some(9), Some(15)),
+                ("run", Some(10), Some(16)),
+                ("visit", Some(4), Some(26)),
+                ("visit", Some(6), Some(20)),
+            ]
+        );
+        for (path, line, expected) in [("tree.nim", 3, [4, 6]), ("app.nim", 4, [9, 10])] {
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    path: Some(path.to_owned()),
+                    line: Some(line),
+                    column: Some(6),
+                    ..Default::default()
+                })))
+                .expect("outgoing calls")
+                .0;
+            assert_eq!(outgoing.mode, NavigationMode::Precise);
+            let calls = outgoing
+                .matches
+                .iter()
+                .map(|call| (call.path.as_str(), call.line, call.call_line));
+            assert_eq!(
+                calls.collect::<Vec<_>>(),
+                expected.map(|at| ("tree.nim", 3, Some(at)))
+            );
+        }
+    });
+}
+
+#[test]
 fn nim_operator_search_targets_keep_their_own_overload() {
     let source = concat!(
         "type TagRef = object\n",
@@ -3982,12 +4361,40 @@ fn nim_operator_search_targets_keep_their_own_overload() {
 fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index() {
     let java = "class A {\n@Deprecated\nstatic void send() {}\nvoid run() { send(); }\n\
                 @Deprecated\nvoid save(int n) {} @Deprecated\nvoid save(String s) {}\n\
-                void call() { save(1); save(\"s\"); }\n}\n";
+                void call() { save(1); save(\"s\"); }\nprivate boolean top, bottom;\n}\n@interface Marker {}\n";
     let kotlin = "@Deprecated(\"old\")\nprivate fun show() {}\nfun run() = show()\n\
                   @Deprecated(\"old\")\nfun echo(echo: Int) = echo\nfun call() = echo(1)\n\
-                  @Deprecated(\"old\")\nfun wrap(): Int {\nfun wrap() = 3\nreturn wrap()\n}\nfun use() = wrap()\n";
+                  @Deprecated(\"old\")\nfun wrap(): Int {\nfun wrap() = 3\nreturn wrap()\n}\nfun use() = wrap()\n\
+                  @Deprecated(\"old\")\nannotation class Dispatcher\n";
     with_indexed_files(&[("A.java", java), ("K.kt", kotlin)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        for (name, kind, column) in [
+            ("top", "field", 17),
+            ("bottom", "field", 22),
+            ("Marker", "interface", 12),
+            ("Dispatcher", "class", 18),
+        ] {
+            let search = SearchSymbolParams {
+                query: name.to_owned(),
+                ..Default::default()
+            };
+            let found = runtime
+                .block_on(server.search_symbol(Parameters(search)))
+                .expect("search")
+                .0;
+            let params = GoToDefinitionParams {
+                target: found.matches[0].target_ref.clone(),
+                ..Default::default()
+            };
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("definition")
+                .0;
+            let hit = &answer.matches[0];
+            assert_eq!(hit.symbol, name);
+            assert_eq!(hit.kind.as_deref(), Some(kind));
+            assert_eq!(hit.column, column);
+        }
         let references = |question: Value| {
             let params = serde_json::from_value(question).expect("a question is valid");
             let answer = runtime.block_on(server.find_references(Parameters(params)));
@@ -4060,6 +4467,91 @@ fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index
             answer["matches"][1]["column"],
             column_of(java, 8, "save(\"s\"")
         );
+    });
+}
+
+#[test]
+fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
+    let files = [
+        (
+            "Timeout.java",
+            concat!(
+                "class Timeout {\n",
+                "    public Timeout(int seconds) {}\n",
+                "    public Timeout(String name) {}\n",
+                "}\nclass Ready {}\n",
+            ),
+        ),
+        (
+            "Client.java",
+            concat!(
+                "class Client {\n    void poll() {\n",
+                "        new Timeout(1);\n",
+                "        new Timeout(\"job\"); new Ready();\n",
+                "    }\n}\n",
+            ),
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = |target| {
+            runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    target,
+                    ..Default::default()
+                })))
+                .expect("callers")
+                .0
+                .matches
+                .iter()
+                .map(|call| (call.call_line, call.call_column))
+                .collect::<Vec<_>>()
+        };
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("Client.java".to_owned()),
+                line: Some(2),
+                column: Some(10),
+                ..Default::default()
+            })))
+            .expect("calls in poll")
+            .0;
+        let expected = [
+            (3, 13, 2, "constructor"),
+            (4, 13, 3, "constructor"),
+            (4, 33, 5, "class"),
+        ];
+        assert_eq!(outgoing.matches.len(), expected.len());
+        for (call, (row, column, line, kind)) in outgoing.matches.iter().zip(expected) {
+            let site = (Some(row), Some(column));
+            assert_eq!((call.call_line, call.call_column), site);
+            assert_eq!(call.line, line);
+            assert_eq!(incoming(call.target_ref.clone()), [site]);
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: call.target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("follow the outgoing target")
+                .0;
+            assert_eq!(definition.matches.len(), 1);
+            let hit = &definition.matches[0];
+            assert_eq!(hit.path, "Timeout.java");
+            assert_eq!((hit.line, hit.kind.as_deref()), (line, Some(kind)));
+        }
+        let uses = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some("Timeout.java".to_owned()),
+                line: Some(1),
+                column: Some(7),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("class references")
+            .0;
+        let sites = uses.matches.iter().map(|hit| (hit.line, hit.column));
+        assert_eq!(sites.collect::<Vec<_>>(), [(3, 13), (4, 13)]);
+        assert!(incoming(uses.matches[0].target_ref.clone()).is_empty());
     });
 }
 

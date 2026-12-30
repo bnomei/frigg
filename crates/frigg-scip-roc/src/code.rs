@@ -1270,9 +1270,16 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                         },
                     );
                     match part.parts().nth(1) {
-                        Some(pattern) => self.pattern_part(pattern, &of, kind),
-                        // `{ name }` declares the name of the field.
-                        None => self.declare(name, &of, kind, false),
+                        Some(pattern) if pattern.k() != Kind::DefaultValue => {
+                            self.pattern_part(pattern, &of, kind);
+                        }
+                        // `{ name ?? fallback }` binds `name`, not the fallback expression.
+                        _ => {
+                            if let Some(value) = part.part(Kind::Body) {
+                                self.expression(value, &of);
+                            }
+                            self.declare(name, &of, kind, false);
+                        }
                     }
                 }
                 _ => {}

@@ -228,6 +228,36 @@ print(sizes.state, sizes.only)
     );
 }
 
+#[test]
+fn optional_access_keeps_only_the_intact_receiver() {
+    // The module name still has to be the third argument to xpcall.
+    let run = resolve(&[
+        (
+            "api.lua",
+            "local M = {}\nfunction M.lookup(key) end\nreturn M\n",
+        ),
+        (
+            "main.lua",
+            "\
+local m = require('api')
+xpcall(require, m.lookup(key)[1]?.handler, 'api')
+check(m.lookup(,)[1]?.handler)
+check(m.lookup(key)[1]other.handler)
+check(m.lookup(key)[1]?.?)
+",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: api.lua/
+2: api.lua/M#lookup(). api.lua/
+3: ?m ?lookup
+4: ?m ?lookup
+5: ?m ?lookup"
+    );
+}
+
 /// Symbol at the last occurrence of `name` in `main.lua`.
 fn last(files: &[(&str, &str)], name: &str) -> String {
     let run = run(&Lua, &texts(files), None);

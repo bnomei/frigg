@@ -225,6 +225,28 @@ mod tests {
     }
 
     #[test]
+    fn jvm_test_source_sets_are_support_in_symbol_and_hybrid_search() {
+        use crate::path_class::repository_path_class;
+
+        for path in [
+            "app/src/androidTest/java/tasks/TasksScreenTest.kt",
+            "src/test/kotlin/tasks/TasksViewModelTest.kt",
+            "sdk/src/test/java/tasks/TaskTest.java",
+        ] {
+            assert_eq!(repository_path_class(path), "support", "{path}");
+            assert_eq!(hybrid_source_class(path), SourceClass::Tests, "{path}");
+        }
+        for path in [
+            "app/src/main/java/tasks/TasksViewModel.kt",
+            "shared-test/src/main/java/tasks/FakeTaskRepository.kt",
+            "src/main/java/com/example/androidTest/Activity.java",
+            "src/test/tasks.rs",
+        ] {
+            assert_eq!(repository_path_class(path), "runtime", "{path}");
+        }
+    }
+
+    #[test]
     fn kotlin_android_entrypoint_runtime_paths_detect_activities_and_navigation() {
         for path in [
             "app/src/main/java/com/example/android/architecture/blueprints/todoapp/TodoActivity.kt",

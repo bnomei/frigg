@@ -133,6 +133,28 @@ impl SymbolGraph {
             .collect()
     }
 
+    /// A single name can reference both a class and a constructor. Inspect every kind
+    /// at the exact range without allocating records or scanning the whole file.
+    pub(crate) fn precise_reference_kinds_at<'g>(
+        &'g self,
+        repository_id: &str,
+        path: &'g str,
+        range: PreciseRange,
+    ) -> impl Iterator<Item = &'g str> + 'g {
+        let start = (range.start_line, range.start_column);
+        self.occurrences_in_range(repository_id, path, start..=start)
+            .filter_map(move |(precise, name)| {
+                if is_definition(name.roles)
+                    || name.end_line as usize + 1 != range.end_line
+                    || name.end_column as usize + 1 != range.end_column
+                {
+                    return None;
+                }
+                let labels = precise.symbol_labels[name.symbol as usize]?;
+                Some(precise.labels.get(labels.kind))
+            })
+    }
+
     /// Zero-based, half-open byte ranges of names on a one-based line.
     pub(crate) fn precise_names_in_line(
         &self,
@@ -163,6 +185,17 @@ impl SymbolGraph {
         path: &'g str,
         positions: std::ops::RangeInclusive<(usize, usize)>,
     ) -> impl Iterator<Item = PreciseOccurrenceRecord> + 'g {
+        self.occurrences_in_range(repository_id, path, positions)
+            .filter(|(_, occurrence)| is_definition(occurrence.roles))
+            .map(move |(precise, occurrence)| precise.to_record(repository_id, path, occurrence))
+    }
+
+    fn occurrences_in_range<'g>(
+        &'g self,
+        repository_id: &str,
+        path: &'g str,
+        positions: std::ops::RangeInclusive<(usize, usize)>,
+    ) -> impl Iterator<Item = (&'g PreciseRepository, StoredOccurrence)> + 'g {
         let precise = self.part_with_file(repository_id, path);
         let (from, to) = positions.into_inner();
         precise.into_iter().flat_map(move |precise| {
@@ -175,8 +208,7 @@ impl SymbolGraph {
                 .iter()
                 .map(|item| item.unpack(&precise.wide))
                 .take_while(move |it| position(it) <= to)
-                .filter(|occurrence| is_definition(occurrence.roles))
-                .map(move |occurrence| precise.to_record(repository_id, path, occurrence))
+                .map(move |occurrence| (precise, occurrence))
         })
     }
 

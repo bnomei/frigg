@@ -878,21 +878,7 @@ impl FriggMcpServer {
             let repository_ids = params.repository_id.clone().into_iter().collect::<Vec<_>>();
             let index = self.zero_hit_index_for_repositories(&repository_ids);
             if response.recovery.is_empty() {
-                let pattern_type_is_literal =
-                    !matches!(params.pattern_type, Some(SearchPatternType::Regex));
-                response.recovery = RecoveryFields::for_zero_hit(ZeroHitInput {
-                    tool: "search_text",
-                    query: Some(params.query.as_str()),
-                    pattern_type_is_literal: Some(pattern_type_is_literal),
-                    scope: ZeroHitScope::for_search_text(params),
-                    index,
-                    reason_override: None,
-                });
-                if let Some(glob) = params.glob.as_deref() {
-                    response.recovery = response
-                        .recovery
-                        .with_non_recursive_glob_hint(params.query.as_str(), glob);
-                }
+                response.recovery = RecoveryFields::for_text_miss(params, index);
                 crate::mcp::routing_stats::record_zero_hit();
             } else {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
@@ -1237,14 +1223,26 @@ impl FriggMcpServer {
             NavigationMode::HeuristicNoPrecise | NavigationMode::UnavailableNoPrecise
         )
         .then_some(ZeroHitReason::PreciseGraphUnavailable);
-        RecoveryFields::for_zero_hit(ZeroHitInput {
+        let recovery = RecoveryFields::for_zero_hit(ZeroHitInput {
             tool,
             query,
             pattern_type_is_literal: None,
             scope: None,
             index,
             reason_override,
-        })
+        });
+        if mode == NavigationMode::PrecisePartial
+            && recovery.zero_hit_reason == Some(ZeroHitReason::IndexedSearchComplete)
+        {
+            let mut partial = RecoveryFields::query_miss(tool, query);
+            partial.index = recovery.index;
+            partial.correction_hint = Some(
+                "Navigation covers only part of the code. Check the name with search_text before concluding there are no matches."
+                    .to_owned(),
+            );
+            return partial;
+        }
+        recovery
     }
 
     /// Reports missing index or precise data. Pending writes can reorder any page, so those
@@ -1338,6 +1336,74 @@ impl FriggMcpServer {
         response
     }
 
+    /// Both cursor and issued-target answers retain the selected SCIP identity until compacting.
+    fn present_rust_build_scope(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        matches: &mut [NavigationLocation],
+        mode: &mut NavigationMode,
+        completeness: &mut ResultCompleteness,
+        metadata: &mut Option<crate::mcp::types::MetadataObject>,
+        note: &mut Option<String>,
+        recovery: &mut RecoveryFields,
+    ) {
+        // With several definitions the metadata only identifies the first symbol, not each row.
+        let [row] = matches else { return };
+        let precise = matches!(
+            *mode,
+            NavigationMode::Precise | NavigationMode::PrecisePartial
+        );
+        if !precise || completeness.total != Some(1) {
+            return;
+        }
+        let Some(line) = metadata.as_ref().and_then(|data| {
+            Self::rust_runtime_namesake(corpora, row, data.get("target_precise_symbol")?.as_str()?)
+        }) else {
+            return;
+        };
+        let Some(data) = metadata.take() else { return };
+        let mut data = data.into_inner();
+        let coverage = PreciseCoverageMode::Partial;
+        *mode = NavigationMode::PrecisePartial;
+        *completeness = Self::navigation_completeness(
+            completeness.unit,
+            completeness.returned,
+            completeness.total,
+            *mode,
+            completeness.truncated,
+            completeness.continuation.take(),
+        );
+        row.precision = Some(Self::precise_match_precision(coverage).to_owned());
+        data["precision"] = json!(Self::precise_resolution_precision(coverage));
+        data["precise"]["coverage"] = json!(coverage.as_str());
+        data["precise"]["rust_cfg"] = json!({
+            "test": true, "debug_assertions": true, "non_test_candidate_line": line,
+        });
+        (*metadata, *note) = Self::metadata_note_pair(data);
+
+        let mut hint = format!(
+            "Frigg's Rust index enables cfg(test) and debug_assertions. `{}` at {}:{} looks test-only. \
+             Use `search_symbol` with path_class=runtime to check the non-test candidate at {}:{line}.",
+            row.symbol, row.path, row.line, row.path,
+        );
+        if let Some(other) = &recovery.correction_hint {
+            hint = format!("{hint} {other}");
+        }
+        recovery.correction_hint = Some(hint);
+        recovery.next_actions.push(canonical_next_action(
+            "rust-runtime-symbol",
+            NextActionRole::VerifyExact,
+            0,
+            NextActionTarget::SearchSymbol(SearchSymbolParams {
+                query: row.symbol.clone(),
+                repository_id: Some(row.repository_id.clone()),
+                path_class: Some(SearchSymbolPathClass::Runtime),
+                path_regex: Some(format!("^{}$", regex::escape(&row.path))),
+                ..Default::default()
+            }),
+            "inspect the non-test candidate before relying on this result for a runtime build",
+        ));
+    }
+
     pub(super) fn present_go_to_definition_response(
         &self,
         mut response: GoToDefinitionResponse,
@@ -1380,6 +1446,15 @@ impl FriggMcpServer {
             response.mode,
             held_corpora,
             response.matches.is_empty(),
+        );
+        Self::present_rust_build_scope(
+            held_corpora,
+            &mut response.matches,
+            &mut response.mode,
+            &mut response.completeness,
+            &mut response.metadata,
+            &mut response.note,
+            &mut response.recovery,
         );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
@@ -1427,6 +1502,15 @@ impl FriggMcpServer {
             response.mode,
             held_corpora,
             response.matches.is_empty(),
+        );
+        Self::present_rust_build_scope(
+            held_corpora,
+            &mut response.matches,
+            &mut response.mode,
+            &mut response.completeness,
+            &mut response.metadata,
+            &mut response.note,
+            &mut response.recovery,
         );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;

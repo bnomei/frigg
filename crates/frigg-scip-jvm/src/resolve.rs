@@ -161,6 +161,8 @@ impl File<'_, '_, '_, '_, '_> {
                 continue;
             }
             let kind = match class.kind {
+                // Use the source declaration kind: Kotlin `annotation class`, Java `@interface`.
+                ClassKind::Annotation if facts.language == Language::Kotlin => SymbolKind::Class,
                 ClassKind::Interface | ClassKind::Annotation => SymbolKind::Interface,
                 ClassKind::Enum => SymbolKind::Enum,
                 ClassKind::Object => SymbolKind::Object,

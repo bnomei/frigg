@@ -96,7 +96,8 @@ async fn workspace_search_text_preserves_pattern_whitespace() {
     let miss = server
         .search_text(Parameters(SearchTextParams {
             query: " Entity ".to_owned(),
-            glob: Some("*.kt".to_owned()),
+            // A directory wildcard offers both a recursive retry and an unscoped one.
+            glob: Some("*/*.php".to_owned()),
             ..Default::default()
         }))
         .await

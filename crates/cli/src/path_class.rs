@@ -31,7 +31,7 @@ pub(crate) fn lower_path(path: &str) -> Cow<'_, str> {
     }
 }
 
-/// Tests and examples count as support before `src/`; vendor and build boundaries always do.
+/// Tests and examples before `src/` and language-specific test roots count as support.
 pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     let normalized = without_current_folder(relative_path);
     let components = normalized
@@ -50,6 +50,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
+        || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
     {
@@ -79,6 +80,16 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     } else {
         PathClass::Project
     }
+}
+
+pub(crate) fn is_jvm_test_source(path: &str) -> bool {
+    if !(path.ends_with(".java") || path.ends_with(".kt") || path.ends_with(".kts")) {
+        return false;
+    }
+    let parts = path.split('/');
+    parts.clone().zip(parts.skip(1)).any(|(root, set)| {
+        root == "src" && (set == "test" || set.eq_ignore_ascii_case("androidTest"))
+    })
 }
 
 fn is_generic_support_component(component: &str) -> bool {
