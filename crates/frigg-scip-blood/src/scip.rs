@@ -358,11 +358,19 @@ fn update(
 
     for (chunk, sources) in sources.chunks(FILES_AT_ONCE).enumerate() {
         let first = chunk * FILES_AT_ONCE;
-        let resolved = sources.par_iter().enumerate().map(|(number, source)| {
-            resolve_source(&project, (first + number) as u32, source, read)
+        // Start the largest parses first. Workers pull one file at a time so adjacent
+        // large files don't strand the rest of the pool at the end of a batch.
+        let mut jobs = sources.iter().enumerate().collect::<Vec<_>>();
+        jobs.sort_unstable_by_key(|(_, source)| std::cmp::Reverse(source.file.bytes));
+        let resolved = jobs.into_iter().par_bridge().map(|(number, source)| {
+            let names = resolve_source(&project, (first + number) as u32, source, read)?;
+            Ok((number, names))
         });
-        let resolved = resolved.collect::<io::Result<Vec<_>>>()?;
-        for (source, resolved) in sources.iter().zip(resolved) {
+        let mut resolved = resolved.collect::<io::Result<Vec<_>>>()?;
+        // Both the document stream and the state records follow declaration order.
+        resolved.sort_unstable_by_key(|(number, _)| *number);
+        for (number, resolved) in resolved {
+            let source = &sources[number];
             let file = source.file;
             summary.read += usize::from(source.earlier.is_none());
             let record = match resolved {

@@ -34,9 +34,15 @@ fn run_with(
         }
     });
     let files = files.collect::<Vec<_>>();
-    let mut documents = BTreeMap::new();
+    let mut documents = BTreeMap::<String, _>::new();
     let state = earlier.map(|earlier| &*earlier.state);
     let updated = Blood.update(2, &files, read, state, &mut |path, document| {
+        if let Some((previous, _)) = documents.last_key_value() {
+            assert!(
+                previous.as_str() < path,
+                "documents must arrive in path order"
+            );
+        }
         let document = document.or_else(|| earlier?.documents.get(path).cloned());
         let document = document.expect("a document that is kept should be there");
         documents.insert(path.to_owned(), document);

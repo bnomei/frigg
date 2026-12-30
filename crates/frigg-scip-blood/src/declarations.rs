@@ -561,8 +561,14 @@ impl Project {
         standard_library: Vec<FileDeclarations>,
         has_unread_file: bool,
     ) -> Self {
+        let items = files
+            .iter()
+            .map(|(_, file)| file.items.len())
+            .sum::<usize>();
         let mut names = Names::default();
-        let (mut declared_names, mut left_out) = (HashSet::new(), HashSet::new());
+        names.items.reserve(items);
+        let mut declared_names = HashSet::with_capacity(items);
+        let mut left_out = HashSet::new();
         let mut namespaces = HashSet::new();
         let mut parts = Vec::with_capacity(files.len() + standard_library.len());
         let (mut items_by_file, mut impls_by_file) = (Vec::new(), Vec::new());
