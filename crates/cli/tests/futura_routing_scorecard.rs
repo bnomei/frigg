@@ -184,7 +184,7 @@ fn futura_routing_scorecard_first_route_tools_subset_of_public_names() {
 fn composer_guidance_rejects_phantom_and_overclaiming_workflows() {
     let skill = production_skill_markdown();
     let guidance = include_str!("../src/mcp/guidance.rs");
-    let readme = include_str!("../../../README.md");
+    let reference = include_str!("../../../docs/reference.md");
     let discovery = include_str!(
         "../../../skills/frigg-first-code-search/references/discovery-and-evidence.md"
     );
@@ -192,18 +192,18 @@ fn composer_guidance_rejects_phantom_and_overclaiming_workflows() {
         "../../../skills/frigg-first-code-search/references/navigation-and-structure.md"
     );
 
-    for document in [skill.as_str(), guidance, readme, discovery] {
+    for document in [skill.as_str(), guidance, reference, discovery] {
         assert!(document.contains("reciprocal_rank_fusion"));
         assert!(document.contains("consensus"));
         assert!(document.contains("continuation"));
     }
-    for document in [skill.as_str(), guidance, readme] {
+    for document in [skill.as_str(), guidance, reference] {
         assert!(document.contains("wait_for_refresh"));
         assert!(document.contains("mode_off"));
         assert!(document.contains("no_lease"));
         assert!(document.contains("frigg index"));
     }
-    for document in [skill.as_str(), guidance, readme, navigation] {
+    for document in [skill.as_str(), guidance, reference, navigation] {
         assert!(document.contains("target_ref"));
         assert!(document.contains("include_test_mentions"));
         assert!(document.contains("next_actions"));

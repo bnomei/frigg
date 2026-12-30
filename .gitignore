@@ -25,7 +25,9 @@ dist
 
 .frigg
 /docs/*
+!/docs/performance.md
 !/docs/portable-cache.md
+!/docs/reference.md
 specs
 /index.scip
 .env

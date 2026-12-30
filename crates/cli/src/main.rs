@@ -578,36 +578,38 @@ mod tests {
     }
 
     #[test]
-    fn semantic_runtime_readme_documents_local_provider_contract() {
-        let readme = include_str!("../../../README.md");
+    fn semantic_runtime_reference_documents_local_provider_contract() {
+        let reference = include_str!("../../../docs/reference.md");
 
-        assert!(readme.contains(
+        assert!(reference.contains(
             "| `--semantic-runtime-provider` / `FRIGG_SEMANTIC_RUNTIME_PROVIDER` | `local` when semantic runtime is enabled | Semantic provider: `openai`, `openai_compat`, `google`, or `local`. |"
         ));
-        assert!(readme.contains("export FRIGG_SEMANTIC_RUNTIME_PROVIDER=local"));
-        assert!(readme.contains("`local` -> `all-MiniLM-L6-v2`"));
-        assert!(readme.contains(
+        assert!(reference.contains("export FRIGG_SEMANTIC_RUNTIME_PROVIDER=local"));
+        assert!(reference.contains("`local` -> `all-MiniLM-L6-v2`"));
+        assert!(reference.contains(
             "The local provider uses `all-MiniLM-L6-v2` by default and does not require an API key"
         ));
-        assert!(readme.contains(
+        assert!(reference.contains(
             "When `provider=local`, Frigg prepares missing local model artifacts automatically during startup"
         ));
-        assert!(readme.contains("After enabling semantic search for an existing repository, or after changing the semantic provider or model, run one semantic index pass"));
-        assert!(readme.contains("startup fails with `local_model_prepare_failed`"));
+        assert!(reference.contains("After enabling semantic search for an existing repository, or after changing the semantic provider or model, run one semantic index pass"));
+        assert!(reference.contains("startup fails with `local_model_prepare_failed`"));
 
-        let zero_cloud_claims = readme.matches("Zero-cloud semantic").count()
-            + readme.matches("zero-cloud semantic").count();
+        let zero_cloud_claims = reference.matches("Zero-cloud semantic").count()
+            + reference.matches("zero-cloud semantic").count();
         assert_eq!(
             zero_cloud_claims, 1,
-            "README zero-cloud semantic claims should stay scoped and singular"
+            "Reference zero-cloud semantic claims should stay scoped and singular"
         );
-        assert!(readme.contains("Zero-cloud semantic behavior applies only when `provider=local`"));
         assert!(
-            readme.contains(
+            reference.contains("Zero-cloud semantic behavior applies only when `provider=local`")
+        );
+        assert!(
+            reference.contains(
                 "OpenAI and Google semantic providers call their external embedding APIs"
             )
         );
-        assert!(readme.contains("openai_compat"));
+        assert!(reference.contains("openai_compat"));
     }
 
     #[test]

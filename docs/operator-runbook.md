@@ -1,247 +1,180 @@
-# Frigg Operator Runbook
-
-This runbook is primarily **diagnostic** (runtime states and recovery) and does not change Frigg behavior. The first section below is **maintainer process** (surface growth / module splits) for contributors; skip it if you only operate a deployment.
-
-## Contributor hygiene (surface growth + mega-modules)
-
-Product/process notes for maintainers (EXP-when-to-grow-surface **A**, EXP-split-mega-modules **opportunistic B/C/D**). Not agent-facing runtime diagnostics.
-
-### When to grow the public MCP surface
-
-| Prefer | When |
-| --- | --- |
-| **Skill loop** over existing tools | Agent can already compose symbol → text → hybrid → batch → proof |
-| **Internal fix** (policy, ranking, module) | Miss is order/quality; not a missing orchestration primitive |
-| **Thin composer** (`impact_bundle` / `search_batch` class) | Multi-primitive scenario needs shared handles + recovery budgets skill cannot share |
-| **New public tool** | Last resort; never tool-per-scenario (`review_bundle`, packet MCP tools, host-order “fixes”) |
-
-Public surface grows only when orchestration **cannot** be a skill loop without shared handles/recovery. Ranking/policy growth stays internal and eval-gated (no free Laravel special-case growth on the non-PHP track).
-
-### When to split large modules
-
-Hotspots today include `mcp/server.rs`, `search_tools/hybrid.rs`, `presentation.rs`, large nav files — partly already factored under `server/` and `search_tools/`.
-
-| Rule | Meaning |
-| --- | --- |
-| **No split for LOC alone** | Split when change sets repeatedly collide (e.g. hybrid present vs pivot assist) |
-| **Opportunistic** | Extract pure helpers/tests first when already editing for behavior — not a “refactor week” |
-| **One registration manifest** | Keep `PUBLIC_TOOL_NAMES` + `#[tool]` discoverable; thin router OK; do not scatter tool names across crates |
-| **Policy tree** | `searcher/policy/` is already stage-split; more folders need ownership docs, not file count |
-| **No crate split for hygiene** | Avoid `frigg-mcp` / `frigg-rank` microservice factorization without a monorepo benefit case |
-
-Model new composition modules on small callers of existing impls (`impact_bundle` pattern).
+# Frigg operator runbook
 
 ## First checks
 
-1. Confirm the client is connected to the expected Frigg service.
-2. Call `workspace_current` to inspect session-local adoption, the session default repository, compact precise status, compact precise status, and runtime status.
-3. If the repository is not adopted in the current session, call `workspace_attach` with the intended repository and review its `index_lifecycle` and `precise_lifecycle` fields before debugging search quality.
-4. Use `list_repositories` when you need the global known-repository catalog. `workspace_current.repositories` is session-local and can be empty even when `list_repositories` knows about repositories.
+1. Check `tools/list` **in the client that failed**. If `workspace` is missing, [check the connection and tool registration](#connection-and-tool-registration) before rebuilding anything.
+2. Call `workspace` with `{}`. Verify `repository.root_path` and `repository.repository_id`. If the root is wrong or no repository is selected, [select the repository](#select-the-repository).
+3. For stale results, check `index_hint` and [follow `freshness.post_edit.strategy`](#after-an-edit). For missing callers or definitions, check [navigation coverage](#navigation-coverage). If exact search works but natural-language queries miss results, check [hybrid search](#hybrid-search).
 
-## Workspace and index lifecycle
+Use the diagnostic that matches the question:
 
-`workspace_current` is the safest starting point because it reports what this MCP session has adopted. Adoption is separate from global repository discovery: a repository can be known globally but unavailable to repo-aware tools in a session until it is attached.
-
-`workspace_attach` defaults to `index_mode=ensure`. In that mode, Frigg refreshes missing or stale lexical state when possible, waits up to the configured `index_timeout_ms`, and returns `index_lifecycle` so callers can decide whether to search immediately or wait. It creates embeddings afterwards, as the background task `semantic_refresh`.
-
-| State | Meaning | Operator action |
-| --- | --- | --- |
-| `ready` | Attach-time index work is complete enough for the reported repository health. `lexical_ready` and `semantic_ready` show which channels are ready. | Proceed with search/navigation. If semantic is not ready but optional semantic search is disabled, this is expected. |
-| `refreshing` | Index work is active and the attach call returned before it reached a terminal state. | Wait and re-check `workspace_current`, or call `workspace_attach` again with waiting enabled if the client needs a blocking readiness check. |
-| `refresh_queued` | Refresh work was queued but has not started yet, often because another task is active. | Treat results as potentially stale until a later `ready`; inspect `active_tasks` for the in-flight task. |
-| `timeout` | Frigg waited for attach-time work but the timeout elapsed. | Increase `index_timeout_ms`, retry after the active task finishes, or run `workspace_index` if stale state persists. |
-| `failed` | Attach-time refresh failed. `failure_summary` and `recommended_action` explain the failure when available. | Follow `recommended_action`; common actions are rerun reindex, check environment, or use heuristic mode while repairing precise/semantic inputs. |
-| `skipped` | The caller requested `index_mode=skip`, so no attach-time indexing ran. | Use only when stale or missing index state is acceptable. Run `workspace_index` or attach with `ensure` when freshness matters. |
-| `stale` | The index is not ready and no refresh is running or queued, and the caller did not request a skip. Typically seen from `workspace_current` when files changed without watch active. | Run `workspace_index`, or attach with `index_mode=ensure`, to refresh the repository. |
-| `unavailable` | Frigg could not evaluate index lifecycle for this repository. | Verify the repository is attached and storage is accessible, then retry attach or reindex. |
-
-`index_mode=skip` is scoped to lexical and semantic index refresh. It still adopts the repository into the MCP session, returns current health, and may probe or schedule precise-generator execution. Frigg treats ignored `.frigg/` runtime artifacts as outside the source-read-only scope.
-
-Use `workspace_prepare` or `workspace_index` only when you intentionally want to initialize or refresh Frigg state from a client. These tools are confirm-gated because they operate on ignored `.frigg/` state.
-
-## Semantic models (catalog + presets)
-
-Curated embedding-model defaults and storage contract facts live on the MCP policy resource:
-
-- URI: `frigg://policy/semantic-models.json` (`schema_id: frigg.policy.semantic_models.v1`)
-- Peer to language tiers at `frigg://policy/support-matrix.json` (do not confuse the two axes)
-- **models[]**: provider defaults, native dims, pad-to-projection (largest width 1536), offline?, credential env, `reindex_on_change`, known limits
-- **presets[]** (soft intent aliases only — EXP-code-presets C):
-
-| Preset id | Expands to | Notes |
-| --- | --- | --- |
-| `offline-small` | `local` + `all-MiniLM-L6-v2` | Zero-cloud **offline_smoke** MiniLM; still need `FRIGG_SEMANTIC_RUNTIME_ENABLED=true` |
-| `cloud-openai` | `openai` + `text-embedding-3-small` | Requires `OPENAI_API_KEY` |
-| `cloud-google` | `google` + `gemini-embedding-001` | **Credential peer** when `GEMINI_API_KEY` already present (not preferred cloud default) |
-| `openai-compat-selfhost` | `openai_compat` + endpoint + model | Requires full embeddings URL + `FRIGG_OPENAI_COMPAT_API_KEY` |
-
-- Preset `id` is **documentation** (`cli_alias: false`). Set provider+model env/config from `expands_to`. Storage partition identity remains **provider + model strings**, never the preset id alone.
-- **Not** CLI flags (B deferred). **Not** brand embedding vendors like Voyage/Cohere (deferred). **Not** auto local-vs-cloud by key presence (E rejected).
-- **`quality_scores: curated`** — defaults and contract facts. Early multi-repo playbook validation informed defaults; Frigg does not ship a retained public embedding scoreboard.
-- Semantic runtime stays **off by default**; when enabled without a cloud provider, Frigg uses local MiniLM
-
-### Local MiniLM role (`offline_smoke`)
-
-| Fact | Guidance |
+| Question | Check |
 | --- | --- |
-| Role | Default **offline smoke** / zero-key accelerator when semantic is enabled without keys |
-| Model class | General-purpose MiniLM — not a code-specialized embedder; still useful for offline semantic |
-| Agent loop | Hybrid with MiniLM still requires exact `search_text` / `search_symbol` pivots before proof |
-| Embed envelope | Index-time documents get `path:` + `language:` headers; pure source stays in stored `content_text` for excerpts. Template bumps re-hash chunks → run a **full** `frigg index` (not changed-only) so partitions do not mix old/new envelopes |
+| Is the HTTP process responding? | `GET /healthz` on the server that hosts `/mcp`. A successful response says nothing about a particular index. |
+| Which tools and tasks does that process have? | `GET /status` reports `frigg_version`, `runtime.tools_exposed` and `runtime.tool_surface_profile`. Look for the repository ID in `runtime.active_tasks` and `runtime.recent_tasks` when present. The `repositories` list covers startup roots only. |
+| Which repository will this client use? | MCP `workspace` reports the selected repository, its storage and watch lease, and freshness. It can open a repository and start indexing. |
+| What is on disk? | Run `frigg status --json` from the repository root. Read `repositories[].storage.index_state`, `db_path` and any `error`. This does not start a server or take a watch lease. `watch.configured_mode` is not live watch status. |
 
-Catalog: `quality_tier: offline_smoke` on `local-minilm-l6-v2` / preset `offline-small` in `frigg://policy/semantic-models.json`.
+## Connection and tool registration
 
-### Google Gemini role (`credential_peer`)
+`frigg serve` listens at `http://127.0.0.1:37444/mcp` by default. Check the host, port and `/mcp` path on connection errors. If bearer authentication is configured, it also applies to the diagnostic endpoints. Compare `x-frigg-instance-id` across responses if you suspect a restart or different server processes.
 
-| Fact | Guidance |
+**HTTP, MCP `2026-07-28`:** Requests stand alone. Use `server/discover` to check `supportedVersions`. Do not send `initialize` or `Mcp-Session-Id`. For example, to list tools on a default loopback server without authentication:
+
+```bash
+curl -sS http://127.0.0.1:37444/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'Mcp-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/list' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
+    "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities":{}
+  }}}'
+```
+
+For `tools/call`, change both method values, set `Mcp-Name` to the tool name and add `name` and `arguments` alongside `_meta` in `params`. See the [sessionless HTTP examples](../crates/cli/tests/sessionless_http.rs).
+
+**HTTP with a session:** A `404` with `x-frigg-session-recovery: initialize` means the old session is gone. Initialize without the old `Mcp-Session-Id`, reopen the repositories, and rerun searches to get new handles. Do not replay the failed call blindly.
+
+**Tool not found:** A parent agent's tools and cached schema files do not establish that a child agent has a live connection. If only the child lacks Frigg, check the host's MCP registration for that child. Sharing an HTTP process does not register tools in each client. If only one name is missing, compare `tools/list` with `/status` and `frigg://policy/tool-surface.json`. Playbook tools require both a build with `playbook` and the `extended` profile. If the tools are present but the client prefers grep, check the client's routing policy.
+
+## Select the repository
+
+Pass these arguments to `workspace`. Replace `/srv/app` with a path on the server, `ID` with `repository.repository_id` and `KEY` with `close_key` from the response.
+
+| Arguments | Effect |
 | --- | --- |
-| Role | Supported **credential-ecosystem peer** when `GEMINI_API_KEY` is already available |
-| Positioning | Bring-your-key peer — not Frigg’s preferred cloud default over OpenAI |
-| When to choose | Gemini-centric shops / existing Gemini keys |
-| When not | OpenAI-only hosts: leave `provider=openai` or `local`; multi-key is never required |
-| Client | Keep task types + batch + `output_dimensionality` (already first-class); Vertex enterprise path deferred |
-| Catalog quality | Same **curated** bar as other cloud models (no public leaderboard rows) |
+| `{}` | Show the current selection and available roots. Frigg can select a single root or use the server's working directory when no root has been chosen. |
+| `{"path":"/srv/app"}` | Open the Git repository containing this file or directory. Add `"resolve_mode":"direct"` to select the directory itself. Check the returned root and save any `close_key`. |
+| `{"repository_id":"ID"}` | Select an open repository. Use the ID for subsequent status and repository-scoped calls instead of opening the path repeatedly. |
+| `{"close_key":"KEY"}` | Release that opening on the same server and, if applicable, in the same session. Send the key alone. `closing.state` is `closed` or `open_for_other_clients`. `closing.key_already_used: true` means the call changed nothing. |
 
-Catalog: `quality_tier: credential_peer` on `google-gemini-embedding-001` / preset `cloud-google`.
+If Frigg rejects a path outside the authorized roots, check `authorized_roots` in the error and start the server with `--workspace-root` for the intended repository. Repeat the flag for multiple roots. Roots configured this way and the Git root of the server's working directory stay open without a close key.
 
-### OpenAI-compatible endpoints (`provider=openai_compat`)
+- **Sessionless HTTP:** Clients share open roots, not a persistent default. `open_repositories` lists up to ten IDs and paths; `open_repository_total` counts all of them. A search without an ID uses the only open root. With several open, `workspace` with `{}` lists them without selecting one, and an unscoped search fails. Pass `repository_id` even if an earlier request selected that repository. Each path opening that returns a key needs its own close call.
+- **Stdio or an HTTP session:** Check `repositories` and `session_default`. Selecting a repository normally sets the default for later calls. Pass `"set_default":false` to preserve an existing default. Stdio serves one client per process, including for MCP `2026-07-28`.
 
-Use when embeddings speak the OpenAI HTTP protocol but are **not** official OpenAI (vLLM, LM Studio, Azure-compatible deployments, internal gateways).
+Opening a trusted repository can update `.frigg/` and run installed indexers. Frigg allows up to 10 seconds for initial index work, then lets it continue in the background. It publishes lexical results before precise generation finishes. When embeddings are enabled, the background embedding pass waits for precise generation. The client need not wait for either stage to read source.
+
+## After an edit
+
+**Check `index_hint` first.** While the index is being written, `freshness.snapshot.state` can already be `ready`. `search_text` can search the files, but symbol search and navigation may miss results and hybrid ranking may change. Check `workspace` again by ID rather than starting another index run.
+
+Otherwise use `freshness.post_edit.strategy`. The top-level `recommended_action`, `gate_hint` and `fresh_enough_for` summarize this information for older clients.
+
+| Strategy | Action |
+| --- | --- |
+| `use_snapshot` | Use the indexed results. Check any separate navigation or embedding hints. |
+| `use_live_disk_for_touched_files` | Read edited paths with `read_file`. Do not wait for an idle or disabled watcher. For a repository-wide refresh, run `frigg index --changed` at the root. |
+| `wait_for_refresh` | A leased watcher has pending or running work. Wait briefly, then check `workspace` by ID. If this persists, [check the watch logs](#watch-and-storage-recovery). |
+| `run_cli_index` | Inspect `repository.storage.error`. If the index is missing, opening the path can create it. If it remains missing, uninitialized or broken, run `frigg index` at the root. `frigg init` alone does not fill the search index. |
+| `adopt_repo` | Select an open ID or open the repository by path. |
+| `frigg_unavailable` | Restore the service connection and check the repository path and storage access before retrying. |
+
+`freshness.snapshot.state` describes the stored index, not whether watch is running. `freshness.dirty_scope` distinguishes `clean`, `known_changed_paths` and `unknown_repository_dirtiness`. In the last case an empty or absent `freshness.changed_paths_since_snapshot` does **not** mean clean. Treat index results across the repository as potentially stale.
+
+For a particular tool, check `freshness.tool_capabilities[]` for `source_basis`, `availability`, `path_scope` and any `required_recovery`. A live read cannot validate an old match location. On `STALE_HANDLE`, rerun the original search and use the new `result_handle` and `match_id` together. Session-based handles last up to five minutes, with at most 64 cached results. Sessionless matches can expire on source changes, idle cleanup, repository close or server restart.
+
+## Watch and storage recovery
+
+Loopback HTTP enables watch by default. Stdio defaults to `off`; explicitly setting `--watch-mode auto` or `--watch-mode on` enables it. Remote HTTP needs `on`. Use `--watch-mode off` if another process maintains the index.
+
+Check `repository.watch.active` and `repository.watch.lease_count` for the selected root. The process-wide `watch_active` flag alone does not establish that this root is watched. Sessions keep their leases while the repository is open. After 15 minutes without a tool call using the repository, Frigg can release its caches and the shared sessionless watcher. The next sessionless call using the root reacquires the watcher. Background work can delay cleanup but does not reset that timer.
+
+`freshness.continuous.state` distinguishes `mode_off`, `no_lease`, `active`, `debouncing` and `refreshing`. `active` can mean idle. Wait for edits only when `freshness.continuous.can_converge_by_waiting` is true and the strategy says to wait. For watch events in server logs, start the service with `frigg serve --verbose`.
+
+| Symptom | What to check or do |
+| --- | --- |
+| Results lag during edits | The watcher waits for a quiet period (2,000 ms by default; `--watch-debounce-ms` or `FRIGG_WATCH_DEBOUNCE_MS`) before refreshing the manifest for changed files. Edits during a run can queue another pass. A successful refresh can queue a separate semantic pass. |
+| Watch refresh reports `retry` or logs `built-in watch mode refresh failed; retry scheduled` | Inspect the error, refresh class and retry delay. Retries start at 5,000 ms (`--watch-retry-ms` or `FRIGG_WATCH_RETRY_MS`) and double up to 16 times the base delay. |
+| `failed to register watcher` due to directory count | Check the system watch limit (`fs.inotify.max_user_watches` on Linux). Raise it and retry in a minute, or disable watch and refresh manually. |
+| `.frigg/` or `storage.sqlite3` disappears | The watcher schedules one full rebuild after debounce. If it fails with `no_index`, it waits for another change rather than retrying on a timer. Correct the cause and run `frigg index`. |
+| `storage_schema_incompatible` | This also blocks timed retries. Compare CLI and service versions. `frigg index` rebuilds an older index. For a database written by a newer version or another program, identify the writer and preserve the database before replacing it. |
+| `database is locked` | Check competing Frigg processes, tests and refreshes writing `.frigg/storage.sqlite3`. SQLite waits up to `FRIGG_SQLITE_BUSY_TIMEOUT_MS` (default 30,000 ms). Avoid duplicate writers before increasing the timeout. |
+| Database missing but `storage.sqlite3-wal`, `storage.sqlite3-shm` or `storage.sqlite3-journal` remains | Stop all processes using that index, move the remaining SQLite files aside, then run `frigg index`. |
+
+## Navigation coverage
+
+Frigg builds its own SCIP indexes under language directories such as `.frigg/rust/`. Its [built-in resolvers](../crates/cli/src/languages/resolvers.rs) cover Rust, Go, TypeScript, Java and Kotlin, PHP including Blade, Python, Lua, Roc, Nim, Goose and Blood. They read source and manifests without building the project. Frigg can also run an installed external generator for a matching project. Supplied `.scip` or SCIP `.json` files in `.frigg/scip/` take precedence for the languages they cover.
+
+Check `workspace` for `precise_hint` while generation runs. `precise_left_out` identifies languages omitted because the estimated memory cost exceeds the budget. Reduce the input with `precise.generation_excludes` in `.frigg/precise.json` or supply a SCIP artifact. Also check `precise.disabled_generators` and `precise.ingest_excludes` if expected coverage is missing.
+
+Read `mode` on the **navigation response** and check `completeness` separately. A page can be complete even when the underlying index covers only part of the code.
+
+| Mode | Interpretation |
+| --- | --- |
+| `precise` | The lookup used precise data. Check that the selected target is the one you intended. |
+| `precise_partial` | Coverage is incomplete. Verify missing areas against source and check the index for that language. |
+| `heuristic_no_precise` | Frigg inferred matches from source. Check them with `read_file`, `search_symbol` or `search_structural`. |
+| `unavailable_no_precise` | The lookup lacks usable precise data. Do not interpret an empty result as proof that there are no references or callers. |
+
+For call hierarchy, check `availability` when present. `outgoing_calls` marks callees `provisional` even if the caller resolved precisely. Verify the call sites before relying on them.
+
+For generator failures, run `frigg --verbose index` and inspect each generator's tool, output path, artifact count and bytes, duration, failure class, detail and suggested next step. A generator can time out, fail or be missing without failing the whole command. Check the tool's environment and output, then rerun `frigg index`. External tools can execute repository code or write files; install and run them only for trusted projects.
+
+Watch restores missing built-in indexes separately from SQLite. While a session keeps a repository open, Frigg remembers previously active indexes even after idle cache cleanup. A watched source edit can restore them, subject to memory, exclusions and external coverage. A database rebuild or lookup alone does not trigger this recovery, and recovery does not launch external generators.
+
+## Hybrid search
+
+`search_hybrid` ranks candidates. Its compact `ranking_note` indicates when semantic results did not contribute or graph evidence influenced ranking. To diagnose weak recall, repeat the query with `"response_mode":"full"`. Check `metadata.semantic_requested`, `metadata.semantic_status`, `metadata.semantic_reason` and `metadata.channels.semantic`.
+
+| Semantic status | Interpretation and action |
+| --- | --- |
+| `ok` | Retrieval ran. Compare `metadata.semantic_hit_count` with `metadata.semantic_match_count`: hits need not reach the returned results. |
+| `disabled` | Check whether the runtime is enabled and whether the request disabled semantic recall. A channel status of `filtered` also appears as `disabled` in the summary; check the filters and channel reason. |
+| `unavailable` | Check provider configuration and stored embeddings. While `workspace` returns `semantic_hint`, the first embeddings are still being created and ranking proceeds without them. |
+| `degraded` | Semantic evidence may be partial. Check credentials, rate limits, provider errors and index freshness. Use exact text or symbol search in the meantime. |
+
+`semantic_status=strict_failure` is an error, not a channel status. Repair the provider or turn off `FRIGG_SEMANTIC_RUNTIME_STRICT_MODE` if fallback is acceptable. A failed background embedding pass does not undo successful lexical indexing.
+
+### Hybrid graph channel vs navigation graph
+
+`metadata.channels.graph_precise.pipeline` is `hybrid_ephemeral`: ranking expands candidates using stored path projections or temporary file analysis. A match's `graph_mode` can be `projection`, `heuristic_symbol_graph`, `heuristic_implementation` or `unknown`. Mixed evidence reports the less certain recognized source. This is not a call hierarchy. Resolve the symbol with `search_symbol` or `go_to_definition`, then check `find_references` or `incoming_calls` and read the source. Ranking projections and navigation data can go stale independently.
+
+### Semantic models and presets
+
+Semantic search is off by default. Set `FRIGG_SEMANTIC_RUNTIME_ENABLED=true` for both indexing and serving. Without an explicit provider, Frigg uses local MiniLM; the presence of a cloud API key does not select a provider. Remote providers receive the text to embed.
+
+The MCP resource `frigg://policy/semantic-models.json` (`frigg.policy.semantic_models.v1`) lists model defaults, dimensions, credentials and limits. Its presets document settings under `expands_to`; they are not CLI flags or quality scores. For language support, use `frigg://policy/support-matrix.json`.
+
+| Preset | Provider and model | Requirements |
+| --- | --- | --- |
+| `offline-small` | `local`, `all-MiniLM-L6-v2` | No key. Frigg prepares the model on first use. MiniLM is general-purpose; confirm identifiers with exact search. |
+| `cloud-openai` | `openai`, `text-embedding-3-small` | `OPENAI_API_KEY` |
+| `cloud-google` | `google`, `gemini-embedding-001` | `GEMINI_API_KEY` |
+| `openai-compat-selfhost` | `openai_compat`, backend model ID (default `text-embedding-3-small`) | Full embeddings POST URL and a bearer token. |
+
+For `local_model_prepare_failed`, check the download and cache permissions. Set `FRIGG_SEMANTIC_MODEL_CACHE` to select the cache directory. If `HF_HOME` interferes with model loading, unset it and retry.
+
+For an OpenAI-compatible endpoint, supply `FRIGG_OPENAI_COMPAT_API_KEY` through the process environment. Otherwise Frigg falls back to `OPENAI_API_KEY`; avoid sending that key to an unintended endpoint. Replace the example URL and model ID with the backend's values:
 
 ```bash
 export FRIGG_SEMANTIC_RUNTIME_ENABLED=true
 export FRIGG_SEMANTIC_RUNTIME_PROVIDER=openai_compat
 export FRIGG_SEMANTIC_RUNTIME_OPENAI_COMPAT_ENDPOINT=http://127.0.0.1:1234/v1/embeddings
-export FRIGG_OPENAI_COMPAT_API_KEY=<token-or-dummy>
-export FRIGG_SEMANTIC_RUNTIME_MODEL=<backend-model-id>   # when not text-embedding-3-small
+export FRIGG_SEMANTIC_RUNTIME_MODEL=my-embedding-model
 frigg index
 ```
 
-| Setting | Role |
-| --- | --- |
-| Endpoint | **Required** full embeddings **POST** URL (not a bare host) |
-| API key | Bearer: `FRIGG_OPENAI_COMPAT_API_KEY`, else `OPENAI_API_KEY` |
-| Model | Free string; defaults to `text-embedding-3-small` protocol default — set to the backend id |
-| Storage partition | `provider=openai_compat` + model (distinct from `openai`) |
-
-Endpoint is **not** part of the storage key: two different URLs with the same model string share one partition. Reindex after changing model (and treat endpoint swaps carefully if vector spaces differ).
-
-After changing provider or model, run `frigg index` for a semantic pass.
+Run a full `frigg index` after enabling semantic search, changing provider or model, or upgrading the `path:` and `language:` headers Frigg adds to documents before embedding. `--changed` can leave untouched chunks using the old format. Stored excerpts remain source text. Restart the service with the same semantic settings.
 
 ### What “dimensions” and “padding” mean
 
-Semantic vectors are stored at the model's own width, in the ordinary table
-`semantic_chunk_embedding`. A search compares the query with every stored vector of the active
-model, so there is no separate vector index to repair. `frigg index --validate-embeddings` checks
-that every chunk has an embedding that can be compared.
+Frigg stores each vector at its native width in SQLite's `semantic_chunk_embedding` table. `native_dimensions` is the returned or requested width (384 for MiniLM, 1,536 requested for Gemini). `projection_dimensions` is the maximum supported width, 1,536. For shorter vectors, `pad_to_projection` means missing coordinates count as zeros during comparison. This preserves cosine similarity; it does not add information.
 
-| Concept | Meaning |
-| --- | --- |
-| **Real / native dimensions** | What the model actually outputs (or Frigg requests from the API). Catalog field: `native_dimensions` on each model. **Never** the padded length. |
-| **Projection dimensions** | Largest width Frigg stores, and the width of query vectors: `DEFAULT_VECTOR_DIMENSIONS` = **1536**. Catalog field: top-level `projection_dimensions`. Longer vectors are rejected. |
-| **Pad** | If native &lt; projection, the missing dimensions count as zeros when vectors are compared. `pad_to_projection: true` only then. This does not change the cosine and is **not** a quality upgrade. |
+Search compares vectors within a `(repository_id, provider, model)` partition. The endpoint URL is not part of that key. If a replacement backend produces incompatible vectors, use a distinct model ID rather than mixing them under the old name.
 
-**Vectors without a direction:** An embedding that contains only zeros cannot be compared with a query. Frigg refuses to store it, and the semantic pass fails with the name of the chunk.
+There is no separate vector index to repair. `frigg index --validate-embeddings` checks after indexing that every chunk has a usable embedding. Empty, non-finite, all-zero and oversized vectors are rejected. Check the reported chunk and provider output.
 
-**Cosine / partitions:** Similarity is only meaningful **within** a `(repository_id, provider, model)` partition. MiniLM rows are not mixed with OpenAI rows in one head. Switching provider/model requires a semantic reindex (`frigg index`); partitions do not auto-heal.
+## Maintainer guidance
 
-**Agent-facing JSON** (`frigg://policy/semantic-models.json`): model rows expose **real** `native_dimensions` only (e.g. MiniLM **384**). They do **not** report 1536 as the model size.
+### When to grow the public MCP surface
 
-## Hybrid graph channel vs navigation graph
+Prefer a skill that combines existing search, navigation and read tools. Fix ranking or policy errors internally and verify them with evaluations for the affected languages. Add a public tool only when a sequence of calls cannot share the required handles or recovery budget. Follow [the `impact_bundle` pattern](../crates/cli/src/mcp/server/navigation_tools/impact_bundle.rs): compose existing implementations rather than duplicating them for each workflow.
 
-Hybrid `search_hybrid` can score paths via a **graph channel**. That channel shares
-relation vocabulary with MCP navigation (`SymbolGraph`, `RelationKind` in
-`crates/cli/src/graph`) but is a **separate runtime pipeline**:
+### When to split large modules
 
-| Surface | What it is | What it is not |
-| --- | --- | --- |
-| Hybrid graph channel | Ranking-time expansion from lexical seeds (durable path projections and/or ephemeral file analysis) | Not `incoming_calls` / `go_to_definition` / SCIP call hierarchy |
-| MCP navigation tools | Target resolution → precise and/or heuristic nav edges | Not hybrid fusion scores |
-
-Agent-facing honesty (EXP-nav-hybrid-graph-channel):
-
-- Compact `ranking_note` may include `hybrid graph is ranking signal (not nav call edges)` when graph contributed.
-- Per-match `graph_mode` when graph sources exist: `projection` | `heuristic_symbol_graph` | `heuristic_implementation` | `unknown` (lowest-confidence wins if mixed).
-- Full `response_mode` channel metadata for `graph_precise` includes `pipeline: hybrid_ephemeral` + note.
-- After hybrid graph neighbors: prove with `search_symbol` / `find_references` / `incoming_calls`, not rank-1 alone.
-
-Post-edit: hybrid projections and precise nav caches can both go stale independently — check workspace freshness for both search and nav.
-
-## Semantic degraded mode
-
-Semantic retrieval is optional. When disabled or unavailable, Frigg still searches with lexical, path/witness, graph, symbol, and structural evidence. `search_hybrid` reports semantic participation in its execution note and channel health.
-
-| Semantic status | Meaning | Operator action |
-| --- | --- | --- |
-| `ok` | Semantic retrieval participated successfully. | No action needed. |
-| `disabled` | Semantic runtime is not enabled or this query did not request semantic recall. | Expected unless semantic search was intended; enable semantic runtime and reindex if needed. |
-| `unavailable` | Semantic retrieval could not run, for example because provider configuration or stored semantic state is missing. | Check semantic environment variables and run `frigg reindex` or `workspace_index` after enabling semantic search. |
-| `degraded` | Semantic retrieval was requested but fell back or returned partial/no semantic evidence while other channels remained usable. This is not the same as a hard failure. | Treat the answer as lexical/graph-grounded. Inspect `semantic_reason`, provider credentials, rate limits, and semantic index freshness. Reindex after provider recovery if stored embeddings are stale. |
-| `filtered` | Semantic results were filtered out by query or channel policy. | Usually no operator action; adjust query or filters if semantic recall was expected. |
-| `strict_failure` error | Strict semantic mode converts semantic provider failures into user-visible errors. | Disable strict mode for graceful fallback, or repair the provider/configuration before retrying. |
-
-A degraded semantic state means Frigg remains usable, but natural-language recall may be weaker. Operators should distinguish this from `failed` lifecycle states, where an indexing or generation task did not complete successfully.
-
-## Precise partial and failure states
-
-Precise navigation comes from optional SCIP artifacts and best-effort automatic generators. **Precise is an optional accelerator, not the product core.** Frigg keeps working without precise data by using Tree-sitter, source-backed heuristics, lexical search, and structural tools. Agents should treat heuristic `NavigationMode` as valid Frigg. Installing `scip-*` / language-server toolchains is a **host/environment** concern — Frigg does not own or ship generator installers. Prefer non-blocking attach: search and heuristic nav remain usable while generation runs in the background; do not block the default agent loop on generators.
-
-`workspace_current.precise`, `workspace_attach.precise`, and `workspace_attach.precise_lifecycle` are the compact operator surfaces. Explicit diagnostics expose lower-level `health.scip`, `health.precise_ingest`, and `health.precise_generators` details. The generator scorecard includes discovery state, tool/version, expected artifact path, repo-local writes/executions/patch risk, last generation duration, artifact counts/bytes, failure class, and recommended action.
-
-| Precise state | Meaning | Operator action |
-| --- | --- | --- |
-| `ok` | Precise artifacts were available and ingested with usable coverage. | Prefer precise navigation tools; no action needed. |
-| `partial` | Some precise data was ingested, but coverage is incomplete. Navigation may mix precise hits with heuristic fallback. | Use precise results when present, but verify with `read_file`, `search_symbol`, or structural search. Check sampled ingest failures and generator output if missing areas matter. |
-| `failed` | Precise generation or ingest failed. `failure_tool`, `failure_class`, `failure_summary`, and `recommended_action` identify the likely cause when available. | Follow the recommended action: install missing tools, check environment, rerun reindex, or use heuristic mode until upstream tool failures are fixed. |
-| `unavailable` | No usable precise source is available for this repository or language. | This is expected for unsupported layouts, missing optional artifacts, and repositories with more Java and Kotlin code than Frigg makes an index of. Use heuristic/source-backed navigation or provide `.frigg/scip/` artifacts. |
-
-Precise lifecycle phases describe generation timing separately from the compact state: `running` and `timeout` mean generation may still be in progress or incomplete, while `failed` means it reached a terminal failure. `wait_for_precise=true` on `workspace_index` waits for a terminal phase when possible; `wait_for_precise=false` skips only that wait and leaves generator scheduling behavior unchanged. Attach starts the generators and does not wait for them; with semantic search on, the background semantic refresh starts after they end. While a generator runs, `workspace` returns a `precise_hint`. When Frigg leaves a language out because a run would take too much memory, it returns `precise_left_out` instead.
-
-## Watch retries
-
-Built-in watch mode runs behind **`frigg serve` (HTTP)** and keeps a repository fresh while an MCP session has adopted it, or for 15 minutes after the last request of a client without a session. Full post-edit freshness is an **HTTP + watch lease** contract. **Stdio** sessions are a valid single-client mode; transport defaults set **`WatchMode::Off`** for stdio, so they often report `watch_status.reason=mode_off` — that is expected, not a ranking defect. Explicit `--watch-mode auto|on` can enable watch on stdio; multi-client freshness still prefers HTTP + leases. Prefer path-scoped live-disk after edits on default stdio, or run shared work over loopback HTTP. A file event queues a changed-only manifest refresh after the debounce delay. When semantic runtime is enabled, a successful manifest refresh may queue a semantic follow-up refresh.
-
-If a watch refresh fails with a retryable error, Frigg logs `built-in watch mode refresh failed; retry scheduled`, marks the refresh pending again, and waits `watch.retry_ms` before retrying. The default retry delay is controlled by `--watch-retry-ms` or `FRIGG_WATCH_RETRY_MS`.
-
-When the watcher sees the database or `.frigg/` disappear, it queues one full rebuild after the normal debounce delay. A failed rebuild with reason `no_index` waits for a file change instead of retrying on a timer. If `storage.sqlite3` is missing but `storage.sqlite3-wal`, `storage.sqlite3-shm` or `storage.sqlite3-journal` remains, another process may still be using it. Stop all processes using that index, move the remaining SQLite files aside, then run `frigg index`.
-
-Precise navigation recovers separately. While a session keeps the repository open, Frigg remembers which built-in indexes it used, even after freeing idle caches. The next watched edit to a source file restores missing indexes for those languages, subject to the current memory limit, disabled generators and coverage by other indexes. A database rebuild or a lookup alone does not start recovery. Frigg does not launch external generators for recovery. If a restore fails, correct the cause and run `frigg index`.
-
-If the failure cause is `database is locked`, another Frigg process, test, or stale in-flight refresh is holding SQLite's writer lock on `.frigg/storage.sqlite3`. Frigg waits up to `FRIGG_SQLITE_BUSY_TIMEOUT_MS` before surfacing that error; the default is 30000 ms. For test-heavy local development, increase that value or disable built-in watch mode while tests are writing the same repository storage.
-
-| Watch condition | Meaning | Operator action |
-| --- | --- | --- |
-| Debouncing | A file event was observed and Frigg is waiting for the debounce window before refreshing. | Wait for the debounce interval; this is normal during active edits. |
-| Refreshing | A manifest or semantic follow-up refresh is running. | Search may briefly reflect the previous snapshot. Re-check after the task finishes. |
-| Retrying | The previous refresh failed and the scheduler has a retry deadline. | Check logs for the failure cause, verify storage/provider/tool availability, and wait for the next retry or run a manual `workspace_index` after fixing the cause. |
-| Re-run requested | Another event arrived while a refresh was active. | Frigg will queue another refresh after the active one succeeds. No manual action unless the queue never drains. |
-
-Turn watch mode off with `--watch-mode off` when an external watcher already maintains Frigg state, to avoid duplicate refresh work.
-
-## MCP registration vs Frigg product faults (FUT-003)
-
-Classify before filing a Frigg product bug:
-
-| Symptom | Class | Owner | Operator action |
-| --- | --- | --- | --- |
-| Frigg absent from live `tools/list` in a Task/subagent while parent still has Frigg (often surfaces as `Tool not found` on a known Frigg tool) | **Harness MCP registration / inheritance** | Host harness (Claude Task, Cursor agent, etc.) | (1) Re-probe live tools on the child; shell/Grep fallback is correct for that spawn. (2) Fix host MCP inheritance / child MCP config so the child actually receives Frigg. **Not** a ranking, hybrid, or index bug. |
-| Schema/descriptor files under host `mcps/frigg/tools/` exist but agent cannot call Frigg | Same — **schema on disk ≠ runtime registration** | Host | Do not treat descriptors as proof Frigg is live; re-check `tools/list`. |
-| HTTP connect refused / timeout to `127.0.0.1:37444/mcp` | Transport / process | Operator | Start `frigg serve`; verify port and adopt MCP URL. |
-| Frigg tools present; weak/wrong hits | Search / index / ranking | Frigg product | Use this runbook’s workspace, semantic, and precise sections. |
-| Grep-first while Frigg tools are registered | Host tool-order preference | Host / soft policy | Soft hooks and skill only; Frigg does not hide Grep (see harness policy pack). |
-| `Tool not found` for an invented / extended-only name while other Frigg tools work | Surface honesty / profile | Agent / config | Use live `tools/list` / `runtime.tools_exposed`; not FUT-003 inheritance. |
-
-**Wontfix product (FUT-003):** Guaranteeing third-party subagent MCP inheritance, controlling built-in Grep order, or failing Frigg CI because a host Task tool flaked. (Dogfood hosts may include Grok-class agents; the boundary is harness reliability, not a single vendor.)
-
-**When multi-client work matters:** After each spawn has Frigg registered, prefer loopback HTTP + `frigg serve` so clients share one runtime. Shared HTTP does **not** create registration on a child that never received Frigg tools.
-
-Agents should **probe-on-spawn** (skill language): verify Frigg via live `tools/list` (or a successful Frigg call) for *this* Task/subagent — not parent tools or on-disk descriptors.
-
-## Quick diagnosis map
-
-- Search results are stale: inspect `workspace_current`, then attach with `index_mode=ensure`; if lifecycle is `refreshing`, `refresh_queued`, or `timeout`, wait or run `workspace_index`.
-- Natural-language recall is weak but text search works: inspect semantic status. `degraded` means fallback is active; repair provider/configuration or semantic freshness if semantic recall is required.
-- Definition/reference jumps are incomplete: inspect `workspace_current.precise` and `health.precise_ingest`. `partial` means verify hits and fill missing SCIP coverage if needed.
-- Precise tools fail outright: inspect `failure_class` and `recommended_action`, then install tools, fix environment, or rerun reindex.
-- Watch does not appear current: check whether an active session has adopted the repository, or a client without a session has used it in the last 15 minutes, then inspect logs for retry-scheduled messages and the configured retry/debounce intervals.
-- `Tool not found` / Frigg missing only on Task children: see **MCP registration vs Frigg product faults** above — harness inheritance, not search quality.
+- Split when unrelated changes repeatedly collide, not at a line-count threshold. For example, separate hybrid result presentation from exact-match assistance. Extract pure helpers and tests first while working on the behavior.
+- Keep [`PUBLIC_TOOL_NAMES`](../crates/cli/src/mcp/types.rs), the [`#[tool]` registrations](../crates/cli/src/mcp/server.rs) and [profile filtering](../crates/cli/src/mcp/tool_surface.rs) easy to trace. Keep routing thin and update [freshness classifications](../crates/cli/src/mcp/server/workspace_freshness.rs) for new tools.
+- Keep [search policy](../crates/cli/src/searcher/policy/) organized by ranking stage. Document which stage owns a rule before adding another directory. Split out a crate only when it provides a concrete benefit across the workspace.
