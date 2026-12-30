@@ -45,15 +45,22 @@ impl Deref for Args {
     }
 }
 
-impl From<Vec<Ty>> for Args {
-    fn from(mut types: Vec<Ty>) -> Self {
-        if types.is_empty() {
+impl Args {
+    fn bounded(mut types: impl AsMut<[Ty]> + Into<Arc<[Ty]>>) -> Self {
+        let slice = types.as_mut();
+        if slice.is_empty() {
             return Self::default();
         }
-        if are_large(types.iter()) {
-            types.fill(Ty::Unknown);
+        if are_large(slice.iter()) {
+            slice.fill(Ty::Unknown);
         }
         Self(Some(types.into()))
+    }
+}
+
+impl From<Vec<Ty>> for Args {
+    fn from(types: Vec<Ty>) -> Self {
+        Self::bounded(types)
     }
 }
 
@@ -65,7 +72,7 @@ impl From<&[Ty]> for Args {
 
 impl<const COUNT: usize> From<[Ty; COUNT]> for Args {
     fn from(types: [Ty; COUNT]) -> Self {
-        Vec::from(types).into()
+        Self::bounded(types)
     }
 }
 
@@ -224,6 +231,9 @@ impl Bound {
 }
 
 fn change_all(list: &Args, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Args> {
+    if let [ty] = &**list {
+        return ty.change(change).map(|new| [new].into());
+    }
     let mut changed: Option<Vec<Ty>> = None;
     for (index, ty) in list.iter().enumerate() {
         if let Some(new) = ty.change(change) {
