@@ -239,7 +239,10 @@ pub(crate) trait NodeExt<'t>: Sized {
     fn text(self, source: &str) -> &str;
     fn place(self) -> Span;
     /// Named children excluding grammar extras such as comments.
-    fn parts(self) -> Vec<Node<'t>>;
+    fn iter_parts(self) -> impl Iterator<Item = Node<'t>>;
+    fn parts(self) -> Vec<Node<'t>> {
+        self.iter_parts().collect()
+    }
     fn part(self, kind: Kind) -> Option<Node<'t>>;
     /// Tests only anonymous tokens among direct children.
     fn has_token(self, token: &str) -> bool;
@@ -269,10 +272,8 @@ impl<'t> NodeExt<'t> for Node<'t> {
         }
     }
 
-    fn parts(self) -> Vec<Node<'t>> {
-        self.named_children()
-            .filter(|child| !child.is_extra())
-            .collect()
+    fn iter_parts(self) -> impl Iterator<Item = Node<'t>> {
+        self.named_children().filter(|child| !child.is_extra())
     }
 
     fn part(self, kind: Kind) -> Option<Node<'t>> {

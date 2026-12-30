@@ -433,7 +433,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         {
             return;
         }
-        for part in node.parts() {
+        for part in node.iter_parts() {
             self.add_unseen(text, part, seen, references);
         }
         if node.k() == Kind::TokenTree {

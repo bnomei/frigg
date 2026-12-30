@@ -1173,7 +1173,7 @@ impl ItemReader<'_> {
                 return self.read(node, Some(index), owner);
             }
         }
-        for part in node.parts() {
+        for part in node.iter_parts() {
             if !matches!(
                 part.k(),
                 Kind::TokenTree | Kind::StringLiteral | Kind::AttributeItem
