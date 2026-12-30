@@ -19,6 +19,7 @@ static TEST_MENTION_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
         crate::path_class::JVM_TEST_SOURCE_ROOT,
         r"(?:^|[/_])tests?\.(?:go|blood|goose|rs|py)$",
         r"(?:^|/)test_[^/]+\.py$",
+        r"_spec\.lua$",
         r"\.(?:test|spec)\.[cm]?[jt]sx?$",
     ];
     regex::Regex::new(&roots.join("|")).expect("valid test path regex")

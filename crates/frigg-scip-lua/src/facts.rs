@@ -100,6 +100,8 @@ stored! {
         pub entity: EntityId,
         /// A same-named field can expose this local to other files.
         pub is_shared: bool,
+        /// Includes writes of scalars such as `nil`, which `values` omits.
+        pub is_reassigned: bool,
         /// A conditional initializer writes this local back to its source field.
         pub writes_back: bool,
     }
@@ -237,6 +239,10 @@ stored! {
         /// Function zero represents the entire file.
         pub(crate) functions: Vec<Function>,
         pub(crate) returns: Vec<Returned>,
+        /// Includes bare returns, which contribute no expressions to `returns`.
+        pub(crate) module_returns: u32,
+        /// Local function named by the final, unconditional `return`, if any.
+        pub(crate) function_export: Option<LocalId>,
         /// Module table literals paired with the `@type` on their return statement.
         pub(crate) contracts: Vec<(ExprId, TypeId)>,
         pub(crate) tables: Vec<Table>,
@@ -305,10 +311,13 @@ impl Facts {
     }
 
     /// Only a single direct function assignment qualifies.
-    pub(crate) fn is_function(&self, local: LocalId) -> bool {
-        match self.values[self.locals[local as usize].values.range()] {
-            [value] => matches!(self.exprs[value as usize], Expr::Function(_)),
-            _ => false,
+    pub(crate) fn assigned_function(&self, local: LocalId) -> Option<FunctionId> {
+        let [value] = self.values[self.locals[local as usize].values.range()] else {
+            return None;
+        };
+        match self.exprs[value as usize] {
+            Expr::Function(id) => Some(id),
+            _ => None,
         }
     }
 
@@ -433,6 +442,7 @@ impl Facts {
                     && types(function.types)
             })
             && self.returns.iter().all(|returned| expr(returned.value))
+            && self.function_export.is_none_or(local)
             && self.contracts.iter().all(|&(table, contract)| {
                 matches!(self.exprs.get(table as usize), Some(Expr::Table(_))) && ty(contract)
             })

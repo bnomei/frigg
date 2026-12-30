@@ -242,6 +242,7 @@ impl SymbolGraph {
                 && language == Some(SymbolLanguage::Kotlin)
                 && kind == Some("function")
                 && is_jvm(selected.symbol);
+            let roc_pattern = language == Some(SymbolLanguage::Roc) && kind == Some("field");
             let alternatives = kotlin_function
                 || matches!(
                     (kind, language),
@@ -262,23 +263,33 @@ impl SymbolGraph {
                 if (other.start_line, other.start_column) != start {
                     break;
                 }
+                let shared_binding = is_local(other.symbol) != is_local(selected.symbol);
+                // A Roc record pattern reads a field and declares a local at the same span.
+                let binds_local =
+                    roc_pattern && is_local(other.symbol) && is_definition(other.roles);
                 if other.symbol != selected.symbol
-                    && (StoredOccurrence {
-                        symbol: selected.symbol,
-                        ..other
-                    }) == selected
+                    && (other.end_line, other.end_column)
+                        == (selected.end_line, selected.end_column)
+                    && (other.roles == selected.roles || binds_local)
                     && is_selectable(precise, other.symbol)
-                    && (is_local(other.symbol) != is_local(selected.symbol)
+                    && (shared_binding
                         || alternatives && precise.symbol_labels[other.symbol as usize] == labels)
                 {
-                    // Calling a destructured TypeScript callback also references its
-                    // returned property. A cursor on the bare name selects the binding.
-                    if is_local(other.symbol)
-                        && SymbolLanguage::TypeScript.matches_path(Path::new(path))
+                    // Calls through a local alias can also reference the exported function.
+                    // A cursor on the bare name selects its binding.
+                    if matches!(
+                        language,
+                        Some(SymbolLanguage::TypeScript | SymbolLanguage::Lua)
+                    ) && shared_binding
                         && self.is_file_of_own_index(repository_id, path)
                     {
+                        let binding = if is_local(other.symbol) {
+                            other.symbol
+                        } else {
+                            selected.symbol
+                        };
                         return precise
-                            .symbol_record(repository_id, other.symbol)
+                            .symbol_record(repository_id, binding)
                             .into_iter()
                             .collect();
                     }

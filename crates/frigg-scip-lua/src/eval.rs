@@ -293,7 +293,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    fn spend(&mut self, steps: usize) -> bool {
+    pub(crate) fn spend(&mut self, steps: usize) -> bool {
         self.work = self.work.saturating_sub(steps);
         self.work > 0
     }

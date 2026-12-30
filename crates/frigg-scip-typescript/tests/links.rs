@@ -691,6 +691,64 @@ export function coordinator() {
 }
 
 #[test]
+fn interface_methods_keep_the_contract_and_only_follow_the_actual_factory() {
+    links(&[
+        (
+            "tables.ts",
+            "\
+export interface Table { findOffset(n: number): number; find(n: number): number }
+export function createTable(text: string): Table {
+  function findOffset(n: number) { return n + text.length }
+  function find(n: number) { return n }
+  return { find, findOffset }; // findOffset = Table#findOffset(). & createTable().findOffset().
+}
+export function alternate(): Table {
+  function findOffset(n: number) { return -n }
+  function find(n: number) { return n }
+  return { find, findOffset };
+}
+",
+        ),
+        (
+            "use.ts",
+            "\
+import { createTable as make, alternate, type Table } from './tables';
+export function pick() {
+  const { findOffset: offset } = make('');
+  offset(0); // offset = local 0 & Table#findOffset(). & createTable().findOffset().
+}
+interface Other { findOffset(n: number): number }
+declare function pass(table: Table): void;
+export function check(input: Table, other: Other) {
+  let table = make('abc');
+  const read = table.findOffset; // findOffset = Table#findOffset().
+  table.find(1); // find = Table#find(). & createTable().find().
+  table.findOffset(2); // findOffset = Table#findOffset(). & createTable().findOffset().
+  [1].map(n => table.findOffset(n)); // findOffset = Table#findOffset(). & createTable().findOffset().
+  make('').findOffset(3); // findOffset = Table#findOffset(). & createTable().findOffset().
+  const second = alternate();
+  second.findOffset(4); // findOffset = Table#findOffset(). & alternate().findOffset().
+  input.findOffset(5); // findOffset = Table#findOffset(). & ?
+  other.findOffset(6); // findOffset = Other#findOffset().
+  const escaped = make('');
+  pass(escaped);
+  escaped.findOffset(7); // findOffset = Table#findOffset(). & ?
+  function replace() { changed = alternate(); }
+  let changed = make('');
+  replace();
+  changed.findOffset(8); // findOffset = Table#findOffset(). & ?
+  let saved: Table;
+  (saved = make('')).findOffset(9); // findOffset = Table#findOffset(). & ?
+  let overwritten = make('');
+  overwritten.findOffset = n => 2 * n;
+  overwritten.findOffset(10); // findOffset = Table#findOffset(). & ?
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn renamed_callback_hints_open_only_the_target_spelling_at_the_written_call() {
     let files = texts(&[
         (

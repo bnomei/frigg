@@ -15,7 +15,7 @@ pub(crate) struct Keys {
     classes: FxHashMap<Name, Key>,
     tables: FxHashMap<Val, Key>,
     fields: FxHashMap<(Val, Name), Key>,
-    /// Locals exported through same-named table fields.
+    /// Locals exported directly or through same-named table fields.
     locals: FxHashMap<(u32, LocalId), Key>,
 }
 
@@ -47,8 +47,8 @@ impl Keys {
                 out.classes.entry(name).or_insert_with(add);
             }
             for (local, known) in (0..).zip(&facts.locals) {
-                if known.is_shared {
-                    let suffix = match facts.is_function(local) {
+                if known.is_shared || facts.function_export == Some(local) {
+                    let suffix = match facts.assigned_function(local).is_some() {
                         true => Suffix::Method,
                         false => Suffix::Term,
                     };

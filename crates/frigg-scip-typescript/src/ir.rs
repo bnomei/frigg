@@ -237,7 +237,8 @@ pub(crate) mod flags {
     pub(crate) const RETURNED: u32 = 1 << 25;
     /// A const arrow or receiver-independent function declaration in a returned property.
     pub(crate) const RETURNED_FUNCTION: u32 = 1 << 26;
-    /// Local `const x = make()` or `const { x } = make()` with a direct call initializer.
+    /// Local `const`/`let` identifier or `const` pattern initialized by a direct call.
+    /// Consumers must also rule out reassignment.
     pub(crate) const CALL_RESULT: u32 = 1 << 27;
     /// A returned binding wrapping an arrow. The wrapper still needs resolution.
     pub(crate) const RETURNED_WRAPPER: u32 = 1 << 28;
@@ -710,7 +711,11 @@ pub(crate) enum Mention {
     /// A receiver used only to read a property or invoke a member.
     Receiver(u32),
     /// The name in a direct `name()` or `receiver.name()` invocation.
-    Callee(u32),
+    Callee {
+        expr: u32,
+        /// Only `make().name()`, not `(saved = make()).name()` which lowers to the same value.
+        on_call: bool,
+    },
     /// `new` can reference both the class and its constructor.
     Constructed(u32),
     /// [`Type::Name`] or [`Type::Qualified`], used as a type or as the namespace of one.

@@ -542,8 +542,8 @@ pub(crate) fn navigation_query_hint_from_source(
     Some(hint)
 }
 
-/// One-based byte column and spelling of the field declared by this `pub` or `pub(...)`.
-pub(crate) fn field_after_visibility<'a>(
+/// One-based byte column and spelling of a visible field or a simple `let` binding.
+pub(crate) fn name_after_keyword<'a>(
     path: &Path,
     source: &'a str,
     line: usize,
@@ -555,17 +555,24 @@ pub(crate) fn field_after_visibility<'a>(
         .parse(source)?;
     // Look inside the keyword, not at the inclusive end of a preceding comment.
     let keyword = rust_focus_node_for_offset(tree.root_node(), offset + 1);
-    let visibility = keyword.parent()?;
-    let field = visibility.parent()?;
-    if keyword.kind() != "pub"
-        || keyword.start_byte() != offset
-        || visibility.kind() != "visibility_modifier"
-        || field.kind() != "field_declaration"
-        || field.has_error()
-    {
+    if keyword.start_byte() != offset {
         return None;
     }
-    let name = field.child_by_field_name("name")?;
+    let parent = keyword.parent()?;
+    let name = match (keyword.kind(), parent.kind()) {
+        ("pub", "visibility_modifier") => {
+            let field = parent.parent()?;
+            if field.kind() != "field_declaration" || field.has_error() {
+                return None;
+            }
+            field.child_by_field_name("name")?
+        }
+        ("let", "let_declaration") if !parent.has_error() => {
+            let binding = parent.child_by_field_name("pattern")?;
+            (binding.kind() == "identifier").then_some(binding)?
+        }
+        _ => return None,
+    };
     let start = name.start_position();
     (start.row + 1 == line).then_some((start.column + 1, name.utf8_text(source.as_bytes()).ok()?))
 }

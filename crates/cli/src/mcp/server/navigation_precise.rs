@@ -669,15 +669,21 @@ impl FriggMcpServer {
         if !path.ends_with(".gradle.kts") && !path.ends_with(".kt") {
             return None;
         }
-        // Check the whole chain containing the cursor, not just its last word.
+        // A Kotlin field can have a following call. Gradle catalog aliases can span dots.
         let offset = byte_offset_for_line_column(source, line, column)?;
         let boundary = |c: char| !c.is_alphanumeric() && !matches!(c, '.' | '_' | '$');
-        let end = offset + source.get(offset..)?.split(boundary).next()?.len();
+        let kotlin = path.ends_with(".kt");
+        let end = offset
+            + source
+                .get(offset..)?
+                .split(|c| boundary(c) || (kotlin && c == '.'))
+                .next()?
+                .len();
         let chain = source[..end].rsplit(boundary).next()?;
         if chain.rsplit('.').next()? != name || !(end - name.len()..end).contains(&offset) {
             return None;
         }
-        if path.ends_with(".kt") {
+        if kotlin {
             let receiver = chain.rsplit_once('.')?.0;
             if !matches!(
                 receiver,
@@ -940,15 +946,23 @@ impl FriggMcpServer {
             // A word in a comment, literal or embedded code is not the enclosing declaration.
             let language = SymbolLanguage::from_path(&file)?;
             if language == SymbolLanguage::Kotlin {
-                // Implicit lambda parameters and backing fields have no declaration span.
-                // Explicit bindings with these names already resolved in the precise graph.
                 let text = Self::read_source_line_for_navigation(&corpus.root, &file, line).ok()?;
                 let offset = byte_offset_for_line_column(&text, 1, column)?;
-                if !text.as_bytes().get(offset)?.is_ascii_alphabetic() {
+                let identifier = |ch: char| ch == '_' || ch.is_alphanumeric();
+                let suffix = text.get(offset..)?;
+                if !suffix.starts_with(identifier) {
                     return None;
                 }
-                return Self::identifier_token_around_offset(&text, offset)
-                    .filter(|name| matches!(name.as_str(), "it" | "field"));
+                // Package segments have no declaration span. A class or imported member
+                // with a precise link already resolved before this fallback.
+                let rest = suffix.trim_start_matches(identifier);
+                let prefix = text[..offset].trim_end_matches(identifier);
+                let name = &text[prefix.len()..text.len() - rest.len()];
+                let directive = prefix.split_whitespace().next();
+                return (matches!(name, "it" | "field")
+                    || directive == Some("package")
+                    || directive == Some("import") && rest.trim_start().starts_with('.'))
+                .then(|| name.to_owned());
             }
             if language == SymbolLanguage::Rust && resolved.is_err() {
                 // A comment outside any symbol has no navigation anchor to correct.
@@ -959,6 +973,7 @@ impl FriggMcpServer {
                 SymbolLanguage::Nim
                     | SymbolLanguage::Blade
                     | SymbolLanguage::Php
+                    | SymbolLanguage::Python
                     | SymbolLanguage::Rust
                     | SymbolLanguage::Blood
                     | SymbolLanguage::TypeScript
@@ -1052,7 +1067,7 @@ impl FriggMcpServer {
                             matches!(parent.kind(), "switch_case" | "switch_default")
                         });
                     }
-                    // Blood's `string` also contains code. Match its literal fragments only.
+                    // Interpolated strings also contain code. Only match the literal fragments.
                     matches!(
                         (language, node.kind()),
                         (
@@ -1061,6 +1076,10 @@ impl FriggMcpServer {
                                 | "raw_string_literal"
                                 | "interpreted_string_literal"
                         ) | (SymbolLanguage::Php, "string" | "string_content")
+                            | (
+                                SymbolLanguage::Python,
+                                "string_start" | "string_content" | "comment"
+                            )
                             | (
                                 SymbolLanguage::TypeScript,
                                 "string" | "string_fragment" | "comment"

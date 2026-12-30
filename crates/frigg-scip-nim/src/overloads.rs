@@ -148,6 +148,10 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
             block += 1;
             block - 1
         } else {
+            // Named arguments can precede positional ones in any order.
+            while is_given.get(next) == Some(&true) && !is_list(&parameters[next].ty) {
+                next += 1;
+            }
             let place = next;
             let parameter = parameters.get(place);
             if parameter.is_some_and(|parameter| is_list(&parameter.ty)) {

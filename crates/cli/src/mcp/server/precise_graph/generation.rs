@@ -121,6 +121,8 @@ impl FriggMcpServer {
                     "jsconfig.json",
                     "src/index.ts",
                     "src/index.tsx",
+                    "src/index.mts",
+                    "src/index.cts",
                 ],
                 output_artifact_name: "typescript.scip",
                 stdout_artifact_fallback: false,
@@ -658,6 +660,8 @@ impl FriggMcpServer {
             SymbolLanguage::TypeScript => {
                 normalized.ends_with(".ts")
                     || normalized.ends_with(".tsx")
+                    || normalized.ends_with(".mts")
+                    || normalized.ends_with(".cts")
                     || normalized.ends_with(".js")
                     || normalized.ends_with(".jsx")
                     || normalized.ends_with(".mjs")

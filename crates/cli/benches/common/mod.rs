@@ -197,6 +197,8 @@ fn is_symbol_source_path(path: &Path) -> bool {
             "rs" | "php"
                 | "ts"
                 | "tsx"
+                | "mts"
+                | "cts"
                 | "py"
                 | "go"
                 | "kt"

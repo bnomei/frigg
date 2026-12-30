@@ -184,6 +184,7 @@ pub(in crate::searcher) fn is_test_support_path(path: &str) -> bool {
             || is_named_test_script_path(normalized)
             || is_test_harness_path(normalized)))
         || normalized.ends_with("_test.go")
+        || normalized.ends_with("_spec.lua")
         || normalized.ends_with("_test.rs")
         || normalized.ends_with("_tests.rs")
         || is_python_named_test_module_path(normalized)

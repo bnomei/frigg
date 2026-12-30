@@ -4987,6 +4987,45 @@ fn unresolved_rust_conversions_keep_the_written_path() {
 }
 
 #[test]
+fn rust_let_search_targets_distinguish_shadowed_bindings() {
+    let source =
+        "fn load() {\n    let output = 1;\n    let mut output = output;\n    output += 1;\n}\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (query, line) in [("let output", 2), ("let mut output", 3)] {
+            let hit = runtime
+                .block_on(
+                    server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                        query: query.into(),
+                        ..Default::default()
+                    })),
+                )
+                .expect("search binding")
+                .0
+                .matches
+                .remove(0);
+            assert_eq!(hit.column, column_of(source, line, "let"));
+            let answers = navigation_answers(server, &json!({"target":hit.target_ref}));
+            let definition = &answers[0].1["matches"][0];
+            assert_eq!(definition["line"], line);
+            assert_eq!(definition["column"], column_of(source, line, "output"));
+            let references = &answers[2].1["matches"];
+            assert!(
+                references
+                    .as_array()
+                    .expect("binding references")
+                    .iter()
+                    .any(|r| r["line"] == line + 1)
+            );
+        }
+    });
+}
+
+#[test]
 fn rust_field_search_targets_follow_visibility_without_moving_the_match() {
     let source = r#"pub struct Color;
 pub struct Palette { pub first: Color,
@@ -5862,6 +5901,56 @@ fn reference_pages_keep_production_uses_ahead_of_colocated_tests() {
 }
 
 #[test]
+fn typescript_module_outlines_own_calls_in_both_directions() {
+    use crate::mcp::types::DocumentSymbolsParams;
+
+    let source = concat!(
+        "export let resolveSync: () => void = () => { processResolve(); };\n",
+        "function processResolve() {}\n",
+    );
+    for path in ["loader.mts", "index.cts"] {
+        with_indexed_files(&[(path, source)], |server| {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let outline = runtime
+                .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                    path: path.into(),
+                    ..Default::default()
+                })))
+                .expect("TypeScript module outline")
+                .0;
+            assert_eq!(outline.symbols[0].symbol, "resolveSync");
+            assert_eq!(outline.symbols[1].symbol, "processResolve");
+            let hits = runtime
+                .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                    query: "resolveSync".into(),
+                    ..Default::default()
+                })))
+                .expect("arrow binding")
+                .0;
+            assert_eq!(hits.matches.len(), 1);
+            let calls = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target: hits.matches[0].target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("calls in the arrow")
+                .0;
+            assert_eq!(calls.matches.len(), 1);
+            assert_eq!(calls.matches[0].target_symbol, "processResolve");
+            let callers = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    target: outline.symbols[1].target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("callers of the helper")
+                .0;
+            assert_eq!(callers.matches.len(), 1);
+            assert_eq!(callers.matches[0].source_symbol, "resolveSync");
+        });
+    }
+}
+
+#[test]
 fn typescript_named_arrows_own_their_nested_calls() {
     let source = concat!(
         "function stop() {}\n",
@@ -6142,6 +6231,44 @@ fn tsx_search_tag_targets_resolve_to_the_component() {
             .0;
         assert_eq!(answer.matches[0].symbol, "Row");
         assert_eq!(answer.matches[0].line, 1);
+    });
+}
+
+#[test]
+fn python_literals_do_not_borrow_references_from_interpolations() {
+    let source = "passed = 0\ndef report():\n    print(f'{passed} passed')  # passed\n";
+    with_indexed_files(&[("summary.py", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "passed".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("search")
+            .0;
+        assert_eq!(hits.matches.len(), 4);
+        for hit in hits.matches.iter().filter(|hit| hit.line == 3) {
+            for question in [
+                json!({"target": hit.target_ref}),
+                json!({"path":hit.path, "line":hit.line, "column":hit.column}),
+            ] {
+                let answers = navigation_answers(server, &question);
+                if hit.column == column_of(source, 3, "passed}") {
+                    assert_eq!(answers[0].1["matches"][0]["line"], 1);
+                    continue;
+                }
+                for (tool, answer) in answers {
+                    assert_eq!(
+                        answer["target_selection"]["status"], "unresolved",
+                        "{tool} {question}"
+                    );
+                    assert_eq!(answer["target_selection"]["symbol_query"], "passed");
+                    assert_eq!(answer["matches"], json!([]), "{tool} {question}");
+                }
+            }
+        }
     });
 }
 
@@ -7909,7 +8036,7 @@ fun value() = BuildConfig.VALUE_ONLY";
 fn kotlin_compose_strings_offer_localized_values_in_the_imported_module() {
     let local = "app/src/commonMain/kotlin/Theme.kt";
     let foreign = "app/src/commonMain/kotlin/Foreign.kt";
-    let source = "import sample.resources.*\nfun label() = Res.string.theme_auto";
+    let source = "import sample.resources.*\nfun label() = Res.string.theme_auto\nfun text() = Res.string.theme_auto.getSync()";
     let other = "import sample.resources.*\nimport vendor.Res\nfun label() = Res.string.theme_auto";
     let xml = r#"<resources><string name="theme_auto">Auto</string></resources>"#;
     let default = "app/src/commonMain/composeResources/values/labels.xml";
@@ -7949,6 +8076,12 @@ fn kotlin_compose_strings_offer_localized_values_in_the_imported_module() {
         assert_eq!(answer["completeness"]["complete"], false);
         let action = &answer["next_actions"][0];
         assert_eq!(action["tool"], "search_text");
+        let chained = definition(local, source, 3);
+        assert_eq!(chained["error_code"], "UNRESOLVED_NAME");
+        assert_eq!(
+            &chained["next_actions"][0]["arguments"],
+            &action["arguments"]
+        );
         let params = serde_json::from_value(action["arguments"].clone()).expect("XML search");
         let hits = runtime
             .block_on(server.search_text(Parameters(params)))
@@ -8476,6 +8609,45 @@ fn kotlin_platform_calls_select_the_actual_without_losing_common_references() {
 }
 
 #[test]
+fn kotlin_package_segments_do_not_select_a_same_named_import() {
+    let path = "src/main/kotlin/Use.kt";
+    let files = [
+        ("src/main/kotlin/App.kt", "package lib.app\nval app = 1\n"),
+        (path, "import lib.app.app as value\nval result = value\n"),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "app".into(),
+                    glob: Some("Use.kt".into()),
+                    ..Default::default()
+                })),
+            )
+            .expect("import")
+            .0;
+        assert_eq!(hits.matches.len(), 2);
+        for hit in hits.matches {
+            for question in [
+                json!({"target":hit.target_ref}),
+                json!({"path":path, "line":1, "column":hit.column}),
+            ] {
+                let answers = navigation_answers(server, &question);
+                if hit.column == 16 {
+                    assert_eq!(answers[0].1["matches"][0]["line"], 2);
+                } else {
+                    for (tool, answer) in answers {
+                        assert_eq!(answer["target_selection"]["status"], "unresolved", "{tool}");
+                        assert_eq!(answer["matches"], json!([]), "{tool}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn kotlin_trailing_lambda_calls_exclude_imports_and_function_values() {
     let files = [
         (
@@ -8828,7 +9000,7 @@ fn only_a_line_with_several_names_is_ambiguous() {
 
 #[test]
 fn roc_shorthand_search_hits_keep_both_meanings_until_selected() {
-    let source = "module [check]\ndescribe : { name : Str } -> Str\ndescribe = |row| row.name\ncheck = |name| describe({ name })\n";
+    let source = "module [check]\ndescribe : { name : Str } -> Str\ndescribe = |{ name }| name\ncheck = |name| describe({ name })\n";
     with_indexed_files(&[("src/Client.roc", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let hits = runtime
@@ -8840,33 +9012,34 @@ fn roc_shorthand_search_hits_keep_both_meanings_until_selected() {
             )
             .expect("search for the field and parameter")
             .0;
-        let target = hits
-            .matches
-            .last()
-            .expect("shorthand hit")
-            .target_ref
-            .clone();
-        let answer = runtime
-            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
-                target,
-                ..Default::default()
-            })))
-            .expect("resolve both shorthand meanings")
-            .0;
-        assert_eq!(
-            answer.matches.iter().map(|m| m.line).collect::<Vec<_>>(),
-            [2, 4]
-        );
-        for selected in answer.matches {
-            let replay = runtime
+        for (line, column) in [(3, 15), (4, 27)] {
+            let hit = hits
+                .matches
+                .iter()
+                .find(|m| (m.line, m.column) == (line, column))
+                .expect("shorthand hit");
+            let answer = runtime
                 .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
-                    target: selected.target_ref,
+                    target: hit.target_ref.clone(),
                     ..Default::default()
                 })))
-                .expect("follow the selected meaning")
+                .expect("resolve both shorthand meanings")
                 .0;
-            assert_eq!(replay.matches.len(), 1);
-            assert_eq!(replay.matches[0].line, selected.line);
+            assert_eq!(
+                answer.matches.iter().map(|m| m.line).collect::<Vec<_>>(),
+                [2, line]
+            );
+            for selected in answer.matches {
+                let replay = runtime
+                    .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                        target: selected.target_ref,
+                        ..Default::default()
+                    })))
+                    .expect("follow the selected meaning")
+                    .0;
+                assert_eq!(replay.matches.len(), 1);
+                assert_eq!(replay.matches[0].line, selected.line);
+            }
         }
     });
 }

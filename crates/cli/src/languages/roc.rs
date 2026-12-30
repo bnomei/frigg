@@ -20,6 +20,11 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "alias_type_def" | "nominal_type_def" | "opaque_type_def" | "where_alias_def" => {
             |source, node| roc_type_name(node, source).map(|name| (SymbolKind::TypeAlias, name))
         }
+        "tag_type" => |source, node| {
+            // Like the resolver, give each inline union its own tag declarations.
+            let name = source.get(frigg_scip_roc::tag_name(node, source))?;
+            (!name.is_empty()).then(|| (SymbolKind::EnumCase, name.to_owned()))
+        },
         "value_declaration" | "decl_left" => |source, node| {
             let is_left = node.kind() == "decl_left";
             let declaration = if is_left { node.parent()? } else { node };
@@ -200,8 +205,16 @@ mod tests {
             symbols.collect::<Vec<_>>(),
             [
                 (SymbolKind::TypeAlias, "Decode".to_owned(), 2),
+                (SymbolKind::EnumCase, "Missing".to_owned(), 4),
+                (SymbolKind::EnumCase, "Missing".to_owned(), 5),
+                (SymbolKind::EnumCase, "Empty".to_owned(), 6),
+                (SymbolKind::EnumCase, "Empty".to_owned(), 6),
+                (SymbolKind::EnumCase, "Missing".to_owned(), 6),
                 (SymbolKind::Function, "expect1".to_owned(), 7),
                 (SymbolKind::Const, "helper".to_owned(), 8),
+                (SymbolKind::EnumCase, "Failed".to_owned(), 11),
+                (SymbolKind::EnumCase, "Closed".to_owned(), 11),
+                (SymbolKind::EnumCase, "Other".to_owned(), 11),
                 (SymbolKind::Function, "command!".to_owned(), 12),
             ]
         );

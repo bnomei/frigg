@@ -832,6 +832,9 @@ fn symbols_roc_extracts_definition_metadata() -> FriggResult<()> {
         "{ name, size: _ } = first\n",
         "{ size } = first\n",
         "a.Showable : where [a.to_str : a -> Str]\n",
+        "State := [Open, Failed(Str)].{}\n",
+        "Open : { id : U64 }\n",
+        "check : Open -> [Failed(Str)]\n",
     );
     let symbols = extract_symbols_from_source(SymbolLanguage::Roc, path, methods)?;
     let symbols = symbols
@@ -849,6 +852,12 @@ fn symbols_roc_extracts_definition_metadata() -> FriggResult<()> {
             (SymbolKind::Const, "name", 12),
             (SymbolKind::Const, "size", 13),
             (SymbolKind::TypeAlias, "Showable", 14),
+            (SymbolKind::TypeAlias, "State", 15),
+            (SymbolKind::EnumCase, "Open", 15),
+            (SymbolKind::EnumCase, "Failed", 15),
+            (SymbolKind::TypeAlias, "Open", 16),
+            (SymbolKind::Function, "check", 17),
+            (SymbolKind::EnumCase, "Failed", 17),
         ]
     );
 

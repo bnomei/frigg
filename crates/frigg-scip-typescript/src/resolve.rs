@@ -129,7 +129,7 @@ impl Resolver<'_, '_, '_, '_> {
             match mention.what {
                 Mention::Declaration(decl) => self.declaration(span, at(self, decl)),
                 Mention::ObjectKey(decl) => self.object_key(span, at(self, decl)),
-                Mention::Value(expr) | Mention::Callee(expr) => {
+                Mention::Value(expr) | Mention::Callee { expr, .. } => {
                     let value = at(self, expr);
                     if let Expr::Picked { source, name, .. } = *self.checker.expr_node(value)
                         && matches!(self.checker.expr_node(value.to(source)), Expr::Call { .. })
@@ -148,8 +148,8 @@ impl Resolver<'_, '_, '_, '_> {
                         // can expose or replace it, independently of other fields.
                         receivers.insert((receiver, Some(name)), None);
                     }
-                    if matches!(mention.what, Mention::Callee(_))
-                        && let Some((receiver, name)) = self.called_property(value)
+                    if let Mention::Callee { on_call, .. } = mention.what
+                        && let Some((receiver, name)) = self.called_property(value, on_call)
                         && let Some(calls) = receivers
                             .entry(receiver)
                             .or_insert_with(|| Some(FxHashSet::default()))
@@ -207,10 +207,10 @@ impl Resolver<'_, '_, '_, '_> {
                 Mention::Value(expr) | Mention::Receiver(expr) => {
                     self.value(span, at(self, expr), false)
                 }
-                Mention::Callee(expr) => {
+                Mention::Callee { expr, on_call } => {
                     let callee = at(self, expr);
                     let alias = self
-                        .called_property(callee)
+                        .called_property(callee, on_call)
                         .and_then(|(receiver, name)| aliases.get(&receiver)?.get(&name));
                     self.value(span.clone(), callee, alias.is_none());
                     let key = self.named_local(callee).and_then(|local| {
@@ -237,7 +237,8 @@ impl Resolver<'_, '_, '_, '_> {
                         let ty = self.checker.type_of(call);
                         let method = matches!(self.checker.property(ty, name), Lookup::Found(member)
                             if !member.is_open && !member.decls.is_empty()
-                            && member.decls.iter().all(|(at, _)| self.checker.decl(*at).kind == DeclKind::Method));
+                            && member.decls.iter().all(|(at, _)| self.checker.decl(*at).kind == DeclKind::Method
+                                && !self.may_be_returned_method(*at)));
                         if !method {
                             self.out.open_as(span, &self.text[key.range()]);
                         }
@@ -648,6 +649,23 @@ impl Resolver<'_, '_, '_, '_> {
         }
     }
 
+    fn may_be_returned_method(&self, at: At) -> bool {
+        let decl = self.checker.decl(at);
+        if decl.kind == DeclKind::Method
+            && !decl.has(flags::HAS_BODY)
+            && !self.checker.is_library(at)
+            && let Some(parent) = self.checker.parent(at)
+            && let Some(owner) = self.checker.key(parent)
+        {
+            let question = Question::ReturnedMethod {
+                owner,
+                name: decl.name,
+            };
+            return self.checker.view.ask(question).is_some();
+        }
+        false
+    }
+
     fn member(&mut self, span: Range<usize>, ty: Ty, name: Name, unproven_call: bool) {
         // A namespace or module member can itself denote a type or module.
         let ty = self.checker.expand(ty);
@@ -705,6 +723,9 @@ impl Resolver<'_, '_, '_, '_> {
                     } else {
                         self.out.open(span.clone());
                     }
+                } else if unproven_call && decls.iter().any(|&at| self.may_be_returned_method(at)) {
+                    // The contract is known, but it cannot pick a factory, even as a hint.
+                    self.out.open(span.clone());
                 }
                 // An index signature supplies no declaration for an individual key,
                 // as in `(filter as Record<string, unknown>).catch`.
@@ -754,10 +775,11 @@ impl Resolver<'_, '_, '_, '_> {
             .then_some(local.to(decl.value))
     }
 
-    /// `r.f()`, `r.inner.f()` and `const { f: run } = make(); run()`.
-    fn called_property(&self, at: At) -> Option<(Receiver, Name)> {
+    /// `make().f()`, `r.f()`, `r.inner.f()` and `const { f: run } = make(); run()`.
+    fn called_property(&self, at: At, on_call: bool) -> Option<(Receiver, Name)> {
         if let Expr::Member { object, name, .. } = *self.checker.expr_node(at) {
             let receiver = match *self.checker.expr_node(at.to(object)) {
+                Expr::Call { .. } if on_call => (at.to(object), None),
                 Expr::Member { object, name, .. } => (self.call_result(at.to(object))?, Some(name)),
                 _ => (self.call_result(at.to(object))?, None),
             };
@@ -936,7 +958,9 @@ impl Resolver<'_, '_, '_, '_> {
                 && !member.is_open
                 && !member.is_optional
                 && let [(key, _)] = member.decls[..]
-                && self.checker.decl(key).kind == DeclKind::Property
+                && let contract = self.checker.decl(key)
+                && (contract.kind == DeclKind::Property
+                    || contract.kind == DeclKind::Method && !contract.has(flags::HAS_BODY))
                 && !self.checker.is_library(key)
             {
                 key

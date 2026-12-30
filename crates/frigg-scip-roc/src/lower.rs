@@ -652,7 +652,7 @@ impl<'a> Lower<'a> {
 }
 
 /// Exclude payload types from the tag's source range in `Name(Str)`.
-pub(crate) fn tag_name(node: Node<'_>, text: &str) -> std::ops::Range<usize> {
+pub fn tag_name(node: Node<'_>, text: &str) -> std::ops::Range<usize> {
     let start = node.start_byte();
     let word = words(node.text(text))
         .next()

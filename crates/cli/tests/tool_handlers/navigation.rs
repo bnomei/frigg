@@ -6024,6 +6024,7 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
             "pkg/value_test.go",
             "package pkg\nfunc TestValue() { greeting() }\n",
         ),
+        ("spec/value_spec.lua", "greeting()\n"),
         ("src/__tests__/value.ts", "greeting();\n"),
         ("src/cart_tests.blood", "fn check() { greeting(); }\n"),
         ("src/folder_path_test.py", "greeting()\n"),
@@ -6038,6 +6039,7 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
         fs::create_dir_all(path.parent().expect("parent")).expect("test directory");
         fs::write(path, source).expect("test source");
     }
+    fs::write(root.join("spec/helper.lua"), "greeting()\n").expect("non-test Lua helper");
     let server = server_for_workspace_root(&root).await;
     let impact = server
         .impact_bundle(Parameters(ImpactBundleParams {

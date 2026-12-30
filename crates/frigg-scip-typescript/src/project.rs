@@ -12,8 +12,8 @@ use crate::checker::MAX_MERGED;
 use crate::config::{self, Found, Resolver, module_ending, module_name};
 use crate::facts::{Facts, ModuleFacts, has_symbol, name_or_default};
 use crate::ir::{
-    Decl, DeclKind, Export, Imported, Jsx, Local, Meaning, ModuleKind, NONE, Names, Own, Type,
-    Unit, WORDS, flags,
+    Decl, DeclKind, Export, Expr, Imported, Jsx, Local, Meaning, ModuleKind, NONE, Names, Own,
+    Type, Unit, WORDS, flags,
 };
 
 stored! {
@@ -63,6 +63,8 @@ stored! {
         AddedOutside(Name),
         /// Unparsed code may declare this name.
         Unsure(Name),
+        /// A shorthand callback can implement this contract. Not a call target.
+        ReturnedMethod { owner: Key, name: Name },
     }
 }
 
@@ -212,6 +214,7 @@ pub struct Project {
     unit_ids: Vec<UnitId>,
     units_by_id: FxHashMap<UnitId, u32>,
     callback_names: FxHashMap<Key, Box<str>>,
+    returned_methods: FxHashSet<(Key, Name)>,
     /// Exclusive end of the bundled library's module range.
     library_end: u32,
     /// Declarations in the library that are visible everywhere.
@@ -278,6 +281,8 @@ struct Builder<'b> {
     unplaced: Vec<u32>,
     /// Augmentations targeting external modules.
     outside: Blocks,
+    /// Return annotations and shorthand names, pending module resolution.
+    typed_callbacks: Vec<(Place, Name)>,
 }
 
 impl Project {
@@ -296,6 +301,7 @@ impl Project {
                 unit_ids: Vec::new(),
                 units_by_id: FxHashMap::default(),
                 callback_names: FxHashMap::default(),
+                returned_methods: FxHashSet::default(),
                 library_end: 0,
                 library: FxHashMap::default(),
                 library_blocks: FxHashMap::default(),
@@ -319,6 +325,7 @@ impl Project {
             is_describable: false,
             unplaced: Vec::new(),
             outside: Blocks::default(),
+            typed_callbacks: Vec::new(),
         };
         let mut manifests = BTreeMap::new();
         let package = builder.symbols.package("");
@@ -387,6 +394,7 @@ impl Project {
         builder.place_additions();
         builder.find_passed_on();
         builder.find_added();
+        builder.find_returned_methods();
         let packages = resolver.main_files();
         builder.find_renamed(packages.map(|(name, file)| (name, paths[file as usize])));
         builder.project
@@ -505,6 +513,24 @@ impl Builder<'_> {
                     keys: &mut keys,
                 };
                 maker.key_of(decl);
+                // Open names are spelling-based. A renamed callback does not
+                // implicate an unrelated method named after its local binding.
+                let property = &unit.decls[decl as usize];
+                if property.has(flags::BINDING_PROPERTY)
+                    && let Some(object) = unit.decls.get(property.parent as usize)
+                    && object.has(flags::RETURNED)
+                    && let Some(factory) = unit.decls.get(object.parent as usize)
+                    && factory.has(flags::RETURNS_CALLBACK)
+                    && let Some(Expr::Name { binding, .. }) =
+                        unit.exprs.get(property.value as usize)
+                    && binding.name == property.name
+                    && let Some(callback) = unit.decls.get(binding.local as usize)
+                    && callback.has(flags::CALLBACK_CANDIDATE)
+                    && callback.parent == object.parent
+                {
+                    let annotation = (self.project.units.len() as u32, factory.ty);
+                    self.typed_callbacks.push((annotation, property.name));
+                }
             }
             let first = keys.iter().flatten().next().copied().unwrap_or(module);
             let position = positions.entry(first).or_default();
@@ -1073,6 +1099,30 @@ impl Builder<'_> {
         }
     }
 
+    /// Keep coverage open only on the named contract, not every method with
+    /// this spelling. No implementation identity flows back through the type.
+    fn find_returned_methods(&mut self) {
+        let mut finder = Finder {
+            project: &self.project,
+            budget: self.budget,
+            asker: None,
+            visited: FxHashSet::default(),
+        };
+        let mut methods = FxHashSet::default();
+        for &(annotation, name) in &self.typed_callbacks {
+            if !self.budget.spend(1) {
+                break;
+            }
+            for (unit, decl) in finder.named_by(annotation) {
+                if let Some(Some(owner)) = self.project.units[unit as usize].keys.get(decl as usize)
+                {
+                    methods.insert((*owner, name));
+                }
+            }
+        }
+        self.project.returned_methods = methods;
+    }
+
     /// Identify project augmentations of external types and their member names.
     fn find_added(&mut self) {
         let project = &mut self.project;
@@ -1259,6 +1309,12 @@ impl Project {
             }
             Question::CallbackName(key) => {
                 return Some(Answer::CallbackName(self.callback_names.get(&key)?));
+            }
+            Question::ReturnedMethod { owner, name } => {
+                return self
+                    .returned_methods
+                    .contains(&(owner, name))
+                    .then_some(Answer::Yes);
             }
             Question::Declared(name) => return self.is_declared(name).then_some(Answer::Yes),
             Question::Known(name) => {

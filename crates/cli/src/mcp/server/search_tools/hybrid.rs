@@ -1433,6 +1433,7 @@ impl FriggMcpServer {
         ]
         .iter()
         .any(|marker| lower.contains(marker))
+            || lower.ends_with("_spec.lua")
     }
 }
 

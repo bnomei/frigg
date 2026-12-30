@@ -36,6 +36,8 @@ const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".blade.php",
     ".ts",
     ".tsx",
+    ".mts",
+    ".cts",
     ".py",
     ".pyi",
     ".go",
@@ -70,6 +72,8 @@ const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".blade.php",
     ".ts",
     ".tsx",
+    ".mts",
+    ".cts",
     ".py",
     ".pyi",
     ".go",
@@ -104,6 +108,8 @@ const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".blade.php",
     ".ts",
     ".tsx",
+    ".mts",
+    ".cts",
     ".py",
     ".pyi",
     ".go",
@@ -125,6 +131,8 @@ const SOURCE_FILTER_VALUES: &[&str] = &[
     "typescript",
     "ts",
     "tsx",
+    "mts",
+    "cts",
     "python",
     "py",
     "pyi",
@@ -448,7 +456,7 @@ impl SymbolLanguage {
         match Self::from_path(path) {
             Some(Self::Blade) => Some(Self::Php),
             None => match path.extension()?.to_str()? {
-                "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" => Some(Self::TypeScript),
+                "js" | "jsx" | "mjs" | "cjs" => Some(Self::TypeScript),
                 _ => None,
             },
             language => language,
@@ -461,7 +469,7 @@ impl SymbolLanguage {
             "rust" | "rs" => Some(Self::Rust),
             "php" => Some(Self::Php),
             "blade" => Some(Self::Blade),
-            "typescript" | "ts" | "tsx" => Some(Self::TypeScript),
+            "typescript" | "ts" | "tsx" | "mts" | "cts" => Some(Self::TypeScript),
             "python" | "py" | "pyi" => Some(Self::Python),
             "go" | "golang" => Some(Self::Go),
             "kotlin" | "kt" | "kts" => Some(Self::Kotlin),
@@ -499,7 +507,7 @@ impl SymbolLanguage {
             Self::Rust => "Rust",
             Self::Php => "PHP",
             Self::Blade => "Blade",
-            Self::TypeScript => "TypeScript / TSX",
+            Self::TypeScript => "TypeScript / TSX / MTS / CTS",
             Self::Python => "Python",
             Self::Go => "Go",
             Self::Kotlin => "Kotlin / KTS",
@@ -793,10 +801,26 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn typescript_modules_are_sources_but_javascript_only_shares_name_resolution() {
+        let ts = Some(SymbolLanguage::TypeScript);
+        for alias in ["mts", "cts"] {
+            assert_eq!(SymbolLanguage::parse_alias(alias), ts);
+            assert!(SymbolLanguage::supported_search_filter_values().contains(&alias));
+        }
+        for name in ["loader.MTS", "index.CtS"] {
+            assert_eq!(SymbolLanguage::from_path(Path::new(name)), ts);
+        }
+        for name in ["app.js", "app.jsx", "app.mjs", "app.cjs"] {
+            assert_eq!(SymbolLanguage::from_path(Path::new(name)), None);
+            assert_eq!(SymbolLanguage::of_names_in(Path::new(name)), ts);
+        }
+    }
+
+    #[test]
     fn pooled_parser_handles_tsx_path_sensitive_grammar() {
         let source = "export const Button = () => <button>ok</button>;";
         // Switching grammars on the same thread must replace the cached parser.
-        for path in ["component.tsx", "module.ts", "component.tsx"] {
+        for path in ["view.tsx", "a.ts", "b.mts", "c.cts", "view.tsx"] {
             let mut parser = parser_for_path(SymbolLanguage::TypeScript, Path::new(path))
                 .expect("pooled parser should resolve");
             let tree = parser.parse(source).expect("pooled parser should parse");

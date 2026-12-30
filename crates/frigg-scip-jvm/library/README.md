@@ -46,7 +46,8 @@ keeps lookup through `View` itself open.
 refer to `OnClickListener` without an import. `ViewGroup.addView(View)` keeps calls on these layouts
 from being mistaken for calls to a project's `addView` overload.
 `androidx/lifecycle.kt` describes the public and protected methods of
-[`ViewModel`](https://developer.android.com/reference/kotlin/androidx/lifecycle/ViewModel).
+[`ViewModel`](https://developer.android.com/reference/kotlin/androidx/lifecycle/ViewModel)
+and gives its `viewModelScope` extension the type `CoroutineScope` for calls to `launch`.
 `androidx/compose/runtime.kt` describes Compose
 [`State` and its `getValue` extension](https://developer.android.com/reference/kotlin/androidx/compose/runtime/State).
 Together with `androidx/compose/ui/platform.kt` it gives `LocalContext.current` the type `Context`.

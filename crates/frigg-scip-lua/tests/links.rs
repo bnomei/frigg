@@ -71,6 +71,95 @@ fn modules_lead_to_their_files() {
 }
 
 #[test]
+fn calls_through_a_literal_import_also_refer_to_the_returned_function() {
+    let module = "-- module\nlocal function expand() end\nreturn expand\n";
+    let mut files = texts(&[
+        ("src/app/reader.lua", module),
+        ("src/app/other.lua", module),
+        (
+            "src/app/runner.lua",
+            "\
+local read = require 'app.reader'
+local expand = require('app.other')
+print(read)
+read()
+expand()
+do local function read() end read() end
+",
+        ),
+        (
+            "spec/reader_spec.lua",
+            "local expand = require 'app.reader'\nit('works', function()\n  expand()\n  expand()\nend)\n",
+        ),
+    ]);
+    let before = run(&Lua, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert_eq!(
+        field_references(&before, "src/app/reader.lua", 2),
+        [
+            ("spec/reader_spec.lua", 3, 3),
+            ("spec/reader_spec.lua", 4, 3),
+            ("src/app/reader.lua", 3, 8),
+            ("src/app/runner.lua", 4, 1),
+        ]
+    );
+    assert_eq!(
+        field_references(&before, "src/app/other.lua", 2),
+        [("src/app/other.lua", 3, 8), ("src/app/runner.lua", 5, 1)]
+    );
+    let doc = &before.documents["src/app/runner.lua"];
+    let alias = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "read")
+        .expect("alias");
+    assert!(doc.symbols[alias.symbol as usize].starts_with("local "));
+    let uses = doc.occurrences.iter().filter(|o| o.symbol == alias.symbol);
+    let uses = uses.map(|o| (o.place.start_line + 1, o.is_definition));
+    assert_eq!(
+        uses.collect::<Vec<_>>(),
+        [(1, true), (3, false), (4, false)]
+    );
+
+    // An alternative scalar return is absent from the evaluator's value set.
+    files.insert(
+        "src/app/reader.lua".into(),
+        module.replace(
+            "return expand",
+            "if flag then return nil end\nreturn expand",
+        ),
+    );
+    let after = run(&Lua, &files, Some(&before));
+    assert_eq!(after.summary.unfinished, 0);
+    assert_eq!(
+        names(&after, "spec/reader_spec.lua"),
+        "1: src/app/reader.lua/\n3: ?expand\n4: ?expand"
+    );
+    assert_eq!(after.documents, run(&Lua, &files, None).documents);
+}
+
+#[test]
+fn a_rebound_import_leaves_the_call_open_under_the_exported_name() {
+    for replacement in ["function() end", "nil"] {
+        let main = format!(
+            "local read = require 'reader'\nif flag then read = {replacement} end\nread()\n"
+        );
+        let run = resolve(&[
+            (
+                "reader.lua",
+                "-- module\nlocal function expand() end\nreturn expand\n",
+            ),
+            ("main.lua", &main),
+        ]);
+        assert_eq!(names(&run, "main.lua"), "1: reader.lua/\n3: ?expand");
+        assert_eq!(
+            field_references(&run, "reader.lua", 2),
+            [("reader.lua", 3, 8)]
+        );
+    }
+}
+
+#[test]
 fn classes_find_the_methods_of_their_parents() {
     let run = resolve(&[
         (

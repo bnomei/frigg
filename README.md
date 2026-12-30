@@ -54,7 +54,7 @@ These are rounded medians of ten runs on an eight-core Linux machine, starting w
 | Who uses this API? | `search_symbol`, then `find_references` or `impact_bundle` |
 | Which functions match this syntax pattern? | `inspect_syntax_tree` and `search_structural` |
 
-Frigg parses **Rust, Blood, Python, Go, TypeScript (including TSX), Java, Kotlin, PHP, Blade, Lua, Roc, Nim and Goose**. Text search also works on other file types. When Frigg cannot resolve a name, it distinguishes likely matches from precise links.
+Frigg parses **Rust, Blood, Python, Go, TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Java, Kotlin, PHP, Blade, Lua, Roc, Nim and Goose**. Text search also works on other file types. When Frigg cannot resolve a name, it distinguishes likely matches from precise links.
 
 ### Moving to v1
 

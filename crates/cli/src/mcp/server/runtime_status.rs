@@ -153,7 +153,7 @@ impl PreciseGeneratorKind {
                             | "jsconfig.json"
                     ) || matches!(
                         extension.as_str(),
-                        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs"
+                        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
                     )
                 }
                 Self::ScipPhp => {

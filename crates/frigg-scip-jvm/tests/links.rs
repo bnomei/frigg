@@ -1034,6 +1034,34 @@ class Unknown : outside.ViewModel() { fun state(load: Loaded) = stats§?(load.da
 }
 
 #[test]
+fn a_view_model_initializer_distinguishes_launch_receivers() {
+    let screen = "import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+abstract class Base : ViewModel() { val scope get() = viewModelScope§- }
+class Screen : Base() {
+  val state§screen: StateFlow<Int>
+    field = MutableStateFlow(0)
+  init {
+    scope.launch§- {
+      state§screen
+        .map { state§param -> state§param }
+        .collect { val state§local = state§screen.value; state§local }
+    }
+    Worker().launch§worker { state§other }
+  }
+}
+class Worker {
+  val state§other = 0
+  fun launch§worker(block: Worker.() -> Unit) { block() }
+}";
+    check(&[("Screen.kt", screen)]);
+}
+
+#[test]
 fn component_activity_resolves_package_functions_inside_nested_lambdas() {
     let ui = "package app
 import androidx.compose.runtime.Composable

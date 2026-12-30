@@ -82,6 +82,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         || has_non_first_party_boundary
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
         || (rust_runtime && src_index.is_none() && components.contains(&"fixtures"))
+        || normalized.ends_with("_spec.lua")
         || rust_tests
         || python_test
         || is_jvm_test_source(normalized)
@@ -283,6 +284,10 @@ mod tests {
             ("cli/src/tests/helpers/fixtures.rs", PathClass::Support),
             ("cli/src/test.rs", PathClass::Runtime),
             ("cli/src/test/command.rs", PathClass::Runtime),
+            ("spec/parser_spec.lua", PathClass::Support),
+            ("src/parser_spec.lua", PathClass::Support),
+            ("src/spec/parser.lua", PathClass::Runtime),
+            ("src/parser_spec.lua.md", PathClass::Runtime),
             ("test/fixtures/wasm/lib.rs", PathClass::Support),
             ("fixtures/demo/main.rs", PathClass::Support),
             ("vendor/package/lib.rs", PathClass::Support),

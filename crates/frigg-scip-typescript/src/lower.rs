@@ -580,8 +580,8 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
-        // A write can precede a hoisted function declaration. Only now do we
-        // know whether it targets a local function or a module binding.
+        // A write can precede a hoisted function declaration or capture a `let`
+        // declared after the writing closure. Check again after binding.
         for flow in &self.unit.flows {
             if let Fact::Assigned { target, .. } = flow.fact
                 && let Expr::Name { binding, .. } = self.unit.exprs[target as usize]
@@ -589,7 +589,7 @@ impl<'a> Lowerer<'a> {
                 if binding.local == NONE {
                     self.module_writes.insert(binding.name);
                 } else if let decl = &mut self.unit.decls[binding.local as usize]
-                    && decl.kind == DeclKind::Function
+                    && (decl.kind == DeclKind::Function || decl.has(flags::CALL_RESULT))
                 {
                     decl.flags |= flags::REASSIGNED;
                 }
@@ -2035,7 +2035,7 @@ impl<'a> Lowerer<'a> {
             let value = declarator.child_by_field_name("value");
             let mut flags = flags;
             if self.walk.is_local
-                && kind == "const"
+                && (kind == "const" || kind == "let" && self.k(name) == Kind::Identifier)
                 && ty.is_none()
                 && value.is_some_and(|value| self.k(value) == Kind::Call)
             {
@@ -3899,6 +3899,7 @@ impl<'a> Lowerer<'a> {
                 .parent()
                 .and_then(|part| part.parent())
                 .is_some_and(|part| self.k(part) == Kind::IfStatement);
+        let on_call = self.k(object) == Kind::Call;
         let object = if (call || read) && self.k(object) == Kind::Identifier {
             let receiver = self.name(self.text(object));
             self.mention(span_of(object), Mention::Receiver(receiver));
@@ -3913,7 +3914,10 @@ impl<'a> Lowerer<'a> {
             is_chain: self.is_chain(node, object),
         });
         let mention = if call {
-            Mention::Callee(number)
+            Mention::Callee {
+                expr: number,
+                on_call,
+            }
         } else if parent == Some(Kind::Member)
             && node.parent().is_some_and(|member| {
                 member.field_name() == Some("function")
@@ -4017,7 +4021,13 @@ impl<'a> Lowerer<'a> {
         }
         let callee = if self.k(function) == Kind::Identifier {
             let name = self.name(self.text(function));
-            self.mention(span_of(function), Mention::Callee(name));
+            self.mention(
+                span_of(function),
+                Mention::Callee {
+                    expr: name,
+                    on_call: false,
+                },
+            );
             name
         } else {
             self.expr(function, NONE)

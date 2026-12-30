@@ -5,7 +5,7 @@ use crate::indexer::{StoredSourceFacts, SymbolKind};
 use crate::languages::{
     BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
     blood_receiver_type, blood_symbols_named, goose_symbols_at, goose_symbols_named,
-    is_blood_manifest_path, is_member_of_rust_type, rust_field_after_visibility, rust_self_at,
+    is_blood_manifest_path, is_member_of_rust_type, rust_name_after_keyword, rust_self_at,
 };
 use crate::mcp::server::precise_graph::read_text;
 use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
@@ -286,9 +286,9 @@ impl FriggMcpServer {
         self.resolve_target_ref_with_repository_assertion(corpora, target, None)
     }
 
-    /// Rust outlines omit fields. Only redirect a `pub` hit when the syntax and the
-    /// precise definition agree on the entire field name, not just its line.
-    fn rust_field_for_match(
+    /// Rust outlines omit fields and locals. The syntax and precise definition must
+    /// agree on the entire name before a keyword hit can select it.
+    fn rust_declaration_for_match(
         corpus: &Arc<RepositorySymbolCorpus>,
         index: &CachedPreciseGraph,
         anchor: &ResultHandleMatchAnchor,
@@ -296,14 +296,18 @@ impl FriggMcpServer {
     ) -> Option<ResolvedNavigationTarget> {
         let (line, column) = (anchor.line, anchor.column?);
         let path = Path::new(&anchor.path);
-        if !SymbolLanguage::Rust.matches_path(path)
-            || !snapshot
-                .line_text(line)?
-                .get(column.checked_sub(1)?..)?
-                .starts_with("pub")
-        {
+        if !SymbolLanguage::Rust.matches_path(path) {
             return None;
         }
+        let kind = match snapshot
+            .line_text(line)?
+            .get(column.checked_sub(1)?..)?
+            .get(..3)?
+        {
+            "pub" => "field",
+            "let" => "variable",
+            _ => return None,
+        };
         // Avoid parsing the file for ordinary `pub fn`, `pub struct`, etc.
         let id = &corpus.repository_id;
         let positions = (line, column)..=(line, usize::MAX);
@@ -312,8 +316,8 @@ impl FriggMcpServer {
             .precise_definitions_in(id, &anchor.path, positions);
         let definition = definitions.next()?;
         let range = &definition.range;
-        let field = index.graph.precise_symbol(id, &definition.symbol)?;
-        if Self::display_symbol_kind(&field.kind).as_deref() != Some("field")
+        let symbol = index.graph.precise_symbol(id, &definition.symbol)?;
+        if Self::display_symbol_kind(&symbol.kind).as_deref() != Some(kind)
             || !range.is_name()
             || definitions
                 .next()
@@ -322,14 +326,14 @@ impl FriggMcpServer {
             return None;
         }
         let source = snapshot.read_file_content();
-        let (start, name) = rust_field_after_visibility(path, &source, line, column)?;
+        let (start, name) = rust_name_after_keyword(path, &source, line, column)?;
         if range.start_column != start
             || range.end_column != start + name.len()
-            || Self::precise_symbol_label(&field) != name.strip_prefix("r#").unwrap_or(name)
+            || Self::precise_symbol_label(&symbol) != name.strip_prefix("r#").unwrap_or(name)
         {
             return None;
         }
-        Self::resolved_target_by_precise_id(corpus, &field, index)
+        Self::resolved_target_by_precise_id(corpus, &symbol, index)
     }
 
     /// A search can start on a tag, match arm, interpolation, `new` or a separator. Adjust only the lookup,
@@ -497,7 +501,7 @@ impl FriggMcpServer {
                         );
                         precise_graph = loaded;
                         resolved.or_else(|| {
-                            Self::rust_field_for_match(
+                            Self::rust_declaration_for_match(
                                 corpus,
                                 precise_graph.as_ref()?,
                                 &anchor,

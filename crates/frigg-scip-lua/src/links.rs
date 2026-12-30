@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Lua;
 use crate::eval::{Eval, Meaning};
-use crate::facts::{Expr, Facts, LocalKind, NONE, Name, Type};
+use crate::facts::{Expr, ExprId, Facts, LocalKind, NONE, Name, Type};
 use crate::library::Known;
 use crate::lower::Places;
 use crate::project::{Project, Target};
@@ -25,11 +25,12 @@ written! {
         Open(u32),
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Link {
         Key(Key),
         Outside,
         Open,
+        OpenAs(Box<str>),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +51,7 @@ written! {
         module: Key,
         spots: Vec<(Spot, Link)>,
         declared: Vec<(Spot, Declared)>,
-        /// Shared locals exported through table fields.
+        /// Locals exported directly or through table fields.
         shared: Vec<(u32, Key)>,
         classes: Vec<(u32, Key)>,
     }
@@ -59,6 +60,8 @@ written! {
 struct Linker<'p> {
     eval: Eval<'p>,
     implemented: FxHashMap<u32, Target>,
+    /// Literal `require` to candidate symbol and spelling. Only a proven export has a value.
+    imports: FxHashMap<ExprId, (Key, Name, Option<Val>)>,
     out: Links,
 }
 
@@ -67,6 +70,7 @@ pub(crate) fn links(project: &Project, file: u32, work: usize) -> Option<(Links,
     let mut eval = Eval::new(project, file, work);
     let mut linker = Linker {
         implemented: eval.implemented_fields(),
+        imports: FxHashMap::default(),
         eval,
         out: Links {
             module: project.keys.get(Target::File(file))?,
@@ -102,7 +106,7 @@ impl Linker<'_> {
                     let meaning = self.eval.global(name).0;
                     self.refer(Spot::Expr(id), meaning, name);
                 }
-                Expr::Call(call) => self.modules(call),
+                Expr::Call(call) => self.modules(id, call),
                 _ => {}
             }
         }
@@ -157,17 +161,20 @@ impl Linker<'_> {
         }
     }
 
-    /// The text in `require "module"` and `pcall(require, "module")`.
-    fn modules(&mut self, call: crate::facts::Call) {
+    /// Module strings and calls through local bindings of literal imports.
+    fn modules(&mut self, id: ExprId, call: crate::facts::Call) {
+        let project = self.eval.project;
+        let facts = self.eval.facts;
         let known = |linker: &mut Self, expr| {
             let callee = linker.eval.eval(expr);
             match callee.single().map(Val::kind) {
-                Some(Kind::Library(id)) => Some(linker.eval.project.library[id as usize]),
+                Some(Kind::Library(id)) => Some(project.library[id as usize]),
                 _ => None,
             }
         };
-        let arguments = &self.eval.facts.values[call.arguments.range()];
+        let arguments = &facts.values[call.arguments.range()];
         let Some(library) = known(self, call.callee) else {
+            self.imported_call(call.callee);
             return;
         };
         let argument = match library.known {
@@ -183,11 +190,76 @@ impl Linker<'_> {
             }
             _ => return,
         };
-        if let Some(argument) = argument
-            && let Meaning::Known(target) = self.eval.required(Some(*argument)).0
-            && let Some(key) = self.eval.project.keys.get(target)
+        if let Some(&argument) = argument
+            && let (Meaning::Known(Target::File(file)), export) = self.eval.required(Some(argument))
+            && let Some(key) = project.keys.get(Target::File(file))
         {
-            self.out.spots.push((Spot::Expr(*argument), Link::Key(key)));
+            self.out.spots.push((Spot::Expr(argument), Link::Key(key)));
+            // Only the first result of a real `require` can be the function itself.
+            // `pcall` returns a status first; `@module` synthesizes an unnamed call.
+            let source = &project.files[file as usize].facts;
+            if library.known == Known::Require
+                && call.entity != NONE
+                && !call.is_method
+                && matches!(facts.exprs[call.callee as usize], Expr::Global(_))
+                && matches!(facts.exprs[argument as usize], Expr::Text(_))
+                && let Some(local) = source.function_export
+                && let Some(key) = project.keys.get(Target::Local(file, local))
+            {
+                let binding = source.locals[local as usize];
+                // `Vals` omits scalars. A lone function may still compete with `nil`.
+                let function = export.single().filter(|&value| {
+                    source.module_returns == 1
+                        && !source.is_cut
+                        && !project.world.files[file as usize].is_spent
+                        && !binding.is_reassigned
+                        && source
+                            .assigned_function(local)
+                            .map(|f| Val::function(file, f))
+                            == Some(value)
+                });
+                self.imports.insert(id, (key, binding.name, function));
+            }
+        }
+    }
+
+    /// The local reference still belongs to the alias. Only a call also refers to
+    /// the exported definition, never a read, assignment or the import itself.
+    fn imported_call(&mut self, callee: ExprId) {
+        let facts = self.eval.facts;
+        let project = self.eval.project;
+        let Expr::Local(id) = facts.exprs[callee as usize] else {
+            return;
+        };
+        if self.imports.is_empty() {
+            return;
+        }
+        let local = facts.locals[id as usize];
+        let values = &facts.values[local.values.range()];
+        for value in values {
+            if !self.eval.spend(1) {
+                return;
+            }
+            let Some(&(key, name, function)) = self.imports.get(value) else {
+                continue;
+            };
+            let link = if let Some(function) = function
+                && local.kind == LocalKind::Variable
+                && !local.is_reassigned
+                && values.len() == 1
+                && self.eval.local(id).single() == Some(function)
+            {
+                Link::Key(key)
+            } else {
+                // Keep uncertain coverage under the export's original spelling,
+                // even when the caller chose a different name for its alias.
+                let name = project.text(name);
+                if !self.eval.spend(1 + name.len() / 16) {
+                    return;
+                }
+                Link::OpenAs(name.into())
+            };
+            self.out.spots.push((Spot::Expr(callee), link));
         }
     }
 
@@ -382,8 +454,14 @@ pub(crate) fn write(
     }
 
     let Some(links) = links else {
-        let lists = [&places.exprs, &places.sets, &places.types, &places.open];
-        for span in lists.into_iter().flatten() {
+        // Lexical references were already emitted above, even without project links.
+        let exprs = places
+            .exprs
+            .iter()
+            .zip(&facts.exprs)
+            .filter_map(|(span, expr)| (!matches!(expr, Expr::Local(_))).then_some(span));
+        let lists = [&places.sets, &places.types, &places.open];
+        for span in exprs.chain(lists.into_iter().flatten()) {
             if *span != Span::default() {
                 out.open(range(*span));
             }
@@ -396,6 +474,7 @@ pub(crate) fn write(
                 Link::Key(key) => out.refer(range(span), *key),
                 Link::Outside => out.outside(range(span)),
                 Link::Open => out.open(range(span)),
+                Link::OpenAs(name) => out.open_as(range(span), name),
             }
         }
     }

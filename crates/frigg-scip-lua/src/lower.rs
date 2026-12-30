@@ -275,6 +275,10 @@ impl<'a> Lower<'a> {
                 length: self.facts.values.len() as u32 - start,
             };
         }
+        self.facts.function_export = self
+            .facts
+            .function_export
+            .filter(|&id| self.facts.assigned_function(id).is_some());
         // A forward declaration and its implementation share a lexical binding,
         // not an annotation block. Require a single direct function assignment.
         if !self.notes.function_parameters.is_empty() {
@@ -359,6 +363,7 @@ impl<'a> Lower<'a> {
             ty,
             entity,
             is_shared: false,
+            is_reassigned: false,
             writes_back: false,
         });
         if span != Span::default() {
@@ -666,6 +671,9 @@ impl<'a> Lower<'a> {
     }
 
     fn return_statement(&mut self, node: Node<'_>) {
+        if self.function == 0 {
+            self.facts.module_returns += 1;
+        }
         let Some(list) = node.part(Kind::ExpressionList) else {
             return;
         };
@@ -698,6 +706,13 @@ impl<'a> Lower<'a> {
             {
                 // A module implements its contract; its exported keys still define symbols.
                 self.facts.contracts.push((value, ty));
+            } else if self.scopes.len() == 1
+                && position == 0
+                && part.k() == Kind::Identifier
+                && !node.has_error()
+                && let Expr::Local(id) = self.facts.exprs[value as usize]
+            {
+                self.facts.function_export = Some(id);
             }
             self.returned
                 .push((self.function, Returned { position, value }));
@@ -929,6 +944,7 @@ impl<'a> Lower<'a> {
                 match self.binding(name) {
                     Binding::Local(local) => {
                         self.places.locals.push((target.place(), local, false));
+                        self.facts.locals[local as usize].is_reassigned = true;
                         if value != PLAIN {
                             self.assigned.push((local, value));
                         }
@@ -1065,6 +1081,7 @@ impl<'a> Lower<'a> {
         let binding = self.binding(field);
         if let Binding::Local(local) = binding {
             self.places.locals.push((name.place(), local, false));
+            self.facts.locals[local as usize].is_reassigned = true;
         }
         let value = self.function(node, false, purpose);
         match binding {
@@ -1179,7 +1196,7 @@ impl<'a> Lower<'a> {
 
     fn local_read(&mut self, local: LocalId, span: Span) -> ExprId {
         self.places.locals.push((span, local, false));
-        self.add_expr(Expr::Local(local))
+        self.add_expr_at(Expr::Local(local), span)
     }
 
     /// A contiguous LuaLS `?.field` suffix starting at the end of the receiver.

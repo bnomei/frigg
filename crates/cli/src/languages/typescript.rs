@@ -20,7 +20,9 @@ pub(crate) fn is_typescript_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("tsx")
+            ["ts", "tsx", "mts", "cts"]
+                .iter()
+                .any(|suffix| extension.eq_ignore_ascii_case(suffix))
         })
 }
 

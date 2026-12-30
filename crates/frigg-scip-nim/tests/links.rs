@@ -1252,6 +1252,16 @@ fn a_call_means_the_routine_that_fits_better() {
         ("(x: SomeInteger)", "(x: SomeNumber)", "number"),
         ("(x: int)", "(x: varargs[int])", "number"),
         ("(x: varargs[int])", "[T](x: openArray[T])", "@[1]"),
+        (
+            "(x: int, seps: set[char], n = 0, fold = true)",
+            "(x: int, sep: char, n = 0, fold = true)",
+            "number, seps = {'a'}, 2, false",
+        ),
+        (
+            "(x: int, y: char, flag: bool)",
+            "(x: int, y: char, flag: int)",
+            "y = 'a', x = number, true",
+        ),
         ("[T](x: openArray[T])", "[T](x: array[3, T])", "[1, 2]"),
         ("[T](x: array[2, T])", "[T](x: openArray[T])", "[1, 2]"),
         ("(x: Base)", "(x: RootObj)", "child"),

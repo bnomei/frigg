@@ -25,6 +25,7 @@ use frigg_syntax::Node;
 use rustc_hash::FxHashSet;
 
 use facts::{Facts, Item};
+pub use lower::tag_name;
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
 use syntax::{Kind, NodeExt};
