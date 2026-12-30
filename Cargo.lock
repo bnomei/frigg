@@ -728,6 +728,7 @@ dependencies = [
  "frigg-grammar-rust",
  "frigg-grammar-typescript",
  "frigg-scip",
+ "frigg-scip-blood",
  "frigg-scip-codec",
  "frigg-scip-go",
  "frigg-scip-goose",
@@ -876,6 +877,23 @@ dependencies = [
  "hashbrown 0.17.1",
  "rayon",
  "rustc-hash",
+]
+
+[[package]]
+name = "frigg-scip-blood"
+version = "0.11.0"
+dependencies = [
+ "blake3",
+ "frigg-grammar-blood",
+ "frigg-scip",
+ "frigg-scip-codec",
+ "frigg-syntax",
+ "memchr",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "smallvec",
 ]
 
 [[package]]

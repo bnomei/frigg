@@ -1,7 +1,7 @@
 //! Maps source languages and SCIP symbol prefixes to the installed built-in resolvers.
 
 use frigg_scip::{OUTSIDE_PREFIX, SYMBOL_PREFIX};
-pub(crate) use frigg_scip_codec::{ReadText, Resolver, TakeDocument};
+pub(crate) use frigg_scip_codec::{ReadText, Resolver};
 
 use super::SymbolLanguage;
 
@@ -25,7 +25,7 @@ pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Nim, &frigg_scip_nim::Nim),
     (SymbolLanguage::Php, &frigg_scip_php::Php),
     (SymbolLanguage::Python, &frigg_scip_python::Python),
-    (SymbolLanguage::Blood, &super::blood::Blood),
+    (SymbolLanguage::Blood, &frigg_scip_blood::Blood),
     // The test resolver needs a language without a production resolver or generator.
     #[cfg(test)]
     (SymbolLanguage::Blade, &toy::Toy),

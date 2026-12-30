@@ -42,10 +42,12 @@ pub(crate) fn extract_symbols_and_tree(
         collect_blade_symbols_from_source(path, source, &mut symbols);
         None
     } else {
+        let mut parser = parser_for_path(language, path)?;
         let tree = if language == SymbolLanguage::Blood {
-            parse_blood_declarations(source)?
+            parse_blood_declarations(&mut parser, source).ok_or_else(|| {
+                FriggError::Internal("the Blood parser returned no syntax tree".to_owned())
+            })?
         } else {
-            let mut parser = parser_for_path(language, path)?;
             parser.parse(source).ok_or_else(|| {
                 FriggError::Internal(format!(
                     "failed to parse source for symbol extraction: {}",

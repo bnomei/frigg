@@ -3,6 +3,7 @@ members = [
   "crates/cli",
   "crates/frigg-embed",
   "crates/frigg-scip",
+  "crates/frigg-scip-blood",
   "crates/frigg-scip-codec",
   "crates/frigg-scip-go",
   "crates/frigg-scip-goose",
@@ -23,6 +24,7 @@ members = [
 default-members = [
   "crates/cli",
   "crates/frigg-scip",
+  "crates/frigg-scip-blood",
   "crates/frigg-scip-codec",
   "crates/frigg-scip-go",
   "crates/frigg-scip-goose",
@@ -77,6 +79,7 @@ frigg-grammar-roc = { path = "crates/grammars/roc", version = "0.11.0" }
 frigg-grammar-rust = { path = "crates/grammars/rust", version = "0.11.0" }
 frigg-grammar-typescript = { path = "crates/grammars/typescript", version = "0.11.0" }
 frigg-scip = { path = "crates/frigg-scip", version = "0.11.0" }
+frigg-scip-blood = { path = "crates/frigg-scip-blood", version = "0.11.0" }
 frigg-scip-codec = { path = "crates/frigg-scip-codec", version = "0.11.0" }
 frigg-scip-go = { path = "crates/frigg-scip-go", version = "0.11.0" }
 frigg-scip-goose = { path = "crates/frigg-scip-goose", version = "0.11.0" }
@@ -131,6 +134,9 @@ unwrap_used = "warn"
 opt-level = 3
 
 [profile.dev.package.frigg-scip]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-blood]
 opt-level = 2
 
 [profile.dev.package.frigg-scip-go]

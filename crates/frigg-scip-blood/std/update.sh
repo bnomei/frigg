@@ -2,7 +2,7 @@
 # Regenerate the Blood parser and fetch `std.sig`, the public standard library
 # declarations from an anomalyco/blood release.
 #
-#   crates/cli/vendor-grammars/tree-sitter-blood/update.sh [commit [release]]
+#   crates/frigg-scip-blood/std/update.sh [commit [release]]
 #
 # The grammar commit defaults to crates/grammars/blood/UPSTREAM. The release
 # defaults to the local UPSTREAM pin; changing it records a new archive digest.
@@ -10,7 +10,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../../.." && pwd)"
+root="$(cd "$here/../../.." && pwd)"
 pinned() { sed -n "s/^$1: //p" "$here/UPSTREAM"; }
 repository="$(pinned repository)"
 release="${2:-$(pinned release)}"
@@ -35,4 +35,4 @@ release: $release
 commit: $commit
 api-sigs-sha256: $checksum
 PINNED
-echo "Updated the Blood grammar, and std.sig from $release. Now raise the version in crates/cli/src/languages/blood/scip.rs and run: cargo test -p frigg blood"
+echo "Updated the Blood grammar and std.sig from $release. Bump the resolver version in crates/frigg-scip-blood/src/scip.rs and run: cargo test -p frigg-scip-blood && cargo test -p frigg blood"

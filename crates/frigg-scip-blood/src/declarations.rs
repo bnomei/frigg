@@ -17,7 +17,6 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Deserializer, Serialize};
 use smallvec::SmallVec;
 
-use super::super::registry::node_field_text;
 use super::{MAX_DECLARATIONS, MAX_NAME_BYTES, last_segment, path_prefix, starts_uppercase};
 
 pub(super) type ItemId = u32;
@@ -1598,7 +1597,11 @@ fn type_parameters(node: Node<'_>, source: &str) -> Box<[TypeParameter]> {
             .children()
             .filter(|child| child.kind() == "type_parameter")
         {
-            let Some(name) = node_field_text(parameter, source, "name") else {
+            let Some(name) = parameter
+                .child_by_field_name("name")
+                .map(|node| text(node, source).trim())
+                .filter(|name| !name.is_empty())
+            else {
                 continue;
             };
             let bounds = parameter.children().filter(is_type);

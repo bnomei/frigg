@@ -3,27 +3,18 @@
 
 use std::ops::Range;
 
-use frigg_syntax::Tree;
+use frigg_syntax::{Parser, Tree};
 
-use super::super::registry::{SymbolLanguage, parser_for_language};
-use crate::domain::{FriggError, FriggResult};
-
+/// Parses a Blood outline with the caller's pooled [`crate::parser`].
 /// Falls back to parsing the full source if scanning fails or the skeleton has syntax errors.
-/// Failure to obtain a syntax tree is an error in either mode.
-pub(crate) fn parse_blood_declarations(source: &str) -> FriggResult<Tree> {
-    let mut parser = parser_for_language(SymbolLanguage::Blood)?;
-    let mut parse = |source: &[u8]| {
-        parser.parse(source).ok_or_else(|| {
-            FriggError::Internal("the Blood parser returned no syntax tree".to_owned())
-        })
-    };
+pub fn parse_blood_declarations(parser: &mut Parser, source: &str) -> Option<Tree> {
     if let Some(skeleton) = skeleton(source.as_bytes()) {
-        let tree = parse(&skeleton)?;
+        let tree = parser.parse(&skeleton)?;
         if !tree.root_node().has_error() {
-            return Ok(tree);
+            return Some(tree);
         }
     }
-    parse(source.as_bytes())
+    parser.parse(source)
 }
 
 fn skeleton(source: &[u8]) -> Option<Vec<u8>> {
@@ -384,11 +375,10 @@ fn names() { r#b"${ "}" }" r#r"\"}" bar"\"}" 1 / 2 }
             "fn a() { ( }",
             "fn a() { 1 }\nfn ) { 2 }",
         ] {
-            let tree = parse_blood_declarations(source).expect("the parser should run");
-            let whole = parser_for_language(SymbolLanguage::Blood)
-                .expect("the grammar should load")
-                .parse(source)
-                .expect("the parser should run");
+            let mut parser = crate::parser();
+            let tree =
+                parse_blood_declarations(&mut parser, source).expect("the parser should run");
+            let whole = parser.parse(source).expect("the parser should run");
             let nodes = |tree: &Tree| -> Vec<_> {
                 let nodes = tree.root_node().descendants();
                 nodes
@@ -405,7 +395,8 @@ fn names() { r#b"${ "}" }" r#r"\"}" bar"\"}" 1 / 2 }
         let (open, close) = ("\"${".repeat(depth), "}\"".repeat(depth));
         let source = format!("fn a() {{ {open}1{close} }}\nfn b() {{ }}\n");
         assert_eq!(function_bodies(source.as_bytes()), None);
-        let tree = parse_blood_declarations(&source).expect("the parser should run");
+        let tree =
+            parse_blood_declarations(&mut crate::parser(), &source).expect("the parser should run");
         assert_eq!(tree.root_node().named_children().count(), 2);
     }
 }

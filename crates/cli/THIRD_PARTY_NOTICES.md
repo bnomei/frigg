@@ -71,17 +71,17 @@ from its published documentation, and Frigg reads them to find what Rust code re
   - Copyright (c) The Rust Project Contributors
   - License: MIT OR Apache-2.0
 
-Data in this package:
+Blood standard library signatures:
 
-- `vendor-grammars/tree-sitter-blood/std.sig`, the public declarations of Blood's standard library
+- `crates/frigg-scip-blood/std/std.sig`, the public declarations of Blood's standard library
   - Upstream: <https://github.com/anomalyco/blood>, `api-sigs.tar.gz` of the release in the `UPSTREAM` file next to it. Upstream builds it from `std/` at the release commit and does not commit it
   - Copyright (c) 2026 Anomaly
   - License: MIT
-  - Update with `vendor-grammars/tree-sitter-blood/update.sh <commit> <release>`
+  - Update with `crates/frigg-scip-blood/std/update.sh <commit> <release>`
 
 Rules taken from third-party source:
 
-- `src/languages/blood.rs` and `src/languages/blood/*`
+- `crates/cli/src/languages/blood.rs` and `crates/frigg-scip-blood/src/`
   - Frigg's own resolver for names in Blood code follows rules from the Blood compiler. No code was copied
   - Upstream: <https://github.com/anomalyco/blood> at commit `a063899b551315d6c1f7d45cb735c668f032b554`
   - `compiler/syntax/surface.blood`: the full name of a declaration

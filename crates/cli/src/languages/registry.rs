@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::indexer::SymbolKind;
-use crate::settings::DEFAULT_MAX_FILE_BYTES;
 
 use super::{blade, blood, go, goose, java, kotlin, lua, nim, php, python, roc, rust, typescript};
 
@@ -707,14 +706,8 @@ pub(crate) fn parser_for_path(language: SymbolLanguage, path: &Path) -> FriggRes
 fn pooled_parser(key: ParserPoolKey) -> PooledParser {
     let parser = match LAST_PARSER.take() {
         Some((of, parser)) if of == key => parser,
-        _ => {
-            let parser = Parser::new(key.tree_sitter_language());
-            match key {
-                // Cap Blood input at the file budget: a tree can use 40× the source bytes.
-                ParserPoolKey::Blood => parser.with_longest_source(DEFAULT_MAX_FILE_BYTES),
-                _ => parser,
-            }
-        }
+        _ if key == ParserPoolKey::Blood => frigg_scip_blood::parser(),
+        _ => Parser::new(key.tree_sitter_language()),
     };
     PooledParser {
         key,

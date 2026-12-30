@@ -1,0 +1,310 @@
+//! Incremental invalidation, state validation and bounded resolution on Blood sources.
+
+use std::collections::BTreeMap;
+
+use super::super::MAX_DECLARATIONS;
+use super::*;
+#[derive(Debug, Clone, PartialEq)]
+struct Run {
+    documents: BTreeMap<String, Vec<u8>>,
+    state: Vec<u8>,
+}
+
+/// `None` simulates read failure. Length-only signatures exercise same-size collisions.
+fn run(files: &[(&str, Option<&str>)], earlier: Option<&Run>) -> (Run, Summary) {
+    let texts = files.iter().copied().collect::<BTreeMap<_, _>>();
+    let read = |path: &str| texts[path].map(str::to_owned);
+    run_with(&texts, &read, earlier)
+}
+
+fn run_with(
+    texts: &BTreeMap<&str, Option<&str>>,
+    read: ReadText<'_>,
+    earlier: Option<&Run>,
+) -> (Run, Summary) {
+    let files = texts
+        .iter()
+        .filter(|(path, _)| Blood.role_of(path).is_some());
+    let files = files.map(|(path, text)| {
+        let bytes = text.map_or(0, str::len) as u64;
+        File {
+            path: (*path).to_owned(),
+            bytes,
+            signature: bytes,
+        }
+    });
+    let files = files.collect::<Vec<_>>();
+    let mut documents = BTreeMap::new();
+    let state = earlier.map(|earlier| &*earlier.state);
+    let updated = Blood.update(2, &files, read, state, &mut |path, document| {
+        let document = document.or_else(|| earlier?.documents.get(path).cloned());
+        let document = document.expect("a document that is kept should be there");
+        documents.insert(path.to_owned(), document);
+        Ok(())
+    });
+    let (state, summary) = updated.expect("nothing here can fail");
+    if let Some(earlier) = earlier.filter(|_| summary.is_unchanged) {
+        documents.clone_from(&earlier.documents);
+    }
+    (Run { documents, state }, summary)
+}
+
+#[test]
+fn new_declarations_invalidate_external_names_in_unchanged_files() {
+    let main = "namespace shop
+
+fn main(n: u64, tag: image.Tag) {
+    let _ = codec.Wire_for_Line(n)
+    let _ = shop.codec.Wire_for_Tag(n)
+    let _ = u64.MAX + u64.wrapping_add(n, 1)
+    let _ = str.len(\"a\")
+}
+";
+    let standard = "namespace std.u64\npub const MAX: u64 = 9\n\nnamespace std.text\npub fn len(s: str) -> u64 { 0 }\n";
+    // The namespace exceeds the name budget, but `Tag` may still be local to the project.
+    let long = format!("namespace {}\nstruct Tag {{ }}\n", "n".repeat(300));
+    let main = ("main.blood", Some(main));
+    let (alone, _) = run(&[main], None);
+    for other in ["namespace shop.codec\nfn load() { }\n", standard, &long] {
+        let files = [main, ("other.blood", Some(other))];
+        let (expected, _) = run(&files, None);
+        assert!(expected.documents["main.blood"] != alone.documents["main.blood"]);
+        assert!(run(&files, Some(&alone)).0 == expected, "{other}");
+    }
+}
+
+#[test]
+fn a_file_with_too_many_declarations_is_like_one_that_nobody_can_read() {
+    let main = "fn main(e: E) { helper() e.f() start() }\nfn helper() { }\n";
+    let resolved = |variants: usize| {
+        let large = format!("fn start() {{ }}\nenum E {{ {} }}\n", "A,".repeat(variants));
+        let files = [("large.blood", Some(&*large)), ("main.blood", Some(main))];
+        let (first, summary) = run(&files, None);
+        assert_eq!(run(&files, Some(&first)).0, first);
+        (
+            first.documents.keys().cloned().collect(),
+            summary.unfinished,
+        )
+    };
+    let both = ["large.blood", "main.blood"].map(str::to_owned);
+    // Reserve two declarations for the function and enum themselves.
+    assert_eq!(resolved(MAX_DECLARATIONS - 2), (both.to_vec(), 0));
+    assert_eq!(resolved(MAX_DECLARATIONS - 1), (both[1..].to_vec(), 1));
+}
+
+/// Exceeds the stored type depth without invalidating the containing file.
+fn with_deep_type(text: &str) -> String {
+    let deep = "Vec<".repeat(45) + "u8" + &">".repeat(45);
+    format!("{text}fn deep(a: {deep}) {{ }}\n")
+}
+
+#[test]
+fn a_run_resolves_only_what_can_have_changed() {
+    let [user, helper] = ["fn main() { helper() }\n", "fn helper() { }\n"].map(with_deep_type);
+    let files = [("a.blood", Some(&*user)), ("lib/b.blood", Some(&*helper))];
+    let (first, summary) = run(&files, None);
+    assert_eq!((summary.files, summary.read, summary.resolved), (2, 2, 2));
+
+    let (again, summary) = run(&files, Some(&first));
+    assert!(summary.is_unchanged && again == first);
+
+    // Moving a definition within its file must not invalidate callers.
+    let moved = format!("\n{helper}");
+    let moved = [files[0], ("lib/b.blood", Some(&*moved))];
+    let (after, summary) = run(&moved, Some(&first));
+    assert!(!summary.is_unchanged);
+    assert_eq!((summary.files, summary.read, summary.resolved), (2, 1, 1));
+    assert!(after == run(&moved, None).0);
+
+    // A new package boundary changes `helper`'s identity without changing its text.
+    let packages = [files[0], files[1], ("lib/package.blood", Some(""))];
+    let (package, _) = run(&packages, Some(&first));
+    assert!(package.documents != first.documents);
+    assert!(package == run(&packages, None).0);
+
+    let gone = &files[..1];
+    assert!(run(gone, Some(&first)).0 == run(gone, None).0);
+    assert_eq!(run(&[], Some(&first)).1.files, 0);
+    assert!(!run(&[], None).1.is_unchanged, "there is no index yet");
+}
+
+#[test]
+fn a_file_that_changes_during_a_run_is_read_again() {
+    let text = "fn one() { }\nfn two() { one() }\n";
+    let texts = BTreeMap::from([("main.blood", Some(text))]);
+    let expected = run_with(&texts, &|_| Some(text.to_owned()), None).0;
+    for after_edit in [Some(format!("\n{text}")), None] {
+        let times_read = std::sync::atomic::AtomicUsize::new(0);
+        let read = |_: &str| match times_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Some(text.to_owned()),
+            _ => after_edit.clone(),
+        };
+        let (during, _) = run_with(&texts, &read, None);
+        assert!(during.documents.is_empty(), "the places would be wrong");
+        // Restoring the original text must still trigger a reread.
+        let (after, summary) = run_with(&texts, &|_| Some(text.to_owned()), Some(&during));
+        assert_eq!(summary.read, 1);
+        assert!(after == expected);
+    }
+}
+
+#[test]
+fn files_of_one_size_and_time_can_change_places() {
+    let (one, two) = ("\nfn one() { }\n", "fn two() { }\n\n");
+    let main = ("main.blood", Some("fn main() { one(); two() }\n"));
+    let before = [("a.blood", Some(one)), ("b.blood", Some(two)), main];
+    let after = [("a.blood", Some(two)), ("b.blood", Some(one)), main];
+    let (first, _) = run(&before, None);
+    let (next, _) = run(&after, Some(&first));
+    assert!(next.documents != first.documents);
+    assert!(next == run(&after, None).0);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_keeps_no_outdated_names() {
+    let root = ("root.blood", Some("fn helper() { }\n"));
+    let user = (
+        "user.blood",
+        Some("namespace shop\nfn main() { helper() }\n"),
+    );
+    let (first, _) = run(&[root, user], None);
+    // The new namespace-local `helper` shadows the global function.
+    let shop = ("shop.blood", Some("namespace shop\nfn helper() { }\n"));
+    let files = [root, shop, ("user.blood", None)];
+    assert!(run(&files, Some(&first)).0 == run(&files, None).0);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_could_declare_every_other_name() {
+    let main = "fn main(e: image.Error) { helper() }\n";
+    let main = ("main.blood", Some(main));
+    let helper = ("helper.blood", Some("fn helper() { }\n"));
+    let [alone, both] = [&[main][..], &[main, helper]].map(|files| run(files, None).0);
+    let files = [main, ("helper.blood", None)];
+    let (unread, summary) = run(&files, None);
+    assert_eq!((summary.files, summary.unfinished), (2, 1));
+    for name in ["helper", "Error"] {
+        let is_open = |run: &Run| {
+            let open = Blood.open_symbol(name);
+            let mut places = run.documents["main.blood"].windows(open.len());
+            places.any(|place| place == open.as_bytes())
+        };
+        let open = [&alone, &both, &unread].map(is_open);
+        assert_eq!(open, [false, false, true], "{name}");
+    }
+
+    for earlier in [&alone, &both] {
+        assert!(run(&files, Some(earlier)).0 == unread);
+    }
+    assert!(run(&[main], Some(&unread)).0 == alone);
+    assert!(run(&[main, helper], Some(&unread)).0 == both);
+}
+
+/// Recomputes the checksum so the test exercises validation of the decoded state.
+fn forged(run: &Run, change: impl FnOnce(&mut Vec<String>)) -> Run {
+    let (state, _) = run.state.split_at(run.state.len() - blake3::OUT_LEN);
+    let state = std::str::from_utf8(state).expect("a state is text");
+    let mut lines = state.lines().map(str::to_owned).collect();
+    change(&mut lines);
+    let mut state = StateWriter(Vec::new());
+    lines.iter().for_each(|line| state.add_declarations(line));
+    Run {
+        state: state.finish(),
+        ..run.clone()
+    }
+}
+
+#[test]
+fn a_damaged_or_forged_state_does_no_harm() {
+    let main = "struct Line { }\nimpl Eq for Line { fn eq(a: Line) { } }\n";
+    let files = [
+        ("a.blood", Some("fn a() { }\n")),
+        ("main.blood", Some(main)),
+    ];
+    let (expected, all) = run(&files, None);
+    assert_eq!(all.read, 2);
+    let mut damaged = expected.clone();
+    damaged.state[20] ^= 1;
+    let odd = forged(&expected, |lines| drop(lines.pop()));
+    let short = Run {
+        state: vec![0; 7],
+        ..expected.clone()
+    };
+    for state in [damaged, odd, short] {
+        let (after, summary) = run(&files, Some(&state));
+        assert_eq!(summary, all);
+        assert!(after == expected);
+    }
+
+    // Bypass the unchanged fast path to exercise cached declaration validation.
+    let edited = [("a.blood", Some("\nfn a() { }\n")), files[1]];
+    let expected_after = run(&edited, None).0;
+    for (written, wrong) in [
+        // Project-local item IDs and out-of-range function spans cannot be reused.
+        (r#"{"Name":["Line",[]]}"#, r#"{"Item":[999999,[]]}"#),
+        (
+            r#""functions":{"start":1,"end":2}"#,
+            r#""functions":{"start":1,"end":9}"#,
+        ),
+    ] {
+        let forged = forged(&expected, |lines| {
+            assert!(lines[2].contains(written), "{}", lines[2]);
+            lines[2] = lines[2].replace(written, wrong);
+        });
+        assert!(run(&edited, Some(&forged)).0 == expected_after, "{wrong}");
+    }
+
+    let large = forged(&expected, |lines| {
+        lines[0] = format!("[{}]", " ".repeat(1 << 18))
+    });
+    assert_eq!(run(&files, Some(&large)).1, all);
+}
+
+#[test]
+fn long_names_around_short_ones_do_not_fill_the_disk() {
+    let namespace = format!("namespace {}\n", "n".repeat(250));
+    let variants = format!("{namespace}enum E {{ {} }}\n", "A, ".repeat(5_000));
+    let uses = format!("{namespace}fn f() {{ [{}] }}\n", "f, ".repeat(5_000));
+    let files = [
+        ("variants.blood", Some(&*variants)),
+        ("uses.blood", Some(&*uses)),
+        (
+            "main.blood",
+            Some("fn main() { helper() }\nfn helper() { }\n"),
+        ),
+    ];
+    let (run, summary) = run(&files, None);
+    assert_eq!(summary.unfinished, 2);
+    // Repeating the namespace for every occurrence would dwarf the source.
+    let index = run
+        .documents
+        .values()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    assert!(index.len() < 2_000, "{}", index.len());
+    assert_eq!(
+        String::from_utf8_lossy(&index).matches("helper().").count(),
+        3
+    );
+}
+
+#[test]
+fn functions_share_the_type_parameters_around_them() {
+    let bounds = ["Eq"; 500].join(" + ");
+    let functions = (0..500).map(|number| format!("fn f{number}(a: T)\n"));
+    let functions = functions.collect::<String>();
+    let source = format!("trait Wide<T: {bounds}> {{\n{functions}}}\n");
+    let (run, _) = run(&[("main.blood", Some(&source))], None);
+    // State size must not grow as the product of member count and bound count.
+    assert!(run.state.len() < 40 * source.len(), "{}", run.state.len());
+}
+
+#[test]
+fn the_grammar_reads_every_declaration_of_the_standard_library() {
+    let sources = standard_library_sources(STANDARD_LIBRARY);
+    for line in sources.iter().flat_map(|source| source.lines()) {
+        let has_error = parse(line, |_, root| root.has_error()).expect("the parser should run");
+        assert!(!has_error, "{line}");
+    }
+}

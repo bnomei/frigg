@@ -1,14 +1,18 @@
 //! Blood outlines, file roles and heuristic navigation. Blood has no imports: each `namespace`
 //! applies until the next, and `fn Type.name` can declare a method outside its type's file.
 
-mod declarations;
-mod resolver;
-mod scip;
-mod skeleton;
+#[cfg(test)]
+mod scip_tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use frigg_scip_blood::{
+    MAX_DECLARATIONS, MAX_NAME_BYTES, is_path_char, last_segment, starts_uppercase,
+};
+pub(crate) use frigg_scip_blood::{
+    is_blood_manifest_path, is_blood_path, parse_blood_declarations, path_prefix,
+};
 use frigg_syntax::Node;
 
 use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByName, source_span};
@@ -16,33 +20,10 @@ use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByName, so
 use super::registry::{SymbolLanguage, node_field_text};
 use super::rust::ImplementationMatchCandidate;
 
-pub(crate) use scip::Blood;
-pub(crate) use skeleton::parse_blood_declarations;
-
-pub(crate) fn is_blood_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("blood"))
-}
-
-/// Skip full names with oversized components rather than copying a long namespace per symbol.
-const MAX_NAME_BYTES: usize = 256;
 /// Maximum lookbehind for receiver literals and local bindings.
 const MAX_CONTEXT_BYTES: usize = 64 << 10;
 /// Bounds the line window around a mention and skips longer lines during local type lookup.
 const MAX_LINE_BYTES: usize = 4 << 10;
-
-/// Cap outline growth from dense declarations such as `A,` in an enum. The resolver
-/// also counts fields and treats an over-budget file as unreadable.
-const MAX_DECLARATIONS: usize = 1 << 16;
-
-/// `package.blood` and `workspace.blood` hold package metadata, not program source.
-pub(crate) fn is_blood_manifest_path(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|name| name.to_str()),
-        Some("package.blood" | "workspace.blood")
-    )
-}
 
 /// Matches the compiler's test filenames. A bare `spec.blood` is ordinary source.
 pub(crate) fn is_blood_test_path(path: &Path) -> bool {
@@ -729,11 +710,6 @@ fn impl_paths(symbol_name: &str) -> Option<(&str, &str)> {
     ))
 }
 
-/// The dotted path that `text` starts with.
-pub(crate) fn path_prefix(text: &str) -> &str {
-    text.split(|ch| !is_path_char(ch)).next().unwrap_or(text)
-}
-
 fn namespace_by_symbol<'a>(
     symbols: &'a [SymbolDefinition],
     file_symbol_indices: &'a [usize],
@@ -759,18 +735,6 @@ fn is_owner_kind(kind: SymbolKind) -> bool {
             | SymbolKind::Interface
             | SymbolKind::Class
     )
-}
-
-fn last_segment(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
-}
-
-fn starts_uppercase(text: &str) -> bool {
-    text.starts_with(|first: char| first.is_ascii_uppercase())
-}
-
-fn is_path_char(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '_' | '.' | '#')
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
