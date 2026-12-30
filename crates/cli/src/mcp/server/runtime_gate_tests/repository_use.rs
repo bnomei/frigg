@@ -188,7 +188,10 @@ fn edits_reach_the_index_of_an_unused_repository_and_leave_its_caches_empty() {
             })
             .await;
             assert!(session.is_watching());
-            fs::remove_dir_all(session.root.join(".frigg")).expect("remove indexes");
+            // The watcher can recreate SQLite before a recursive deletion reaches its parent.
+            let lost = tempfile::tempdir().expect("temporary directory for lost indexes");
+            fs::rename(session.root.join(".frigg"), lost.path().join(".frigg"))
+                .expect("move indexes out of the watched repository");
             fs::write(session.root.join("src/lib.rs"), "pub fn third() {}\n")
                 .expect("edit after loss");
             wait_until("resolver restored without a call", || {
