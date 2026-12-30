@@ -625,19 +625,21 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     /// Split at the lowest-precedence operator first.
     fn operators(&mut self, parts: &[Node<'t>], ty: &Ty) {
-        const LEVELS: [&[&str]; 6] = [
+        const LEVELS: [&[&str]; 7] = [
             &["..<", "..="],
             &["or", "||"],
             &["and", "&&"],
             &["==", "!=", "<", "<=", ">", ">="],
             &["?"],
             &["??"],
+            &["+", "-"],
         ];
         if let [one] = parts {
             return self.expression(*one, ty);
         }
+        let text = self.text;
         let is_operator = |part: &Node<'t>, all: &[&str]| {
-            part.k() == Kind::Operator && all.contains(&part.text(self.text))
+            part.k() == Kind::Operator && all.contains(&part.text(text))
         };
         let found = LEVELS.iter().position(|level| {
             self.budget.spend(parts.len()) && parts.iter().any(|part| is_operator(part, level))
@@ -666,31 +668,31 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     self.operators(operand, &bool);
                 }
             }
-            3 => {
-                let bool = self.bool();
-                self.unify(ty, &bool);
-                let compared = self.fresh();
-                if let [left, right] = operands.as_slice()
-                    && let Some(operator) = parts.get(left.len())
-                    && matches!(operator.text(self.text), "==" | "!=")
-                    && operator.parent().is_some_and(|expr| !expr.has_error())
-                {
-                    // Unification ignores conflicting concrete types. Keep both
-                    // roots so the first operand cannot claim a mismatched pair.
-                    let other = self.fresh();
-                    self.operators(left, &compared);
-                    self.operators(right, &other);
-                    self.unify(&compared, &other);
-                    return self.apply(
-                        &compared,
-                        Use::Equality {
-                            at: at(*operator),
-                            other,
-                        },
-                    );
+            3 | 6 => {
+                let comparison = level == 3;
+                if comparison {
+                    self.unify(ty, &self.bool());
                 }
-                for operand in operands {
-                    self.operators(operand, &compared);
+                let mut common = self.fresh();
+                // Addition and subtraction chain left to right; comparisons don't chain.
+                if let [first, rest @ ..] = operands.as_slice()
+                    && (!comparison || rest.len() == 1)
+                    && parts[0].parent().is_some_and(|expr| !expr.has_error())
+                {
+                    self.operators(first, &common);
+                    let operators = parts.iter().filter(|part| is_operator(part, LEVELS[level]));
+                    for (operator, operand) in operators.zip(rest) {
+                        let other = self.fresh();
+                        self.operators(operand, &other);
+                        common = self.binary_operator(at(*operator), common, other);
+                    }
+                } else {
+                    for operand in operands {
+                        self.operators(operand, &common);
+                    }
+                }
+                if !comparison {
+                    self.unify(ty, &common);
                 }
             }
             // `value ? |error| Other(error)`

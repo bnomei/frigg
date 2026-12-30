@@ -5089,30 +5089,36 @@ fn shared_reference_choices_preserve_kotlin_imports_and_goose_dispatch() {
 }
 
 #[test]
-fn typescript_string_arguments_do_not_select_a_namesake_or_the_enclosing_method() {
+fn typescript_literals_and_switch_labels_do_not_select_a_namesake_or_the_enclosing_method() {
     let source = concat!(
         "const user = 1;\n",
         "function emit(name: string) {}\n",
         "function save() { emit('user-saved'); }\n",
+        "function handle(op: string) { switch (op) { case 'in': save(); break; default: break; } }\n",
     );
     with_indexed_files(&[("app.ts", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let hits = runtime
-            .block_on(
-                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
-                    query: "user-saved".into(),
-                    ..Default::default()
-                })),
-            )
-            .expect("event name")
-            .0;
-        for question in [
-            json!({"target": hits.matches[0].target_ref}),
-            json!({"path":"app.ts", "line":3, "column":column_of(source,3,"user-saved")}),
-        ] {
-            for (tool, answer) in navigation_answers(server, &question) {
-                assert_eq!(answer["target_selection"]["status"], "unresolved", "{tool}");
-                assert_eq!(answer["matches"], json!([]), "{tool}");
+        for (line, query) in [(3, "user-saved"), (4, "case 'in'"), (4, "default:")] {
+            let hits = runtime
+                .block_on(
+                    server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                        query: query.into(),
+                        ..Default::default()
+                    })),
+                )
+                .expect("search")
+                .0;
+            for question in [
+                json!({"target": hits.matches[0].target_ref}),
+                json!({"path":"app.ts", "line":line, "column":column_of(source,line,query)}),
+            ] {
+                for (tool, answer) in navigation_answers(server, &question) {
+                    assert_eq!(
+                        answer["target_selection"]["status"], "unresolved",
+                        "{tool}: {query}"
+                    );
+                    assert_eq!(answer["matches"], json!([]), "{tool}: {query}");
+                }
             }
         }
     });
@@ -5330,11 +5336,11 @@ read('1');
 }
 
 #[test]
-fn roc_equality_does_not_navigate_to_an_operand_without_a_hook() {
-    let source = "right = 1\nexpect 2 == right\nexpect 2 != right\n";
+fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
+    let source = "right = 1\nexpect 2 == right\nexpect 2 != right\nexpect 2 < right\nexpect 2 > right\nexpect 2 <= right\nexpect 2 >= right\na = 2 + right\nb = 2 - right\n";
     with_indexed_files(&[("main.roc", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        for operator in ["==", "!="] {
+        for operator in ["==", "!=", "<", ">", "<=", ">=", "+", "-"] {
             let hit = runtime
                 .block_on(
                     server.search_text(Parameters(crate::mcp::types::SearchTextParams {
@@ -5354,7 +5360,7 @@ fn roc_equality_does_not_navigate_to_an_operand_without_a_hook() {
                 GoToDefinitionParams {
                     path: Some(hit.path),
                     line: Some(hit.line),
-                    column: Some(hit.column + 1),
+                    column: Some(hit.column + operator.len() - 1),
                     ..Default::default()
                 },
             ] {
@@ -5575,12 +5581,16 @@ proc alignTable(row: Row) =
   for c in 0 ..< row.count: doCol c
   if row.count > 0:
     doCol row.count - 1
+template `!!`(n: int, msg: string) = discard
+proc check(row: Row) =
+  if row.count == 0: row.count !! \"empty\"
 ";
     with_indexed_files(&[("table.nim", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         for (caller, from, callee, to, sites) in [
             ("alignTable", 4, "doCol", 5, &[8, 10][..]),
             ("doCol", 5, "emit", 3, &[6]),
+            ("check", 12, "!!", 11, &[13]),
         ] {
             let incoming = runtime
                 .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
@@ -5935,6 +5945,40 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
     ];
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let constructors = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "new Timeout(".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("constructor uses")
+            .0;
+        assert_eq!(constructors.matches.len(), 2);
+        for (hit, expected) in constructors.matches.iter().zip([2, 3]) {
+            for params in [
+                GoToDefinitionParams {
+                    target: hit.target_ref.clone(),
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    path: Some(hit.path.clone()),
+                    line: Some(hit.line),
+                    column: Some(hit.column),
+                    ..Default::default()
+                },
+            ] {
+                let found = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("follow new")
+                    .0;
+                assert_eq!(found.matches.len(), 1);
+                assert_eq!(
+                    (found.matches[0].path.as_str(), found.matches[0].line),
+                    ("Timeout.java", expected)
+                );
+            }
+        }
         let incoming = |target| {
             runtime
                 .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
@@ -6012,7 +6056,7 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
 }
 
 #[test]
-fn kotlin_generated_enum_names_offer_a_literal_search_instead_of_an_outside_verdict() {
+fn kotlin_generated_proto_types_offer_a_literal_search_instead_of_an_outside_verdict() {
     let path = "app/src/main/kotlin/Preferences.kt";
     let source = "package app.store
 import androidx.datastore.core.DataStore
@@ -6026,6 +6070,8 @@ fun write(value: Theme) = when (value) {
 fun other() = ForeignProto.THEME_DARK
 fun decoy() = ThemeProto.THEME_LIGHT
 fun comment() = ThemeProto.THEME_OLD
+fun readStore(data: DataStore<Preferences>) = data
+fun unrelated(nested: Nested) = nested
 ";
     let schema = "wire/src/main/proto/data/theme.proto";
     let files = [
@@ -6040,6 +6086,7 @@ enum ThemeProto {
   THEME_DARK = 0; /* THEME_OLD = 1; */
 }
 enum AnotherProto { THEME_LIGHT = 0; }
+message Preferences { message Nested {} }
 "#,
         ),
         (
@@ -6066,6 +6113,7 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
             (5, "ThemeProto", 4),
             (5, "THEME_DARK", 5),
             (8, "THEME_DARK", 5),
+            (13, "Preferences", 8),
         ] {
             let answer = definition(line, name);
             assert_eq!(answer["matches"], json!([]));
@@ -6101,6 +6149,7 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
             (10, "THEME_DARK"),
             (11, "THEME_LIGHT"),
             (12, "THEME_OLD"),
+            (14, "Nested"),
         ] {
             let outside = definition(line, name);
             assert_eq!(outside["error_code"], "OUTSIDE_REPOSITORY", "{name}");

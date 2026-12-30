@@ -485,12 +485,11 @@ pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
     }) && open == 0
 }
 
-/// Only separate, top-level Java enums can be used as `Enum.VALUE` in this package.
-/// Reuse comment and literal handling, but reject Kotlin interpolation in schema strings.
-pub(crate) fn proto_enums(text: &str) -> Facts {
+/// Only top-level messages and enums with separate Java files contribute package names.
+pub(crate) fn proto_types(text: &str) -> Facts {
     let mut package = None;
     let mut multiple = false;
-    let mut enums = Vec::new();
+    let mut types = Vec::new();
     let mut current = None;
     let mut statement = Vec::new();
     let mut depth = 0usize;
@@ -511,6 +510,7 @@ pub(crate) fn proto_enums(text: &str) -> Facts {
                 package = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
             }
             (0, ";", ["option", "java_multiple_files", "=", value]) => multiple = *value == "true",
+            (0, "{", ["message", name]) => types.push((Name::of(name), Vec::new())),
             (0, "{", ["enum", name]) => current = Some((Name::of(name), Vec::new())),
             (1, ";", [name, "=", "-", number, ..] | [name, "=", number, ..]) => {
                 if let Some((_, values)) = &mut current
@@ -519,7 +519,7 @@ pub(crate) fn proto_enums(text: &str) -> Facts {
                     values.push(Name::of(name));
                 }
             }
-            (1, "}", _) => enums.extend(current.take().filter(|(_, values)| !values.is_empty())),
+            (1, "}", _) => types.extend(current.take().filter(|(_, values)| !values.is_empty())),
             (0, "}", _) => return Facts::default(),
             _ => {}
         }
@@ -539,7 +539,7 @@ pub(crate) fn proto_enums(text: &str) -> Facts {
             .take(MAX_PATH + 1)
             .map(|part| Word::new(part, Span::NONE))
             .collect(),
-        proto_enums: enums,
+        proto_types: types,
         ..Facts::default()
     }
 }

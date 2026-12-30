@@ -30,13 +30,33 @@ use read::{At, Mention, Reader};
 use syntax::{Kind, NodeExt};
 use types::{Id, Ty};
 
+enum HookResult {
+    Builtin(&'static str),
+    Owner,
+}
+
+/// Keep the spelling of open references and the signature used for dispatch together.
+fn binary_hook(written: &str) -> Option<(&'static str, HookResult)> {
+    use HookResult::{Builtin, Owner};
+    Some(match written {
+        "==" | "!=" => ("is_eq", Builtin("Bool")),
+        "<" => ("is_lt", Builtin("Bool")),
+        "<=" => ("is_lte", Builtin("Bool")),
+        ">" => ("is_gt", Builtin("Bool")),
+        ">=" => ("is_gte", Builtin("Bool")),
+        "+" => ("plus", Owner),
+        "-" => ("minus", Owner),
+        _ => return None,
+    })
+}
+
 /// Indexes `.roc` sources with bundled built-in declarations via [`frigg_scip::update`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 17;
+    const VERSION: u64 = 18;
 
     type Facts = Facts;
     type Project = Project;
@@ -57,8 +77,7 @@ impl Language for Roc {
             "." => "map2",
             "${" => "from_interpolation",
             "(" => "to_inspect",
-            "==" | "!=" => "is_eq",
-            _ => written,
+            _ => binary_hook(written).map_or(written, |(name, _)| name),
         })
     }
 

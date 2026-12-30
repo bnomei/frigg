@@ -332,15 +332,31 @@ impl FriggMcpServer {
         Self::resolved_target_by_precise_id(corpus, &field, index)
     }
 
-    /// A search can start on the separator, which can also touch the receiver's range.
-    /// Keep the original match coordinates for `read_match`.
-    pub(super) fn jvm_member_at(text: &str, column: usize) -> Option<(usize, &str)> {
+    /// A search can start on `new` or the receiver separator. Adjust only the lookup,
+    /// keeping the original match coordinates for `read_match`.
+    pub(super) fn jvm_name_at(
+        text: &str,
+        column: usize,
+        language: SymbolLanguage,
+    ) -> Option<(usize, &str)> {
         let (before, after) = text.split_at_checked(column.checked_sub(1)?)?;
+        let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
         let name = if let Some(name) = after
             .strip_prefix("::")
             .or_else(|| after.strip_prefix("?."))
         {
             name
+        } else if language == SymbolLanguage::Java
+            && !before.ends_with(identifier)
+            && let Some(rest) = after.strip_prefix("new")
+            && rest.starts_with(char::is_whitespace)
+        {
+            let ty = rest.trim_start();
+            let end = ty.find(|c| c != '.' && !identifier(c))?;
+            if !ty[end..].trim_start().starts_with(['(', '<']) {
+                return None;
+            }
+            &ty[ty[..end].rfind('.').map_or(0, |dot| dot + 1)..]
         } else if !before.ends_with('.') {
             after.strip_prefix('.')?
         } else {
@@ -351,8 +367,7 @@ impl FriggMcpServer {
         }
         Some((
             column + (after.len() - name.len()),
-            name.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
-                .next()?,
+            name.split(|c| !identifier(c)).next()?,
         ))
     }
 
@@ -414,15 +429,15 @@ impl FriggMcpServer {
                         )
                     })?;
                 let member = anchor.column.and_then(|column| {
-                    if anchor.stable_symbol_id.is_some()
-                        || !matches!(
-                            SymbolLanguage::from_path(Path::new(&anchor.path)),
-                            Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
-                        )
-                    {
+                    if anchor.stable_symbol_id.is_some() {
                         return None;
                     }
-                    Self::jvm_member_at(snapshot.line_text(anchor.line)?, column)
+                    let language @ (SymbolLanguage::Java | SymbolLanguage::Kotlin) =
+                        SymbolLanguage::from_path(Path::new(&anchor.path))?
+                    else {
+                        return None;
+                    };
+                    Self::jvm_name_at(snapshot.line_text(anchor.line)?, column, language)
                 });
                 // A result may name a SCIP-only symbol or point at a use inside another
                 // declaration. Never replace an issued identity with a nearby name.
@@ -725,6 +740,7 @@ impl FriggMcpServer {
         &[
             ("__(", NavigationPhpHelperKind::Translation),
             ("trans(", NavigationPhpHelperKind::Translation),
+            ("@lang(", NavigationPhpHelperKind::Translation),
             ("route(", NavigationPhpHelperKind::Route),
             ("to_route(", NavigationPhpHelperKind::Route),
             ("config(", NavigationPhpHelperKind::Config),
@@ -2014,7 +2030,20 @@ impl FriggMcpServer {
             if language == Some(SymbolLanguage::Roc)
                 && let Some(operator) = (offset.saturating_sub(1)..=offset)
                     .filter_map(|start| line_source.get(start..start + 2))
-                    .find(|op| matches!(*op, "==" | "!="))
+                    .find(|op| matches!(*op, "==" | "!=" | "<=" | ">="))
+                    .or_else(|| {
+                        let (left, right) = line_source.split_at_checked(offset)?;
+                        let token = right.get(..1)?;
+                        match token {
+                            "<" if !left.ends_with("..") && !right[1..].starts_with(['-', '|']) => {
+                                Some(token)
+                            }
+                            ">" if !left.ends_with(['-', '=', '|']) => Some(token),
+                            "-" if !left.ends_with('<') && !right.starts_with("->") => Some(token),
+                            "+" => Some(token),
+                            _ => None,
+                        }
+                    })
             {
                 return Some(NavigationLocationTokenHint {
                     symbol_query: operator.to_owned(),

@@ -353,6 +353,7 @@ impl<'s> Reader<'s> {
             "props" | "aware" => "_props",
             "inject" => "_inject",
             "livewire" => "_livewire",
+            "lang" => "_lang",
             _ => "",
         };
         self.wrap(&format!("{DIRECTIVE}{kind}("), arguments, ");\n");

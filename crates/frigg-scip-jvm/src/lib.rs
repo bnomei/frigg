@@ -24,7 +24,7 @@
 //!   superclass method can take precedence over an interface redeclaration such as `size()`.
 //! - Scala, Groovy and Lombok contribute possible names, not types. Lombok predictions exclude
 //!   names copied by `@Delegate` or chosen by `lombok.config`.
-//! - Protobuf enums generated as separate Java classes can leave same-package names open.
+//! - Protobuf messages and enums generated as separate Java classes can leave same-package names open.
 //! - Unimported project classes or functions, calls with `implies` contracts and parse errors
 //!   can obscure targets. A Java identifier escape such as `\u0061` affects the entire file.
 //!   A listed but unreadable file may declare any name in the packages implied by its path.
@@ -111,7 +111,7 @@ fn read(path: &str, text: &str, budget: &Budget) -> Option<ast::Ast> {
 
 impl Language for Jvm {
     const NAME: &'static str = "jvm";
-    const VERSION: u64 = 19;
+    const VERSION: u64 = 20;
 
     type Facts = ast::Facts;
     type Project = project::Project;
@@ -153,7 +153,7 @@ impl Language for Jvm {
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<ast::Facts> {
         if path.ends_with(".proto") {
-            return budget.spend(text.len()).then(|| lexer::proto_enums(text));
+            return budget.spend(text.len()).then(|| lexer::proto_types(text));
         }
         let Some(ast) = is_code(path).then(|| read(path, text, budget)).flatten() else {
             return Some(lexer::gap(path, text));

@@ -1470,6 +1470,126 @@ expect One.(1) == One.(2) == One.(3)
 }
 
 #[test]
+fn ordering_and_arithmetic_link_the_typed_infix_tokens() {
+    let main = r#"import Duration
+Timer := [].{ elapsed! : Timer => Duration }
+early! : Timer => Bool
+early! = |start| start.elapsed!() < Duration.millis(500)
+expect !(Duration.millis(2) <= Duration.zero)
+expect Duration.millis(1) > Duration.zero and Duration.zero >= Duration.zero
+expect Duration.millis(2) - Duration.millis(1) == Duration.millis(1)
+expect {
+    budget = Duration.millis(5)
+    spent = Duration.millis(7)
+    left = budget - spent
+    left == Duration.zero and (budget - Duration.millis(2)) == Duration.millis(3)
+}
+later = |a, b| {
+    total = a + b - a
+    total < Duration.millis(5)
+}
+"#;
+    let run = resolve(&[
+        (
+            "Duration.roc",
+            r#"Duration :: { nanos : U64 }.{
+    zero : Duration
+    millis : U64 -> Duration
+    is_eq : _
+    is_lt : Duration, Duration -> Bool
+    is_lt = |a, b| a.nanos < b.nanos
+    is_lte : Duration, Duration -> Bool
+    is_gt : Duration, Duration -> Bool
+    is_gte : Duration, Duration -> Bool
+    plus : Duration, Duration -> Duration
+    minus : Duration, Duration -> Duration
+}
+expect Duration.zero < Duration.millis(1)
+"#,
+        ),
+        ("main.roc", main),
+    ]);
+    assert!(!names(&run, "Duration.roc", 6..=6).contains("is_lt"));
+    assert!(names(&run, "Duration.roc", 13..).contains("Duration/Duration#is_lt()."));
+    let document = &run.documents["main.roc"];
+    let lines: Vec<_> = main.lines().collect();
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter_map(|occurrence| {
+            let symbol = &document.symbols[occurrence.symbol as usize];
+            let method = symbol
+                .split_once("Duration/Duration#")?
+                .1
+                .strip_suffix("().")?;
+            let p = occurrence.place;
+            let line = lines[p.start_line as usize];
+            let token = &line[p.start_column as usize..p.end_column as usize];
+            (method != "millis").then_some((p.start_line + 1, token, method))
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (4, "<", "is_lt"),
+            (5, "<=", "is_lte"),
+            (6, ">", "is_gt"),
+            (6, ">=", "is_gte"),
+            (7, "-", "minus"),
+            (7, "==", "is_eq"),
+            (11, "-", "minus"),
+            (12, "==", "is_eq"),
+            (12, "-", "minus"),
+            (12, "==", "is_eq"),
+            (15, "+", "plus"),
+            (15, "-", "minus"),
+            (16, "<", "is_lt"),
+        ]
+    );
+    for (_, token, method) in calls {
+        assert_eq!(Roc.open_name(token), method);
+    }
+}
+
+#[test]
+fn ordering_and_arithmetic_do_not_guess_an_operator_or_owner() {
+    let run = resolve(&[(
+        "Owners.roc",
+        r#"One := U64.{
+    is_lt : One, One -> Bool
+    is_lte : One, One -> One
+    is_gt : One, Two -> Bool
+    is_gte : One -> Bool
+    plus : One, One -> One
+    minus : One, One -> One
+    times : One, One -> One
+}
+Two := U64.{
+    plus : Two, Two -> Bool
+    minus : One, Two -> Two
+}
+Duplicate := U64.{
+    minus : Duplicate, Duplicate -> Duplicate
+    minus : Duplicate, Duplicate -> Duplicate
+}
+expect One.(1) < Two.(2)
+expect One.(1) <= One.(2) or One.(2) > One.(1) or One.(1) >= One.(1)
+mixed = (One.(1) + Two.(2), Two.(1) - One.(2))
+wrong = (Two.(1) + Two.(2), Two.(1) - Two.(2))
+duplicate = Duplicate.(1) - Duplicate.(1)
+other = (-One.(1), One.(1) * One.(2), One.(1) ..< One.(2))
+unknown = |a, b| (a < b, a + b, b - a)
+missing = (absent < One.(2), One.(1) + absent)
+conflict = One.(1) + Two.(2) - One.(3) < One.(4)
+expect One.(1) < One.(2) < One.(3)
+broken = One.(1) + + One.(2)
+"#,
+    )]);
+    let controls = names(&run, "Owners.roc", 18..);
+    assert!(!controls.contains("()."), "{controls}");
+}
+
+#[test]
 fn a_record_builder_links_its_dot_to_the_owners_map2() {
     let run = resolve(&[
         (

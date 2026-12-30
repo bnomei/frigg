@@ -22,6 +22,7 @@ pub fn translation_key_at(path: &str, source: &str, offset: usize) -> Option<Tra
             Kind::FunctionCall => match call.field("function")?.text(text).trim_start_matches('\\')
             {
                 "__" | "trans" | "trans_choice" => {}
+                "__blade_lang" if template.is_some() => {}
                 _ => return None,
             },
             Kind::ScopedCall

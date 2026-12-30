@@ -11,6 +11,7 @@ use crate::facts::{Rest, TypeKind};
 use crate::project::{Answer, Question};
 use crate::read::{At, Mention, Reader, local_mention};
 use crate::types::{Change, Definition, Field, Id, PART, Required, Scheme, Tag, Ty, Values};
+use crate::{HookResult, binary_hook, range};
 
 use frigg_scip::{Budget, Key, Name};
 
@@ -85,8 +86,8 @@ pub(crate) enum Use {
     Interpolation { at: At, values: Vec<Ty> },
     /// Only the immediate argument of `Str.inspect` can select a hook here.
     Inspect(At),
-    /// `==` and `!=` dispatch on the common outer type of both operands.
-    Equality { at: At, other: Ty },
+    /// Binary operators dispatch on the common outer type of both operands.
+    Operator(At),
     /// Default literal type when unconstrained.
     Literal(&'static str),
 }
@@ -95,13 +96,12 @@ impl Use {
     /// Types that depend on resolving this constraint.
     fn types(&self) -> Vec<Ty> {
         match self {
-            Self::Method { ty, .. }
-            | Self::Field { ty, .. }
-            | Self::Part { ty, .. }
-            | Self::Equality { other: ty, .. } => vec![ty.clone()],
+            Self::Method { ty, .. } | Self::Field { ty, .. } | Self::Part { ty, .. } => {
+                vec![ty.clone()]
+            }
             Self::Tag { values, .. } | Self::Interpolation { values, .. } => values.clone(),
             Self::Record { fields, .. } => fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
-            Self::Inspect(_) | Self::Literal(_) => Vec::new(),
+            Self::Inspect(_) | Self::Operator(_) | Self::Literal(_) => Vec::new(),
         }
     }
 }
@@ -510,6 +510,31 @@ impl Reader<'_, '_, '_> {
 
     // ---- constraints ----
 
+    /// Return the common operand type, or stop a chain at an uncertain pair.
+    pub(crate) fn binary_operator(&mut self, at: At, left: Ty, right: Ty) -> Ty {
+        // An unresolved expression can leave its fresh root entirely untouched.
+        // Don't let the other operand supply its only evidence for dispatch.
+        for root in [&left, &right] {
+            if let Ty::Open(number) = root {
+                let open = &self.table.open[*number as usize];
+                if open.ty.is_none() && open.waits.is_empty() {
+                    return Ty::Unknown;
+                }
+            }
+        }
+        self.unify(&left, &right);
+        // Unification ignores conflicting concrete types. Only a shared root
+        // can safely defer dispatch until a later use supplies the owner.
+        match (self.known(&left), self.known(&right)) {
+            (Ty::Named { id, .. }, Ty::Named { id: other, .. }) if id == other => {}
+            (Ty::Open(a), Ty::Open(b)) if a == b => {}
+            (Ty::Named { .. }, _) | (_, Ty::Named { .. }) => return Ty::Unknown,
+            _ => return left,
+        }
+        self.apply(&left, Use::Operator(at));
+        left
+    }
+
     pub(crate) fn apply(&mut self, ty: &Ty, what: Use) {
         self.settle(ty, what);
         self.run();
@@ -545,15 +570,14 @@ impl Reader<'_, '_, '_> {
             Use::Literal(_) => {}
             Use::Inspect(at) => {
                 if let Ty::Named { id, .. } = known {
-                    self.hook(at, id, "to_inspect", 1, "Str");
+                    self.hook(at, id, "to_inspect", 1, HookResult::Builtin("Str"));
                 }
             }
-            Use::Equality { at, other } => {
+            Use::Operator(at) => {
                 if let Ty::Named { id, .. } = known
-                    && let Ty::Named { id: right, .. } = self.known(&other)
-                    && id == right
+                    && let Some((name, result)) = self.text.get(range(at)).and_then(binary_hook)
                 {
-                    self.hook(at, id, "is_eq", 2, "Bool");
+                    self.hook(at, id, name, 2, result);
                 }
             }
             Use::Interpolation { at, values } => {
@@ -684,16 +708,17 @@ impl Reader<'_, '_, '_> {
 
     /// Only link a project hook with the expected signature. Structural fallbacks
     /// must not impose a method requirement or guess a target by name.
-    fn hook(&mut self, at: At, id: Id, name: &str, arity: usize, result: &str) {
+    fn hook(&mut self, at: At, id: Id, name: &str, arity: usize, result: HookResult) {
         let (mention, scheme) = self.named_method(id, Name::of(name));
+        let is_owner = |ty: &Ty| matches!(ty, Ty::Named { id: owner, .. } if *owner == id);
         if let (Some(Mention::Refer(target)), Some(scheme)) = (mention, scheme)
             && let Ty::Function(signature) = &scheme.ty
             && signature.parameters.len() == arity
-            && signature
-                .parameters
-                .iter()
-                .all(|ty| matches!(ty, Ty::Named { id: owner, .. } if *owner == id))
-            && signature.result == self.builtin(result, Vec::new())
+            && signature.parameters.iter().all(is_owner)
+            && match result {
+                HookResult::Builtin(name) => signature.result == self.builtin(name, Vec::new()),
+                HookResult::Owner => is_owner(&signature.result),
+            }
         {
             self.say(at, Mention::Refer(target));
         }

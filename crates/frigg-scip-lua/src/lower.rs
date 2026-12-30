@@ -1107,7 +1107,11 @@ impl<'a> Lower<'a> {
             Kind::DotIndex | Kind::BracketIndex | Kind::MethodIndex => self.index(node),
             Kind::Call => self.call(node, purpose),
             Kind::Table => self.table(node, purpose),
-            Kind::FunctionDefinition => self.function(node, false, purpose),
+            Kind::FunctionDefinition => {
+                let inline = self.notes.take(node, self.text);
+                let notes = purpose.notes.or(inline.as_ref());
+                self.function(node, false, Purpose { notes, ..purpose })
+            }
             Kind::Binary => self.binary(node, purpose),
             Kind::Unary => {
                 if let Some(operand) = node.child_by_field_name("operand") {

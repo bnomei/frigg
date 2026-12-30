@@ -566,7 +566,7 @@ impl FriggMcpServer {
         // quotes at all. Only parse the file when the cursor line contains a helper call.
         if helper_kind == Some(NavigationPhpHelperKind::Translation)
             || (helper_kind.is_none()
-                && ["__", "trans", "trans_choice", "Lang::get"]
+                && ["__", "trans", "trans_choice", "Lang::get", "@lang"]
                     .into_iter()
                     .any(|name| {
                         text.match_indices(name).any(|(at, _)| {
@@ -2564,7 +2564,10 @@ async fn blade_translation_keys_resolve_all_locales_from_cursors_and_text_hits()
                  {{ __('common.missing') }}\n\
                  {{ __('common.unlocked-achievement' . $suffix) }}\n\
                  {{ __($key) }}\n\
-                 {{-- {{ __('common.unlocked-achievement') }} --}}";
+                 {{-- {{ __('common.unlocked-achievement') }} --}}\n\
+                 @lang('shop::common.unlocked-achievement')\n\
+                 @lang('common.unlocked-achievement' . $suffix)\n\
+                 @lang('common.unlocked-achievement')";
     let lang = "<?php return [\n    'unlocked-achievement' => 'Unlocked',\n];";
     for (path, text) in [
         (view, blade),
@@ -2621,7 +2624,25 @@ async fn blade_translation_keys_resolve_all_locales_from_cursors_and_text_hits()
         .await
         .expect("declarations")
         .0;
-    for rows in [&definitions.matches, &declarations.matches] {
+    let directive = server
+        .go_to_definition_impl(GoToDefinitionParams {
+            target: search
+                .matches
+                .iter()
+                .find(|hit| hit.line == 8)
+                .expect("@lang hit")
+                .target_ref
+                .clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("@lang definition")
+        .0;
+    for rows in [
+        &definitions.matches,
+        &declarations.matches,
+        &directive.matches,
+    ] {
         let places: Vec<_> = rows
             .iter()
             .map(|row| (row.path.as_str(), row.line, row.column))
@@ -2647,7 +2668,7 @@ async fn blade_translation_keys_resolve_all_locales_from_cursors_and_text_hits()
         .await
         .expect("read language entry");
     assert!(read.content.contains("Unlocked"));
-    for line in 2..=5 {
+    for line in 2..=7 {
         let answer = server
             .go_to_definition_impl(GoToDefinitionParams {
                 path: Some(view.to_owned()),

@@ -501,6 +501,65 @@ end
 }
 
 #[test]
+fn inline_callback_annotations_type_only_the_captured_parameter() {
+    let options = "---@alias InstallOpts { force?: boolean }\n";
+    let package = "\
+---@class Package
+local Package = {}
+---@param opts? InstallOpts
+function Package:install(opts, callback) end
+";
+    let main = "\
+---@param opts? table<string, string | boolean>
+local function run(opts)
+  map(function(target) target.pkg:install { force = opts.force } end)
+  map(
+    ---@param target { pkg: Package, version: string? }
+    function(target)
+      return function()
+        wait(function(target) target.pkg:install { force = opts.force } end)
+        wait(function()
+          target.pkg:install({
+            force = opts.force,
+          }, function() end)
+        end)
+      end
+    end
+  )
+  ---@param target { pkg: Package }
+  map(function(target) target.pkg:install { force = opts.force } end)
+end
+";
+    let run = resolve(&[
+        ("options.lua", options),
+        ("package.lua", package),
+        ("main.lua", main),
+    ]);
+    let main = &run.documents["main.lua"];
+    let references = |path: &str, line: u32, column: u32| {
+        let document = &run.documents[path];
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.is_definition
+                    && (o.place.start_line + 1, o.place.start_column + 1) == (line, column)
+            })
+            .expect("definition");
+        let symbol = &document.symbols[definition.symbol as usize];
+        main.occurrences
+            .iter()
+            .filter(|o| !o.is_definition && &main.symbols[o.symbol as usize] == symbol)
+            .map(|o| (o.place.start_line + 1, o.place.start_column + 1))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(references("main.lua", 6, 14), [(5, 15), (10, 11)]);
+    assert_eq!(references("main.lua", 5, 24), [(10, 18)]);
+    assert_eq!(references("package.lua", 4, 18), [(10, 22)]);
+    assert_eq!(references("options.lua", 1, 25), [(11, 13)]);
+}
+
+#[test]
 fn argument_keys_can_refer_to_typed_defaults_on_the_class_table() {
     let settings = "\
 ---@class Settings

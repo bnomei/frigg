@@ -365,15 +365,12 @@ impl FriggMcpServer {
         column: Option<usize>,
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
         let repository_id = &corpus.repository_id;
-        // A cursor on the separator also touches the end of the receiver's range.
         let column = if let Some(cursor) = column
-            && matches!(
-                SymbolLanguage::from_path(Path::new(path)),
-                Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
-            )
+            && let Some(language @ (SymbolLanguage::Java | SymbolLanguage::Kotlin)) =
+                SymbolLanguage::from_path(Path::new(path))
             && let Ok(text) =
                 Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(path), line)
-            && let Some((start, _)) = Self::jvm_member_at(&text, cursor)
+            && let Some((start, _)) = Self::jvm_name_at(&text, cursor, language)
         {
             Some(start)
         } else {
@@ -803,6 +800,16 @@ impl FriggMcpServer {
                 let mut parser = crate::languages::parser_for_path(language, &file).ok()?;
                 let tree = parser.parse(&source)?;
                 tree.root_node().descendants().find(|node| {
+                    if !node.byte_range().contains(&offset) {
+                        return false;
+                    }
+                    if language == SymbolLanguage::TypeScript
+                        && matches!(node.kind(), "case" | "default")
+                    {
+                        return node.parent().is_some_and(|parent| {
+                            matches!(parent.kind(), "switch_case" | "switch_default")
+                        });
+                    }
                     // Blood's `string` also contains code. Match its literal fragments only.
                     matches!(
                         (language, node.kind()),
@@ -831,7 +838,7 @@ impl FriggMcpServer {
                                     | "bytes_string"
                                     | "c_string"
                             )
-                    ) && node.byte_range().contains(&offset)
+                    )
                 })?;
             }
             Self::identifier_token_around_offset(&source, offset)
@@ -2254,7 +2261,10 @@ impl CallSources {
         // Implicit calls use punctuation so the adjacent type or callable value keeps its link.
         let implicit_call = match language {
             Some(SymbolLanguage::Roc) => {
-                matches!(source.text_at(range), Some("." | "${" | "(" | "==" | "!="))
+                matches!(
+                    source.text_at(range),
+                    Some("." | "${" | "(" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-")
+                )
             }
             Some(SymbolLanguage::Kotlin) => {
                 matches!(source.text_at(range), Some("(" | "{"))
@@ -2288,7 +2298,7 @@ impl CallSources {
                 .line(range.end_line.saturating_sub(1))
                 .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
                 .is_some_and(|suffix| suffix.trim_start().starts_with(['[', '/']));
-        // Only resolved Nim routines qualify for command and implicit receiver calls.
+        // Only resolved Nim routines qualify for command, operator and implicit receiver calls.
         // Fields (including proc-valued ones) and type conversions are not such routines.
         let nim_routine = language == Some(SymbolLanguage::Nim)
             && target.is_some_and(|target| {
@@ -2486,7 +2496,7 @@ fn go_instantiated_callee(call: frigg_syntax::Node<'_>) -> Option<PreciseRange> 
     Some(call_name_range(name))
 }
 
-/// Match the command's function (`f x`, `alias.f x`) or an implicit receiver call (`x.f`).
+/// Match the callee in `f x`, `alias.f x`, `x.f` or an operator expression.
 fn nim_callee(
     node: frigg_syntax::Node<'_>,
     source: &str,
@@ -2494,6 +2504,9 @@ fn nim_callee(
     repository_id: &str,
     path: &str,
 ) -> Option<PreciseRange> {
+    if matches!(node.kind(), "infix_expression" | "prefix_expression") && !node.has_error() {
+        return node.child_by_field_name("operator").map(call_name_range);
+    }
     if node.kind() == "call" && !node.has_error() {
         let function = node.child_by_field_name("function")?;
         let arguments = node

@@ -8,7 +8,7 @@ use crate::facts::{ANY, Alias, Class, Expr, List, NONE, Name, Set, SetKind, Type
 use crate::lower::{Lower, MAX_RESULTS};
 use crate::syntax::{Kind, NodeExt, Span};
 
-/// Leading or trailing annotations associated with one statement.
+/// Leading or trailing annotations associated with one statement, field or function.
 #[derive(Debug, Default)]
 pub(crate) struct Notes {
     /// File-local ID of the last annotated class or enum.
@@ -67,7 +67,7 @@ impl Notes {
     }
 }
 
-/// Pending annotations indexed by the row of the statement they describe.
+/// Pending annotations indexed by the row of the node they describe.
 #[derive(Debug, Default)]
 pub(crate) struct AllNotes {
     before: FxHashMap<usize, Notes>,
@@ -86,6 +86,14 @@ impl AllNotes {
             return None;
         }
         let row = node.start_position().row;
+        // A block above `map(function(...)` must not type its nested callback.
+        // Only take a leading block directly above the function expression.
+        if node.k() == Kind::FunctionDefinition {
+            return self
+                .before
+                .remove(&row)
+                .filter(|_| starts_line(text, node.start_byte()));
+        }
         if let Some(notes) = self.before.remove(&row) {
             return Some(notes);
         }
@@ -102,6 +110,11 @@ impl AllNotes {
             false => self.casts.remove(&node.end_byte()),
         }
     }
+}
+
+fn starts_line(text: &str, start: usize) -> bool {
+    let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
+    text[line..start].trim().is_empty()
 }
 
 pub(crate) fn read_notes(lower: &mut Lower<'_>, root: Node<'_>) {
@@ -129,8 +142,7 @@ pub(crate) fn read_notes(lower: &mut Lower<'_>, root: Node<'_>) {
         let Some(inner) = text.strip_prefix("---") else {
             continue;
         };
-        let line = lower.text[..start].rfind('\n').map_or(0, |at| at + 1);
-        if !lower.text[line..start].trim().is_empty() {
+        if !starts_line(lower.text, start) {
             read_behind(lower, inner, start + 3, start, row);
             continue;
         }
