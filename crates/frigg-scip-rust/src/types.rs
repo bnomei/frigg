@@ -33,23 +33,27 @@ fn are_large<'t>(mut types: impl Iterator<Item = &'t Ty>) -> bool {
 }
 
 /// Oversized type lists retain their arity with unknown entries.
+/// Empty lists need neither an allocation nor a shared reference count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Args(Arc<[Ty]>);
+pub(crate) struct Args(Option<Arc<[Ty]>>);
 
 impl Deref for Args {
     type Target = [Ty];
 
     fn deref(&self) -> &[Ty] {
-        &self.0
+        self.0.as_deref().unwrap_or_default()
     }
 }
 
 impl From<Vec<Ty>> for Args {
     fn from(mut types: Vec<Ty>) -> Self {
+        if types.is_empty() {
+            return Self::default();
+        }
         if are_large(types.iter()) {
             types.fill(Ty::Unknown);
         }
-        Self(types.into())
+        Self(Some(types.into()))
     }
 }
 
