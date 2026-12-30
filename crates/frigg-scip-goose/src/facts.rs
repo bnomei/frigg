@@ -104,6 +104,8 @@ stored! {
         Field { of: Box<Written>, name: Box<str> },
         /// A result or an argument passed to a trailing block.
         Call { call: Box<Called>, gives: Gives },
+        /// A callback argument can depend on a variable outside the function.
+        Variable(Path),
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -227,12 +229,16 @@ enum Known<'a> {
     ElementOf(Node<'a>),
     /// Destructured result or trailing block parameter at a call site.
     Call(Node<'a>, Gives),
-    /// Missing or ambiguous binding.
+    /// No local binding. Defer lookup to the function's namespace.
+    Nonlocal,
+    /// An untyped or ambiguous local must still shadow a global.
     Unclear,
 }
 
 #[derive(Default)]
 struct Variables<'a> {
+    /// Defer global lookup in intact callbacks only, never in global initializers.
+    can_use_globals: bool,
     /// Ambiguous names require full scope resolution.
     known: FxHashMap<&'a str, Known<'a>>,
     /// Repeated block parameter names require call sites in source order.
@@ -250,6 +256,7 @@ impl<'a> Variables<'a> {
         match (known, around.next()) {
             (Some(known), None) => known,
             (None, Some((_, known))) => *known,
+            (None, None) if self.can_use_globals => Known::Nonlocal,
             _ => Known::Unclear,
         }
     }
@@ -417,8 +424,12 @@ impl<'a> Reader<'a> {
     }
 
     fn variables(&self, function: Node<'a>) -> Variables<'a> {
-        let mut variables = Variables::default();
-        for node in function.descendants() {
+        let mut variables = Variables {
+            can_use_globals: !function.has_error(),
+            ..Variables::default()
+        };
+        // Only nested function declarations introduce local names.
+        for node in function.descendants().skip(1) {
             if !self.budget.spend(1) {
                 break;
             }
@@ -430,6 +441,14 @@ impl<'a> Reader<'a> {
             };
             let ty = node.child_by_field_name("type").map(Known::Type);
             match node.kind() {
+                "function_declaration"
+                | "type_parameter"
+                | "integer_parameter"
+                | "const_for_statement"
+                | "const_for_initializer"
+                | "const_for_arms" => {
+                    all(node, "name").for_each(|name| add(name, Known::Unclear));
+                }
                 "parameter" => {
                     all(node, "name").for_each(|name| add(name, ty.unwrap_or(Known::Unclear)));
                 }
@@ -586,6 +605,7 @@ impl<'a> Reader<'a> {
                 },
                 _ => Written::Unknown,
             },
+            "scoped_identifier" if variables.can_use_globals => Written::Variable(self.path(value)),
             "identifier" => {
                 match variables.get(self.text(value), value.start_byte(), self.budget) {
                     Known::Type(ty) => self.written(Some(ty)),
@@ -595,6 +615,7 @@ impl<'a> Reader<'a> {
                         list => list.element(),
                     },
                     Known::Call(call, gives) => given(call, gives),
+                    Known::Nonlocal => Written::Variable(self.path(value)),
                     Known::Unclear => Written::Unknown,
                 }
             }

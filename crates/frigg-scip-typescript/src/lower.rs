@@ -2085,6 +2085,10 @@ impl<'a> Lowerer<'a> {
 
     /// Synthesize a value reference without a source span.
     fn name(&mut self, name: &'a str) -> u32 {
+        if name == "eval" {
+            // A direct eval can access the receiver without a visible `this`.
+            self.dynamic_receiver();
+        }
         if self.is_hidden(name) {
             return self.add_expr(Expr::Lost);
         }
@@ -2513,7 +2517,12 @@ impl<'a> Lowerer<'a> {
                 };
                 self.computed_name(name);
                 let text = self.property_name(name);
-                if text.is_none() {
+                // A lookup spelling like `[Symbol.iterator]` is not proof that a
+                // method cannot overwrite a returned binding: `Symbol` may be local.
+                if text.is_none()
+                    || self.unit.decls[self.walk.parent as usize].has(flags::RETURNED)
+                        && (self.k(name) == Kind::ComputedName || self.text(name).contains('\\'))
+                {
                     flags |= flags::COMPUTED;
                 }
                 let text = text.unwrap_or("");
@@ -3563,6 +3572,19 @@ impl<'a> Lowerer<'a> {
 
     // Expressions.
 
+    /// An arrow captures its enclosing receiver. A `super` call also passes it.
+    fn dynamic_receiver(&mut self) -> u32 {
+        let owner = self.walk.this;
+        let decl = &self.unit.decls[owner as usize];
+        if decl.kind == DeclKind::Function
+            || decl.kind == DeclKind::Method
+                && self.unit.decls[decl.parent as usize].kind == DeclKind::Object
+        {
+            self.decl(owner).flags |= flags::DYNAMIC_FUNCTION;
+        }
+        owner
+    }
+
     fn expr(&mut self, node: Node<'_>, context: u32) -> u32 {
         let expr = match self.k(node) {
             Kind::Identifier => {
@@ -3586,18 +3608,11 @@ impl<'a> Lowerer<'a> {
                 }
                 Expr::Unknown
             }
-            Kind::This => {
-                // An arrow nested in a declaration captures that declaration's receiver.
-                let owner = self.walk.this;
-                if self.unit.decls[owner as usize].kind == DeclKind::Function {
-                    self.decl(owner).flags |= flags::DYNAMIC_FUNCTION;
-                }
-                Expr::This {
-                    owner,
-                    flow: self.walk.flow,
-                }
-            }
-            Kind::Super => Expr::Super(self.walk.this),
+            Kind::This => Expr::This {
+                owner: self.dynamic_receiver(),
+                flow: self.walk.flow,
+            },
+            Kind::Super => Expr::Super(self.dynamic_receiver()),
             Kind::StringLiteral => match self.string(node) {
                 Some((text, _)) => Expr::Text(Name::of(text)),
                 None => Expr::Keyword(Keyword::String),

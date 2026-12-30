@@ -552,6 +552,35 @@ fn main() {
     )]);
 }
 
+#[test]
+fn callbacks_receive_elements_of_module_arrays_unless_a_local_shadows_them() {
+    check(&[
+        (
+            "scene.goose",
+            "namespace scene;
+struct Event { kind‹=kind›: u32, entity‹=entity›: u32 }
+var queue: Event[..] = [..8];
+fn each‹=each›<F>() { for i in queue.len { F(queue[i]); } }
+fn first‹=first›<F>(queue) { F(queue[0]); }
+",
+        ),
+        (
+            "main.goose",
+            "import scene;
+struct Other { kind: u32, entity: u32 }
+fn run<F>() { F(); }
+fn main() {
+    run() {
+        scene::each‹each›() { ev‹=ev› => print(ev‹ev›.kind‹kind›, ev‹ev›.entity‹entity›); };
+    };
+    let others = [Other { kind: 1, entity: 2 }];
+    scene::first‹first›(others) { ev => print(ev.kind‹?›); };
+}
+",
+        ),
+    ]);
+}
+
 /// Only one program has the exact match for `send(1)`; the other converts to a float.
 #[test]
 fn a_callback_cannot_inherit_a_type_from_just_one_program() {

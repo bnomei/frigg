@@ -609,6 +609,17 @@ impl Project {
                 }
             }
         }
+        // Initializers can use function results; callbacks can in turn pass globals.
+        let mut variables = 0;
+        for (file, facts) in known() {
+            for item in &facts.items {
+                if let ItemKind::Variable(ty) = &item.kind {
+                    let ty = self.ty(ty, file, namespace_of(facts, item), budget);
+                    self.variables[variables].ty = ty;
+                    variables += 1;
+                }
+            }
+        }
         // Propagate block argument types across calls that forward callbacks.
         for _ in 0..4 {
             let mut functions = 0;
@@ -634,17 +645,6 @@ impl Project {
             }
             if !has_changed {
                 break;
-            }
-        }
-        // Variable initializers can depend on function signatures.
-        let mut variables = 0;
-        for (file, facts) in known() {
-            for item in &facts.items {
-                if let ItemKind::Variable(ty) = &item.kind {
-                    let ty = self.ty(ty, file, namespace_of(facts, item), budget);
-                    self.variables[variables].ty = ty;
-                    variables += 1;
-                }
             }
         }
     }
@@ -765,6 +765,10 @@ impl Project {
 
     fn ty(&self, written: &Spelled, file: FileNumber, namespace: &str, budget: &Budget) -> Type {
         let ty = |inner: &Spelled| self.ty(inner, file, namespace, budget);
+        let lookup = |space, name: &Path| {
+            let seen = self.see(space, file, within(name, namespace), &name.name, budget);
+            seen.certain(self.programs.unknown(file))
+        };
         if !budget.spend(1) {
             return Type::Unknown;
         }
@@ -776,19 +780,16 @@ impl Project {
             Spelled::Float => Type::Float,
             Spelled::Function => Type::Function,
             Spelled::Parameter(number) => Type::Parameter(*number),
+            Spelled::Variable(name) => lookup(Space::Variables, name)
+                .map_or(Type::Unknown, |number| {
+                    self.variables[number as usize].ty.clone()
+                }),
             Spelled::Named {
                 name,
                 is_variable,
                 arguments,
             } => {
-                let seen = self.see(
-                    Space::Types,
-                    file,
-                    within(name, namespace),
-                    &name.name,
-                    budget,
-                );
-                let Some(number) = seen.certain(self.programs.unknown(file)) else {
+                let Some(number) = lookup(Space::Types, name) else {
                     return Type::Unknown;
                 };
                 let arguments = arguments.iter().map(ty).collect::<Vec<_>>();

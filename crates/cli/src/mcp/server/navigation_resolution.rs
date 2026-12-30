@@ -459,7 +459,7 @@ impl FriggMcpServer {
                             "Attach the target repository and issue a fresh result.",
                         )
                     })?;
-                let member = anchor.column.and_then(|column| {
+                let lookup = anchor.column.and_then(|column| {
                     if anchor.stable_symbol_id.is_some() {
                         return None;
                     }
@@ -477,7 +477,13 @@ impl FriggMcpServer {
                     {
                         return None;
                     }
-                    Self::member_name_at(snapshot.line_text(anchor.line)?, column, language)
+                    let text = snapshot.line_text(anchor.line)?;
+                    if language == SymbolLanguage::Kotlin
+                        && let Some(operator) = Self::kotlin_equality_at(text, column)
+                    {
+                        return Some(operator);
+                    }
+                    Self::member_name_at(text, column, language)
                 });
                 // A result may name a SCIP-only symbol or point at a use inside another
                 // declaration. Never replace an issued identity with a nearby name.
@@ -501,7 +507,7 @@ impl FriggMcpServer {
                             std::slice::from_ref(corpus),
                             &anchor.path,
                             anchor.line,
-                            member.map_or(column, |(start, _)| start),
+                            lookup.map_or(column, |(probe, _)| probe),
                         );
                         precise_graph = loaded;
                         resolved.or_else(|| {
@@ -534,7 +540,7 @@ impl FriggMcpServer {
                     (byte.is_ascii_alphanumeric() || byte == b'_')
                         .then(|| Self::identifier_token_around_offset(text, offset))?
                 };
-                if let Some(name) = member
+                if let Some(name) = lookup
                     .map(|(_, name)| name.to_owned())
                     .or_else(unlinked_name)
                 {
@@ -1606,6 +1612,18 @@ impl FriggMcpServer {
             }
             _ => (symbol, column),
         };
+        if let (None, Some(cursor)) = (symbol, column)
+            && SymbolLanguage::from_path(Path::new(file)) == Some(SymbolLanguage::Kotlin)
+        {
+            let files = Self::navigation_location_files(corpora, file, repository_id_hint);
+            if let [(root, path)] = &files[..]
+                && let Ok(text) = Self::read_source_line_for_navigation(root, path, at_line)
+                && let Some((probe, _)) = Self::kotlin_equality_at(&text, cursor)
+            {
+                return (None, line, Some(probe));
+            }
+            return (None, line, column);
+        }
         let own_type = column.filter(|_| symbol.is_none()).and_then(|column| {
             Self::rust_self_at_place(corpora, (file, at_line, column), repository_id_hint)
         });
@@ -2007,6 +2025,21 @@ impl FriggMcpServer {
         )
     }
 
+    /// Prefer the longest operator covering the cursor. Probe its last byte because SCIP
+    /// cursor lookup also accepts the position just after the left operand in `a==b`.
+    fn kotlin_equality_at(text: &str, column: usize) -> Option<(usize, &str)> {
+        let offset = column.checked_sub(1)?;
+        if !matches!(text.as_bytes().get(offset), Some(b'!' | b'=')) {
+            return None;
+        }
+        [3, 2].into_iter().find_map(|width| {
+            (offset.saturating_sub(width - 1)..=offset).find_map(|start| {
+                let op = text.get(start..start + width)?;
+                matches!(op, "===" | "!==" | "==" | "!=").then_some((start + width, op))
+            })
+        })
+    }
+
     /// In `import "file" as name : Type`, only the alias and type can name symbols.
     pub(super) fn roc_import_at(line: &str, offset: usize) -> Option<&str> {
         let rest = line.trim_start().strip_prefix("import")?.trim_start();
@@ -2105,11 +2138,13 @@ impl FriggMcpServer {
             let Some(offset) = byte_offset_for_line_column(&line_source, 1, column) else {
                 continue;
             };
-            // Data must not select a similarly named declaration elsewhere in the repository.
+            // Without a precise link, data and equality operators must not select nearby names.
             let data = if is_blood_manifest_path(&absolute_path) {
                 Self::identifier_token_around_offset(&line_source, offset)
             } else if language == Some(SymbolLanguage::Roc) {
                 Self::roc_import_at(&line_source, offset).map(str::to_owned)
+            } else if language == Some(SymbolLanguage::Kotlin) {
+                Self::kotlin_equality_at(&line_source, column).map(|(_, op)| op.to_owned())
             } else {
                 None
             };

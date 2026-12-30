@@ -952,13 +952,29 @@ impl Resolver<'_, '_, '_, '_> {
             return None;
         }
         // Reject spreads, accessors and computed keys, including uncalled siblings.
+        let mut seen = FxHashSet::default();
         let mut bindings = FxHashMap::default();
         for &index in &literal.members {
             let property = self.checker.decl(object.to(index));
-            if property.kind != DeclKind::Property || property.has(flags::COMPUTED) {
+            if !matches!(property.kind, DeclKind::Property | DeclKind::Method)
+                || property.has(flags::COMPUTED)
+            {
                 return None;
             }
             if !calls.contains(&property.name) {
+                continue;
+            }
+            if !seen.insert(property.name) {
+                return None;
+            }
+            // An inline method has no callback binding. It can coexist with one
+            // only if invoking it cannot expose or mutate the returned receiver.
+            if property.kind == DeclKind::Method {
+                if !property.has(flags::HAS_BODY)
+                    || property.has(flags::BROKEN | flags::DYNAMIC_FUNCTION | flags::GENERATOR)
+                {
+                    return None;
+                }
                 continue;
             }
             if !property.has(flags::BINDING_PROPERTY) {
@@ -986,11 +1002,9 @@ impl Resolver<'_, '_, '_, '_> {
             } else {
                 return None;
             };
-            if bindings.insert(property.name, (key, binding)).is_some() {
-                return None;
-            }
+            bindings.insert(property.name, (key, binding));
         }
-        (bindings.len() == calls.len()).then_some(bindings)
+        (seen.len() == calls.len()).then_some(bindings)
     }
 
     /// Record a constructor reference alongside the class reference.

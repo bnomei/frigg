@@ -8580,6 +8580,83 @@ fun unrelated() = layout.badge
 }
 
 #[test]
+fn kotlin_equality_without_a_link_selects_neither_operand_nor_caller() {
+    use crate::mcp::types::{
+        ImpactSectionExecution, NavigationTargetSelectionStatus, SearchTextParams,
+    };
+
+    let path = "src/main/kotlin/Entry.kt";
+    let source = "val current = Any()
+val subscription = Any()
+fun same() = current == subscription
+fun changed() = current!=subscription
+class Entry {
+    override fun equals(other: Any?) = other === this
+    fun distinct(other: Any?) = other!==this
+}
+fun caller() = same()
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, op) in [(3, "=="), (4, "!="), (6, "==="), (7, "!==")] {
+            let hit = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: op.into(),
+                    glob: Some("Entry.kt".into()),
+                    ..Default::default()
+                })))
+                .expect("operator search")
+                .0
+                .matches
+                .into_iter()
+                .find(|hit| hit.line == line)
+                .expect("comparison");
+            let target = json!({"target":hit.target_ref});
+            let cursors = (hit.column..hit.column + op.len())
+                .map(|column| json!({"path":path, "line":line, "column":column}));
+            for question in std::iter::once(target).chain(cursors) {
+                for (tool, answer) in navigation_answers(server, &question) {
+                    let selection = &answer["target_selection"];
+                    assert_eq!(selection["status"], "unresolved", "{tool} {question}");
+                    assert_eq!(selection["symbol_query"], op, "{tool} {question}");
+                    assert_eq!(answer["matches"], json!([]), "{tool} {question}");
+                }
+            }
+            let impact = runtime
+                .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                    target: hit.target_ref,
+                    ..Default::default()
+                })))
+                .expect("operator impact")
+                .0;
+            assert_eq!(impact.symbol, op);
+            assert_eq!(
+                impact.target_selection.expect("selection").status,
+                NavigationTargetSelectionStatus::Unresolved
+            );
+            assert!(!impact.completeness.complete);
+            assert!(impact.incoming_calls.is_empty());
+            assert!(impact.sections.iter().all(|section| {
+                section.execution == ImpactSectionExecution::NotRunTargetUnresolved
+            }));
+        }
+        let column = column_of(source, 4, "!=");
+        for (column, line) in [(column - 1, 1), (column + 2, 2)] {
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    path: Some(path.into()),
+                    line: Some(4),
+                    column: Some(column),
+                    ..Default::default()
+                })))
+                .expect("adjacent operand")
+                .0;
+            assert_eq!(answer.matches[0].line, line);
+        }
+    });
+}
+
+#[test]
 fn implicit_kotlin_receivers_do_not_navigate_to_the_enclosing_method() {
     let path = "src/main/kotlin/Part.kt";
     let source = r#"class Part(val id: Int)

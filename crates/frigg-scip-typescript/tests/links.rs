@@ -749,6 +749,71 @@ export function check(input: Table, other: Other) {
 }
 
 #[test]
+fn returned_callbacks_allow_receiver_independent_inline_methods() {
+    links(&[
+        (
+            "queue.ts",
+            "\
+export interface Queue<T> { push(batch: T[]): Promise<void>; drain(): Promise<void>; close(): Promise<void> }
+export function create<T>(send: (batch: T[]) => Promise<void>): Queue<T> {
+  function push(batch: T[]): Promise<void> { return send(batch); } // push = create().push().
+  return { push, async drain() {}, async close() {} }; // push = Queue#push(). & create().push().
+}
+export function alternate<T>(): Queue<T> {
+  async function push(batch: T[]) {}
+  return { push, async drain() {}, async close() {} };
+}
+export function mutable<T>(): Queue<T> {
+  async function push(batch: T[]) {}
+  return { push, async drain() {}, async close() {
+    const reset = () => { this.push = async () => {}; };
+    reset();
+  } };
+}
+export function computed<T>(): Queue<T> {
+  async function push(batch: T[]) {}
+  const Symbol = { key: 'push' };
+  return { push, async drain() {}, async close() {}, async [Symbol.key]() {} };
+}
+",
+        ),
+        (
+            "use.ts",
+            "\
+import { create, alternate, mutable, computed, type Queue } from './queue';
+declare function pass(queue: Queue<string>): void;
+export async function check(input: Queue<string>) {
+  let batches: string[][] = [];
+  let queue = create<string>(async batch => {
+    batches.push(batch); // push = -
+  });
+  const first = queue.push(['a']); // push = Queue#push(). & create().push().
+  await queue.push(['b']); // push = Queue#push(). & create().push().
+  const mixed = create<string>(async () => {});
+  await mixed.drain(); // drain = Queue#drain().
+  await mixed.push(['c']); // push = Queue#push(). & create().push().
+  await mixed.close(); // close = Queue#close().
+  const other = alternate<string>();
+  other.push([]); // push = Queue#push(). & alternate().push().
+  input.push([]); // push = Queue#push(). & ?
+  const escaped = create<string>(async () => {});
+  pass(escaped);
+  escaped.push([]); // push = Queue#push(). & ?
+  const changed = create<string>(async () => {});
+  changed.push = async () => {};
+  changed.push([]); // push = Queue#push(). & ?
+  const unsafe = mutable<string>();
+  await unsafe.close();
+  unsafe.push([]); // push = Queue#push(). & ?
+  const masked = computed<string>();
+  masked.push([]); // push = Queue#push(). & ?
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn renamed_callback_hints_open_only_the_target_spelling_at_the_written_call() {
     let files = texts(&[
         (
