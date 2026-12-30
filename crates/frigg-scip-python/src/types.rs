@@ -140,13 +140,6 @@ pub(crate) enum Target {
     Absent,
 }
 
-pub(crate) struct TyData {
-    pub hash: u64,
-    /// Stable hash order, independent of interning order.
-    pub atoms: Box<[Atom]>,
-    shape: Shape,
-}
-
 /// Cached traversal bounds and dependence on receiver or call arguments.
 #[derive(Debug, Clone, Copy, Default)]
 struct Shape {
@@ -175,6 +168,7 @@ impl Shape {
 
 struct Listed<T> {
     hash: u64,
+    /// Atoms and targets use stable hash order, independent of interning order.
     parts: Box<[T]>,
     shape: Shape,
 }
@@ -219,15 +213,22 @@ impl<T> Arena<T> {
 }
 
 struct Interner<T> {
-    arena: Arena<T>,
+    arena: Arena<Listed<T>>,
+    /// A direct-mapped hint per hash bucket. Only the locked map assigns IDs.
+    recent: Box<[AtomicU32]>,
     /// Sharded by the high six bits of the stable hash.
     numbers: Box<[Mutex<FxHashMap<u64, u32>>]>,
 }
 
 impl<T> Interner<T> {
+    const BUCKETS: usize = 4_096;
+
     fn new() -> Self {
         Self {
             arena: Arena::new(),
+            recent: std::iter::repeat_with(AtomicU32::default)
+                .take(Self::BUCKETS)
+                .collect(),
             numbers: std::iter::repeat_with(Mutex::default).take(64).collect(),
         }
     }
@@ -236,12 +237,22 @@ impl<T> Interner<T> {
     fn intern(
         &self,
         hash: u64,
-        make: impl FnOnce() -> T,
-        is_same: impl Fn(&T) -> bool,
+        make: impl FnOnce() -> Listed<T>,
+        is_same: impl Fn(&Listed<T>) -> bool,
     ) -> Option<u32> {
+        // OnceLock publishes immutable entries. A stale or overwritten hint is fine:
+        // check both the full hash and the value, just as on a locked lookup.
+        let recent = &self.recent[hash as usize % Self::BUCKETS];
+        let number = recent.load(Ordering::Relaxed);
+        if let Some(data) = self.arena.get(number)
+            && data.hash == hash
+        {
+            return is_same(data).then_some(number);
+        }
         let shard = &self.numbers[(hash >> 58) as usize];
         let mut numbers = shard.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(number) = numbers.get(&hash) {
+            recent.store(*number, Ordering::Relaxed);
             return self
                 .arena
                 .get(*number)
@@ -250,15 +261,33 @@ impl<T> Interner<T> {
         }
         let number = self.arena.add(make());
         numbers.insert(hash, number);
+        recent.store(number, Ordering::Relaxed);
         Some(number)
+    }
+
+    /// One alternative is already sorted and unique. Use the same set hash and
+    /// collision check as a longer input that deduplicates to this alternative.
+    fn singleton(&self, kind: u64, hash: u64, part: T, shape: impl FnOnce() -> Shape) -> Option<u32>
+    where
+        T: Copy + PartialEq,
+    {
+        let mut mixer = Mixer::new(kind);
+        mixer.number(hash);
+        let hash = mixer.finish();
+        let make = || Listed {
+            hash,
+            parts: Box::new([part]),
+            shape: shape(),
+        };
+        self.intern(hash, make, |item| *item.parts == [part])
     }
 }
 
 pub(crate) struct Types {
-    types: Interner<TyData>,
-    lists: Interner<Listed<Ty>>,
-    sources: Interner<Listed<Target>>,
-    unknown: TyData,
+    types: Interner<Atom>,
+    lists: Interner<Ty>,
+    sources: Interner<Target>,
+    unknown: Listed<Atom>,
     /// Stable identities for references across runs.
     scopes: Vec<u64>,
     modules: Vec<u64>,
@@ -275,9 +304,9 @@ impl Types {
         variables: Vec<u64>,
     ) -> Self {
         // Hash 5 is reserved for the overflow type.
-        let unknown = || TyData {
+        let unknown = || Listed {
             hash: 5,
-            atoms: Box::new([Atom::Unknown]),
+            parts: Box::new([Atom::Unknown]),
             shape: Shape::default(),
         };
         let types = Self {
@@ -303,12 +332,12 @@ impl Types {
         types
     }
 
-    pub(crate) fn data(&self, ty: Ty) -> &TyData {
+    fn data(&self, ty: Ty) -> &Listed<Atom> {
         self.types.arena.get(ty.0).unwrap_or(&self.unknown)
     }
 
     pub(crate) fn atoms(&self, ty: Ty) -> &[Atom] {
-        &self.data(ty).atoms
+        &self.data(ty).parts
     }
 
     pub(crate) fn is_from_outside(&self, ty: Ty) -> bool {
@@ -481,6 +510,13 @@ impl Types {
     }
 
     pub(crate) fn of(&self, atoms: &[Atom]) -> Ty {
+        if let [atom] = atoms {
+            let atom = self.limited(*atom);
+            return self
+                .types
+                .singleton(2, self.atom_hash(atom), atom, || self.shape(atom))
+                .map_or(Ty::UNKNOWN, Ty);
+        }
         let limited = atoms.iter().map(|atom| self.limited(*atom));
         let mut sorted = limited
             .map(|atom| (self.atom_hash(atom), atom))
@@ -493,10 +529,11 @@ impl Types {
         let mut mixer = Mixer::new(2);
         sorted.iter().for_each(|(hash, _)| mixer.number(*hash));
         let hash = mixer.finish();
-        let is_same = |data: &TyData| data.atoms.iter().eq(sorted.iter().map(|(_, atom)| atom));
-        let make = || TyData {
+        let is_same =
+            |data: &Listed<Atom>| data.parts.iter().eq(sorted.iter().map(|(_, atom)| atom));
+        let make = || Listed {
             hash,
-            atoms: sorted.iter().map(|(_, atom)| *atom).collect(),
+            parts: sorted.iter().map(|(_, atom)| *atom).collect(),
             shape: sorted
                 .iter()
                 .map(|(_, atom)| self.shape(*atom))
@@ -567,6 +604,12 @@ impl Types {
 
     /// An open target or too many definitions makes the entire set [`Sources::OPEN`].
     pub(crate) fn sources(&self, targets: &[Target]) -> Sources {
+        if let [target] = targets {
+            return self
+                .sources
+                .singleton(4, self.target_hash(*target), *target, Shape::default)
+                .map_or(Sources::OPEN, Sources);
+        }
         let sorted = targets
             .iter()
             .map(|target| (self.target_hash(*target), *target));
