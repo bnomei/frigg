@@ -169,12 +169,39 @@ pub(crate) fn blood_native_alias<'a>(
     if written_name(signature, &method.name)? != method.name || signature.contains("//") {
         return None;
     }
-    let alias = body
-        .trim()
-        .trim_end_matches(';')
-        .trim_end()
-        .strip_prefix('"')?
-        .strip_suffix('"')?;
+    native_name(body.trim().trim_end_matches(';').trim_end())
+}
+
+/// Only an attribute attached to this function can name its exported entry point.
+pub(crate) fn blood_export_alias<'a>(
+    source: &'a str,
+    function: &SymbolDefinition,
+) -> Option<&'a str> {
+    if !source.get(..function.span.start_byte)?.contains("@export") {
+        return None;
+    }
+    let mut parser = super::registry::parser_for_language(SymbolLanguage::Blood).ok()?;
+    let tree = parse_blood_declarations(&mut parser, source)?;
+    let item = tree.root_node().named_children().find(|node| {
+        node.kind() == "fn_item"
+            && node.end_byte() == function.span.end_byte
+            && declaration_span(*node).start_byte == function.span.start_byte
+    })?;
+    let mut exports = item
+        .children()
+        .filter(|child| child.kind() == "attribute")
+        .filter_map(|attr| {
+            attr.utf8_text(source.as_bytes())
+                .ok()?
+                .strip_prefix("@export(")?
+                .strip_suffix(')')
+        });
+    let name = native_name(exports.next()?.trim())?;
+    (exports.next().is_none() && name != function.name).then_some(name)
+}
+
+fn native_name(literal: &str) -> Option<&str> {
+    let alias = literal.strip_prefix('"')?.strip_suffix('"')?;
     (!alias.is_empty()
         && alias.len() <= MAX_NAME_BYTES
         && alias

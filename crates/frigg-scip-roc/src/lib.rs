@@ -57,7 +57,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 23;
+    const VERSION: u64 = 24;
 
     type Facts = Facts;
     type Project = Project;
@@ -76,6 +76,7 @@ impl Language for Roc {
         // Implicit references use the syntax that triggers them as their spans.
         Cow::Borrowed(match written {
             "." => "map2",
+            "\"" => "from_quote",
             "${" => "from_interpolation",
             "(" => "to_inspect",
             ")" => "to_hash",

@@ -600,6 +600,41 @@ proc dispatch(message: string) =
 }
 
 #[test]
+fn a_dirty_template_can_capture_values_shared_by_every_main_call() {
+    let code = r#"proc bounds(s: string, size: int; a, b: var int) = discard
+proc bounds(s: string, size: int) = discard
+when isMainModule:
+  var a, b: int
+  template checkIt(s: string) {.dirty.} =
+    bounds(s, 10, a, b)
+    echo s, a, b
+  checkIt("x"); check_it("y")
+"#;
+    let links = |code: &str| {
+        let run = resolve(&[("app.nim", code)]);
+        names(&run, "app.nim", 6..=6).replace("app.nim/", "")
+    };
+    assert_eq!(links(code), "6: bounds(). checkIt!(s) a. b.");
+    // One expansion in another scope invalidates an otherwise unique arity match.
+    for uncertain in [
+        format!("{code}  block:\n    var a, b: int\n    checkIt(\"z\")\n"),
+        format!(
+            "{code}  block:\n    proc bounds(s: string, n: int; x, y: var int) = discard\n    checkIt(\"z\")\n"
+        ),
+        code.replace("isMainModule", "defined(feature)"),
+        code.replace("checkIt(s:", "checkIt*(s:"),
+        code.replace("check_it(\"y\")", "checkIt($a)"),
+        code.replace("echo s, a, b", "let local = s"),
+    ] {
+        assert_eq!(
+            links(&uncertain),
+            "6: ?bounds checkIt!(s) ?a ?b",
+            "{uncertain}"
+        );
+    }
+}
+
+#[test]
 fn a_dirty_template_does_not_lend_uncertain_bindings() {
     let code = "\
 type Skip = object
@@ -1161,6 +1196,42 @@ draw(unknown)
         .and_then(|method| method.implements.first())
         .map(|base| symbol(*base));
     assert_eq!(base, Some("frigg nim . . `a.nim`/name()."));
+}
+
+#[test]
+fn an_auto_result_can_supply_an_iterator_to_a_generic_overload() {
+    let streams = r#"proc words*(path: string): auto =
+  result = iterator(): string =
+    yield path
+proc both*[T](s: seq[T], it: iterator(): T) = discard
+proc both*[T](it: iterator(): T, s: seq[T]) = discard
+proc both*[T](s: seq[T], f: proc(): T) = discard
+proc unsure*(): auto =
+  result = iterator(): Missing = discard
+"#;
+    let app = r#"import streams
+var paths: seq[string]
+var counts: seq[int]
+both(paths, words("in"))
+both(words("in"), paths)
+both(counts, words("in"))
+both(words("in"), counts)
+both(paths, unsure())
+both(a, b)
+both(s = paths, it = words("in"))
+"#;
+    let run = resolve(&[("streams.nim", streams), ("app.nim", app)]);
+    assert_eq!(
+        names(&run, "app.nim", 4..),
+        "\
+4: streams.nim/both(). app.nim/paths. streams.nim/words().
+5: streams.nim/both(+1). streams.nim/words(). app.nim/paths.
+6: ?both app.nim/counts. streams.nim/words().
+7: ?both streams.nim/words(). app.nim/counts.
+8: ?both app.nim/paths. streams.nim/unsure().
+9: ?both
+10: ?both ?s app.nim/paths. ?it streams.nim/words()."
+    );
 }
 
 /// Nim 2.4.4 selects the first overload in each pair.

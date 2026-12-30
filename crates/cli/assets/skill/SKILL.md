@@ -64,7 +64,7 @@ Use the current session’s live tools. A parent agent's successful search does 
 | `rg --files`, `fd`, `find` | `list_files` with a basename `glob` and optionally `path_regex`. |
 | `cat` or `sed -n '10,80p'` | `read_file` with `path` and a bounded `start_line` and `end_line`. |
 
-For all manifests, `glob='Cargo.toml'` covers root and nested files; `**/Cargo.toml` excludes the root. For root only use `path_regex='^Cargo\.toml$'`. Include hidden paths explicitly when needed. Ignored and generated files may be outside the index.
+Both `glob='Cargo.toml'` and `glob='**/Cargo.toml'` match root and nested manifests. Add `path_regex='^.+/'` for nested files only, or use `path_regex='^Cargo\.toml$'` for the root only. Set `include_hidden=true` for hidden paths. Ignored and generated files may be outside the index.
 
 ## Trace a failure or unfamiliar feature
 

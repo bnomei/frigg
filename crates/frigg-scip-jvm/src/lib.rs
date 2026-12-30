@@ -100,18 +100,6 @@ fn is_code(path: &str) -> bool {
 pub fn has_build_config_field(source: &str, offset: usize, name: &str, script: &str) -> bool {
     let tokens = lexer::lex(script);
     let word = |token: lexer::Lexeme| &script[token.start as usize..token.end as usize];
-    let mut assignments = tokens
-        .windows(4)
-        .filter(|row| word(row[0]) == "namespace" && word(row[1]) == "=");
-    let Some(binding) = assignments.next() else {
-        return false;
-    };
-    if assignments.next().is_some()
-        || binding[2].token != lexer::Token::Text
-        || !(binding[3].is_first || matches!(word(binding[3]), ";" | "}" | ""))
-    {
-        return false;
-    }
     let field = format!("\"{name}\"");
     if !tokens.windows(6).any(|args| {
         word(args[0]) == "buildConfigField"
@@ -123,18 +111,56 @@ pub fn has_build_config_field(source: &str, offset: usize, name: &str, script: &
     }) {
         return false;
     }
+    imports_generated_class(source, offset, name, script, &tokens, ".BuildConfig")
+}
+
+/// Compose generates `Res` and its resource extensions in `packageOfResClass`.
+pub fn has_compose_resource_import(source: &str, offset: usize, name: &str, script: &str) -> bool {
+    imports_generated_class(source, offset, name, script, &lexer::lex(script), ".Res")
+}
+
+fn imports_generated_class(
+    source: &str,
+    offset: usize,
+    name: &str,
+    script: &str,
+    tokens: &[lexer::Lexeme],
+    suffix: &str,
+) -> bool {
+    let key = if suffix == ".Res" {
+        "packageOfResClass"
+    } else {
+        "namespace"
+    };
+    let word = |token: lexer::Lexeme| &script[token.start as usize..token.end as usize];
+    let mut assignments = tokens
+        .windows(4)
+        .filter(|row| word(row[0]) == key && word(row[1]) == "=");
+    let Some(binding) = assignments.next() else {
+        return false;
+    };
+    if assignments.next().is_some()
+        || binding[2].token != lexer::Token::Text
+        || !(binding[3].is_first || matches!(word(binding[3]), ";" | "}" | ""))
+    {
+        return false;
+    }
     let namespace = word(binding[2]).trim_matches('"');
     let mut imported = None;
+    let mut wildcard = false;
     for token in lexer::lex(source) {
         let (start, end) = (token.start as usize, token.end as usize);
         if end > offset {
             // A cursor in a comment or string must not borrow a nearby field's evidence.
-            return start <= offset && &source[start..end] == name && imported == Some(namespace);
+            return start <= offset
+                && &source[start..end] == name
+                && imported.map_or(wildcard, |package| package == namespace);
         }
         if token.is_first && &source[start..end] == "import" {
             let line = source[end..].split(['\n', ';']).next().unwrap_or_default();
-            let path = line.split_once("//").map_or(line, |(path, _)| path);
-            if let Some(package) = path.trim().strip_suffix(".BuildConfig")
+            let path = line.split_once("//").map_or(line, |(path, _)| path).trim();
+            wildcard |= suffix == ".Res" && path.strip_suffix(".*") == Some(namespace);
+            if let Some(package) = path.strip_suffix(suffix)
                 && imported.replace(package).is_some()
             {
                 return false;

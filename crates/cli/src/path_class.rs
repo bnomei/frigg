@@ -47,7 +47,21 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .any(|component| is_non_first_party_boundary_component(component));
     let go_source = normalized.ends_with(".go");
     // Cargo can place a crate root beside a language binding instead of under src/.
-    let rust_root = matches!(components.last(), Some(&"lib.rs" | &"main.rs"));
+    let rust_source = normalized.ends_with(".rs");
+    let rust_binding = rust_source
+        && components.last() != Some(&"build.rs")
+        && components.iter().any(|part| {
+            matches!(
+                *part,
+                "bindings" | "binding_rust" | "bindings_rust" | "rust-bindings" | "rust_bindings"
+            )
+        });
+    let rust_runtime = matches!(components.last(), Some(&"lib.rs" | &"main.rs")) || rust_binding;
+    // A Rust `tests` module can span tests.rs and tests/*.rs. `test` is also a CLI command.
+    let rust_tests = rust_source
+        && (components.last() == Some(&"tests.rs")
+            || (rust_binding && normalized.ends_with("_tests.rs"))
+            || components.contains(&"tests"));
     let python_source = normalized.ends_with(".py") || normalized.ends_with(".pyi");
     // Count the import package, not build scripts directly under its source root.
     let python_package = python_source
@@ -67,7 +81,8 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
-        || (rust_root && src_index.is_none() && components.contains(&"fixtures"))
+        || (rust_runtime && src_index.is_none() && components.contains(&"fixtures"))
+        || rust_tests
         || python_test
         || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
@@ -91,7 +106,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     } else if src_index.is_some()
         || is_repo_root_supported_source_file(normalized)
         // These languages keep package sources outside a `src/` directory too.
-        || rust_root
+        || rust_runtime
         || go_source
         || python_package
         || is_blood_path(Path::new(normalized))
@@ -259,8 +274,15 @@ mod tests {
         );
         for (path, class) in [
             ("lib/bindings/lib.rs", PathClass::Runtime),
+            ("lib/binding_rust/ffi.rs", PathClass::Runtime),
+            ("lib/bindings/platform/memory.rs", PathClass::Runtime),
+            ("lib/bindings/platform/memory_tests.rs", PathClass::Support),
             ("cli/app/main.rs", PathClass::Runtime),
             ("lib/bindings/build.rs", PathClass::Project),
+            ("cli/src/tests.rs", PathClass::Support),
+            ("cli/src/tests/helpers/fixtures.rs", PathClass::Support),
+            ("cli/src/test.rs", PathClass::Runtime),
+            ("cli/src/test/command.rs", PathClass::Runtime),
             ("test/fixtures/wasm/lib.rs", PathClass::Support),
             ("fixtures/demo/main.rs", PathClass::Support),
             ("vendor/package/lib.rs", PathClass::Support),

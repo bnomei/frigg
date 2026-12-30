@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::indexer::SymbolKind;
+use crate::mcp::server::navigation_precise::GradleInput;
 use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
 use crate::mcp::types::{
     DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultUnit, TargetRef,
@@ -907,7 +908,10 @@ impl FriggMcpServer {
             Some(SymbolLanguage::Kotlin | SymbolLanguage::Java)
         );
         if !jvm
-            && !matches!(language, Some(SymbolLanguage::Lua | SymbolLanguage::Rust))
+            && !matches!(
+                language,
+                Some(SymbolLanguage::Lua | SymbolLanguage::Rust | SymbolLanguage::Roc)
+            )
             && !Self::unsupported_navigation_source(path)
         {
             return;
@@ -924,6 +928,44 @@ impl FriggMcpServer {
         let (Some((corpus, file)), None) = (files.next(), files.next()) else {
             return;
         };
+        if language == Some(SymbolLanguage::Roc) {
+            let Some((line, column)) = cursor else { return };
+            let Ok(text) =
+                Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(&file), line)
+            else {
+                return;
+            };
+            let Some(asset) = Self::roc_import_at(&text, column.saturating_sub(1)) else {
+                return;
+            };
+            if Path::new(asset).is_absolute() || asset.contains('\\') {
+                return;
+            }
+            let path = Self::relative_display_path(
+                &corpus.root,
+                &corpus.root.join(file).with_file_name(asset),
+            );
+            if Path::new(&path).starts_with("..") {
+                return;
+            }
+            *recovery = RecoveryFields::unresolved_name(asset);
+            recovery.message = Some(format!("`{asset}` imports a file, not a Roc symbol."));
+            recovery.correction_hint =
+                Some("Check the path relative to the importing module with list_files.".into());
+            recovery.related_tools = vec!["list_files".into()];
+            recovery.set_next_actions([canonical_next_action(
+                "list-roc-import",
+                NextActionRole::Inspect,
+                0,
+                NextActionTarget::ListFiles(ListFilesParams {
+                    repository_id: Some(corpus.repository_id.clone()),
+                    path_regex: Some(format!("^{}$", regex::escape(&path))),
+                    ..Default::default()
+                }),
+                "check for the imported file in this repository",
+            )]);
+            return;
+        }
         if language == Some(SymbolLanguage::Rust) {
             // Preserve the written qualifier when several impls share a short name.
             static QUALIFIED: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -1017,13 +1059,13 @@ impl FriggMcpServer {
                 && let Ok(source) =
                     self.file_content_snapshot(&corpus.root, &corpus.root.join(&file))
                 && source.line_text(cursor.0).is_some_and(|line| {
-                    line.contains(if file.ends_with(".gradle.kts") {
-                        "libs."
+                    if file.ends_with(".gradle.kts") {
+                        line.contains("libs.")
                     } else {
-                        "BuildConfig."
-                    })
+                        line.contains("BuildConfig.") || line.contains("Res.")
+                    }
                 })
-                && let Some((input, query)) = Self::gradle_accessor_source(
+                && let Some(input) = Self::gradle_accessor_source(
                     &corpus.root,
                     &file,
                     &source.read_file_content(),
@@ -1031,22 +1073,38 @@ impl FriggMcpServer {
                     &selection.symbol_query,
                 )
             {
-                let (id, message, reason) = if file.ends_with(".gradle.kts") {
-                    (
+                let name = &selection.symbol_query;
+                let (id, message, reason, query, path_regex) = match input {
+                    GradleInput::Catalog { path, key } => (
                         "search-gradle-catalog",
                         format!(
-                            "The Gradle catalog contains `{query}`, but Frigg cannot resolve the generated Kotlin accessor."
+                            "The Gradle catalog contains `{key}`, but Frigg cannot resolve the generated Kotlin accessor."
                         ),
                         "inspect the alias in the Gradle version catalog",
-                    )
-                } else {
-                    (
+                        key,
+                        format!("^{}$", regex::escape(path)),
+                    ),
+                    GradleInput::BuildConfig { script } => (
                         "search-build-config-field",
                         format!(
-                            "The module declares `{query}` with `buildConfigField`, but Frigg cannot resolve the generated field."
+                            "The module declares `{name}` with `buildConfigField`, but Frigg cannot resolve the generated field."
                         ),
                         "inspect the field in the module's Gradle build script",
-                    )
+                        name.clone(),
+                        format!("^{}$", regex::escape(&script)),
+                    ),
+                    GradleInput::ComposeValues { src } => (
+                        "search-compose-values",
+                        format!(
+                            "`{name}` may come from this module's Compose resources. Frigg cannot resolve the generated accessor."
+                        ),
+                        "check the module's default and localized XML values",
+                        name.clone(),
+                        format!(
+                            r"^{}/[^/]+/composeResources/values(?:-[^/]+)?/[^/]+\.xml$",
+                            regex::escape(&src)
+                        ),
+                    ),
                 };
                 *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
                 recovery.message = Some(message);
@@ -1057,7 +1115,7 @@ impl FriggMcpServer {
                     NextActionTarget::SearchText(SearchTextParams {
                         repository_id: Some(corpus.repository_id.clone()),
                         query,
-                        path_regex: Some(format!("^{}$", regex::escape(&input))),
+                        path_regex: Some(path_regex),
                         word: Some(true),
                         case_sensitive: Some(true),
                         limit: Some(10),

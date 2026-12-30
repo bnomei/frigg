@@ -1,7 +1,7 @@
 //! Resolves navigation targets from SCIP symbols, source positions and relationships.
 //! Frigg-generated indexes distinguish unresolved names from known external references.
 
-use super::precise_store::StoredOccurrence;
+use super::precise_store::{StoredOccurrence, StoredRelationship};
 use super::*;
 use crate::languages::{SymbolLanguage, resolver_of_outside_name, resolver_of_symbol};
 
@@ -232,19 +232,25 @@ impl SymbolGraph {
             // A single span can dispatch to several declarations, including the
             // inspection hooks for different payloads of a Roc result.
             let labels = precise.symbol_labels[selected.symbol as usize];
-            let alternatives = labels.is_some_and(|label| {
-                matches!(
+            let kind = labels.map(|label| precise.labels.get(label.kind));
+            let language = SymbolLanguage::from_path(Path::new(path));
+            let is_jvm = |symbol| {
+                resolver_of_symbol(precise.symbols.parts(symbol)[0])
+                    .is_some_and(|resolver| resolver.name() == "jvm")
+            };
+            let kotlin_function = column.is_some()
+                && language == Some(SymbolLanguage::Kotlin)
+                && kind == Some("function")
+                && is_jvm(selected.symbol);
+            let alternatives = kotlin_function
+                || matches!(
+                    (kind, language),
                     (
-                        precise.labels.get(label.kind),
-                        SymbolLanguage::from_path(Path::new(path))
-                    ),
-                    (
-                        "property",
+                        Some("property"),
                         Some(SymbolLanguage::TypeScript | SymbolLanguage::Kotlin)
-                    ) | ("function", Some(SymbolLanguage::Goose))
-                        | ("method", Some(SymbolLanguage::Roc))
-                )
-            });
+                    ) | (Some("function"), Some(SymbolLanguage::Goose))
+                        | (Some("method"), Some(SymbolLanguage::Roc))
+                );
             let occurrences = precise.occurrences_in(path);
             let start = (selected.start_line, selected.start_column);
             let first = occurrences.partition_point(|item| {
@@ -280,6 +286,31 @@ impl SymbolGraph {
                     if !alternatives {
                         break;
                     }
+                }
+            }
+            // The JVM resolver references both the `expect` function and its sole visible
+            // `actual`. Only the latter implements the former. Methods can override, and
+            // overloaded imports without this edge must remain separate choices.
+            if kotlin_function
+                && let &[a, b] = symbols.as_slice()
+                && is_jvm(b)
+            {
+                let implements = |from, to| {
+                    precise
+                        .relationships
+                        .binary_search(&StoredRelationship {
+                            from,
+                            to,
+                            kind: PreciseRelationshipKind::Implementation,
+                        })
+                        .is_ok()
+                };
+                match (implements(a, b), implements(b, a)) {
+                    (true, false) => symbols.truncate(1),
+                    (false, true) => {
+                        symbols.swap_remove(0);
+                    }
+                    _ => {}
                 }
             }
         }

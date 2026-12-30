@@ -5,7 +5,7 @@ use crate::indexer::{StoredSourceFacts, SymbolKind};
 use crate::languages::{
     BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
     blood_receiver_type, blood_symbols_named, goose_symbols_at, goose_symbols_named,
-    is_member_of_rust_type, rust_field_after_visibility, rust_self_at,
+    is_blood_manifest_path, is_member_of_rust_type, rust_field_after_visibility, rust_self_at,
 };
 use crate::mcp::server::precise_graph::read_text;
 use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
@@ -521,10 +521,11 @@ impl FriggMcpServer {
                     });
                 }
                 if anchor.stable_symbol_id.is_none()
-                    && matches!(
-                        SymbolLanguage::from_path(Path::new(&anchor.path)),
-                        Some(SymbolLanguage::Goose | SymbolLanguage::Roc)
-                    )
+                    && (is_blood_manifest_path(Path::new(&anchor.path))
+                        || matches!(
+                            SymbolLanguage::from_path(Path::new(&anchor.path)),
+                            Some(SymbolLanguage::Goose | SymbolLanguage::Roc)
+                        ))
                     && let Some(column) = anchor.column
                     && let Some(hint) = Self::navigation_symbol_query_token_from_location(
                         std::slice::from_ref(corpus),
@@ -1976,6 +1977,17 @@ impl FriggMcpServer {
         )
     }
 
+    /// In `import "file" as name : Type`, only the alias and type can name symbols.
+    pub(super) fn roc_import_at(line: &str, offset: usize) -> Option<&str> {
+        let rest = line.trim_start().strip_prefix("import")?.trim_start();
+        let start = line.len() - rest.len();
+        let (path, suffix) = rest.strip_prefix('"')?.split_once('"')?;
+        (!path.is_empty()
+            && (start..=start + path.len() + 1).contains(&offset)
+            && suffix.split_whitespace().next() == Some("as"))
+        .then_some(path)
+    }
+
     pub(in crate::mcp::server) fn navigation_symbol_query_token_from_location(
         corpora: &[Arc<RepositorySymbolCorpus>],
         repository_id_hint: Option<&str>,
@@ -2058,8 +2070,26 @@ impl FriggMcpServer {
             let Some(offset) = byte_offset_for_line_column(&line_source, 1, column) else {
                 continue;
             };
-            // Resolved Roc operators already have an exact SCIP span. Without one,
-            // scanning forward for an identifier would navigate to the right operand.
+            // Data must not select a similarly named declaration elsewhere in the repository.
+            let data = if is_blood_manifest_path(&absolute_path) {
+                Self::identifier_token_around_offset(&line_source, offset)
+            } else if language == Some(SymbolLanguage::Roc) {
+                Self::roc_import_at(&line_source, offset).map(str::to_owned)
+            } else {
+                None
+            };
+            if let Some(name) = data {
+                return Some(NavigationLocationTokenHint {
+                    symbol_query: name,
+                    relative_path: requested_path,
+                    resolution_source: "location_token",
+                    helper_kind: None,
+                    rust_hint: None,
+                    scoped_selection: Some(NavigationTargetSelection::Unresolved(None)),
+                });
+            }
+            // Resolved Roc hooks already have an exact SCIP span. Otherwise scanning
+            // ahead can select the right operand or a word inside a string.
             if language == Some(SymbolLanguage::Roc)
                 && let Some(operator) = (offset.saturating_sub(1)..=offset)
                     .filter_map(|start| line_source.get(start..start + 2))
@@ -2073,7 +2103,7 @@ impl FriggMcpServer {
                             }
                             ">" if !left.ends_with(['-', '=', '|']) => Some(token),
                             "-" if !left.ends_with('<') && !right.starts_with("->") => Some(token),
-                            "+" => Some(token),
+                            "+" | "\"" => Some(token),
                             _ => None,
                         }
                     })

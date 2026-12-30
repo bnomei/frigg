@@ -544,7 +544,32 @@ impl RecoveryFields {
         if recovery.zero_hit_reason == Some(ZeroHitReason::IndexedSearchComplete)
             && let Some(glob) = &params.glob
         {
-            recovery = recovery.with_non_recursive_glob_hint(&params.query, glob);
+            if params.include_hidden.is_none()
+                && glob
+                    .trim()
+                    .split('/')
+                    .any(|part| part.starts_with('.') && !matches!(part, "." | ".."))
+            {
+                for action in &mut recovery.next_actions {
+                    action.order += 1;
+                }
+                recovery.next_actions.push(canonical_next_action(
+                    "include-hidden",
+                    NextActionRole::Retry,
+                    0,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        include_hidden: Some(true),
+                        continuation: None,
+                        ..params.clone()
+                    }),
+                    "check hidden paths matching the same glob",
+                ));
+                recovery.correction_hint = Some(
+                    "The glob names a hidden path. Try include_hidden=true before removing filters.".to_owned(),
+                );
+            } else {
+                recovery = recovery.with_non_recursive_glob_hint(&params.query, glob);
+            }
         }
         // Widen the scope without changing the expression. A literal-to-regex hint sets its own mode.
         let mut actions = std::mem::take(&mut recovery.next_actions);

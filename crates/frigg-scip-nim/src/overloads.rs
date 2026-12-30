@@ -613,16 +613,23 @@ impl<'p> Engine<'_, 'p> {
                 as_generic(worst)
             }
             (Ty::Routine(one), Ty::Routine(other)) => {
-                if one.parameters.len() != other.parameters.len() {
+                if one.is_iterator != other.is_iterator
+                    || one.parameters.len() != other.parameters.len()
+                {
                     return Fit::No;
                 }
                 let mut worst = Fit::Exact;
                 for (one, other) in one.parameters.iter().zip(&other.parameters) {
                     worst = worst.min(self.fit(one.plain(), other, call));
                 }
-                worst = worst.min(self.fit(&one.result, &other.result, call));
-                match worst {
-                    Fit::Exact | Fit::Generic => as_generic(worst),
+                let result = self.fit(&one.result, &other.result, call);
+                // An earlier argument may already have fixed the iterator's
+                // element type. Do not turn a conflicting yield into a guess.
+                if one.is_iterator && result == Fit::No {
+                    return Fit::No;
+                }
+                match worst.min(result) {
+                    fit @ (Fit::Exact | Fit::Generic) => as_generic(fit),
                     _ => Fit::Unknown,
                 }
             }

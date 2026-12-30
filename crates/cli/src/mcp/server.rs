@@ -2485,7 +2485,7 @@ impl FriggMcpServer {
     /// Per-file outline under adopted scope; completeness + continuation (prefer `search_symbol` for known names).
     #[tool(
         name = "document_symbols",
-        description = "File outline for one supported source file. Pages expose completeness and canonical continuation; known name: use search_symbol.",
+        description = "Outline one file. For omitted locals try go_to_definition with symbol. Pages expose completeness and continuation.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

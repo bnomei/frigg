@@ -1256,6 +1256,32 @@ impl FriggMcpServer {
                 response.recovery.correction_hint = Some(
                     "Try search_text with word=true and the same path_regex before widening the search.".to_owned(),
                 );
+            } else if let Some(params) = params
+                && params.path_regex.is_none()
+                && !params
+                    .path_class
+                    .is_some_and(SearchSymbolPathClass::is_concrete_filter)
+                && response.recovery.zero_hit_reason == Some(ZeroHitReason::IndexedSearchComplete)
+                && let [corpus] = held_corpora
+                // Only an explicit all-paths lookup should load a cold graph for a suggestion.
+                && (params.path_class == Some(SearchSymbolPathClass::Any)
+                    || self.cached_precise_graph(&corpus.repository_id, &corpus.root).is_some())
+                && self.resolve_name_beside_file(held_corpora, &params.query, (None, None), None).is_some()
+            {
+                response.recovery.next_actions.push(canonical_next_action(
+                    "resolve-name",
+                    NextActionRole::ResolveTarget,
+                    0,
+                    NextActionTarget::GoToDefinition(GoToDefinitionParams {
+                        symbol: Some(params.query.clone()),
+                        repository_id: Some(corpus.repository_id.clone()),
+                        ..Default::default()
+                    }),
+                    "check for a local declaration omitted from the outline",
+                ));
+                response.recovery.correction_hint = Some(
+                    "Outlines can omit locals. Try go_to_definition with symbol, then pass its target_ref as target to impact_bundle.".to_owned(),
+                );
             }
             crate::mcp::routing_stats::record_zero_hit();
         }
@@ -1417,26 +1443,58 @@ impl FriggMcpServer {
         selection: Option<&NavigationTargetSelectionSummary>,
         held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) {
-        if mode == NavigationMode::PrecisePartial
-            && let [corpus] = held_corpora
+        if matches!(
+            mode,
+            NavigationMode::Precise | NavigationMode::PrecisePartial
+        ) && let [corpus] = held_corpora
             && let Some(id) = selection
                 .and_then(|s| s.selected_stable_symbol_id.as_deref())
                 .and_then(StableSymbolId::parse)
             && let Some(index) = corpus.symbol_index(id)
             && let Some(method) = corpus.symbols.get(index)
-            && method.kind == crate::indexer::SymbolKind::Method
         {
-            let (query, path_regex) = match method.language {
-                SymbolLanguage::Python => {
+            use crate::indexer::SymbolKind;
+            let (query, path_regex) = match (method.language, method.kind) {
+                (SymbolLanguage::Blood, SymbolKind::Function) => {
+                    if let Some(source) = corpus.source_within_root(&method.path)
+                        && let Some(alias) = crate::languages::blood_export_alias(&source, method)
+                    {
+                        recovery.next_actions.insert(0, canonical_next_action(
+                            "blood-export",
+                            NextActionRole::VerifyExact,
+                            0,
+                            NextActionTarget::SearchText(SearchTextParams {
+                                query: alias.to_owned(),
+                                repository_id: Some(corpus.repository_id.clone()),
+                                pattern_type: Some(crate::mcp::types::SearchPatternType::Literal),
+                                word: Some(true),
+                                case_sensitive: Some(true),
+                                ..Default::default()
+                            }),
+                            "check uses of the exported name outside Blood; verify each text match",
+                        ));
+                    }
+                    return;
+                }
+                _ if mode != NavigationMode::PrecisePartial => return,
+                (SymbolLanguage::Python, SymbolKind::Method) => {
                     let Some(owner) = Self::symbol_context_for_index(corpus, index).0 else {
                         return;
                     };
                     (format!("{owner}.{}(", method.name), None)
                 }
-                SymbolLanguage::Java | SymbolLanguage::Kotlin => (
+                (SymbolLanguage::Java | SymbolLanguage::Kotlin, SymbolKind::Method) => (
                     format!(".{}(", method.name),
                     Some(r"\.(?:java|kt|kts)$".to_owned()),
                 ),
+                (SymbolLanguage::TypeScript, SymbolKind::Method | SymbolKind::Function)
+                    if corpus.container_symbol_index_by_index[index].is_some() =>
+                {
+                    (
+                        format!(".{}(", method.name),
+                        Some(r"\.(?:[jt]sx?|[cm][jt]s)$".to_owned()),
+                    )
+                }
                 _ => return,
             };
             recovery.next_actions.push(canonical_next_action(

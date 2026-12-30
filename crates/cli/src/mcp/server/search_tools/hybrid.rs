@@ -1352,6 +1352,7 @@ impl FriggMcpServer {
                 .into_iter()
                 .find(|term| {
                     term.len() >= 4
+                        && !matches!(term.as_str(), "each" | "every" | "some" | "many")
                         && !top.iter().any(|row| {
                             row.excerpt
                                 .split_whitespace()

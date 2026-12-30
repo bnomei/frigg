@@ -1303,6 +1303,84 @@ untyped = |name| "${name}"
 }
 
 #[test]
+fn quoted_fields_link_only_to_their_expected_types_from_quote() {
+    let bulk = r#"import RoutePath
+import ElementId
+BulkUpdate :: { path : RoutePath }.{
+    Config : { activate_path : RoutePath, demo_id : ElementId, title : Str }
+    default : BulkUpdate
+    default = BulkUpdate.new({
+        activate_path: "/activate",
+        demo_id: "demo",
+        title: "/activate",
+    })
+    new : Config -> BulkUpdate
+    new = |config| BulkUpdate.{ path: config.activate_path }
+}
+later : RoutePath
+later = {
+    path = "/later"
+    path
+}
+plain = "/activate"
+interpolated = "${plain}".RoutePath
+unknown : Missing
+unknown = "/activate"
+WrongInput := Str.{ from_quote : U8 -> Try(WrongInput, [BadQuotedBytes(Str)]) }
+WrongOwner := Str.{ from_quote : Str -> Try(RoutePath, [BadQuotedBytes(Str)]) }
+WrongError := Str.{ from_quote : Str -> Try(WrongError, [Other(Str)]) }
+Duplicate := Str.{
+    from_quote : Str -> Try(Duplicate, [BadQuotedBytes(Str)])
+    from_quote : Str -> Try(Duplicate, [BadQuotedBytes(Str)])
+}
+bad = ("x".WrongInput, "x".WrongOwner, "x".WrongError, "x".Duplicate)
+"#;
+    let run = resolve(&[
+        ("BulkUpdate.roc", bulk),
+        (
+            "RoutePath.roc",
+            r#"RoutePath :: Str.{
+    from_quote : Str -> Try(RoutePath, [BadQuotedBytes(Str)])
+    from_quote = |value| Ok(RoutePath.(value))
+    from_interpolation : List(Str) -> Try((Iter(Str) -> RoutePath), [InvalidInterpolation(Str)])
+}
+"#,
+        ),
+        (
+            "ElementId.roc",
+            r#"ElementId :: Str.{
+    from_quote : Str -> Try(ElementId, [BadQuotedBytes(Str)])
+    from_quote = |value| Ok(ElementId.(value))
+}
+"#,
+        ),
+    ]);
+    let doc = &run.documents["BulkUpdate.roc"];
+    let lines: Vec<_> = bulk.lines().collect();
+    let quotes: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter_map(|o| {
+            let p = o.place;
+            let line = lines[p.start_line as usize];
+            let token = &line[p.start_column as usize..p.end_column as usize];
+            let symbol = doc.symbols[o.symbol as usize].trim_start_matches("frigg roc . . ");
+            (token == "\"").then_some((p.start_line + 1, p.start_column, symbol))
+        })
+        .collect();
+    assert_eq!(
+        quotes,
+        [
+            (7, 23, "RoutePath/RoutePath#from_quote()."),
+            (8, 17, "ElementId/ElementId#from_quote()."),
+            (16, 11, "RoutePath/RoutePath#from_quote()."),
+        ]
+    );
+    assert_eq!(Roc.open_name("\""), "from_quote");
+    assert!(names(&run, "BulkUpdate.roc", 20..=20).contains("#from_interpolation()."));
+}
+
+#[test]
 fn builtin_str_inspect_distinguishes_direct_hooks_from_nested_dependencies() {
     let cmd = r#"Cmd := [].{
     Err := [TimedOut].{
@@ -2783,7 +2861,7 @@ main! = |_| Ok({})
     assert_eq!(
         names(&run, "main.roc", 7..=8),
         "\
-7: Money/Money# Money/Money#Cents# Money/Money#Cents#name().
+7: Money/Money#Cents#from_quote(). Money/Money# Money/Money#Cents# Money/Money#Cents#name().
 8: Money/Money# Money/Money#Cents# Money/Money#Cents#name()."
     );
 }

@@ -4383,6 +4383,40 @@ pub service Fake { fn text() -> str = "not_native"; }
 }
 
 #[test]
+fn blood_exports_offer_native_text_evidence_without_inventing_call_edges() {
+    let source = "namespace api\n@export(\"ffi_read\")\npub fn read() {}\npub fn libs() {}\n";
+    with_indexed_files(
+        &[
+            ("api.blood", source),
+            ("package.blood", "Package { libs: [] }\n"),
+            ("tests/read.c", "void check(void) { ffi_read(); }\n"),
+        ],
+        |server| {
+            for line in [3, 4] {
+                let question = json!({"path":"api.blood", "line":line, "column":8});
+                for (tool, answer) in navigation_answers(server, &question) {
+                    if tool == "incoming_calls" {
+                        assert_eq!(answer["matches"], json!([]));
+                        assert_eq!(
+                            answer["next_actions"][0]["arguments"]["query"] == "ffi_read",
+                            line == 3,
+                            "{answer}"
+                        );
+                    }
+                }
+            }
+            let question = json!({"path":"package.blood", "line":1, "column":11});
+            for (tool, answer) in navigation_answers(server, &question) {
+                if matches!(tool, "go_to_definition" | "find_references") {
+                    assert_eq!(answer["matches"], json!([]), "{tool}");
+                    assert_eq!(answer["target_selection"]["symbol_query"], "libs");
+                }
+            }
+        },
+    );
+}
+
+#[test]
 fn blood_attribute_keys_never_select_the_enum_or_a_previous_variant() {
     use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
 
@@ -6023,8 +6057,12 @@ fn shared_reference_choices_preserve_kotlin_imports_and_goose_dispatch() {
             "package props\nval String.code get() = length\nval Int.code get() = this\n",
         ),
         (
+            "Functions.kt",
+            "package props\nfun pick(x: String) = x\nfun pick(x: Int) = x\n",
+        ),
+        (
             "App.kt",
-            "package app\nimport props.code\nfun read(x: String) = x.code\n",
+            "package app\nimport props.code\nimport props.pick\nfun read(x: String) = x.code\n",
         ),
         (
             "main.goose",
@@ -6035,6 +6073,7 @@ fn shared_reference_choices_preserve_kotlin_imports_and_goose_dispatch() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         for (path, line, name, file) in [
             ("App.kt", 2, "code", "Props.kt"),
+            ("App.kt", 3, "pick", "Functions.kt"),
             ("main.goose", 4, "area", "main.goose"),
         ] {
             let hits = runtime
@@ -6664,6 +6703,56 @@ fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
             }
         }
     });
+}
+
+#[test]
+fn roc_import_paths_are_files_even_when_the_basename_is_a_symbol() {
+    let source = "import \"page.html\" as html : List(U8)\npage = 1\nbody = html\n";
+    with_indexed_files(
+        &[
+            ("web/Main.roc", source),
+            ("web/page.html", "hello"),
+            ("page.html", "other"),
+        ],
+        |server| {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let hit = runtime
+                .block_on(
+                    server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                        query: "page.html".into(),
+                        ..Default::default()
+                    })),
+                )
+                .expect("import")
+                .0
+                .matches
+                .remove(0);
+            for question in [
+                json!({"path":"web/Main.roc", "line":1, "column":8}),
+                json!({"target":hit.target_ref}),
+            ] {
+                for (tool, answer) in navigation_answers(server, &question) {
+                    if matches!(tool, "go_to_definition" | "find_references") {
+                        assert_eq!(answer["matches"], json!([]), "{tool}");
+                        assert_eq!(answer["target_selection"]["symbol_query"], "page.html");
+                    }
+                    if tool == "go_to_definition" {
+                        let action = &answer["next_actions"][0];
+                        assert_eq!(action["tool"], "list_files");
+                        let params = serde_json::from_value(action["arguments"].clone())
+                            .expect("file lookup");
+                        let files = runtime
+                            .block_on(server.list_files(Parameters(params)))
+                            .expect("asset")
+                            .0
+                            .files;
+                        assert_eq!(files.len(), 1);
+                        assert_eq!(files[0].path, "web/page.html");
+                    }
+                }
+            }
+        },
+    );
 }
 
 #[test]
@@ -7817,6 +7906,65 @@ fun value() = BuildConfig.VALUE_ONLY";
 }
 
 #[test]
+fn kotlin_compose_strings_offer_localized_values_in_the_imported_module() {
+    let local = "app/src/commonMain/kotlin/Theme.kt";
+    let foreign = "app/src/commonMain/kotlin/Foreign.kt";
+    let source = "import sample.resources.*\nfun label() = Res.string.theme_auto";
+    let other = "import sample.resources.*\nimport vendor.Res\nfun label() = Res.string.theme_auto";
+    let xml = r#"<resources><string name="theme_auto">Auto</string></resources>"#;
+    let default = "app/src/commonMain/composeResources/values/labels.xml";
+    let localized = "app/src/commonMain/composeResources/values-de/labels.xml";
+    let files = [
+        (local, source),
+        (foreign, other),
+        (
+            "app/build.gradle.kts",
+            r#"compose.resources { packageOfResClass = "sample.resources" }"#,
+        ),
+        (default, xml),
+        (localized, xml),
+        (
+            "other/src/commonMain/composeResources/values/labels.xml",
+            xml,
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definition = |path: &str, text, line| {
+            let params = GoToDefinitionParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column_of(text, line, "theme_auto")),
+                ..Default::default()
+            };
+            json!(
+                runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("definition")
+                    .0
+            )
+        };
+        let answer = definition(local, source, 2);
+        assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+        assert_eq!(answer["completeness"]["complete"], false);
+        let action = &answer["next_actions"][0];
+        assert_eq!(action["tool"], "search_text");
+        let params = serde_json::from_value(action["arguments"].clone()).expect("XML search");
+        let hits = runtime
+            .block_on(server.search_text(Parameters(params)))
+            .expect("search")
+            .0;
+        let mut paths: Vec<_> = hits.matches.iter().map(|hit| hit.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, [localized, default]);
+        assert_eq!(
+            definition(foreign, other, 3)["error_code"],
+            "OUTSIDE_REPOSITORY"
+        );
+    });
+}
+
+#[test]
 fn kotlin_generated_proto_types_offer_a_literal_search_instead_of_an_outside_verdict() {
     use crate::mcp::types::{SearchPatternType, SearchTextParams};
 
@@ -8257,6 +8405,73 @@ class Presenter {
         assert_eq!(answer.matches.len(), 1);
         assert_eq!(answer.matches[0].call_line, Some(5));
         assert_eq!(answer.matches[0].precision.as_deref(), Some("heuristic"));
+    });
+}
+
+#[test]
+fn kotlin_platform_calls_select_the_actual_without_losing_common_references() {
+    let common = "src/commonMain/kotlin/ui/Language.kt";
+    let jvm = "src/jvmMain/kotlin/ui/Language.jvm.kt";
+    let android = "src/androidMain/kotlin/ui/Language.android.kt";
+    let files = [
+        (
+            common,
+            "package ui\nexpect fun applyLanguage()\nfun reset() = applyLanguage()\nfun choose() = applyLanguage()\n",
+        ),
+        (
+            jvm,
+            "package ui\nfun update() {\n    applyLanguage()\n}\nactual fun applyLanguage() {}\n",
+        ),
+        (
+            android,
+            "package ui\nfun sync() {\n    applyLanguage()\n    applyLanguage()\n}\nactual fun applyLanguage() {}\n",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "applyLanguage".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("search calls")
+            .0;
+        // These two source sets sort on opposite sides of commonMain in the SCIP ids.
+        for (path, definition, calls) in [(jvm, 5, 1), (android, 6, 2), (common, 2, 5)] {
+            let hit = hits
+                .matches
+                .iter()
+                .find(|m| m.path == path && m.line == 3)
+                .expect("call");
+            for question in [
+                json!({"path": path, "line": hit.line, "column": hit.column}),
+                json!({"target": hit.target_ref}),
+            ] {
+                for (tool, answer) in navigation_answers(server, &question) {
+                    let rows = answer["matches"].as_array().expect("matches");
+                    match tool {
+                        "go_to_definition" | "find_declarations" => {
+                            assert_eq!(rows.len(), 1, "{tool} {path}");
+                            assert_eq!(rows[0]["path"], path, "{tool} {path}");
+                            assert_eq!(rows[0]["line"], definition);
+                            assert_eq!(rows[0]["column"], 12);
+                        }
+                        "find_references" => {
+                            let refs = rows.iter().filter(|row| row["match_kind"] == "reference");
+                            assert_eq!(refs.count(), calls, "{path}");
+                        }
+                        "incoming_calls" => assert_eq!(rows.len(), calls, "{path}"),
+                        "find_implementations" if path == common => {
+                            let paths = rows.iter().map(|row| row["path"].as_str());
+                            assert_eq!(paths.collect::<Vec<_>>(), [Some(android), Some(jvm)]);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     });
 }
 

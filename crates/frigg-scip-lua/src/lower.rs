@@ -890,20 +890,20 @@ impl<'a> Lower<'a> {
             notes: notes.as_ref().filter(|_| index == 0),
         });
         let mut targeted = tables.iter().flatten();
-        if targeted.any(|(table, name, _)| self.is_search_path(*table, *name)) {
+        if targeted.any(|(table, name, ..)| self.is_search_path(*table, *name)) {
             self.look_at_search_path(node);
         }
         for (index, target) in targets.into_iter().enumerate() {
             let value = values.get(index).copied().unwrap_or(PLAIN);
             let ty = self.variable_type(notes.as_ref(), index, value);
-            if let Some((table, name, span)) = tables[index] {
+            if let Some((table, name, span, _)) = tables[index] {
                 let numeric = name == NONE && is_number(target.child_by_field_name("field"));
                 // Only use explicit element types: inferred elements can include this literal.
                 if numeric && ty == NONE && !target.has_error() {
                     let list = self.facts.exprs[table as usize];
                     if let Expr::Local(local) = list
                         && let array = self.facts.locals[local as usize].ty
-                        && let Some(&(Type::Array(element) | Type::Values(element))) =
+                        && let Some(&(Type::Array(element) | Type::Values { value: element, .. })) =
                             self.facts.types.get(array as usize)
                         && matches!(
                             self.facts.types[element as usize],
@@ -968,8 +968,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Field assignment target: owner expression, name and source span.
-    fn target(&mut self, node: Node<'_>) -> Option<(ExprId, Name, Span)> {
+    /// Owner, field name and span, and the index expression for computed keys.
+    fn target(&mut self, node: Node<'_>) -> Option<(ExprId, Name, Span, ExprId)> {
         let table = node.child_by_field_name("table");
         match node.k() {
             Kind::DotIndex | Kind::MethodIndex => {
@@ -984,8 +984,7 @@ impl<'a> Lower<'a> {
                 if let Some(content) = self.plain_text(index) {
                     return Some(self.field_target(table, content));
                 }
-                self.expr(index);
-                Some((table, NONE, Span::default()))
+                Some((table, NONE, Span::default(), self.expr(index)))
             }
             Kind::Identifier => None,
             _ => {
@@ -995,12 +994,12 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn field_target(&mut self, table: ExprId, span: Span) -> (ExprId, Name, Span) {
+    fn field_target(&mut self, table: ExprId, span: Span) -> (ExprId, Name, Span, ExprId) {
         let name = self.name_at(span);
         // `_G.x` is the global variable `x`.
         match self.facts.exprs[table as usize] {
-            Expr::Global(table) if self.facts.text(table) == "_G" => (GLOBALS, name, span),
-            _ => (table, name, span),
+            Expr::Global(table) if self.facts.text(table) == "_G" => (GLOBALS, name, span, NONE),
+            _ => (table, name, span, NONE),
         }
     }
 
@@ -1041,7 +1040,7 @@ impl<'a> Lower<'a> {
             notes: notes.as_ref(),
         };
         if name.k() != Kind::Identifier {
-            let Some((table, field, span)) = self.target(name) else {
+            let Some((table, field, span, _)) = self.target(name) else {
                 return;
             };
             let purpose = Purpose {
@@ -1126,7 +1125,7 @@ impl<'a> Lower<'a> {
             Kind::Call => self.call(node, purpose),
             Kind::Table => self.table(node, purpose),
             Kind::FunctionDefinition => {
-                let inline = self.notes.take(node, self.text);
+                let inline = self.notes.take_function(node, self.text);
                 let notes = purpose.notes.or(inline.as_ref());
                 self.function(node, false, Purpose { notes, ..purpose })
             }
@@ -1214,9 +1213,9 @@ impl<'a> Lower<'a> {
             return self.add_expr_at(Expr::Field { base, name }, field);
         }
         match self.target(node) {
-            Some((GLOBALS, name, span)) => self.add_expr_at(Expr::Global(name), span),
-            Some((table, NONE, _)) => self.add_expr(Expr::Element(table)),
-            Some((table, name, span)) => self.add_expr_at(Expr::Field { base: table, name }, span),
+            Some((GLOBALS, name, span, _)) => self.add_expr_at(Expr::Global(name), span),
+            Some((base, NONE, _, index)) => self.add_expr(Expr::Element { base, index }),
+            Some((base, name, span, _)) => self.add_expr_at(Expr::Field { base, name }, span),
             None => UNKNOWN,
         }
     }

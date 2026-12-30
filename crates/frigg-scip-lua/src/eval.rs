@@ -343,7 +343,7 @@ impl<'p> Eval<'p> {
                 let base = self.eval(base);
                 self.field(base, name).1
             }
-            Expr::Element(base) => {
+            Expr::Element { base, .. } => {
                 let base = self.eval(base);
                 self.element(base)
             }
@@ -398,7 +398,7 @@ impl<'p> Eval<'p> {
                         Some(Expr::Parameter { .. })
                     )
                     && let Some(Kind::Type(file, ty)) = self.eval(expected).single().map(Val::kind)
-                    && let Type::Array(element) | Type::Values(element) =
+                    && let Type::Array(element) | Type::Values { value: element, .. } =
                         self.project.files[file as usize].facts.types[ty as usize]
                 {
                     self.type_value(file, element, 0)
@@ -740,7 +740,7 @@ impl<'p> Eval<'p> {
                     let facts = &self.project.files[file as usize].facts;
                     match facts.types[ty as usize] {
                         // Typed map keys do not have individual declarations.
-                        Type::Array(value) | Type::Values(value) => {
+                        Type::Array(value) | Type::Values { value, .. } => {
                             Some(FoundField::Outside(self.type_value(file, value, 0)))
                         }
                         Type::Function(_) => continue,
@@ -885,7 +885,9 @@ impl<'p> Eval<'p> {
                     }
                     Kind::Type(file, ty) => {
                         let facts = &self.project.files[file as usize].facts;
-                        if let Type::Array(value) | Type::Values(value) = facts.types[ty as usize] {
+                        if let Type::Array(value) | Type::Values { value, .. } =
+                            facts.types[ty as usize]
+                        {
                             let value = self.type_value(file, value, 0);
                             found.join(value);
                             continue;
@@ -1102,9 +1104,57 @@ impl<'p> Eval<'p> {
 
     // Calls
 
-    /// Only a genuinely absent string key can use the class's index signature.
-    /// Element lookup also collects inferred values and fields of unrelated names.
+    /// Computed calls need a declared string map. Ordinary element lookup also
+    /// collects inferred values and fields of unrelated names.
     fn field_parameter(&mut self, callee: ExprId, position: u32) -> Option<Vals> {
+        if let Expr::Element { base, index } = self.facts.exprs[callee as usize] {
+            let map = self.eval(base).single()?;
+            let Kind::Type(file, ty) = map.kind() else {
+                return None;
+            };
+            let facts = &self.project.files[file as usize].facts;
+            let Type::Values {
+                value,
+                string_inputs,
+            } = facts.types[ty as usize]
+            else {
+                return None;
+            };
+            let input = *facts.type_lists[string_inputs.range()].get(position as usize)?;
+            if self.eval(callee).single()? != Val::typed(file, value)
+                || self.world.elements(map).is_some()
+                || self.world.held(map).is_some()
+            {
+                return None;
+            }
+            // Check the declaration, not just the value: string | integer also
+            // evaluates to TEXT because the resolver drops fieldless scalars.
+            let key = match self.facts.exprs[index as usize] {
+                Expr::Local(local) => self
+                    .facts
+                    .types
+                    .get(self.facts.locals[local as usize].ty as usize),
+                Expr::Field { base, name } => {
+                    let (_, field) = self.constructor_field(base, name, true)?;
+                    let facts = &self.project.files[field.file as usize].facts;
+                    facts.types.get(facts.sets[field.set as usize].ty as usize)
+                }
+                _ => None,
+            };
+            if key != Some(&Type::Text) {
+                return None;
+            }
+            // For the same reason, do not flatten an input alias hiding a union.
+            match facts.types[input as usize] {
+                Type::Named { name, .. } => {
+                    self.unique_class_file(name)?;
+                }
+                Type::Shape => {}
+                _ => return None,
+            }
+            return Some(self.type_value(file, input, 0));
+        }
+        // Only a genuinely absent named key can use a class's index signature.
         let Expr::Field { base, name } = self.facts.exprs[callee as usize] else {
             return None;
         };
@@ -1481,10 +1531,12 @@ impl<'p> Eval<'p> {
                     return arguments.get(0);
                 }
                 Type::Parameter(name) | Type::Quoted(name) => (name, false),
-                Type::Array(inner) | Type::Values(inner) => match facts.types[inner as usize] {
-                    Type::Parameter(name) => (name, true),
-                    _ => return self.type_value(file, *ty, 0),
-                },
+                Type::Array(inner) | Type::Values { value: inner, .. } => {
+                    match facts.types[inner as usize] {
+                        Type::Parameter(name) => (name, true),
+                        _ => return self.type_value(file, *ty, 0),
+                    }
+                }
                 _ => return self.type_value(file, *ty, 0),
             };
             // Combine every argument that binds this type parameter.
@@ -1506,7 +1558,7 @@ impl<'p> Eval<'p> {
                     Some(Type::Parameter(other)) if *other == name && !is_list => {
                         arguments.get(position)
                     }
-                    Some(Type::Array(inner) | Type::Values(inner))
+                    Some(Type::Array(inner) | Type::Values { value: inner, .. })
                         if facts.types[*inner as usize] == Type::Parameter(name) =>
                     {
                         let list = arguments.get(position);
@@ -1882,7 +1934,7 @@ impl<'p> Eval<'p> {
                     _ => Vals::one(Val::EXTERNAL),
                 }
             }
-            Type::Array(_) | Type::Values(_) | Type::Function(_) | Type::Shape => {
+            Type::Array(_) | Type::Values { .. } | Type::Function(_) | Type::Shape => {
                 Vals::one(Val::typed(file, ty))
             }
             Type::OneOf(list) => {
@@ -2017,12 +2069,14 @@ impl<'p> Eval<'p> {
                 }
                 _ => false,
             };
+            // A declared method implements its slot. Assigning a callback to an
+            // instance is only a write, even if its file sorts before the class.
             let rank = match set.kind {
                 SetKind::Function => 0,
                 SetKind::Annotated => 1,
-                _ if is_function => 1,
-                _ if declares_slot => 2,
-                _ => 3,
+                _ if is_function => 2,
+                _ if declares_slot => 3,
+                _ => 4,
             };
             let is_test = self.file.is_test;
             let field = Field {

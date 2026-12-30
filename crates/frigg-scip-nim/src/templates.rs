@@ -12,9 +12,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::Engine;
 use crate::facts::{Branch, Injection, Routine, is_certain, name_of};
-use crate::lower::{Lower, alternatives, count_of_all, is_value_name, routine_kind};
+use crate::lower::{Lower, alternatives, count_of_all, is_value_name, literal, routine_kind};
 use crate::syntax::{Kind, NodeExt};
-use crate::types::{Decl, Id, MAX_INJECTS, Meaning, Nominal};
+use crate::types::{Decl, Id, MAX_INJECTS, Meaning, Nominal, Ty};
 
 /// A fixed `let` at the substitution site, not a name declared by an argument.
 #[derive(Clone, Copy)]
@@ -25,6 +25,115 @@ pub(crate) struct FixedLocal {
 }
 
 impl Engine<'_, '_> {
+    /// A private dirty template in the final `when isMainModule` cannot be imported.
+    /// If all uses are immediate sibling calls, they share the same module bindings.
+    pub(crate) fn main_captures(
+        &mut self,
+        node: Node<'_>,
+        decl: &Decl,
+    ) -> Option<FxHashMap<Name, (Id, Ty)>> {
+        let scope = node.parent()?;
+        let when = scope.parent()?;
+        let root = when.parent()?;
+        let file = self.file?;
+        let condition = when.field("condition")?;
+        let main = Name::of("ismainmodule");
+        let budget = self.budget();
+        if root.k() != Kind::Source
+            || root.has_error()
+            || when.k() != Kind::When
+            || when.field("consequence") != Some(scope)
+            || condition.k() != Kind::Identifier
+            || self.name_in(condition) != main
+            || file.is_incomplete
+            || file.home != self.path
+            || !file.friends.is_empty()
+            || !budget.spend(scope.descendants().len() + scope.byte_range().len() / 8)
+        {
+            return None;
+        }
+        let arity = decl.routine()?.parameters.len();
+        let mut calls = scope
+            .parts()
+            .filter(|part| part.start_byte() > node.start_byte())
+            .peekable();
+        calls.peek()?;
+        for call in calls {
+            let function = call.field("function")?;
+            let args = call.part(Kind::Arguments)?;
+            if call.k() != Kind::Call
+                || function.k() != Kind::Identifier
+                || self.name_in(function) != decl.name
+                || args.parts().count() != arity
+                || !args.parts().all(|arg| literal(arg, self.text).is_some())
+            {
+                return None;
+            }
+        }
+        // Exclude shadowed guards, overloads of the template and forwarding
+        // through an earlier generic or template.
+        let guard = self.candidates(main, true);
+        let target = self.candidates(decl.name, true);
+        let mut earlier = root
+            .descendants()
+            .take_while(|part| part.start_byte() < node.start_byte());
+        if guard.is_open
+            || !matches!(guard.all.as_slice(), [(_, test)] if test.is_library)
+            || target.is_open
+            || target.is_behind
+            || !matches!(target.all.as_slice(), [(1, only)] if only.id == decl.id)
+            || !budget.spend(4 * root.descendants().len() + self.text.len() / 8)
+            || root.parts().last() != Some(when)
+            || earlier.any(|part| part.is_name() && self.name_in(part) == decl.name)
+        {
+            return None;
+        }
+        // Only plain routine calls: a macro or another template could rebind an
+        // argument. Keep the normal dirty-template checks for the callees.
+        let mut captures = FxHashMap::default();
+        for call in node.field("body")?.parts() {
+            let function = call.field("function")?;
+            if call.k() != Kind::Call || function.k() != Kind::Identifier {
+                return None;
+            }
+            let found = self.candidates(self.name_in(function), true);
+            if found.is_open
+                || found.is_behind
+                || found.is_late
+                || found.all.is_empty()
+                || found
+                    .all
+                    .iter()
+                    .any(|(_, target)| target.routine().is_none_or(|routine| routine.is_meta()))
+            {
+                return None;
+            }
+            for arg in call.part(Kind::Arguments)?.parts() {
+                if literal(arg, self.text).is_some() {
+                    continue;
+                }
+                if arg.k() != Kind::Identifier {
+                    return None;
+                }
+                let name = self.name_in(arg);
+                let found = self.candidates(name, false);
+                let [(depth, value)] = found.all.as_slice() else {
+                    return None;
+                };
+                if found.is_late
+                    || !found.maybe.is_empty()
+                    || !matches!(value.meaning, Meaning::Value { .. })
+                {
+                    return None;
+                }
+                if *depth == 1 {
+                    captures.insert(name, (value.id, self.value_type(value)));
+                }
+            }
+        }
+        Some(captures)
+    }
+
     /// A second substitution might see a different binding or none at all.
     pub(crate) fn unique_splice(&self, body: Node<'_>) -> Option<(usize, Id)> {
         let &(name, id) = self.placeholders.last()?;

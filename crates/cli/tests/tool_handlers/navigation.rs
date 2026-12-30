@@ -4808,6 +4808,124 @@ async fn typescript_calls_show_anonymous_callbacks_without_retargeting_their_own
 }
 
 #[tokio::test]
+async fn typescript_contextual_method_outgoing_calls_follow_the_key_not_the_signature() {
+    let root = temp_workspace_root("navigation-typescript-contextual-method");
+    fs::create_dir_all(&root).expect("create fixture");
+    let path = "design-system.ts";
+    let source = r#"import { getClassOrder } from './sort'
+export type DesignSystem = {
+  getClassOrder(classes: string[]): string[]
+}
+export function build(): DesignSystem {
+  let design: DesignSystem = {
+    getClassOrder(classes) {
+      return getClassOrder(this, classes)
+    },
+  }
+  return design
+}"#;
+    fs::write(root.join(path), source).expect("write object literal");
+    fs::write(
+        root.join("sort.ts"),
+        "export function getClassOrder(_: unknown, classes: string[]) { return classes }",
+    )
+    .expect("write free function");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable TypeScript");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate TypeScript index");
+    server.finish_precise_generation(run);
+
+    let body = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "getClassOrder".into(),
+            ..Default::default()
+        }))
+        .await
+        .expect("search methods")
+        .0
+        .matches
+        .into_iter()
+        .find(|hit| hit.path == path && hit.line == 7)
+        .expect("object method");
+    let text = server
+        .search_text(Parameters(SearchTextParams {
+            query: "getClassOrder".into(),
+            ..Default::default()
+        }))
+        .await
+        .expect("search keys")
+        .0
+        .matches
+        .into_iter()
+        .find(|hit| hit.path == path && (hit.line, hit.column) == (7, 5))
+        .and_then(|hit| hit.target_ref)
+        .expect("coordinate target for the key");
+    let method = body.target_ref.expect("method target");
+    for target in [None, Some(text), Some(method)] {
+        let file = target.is_none().then(|| path.to_owned());
+        let line = target.is_none().then_some(7);
+        let column = target.is_none().then_some(5);
+        let calls = server
+            .outgoing_calls(Parameters(OutgoingCallsParams {
+                target: target.clone(),
+                path: file.clone(),
+                line,
+                column,
+                ..Default::default()
+            }))
+            .await
+            .expect("calls from the object method")
+            .0;
+        assert_eq!(calls.mode, NavigationMode::Precise);
+        assert_eq!(calls.completeness.total, Some(1));
+        let selected = calls.target_selection.expect("outgoing target");
+        assert_eq!(selected.selected_stable_symbol_id, body.stable_symbol_id);
+        assert_eq!(calls.matches.len(), 1);
+        let call = &calls.matches[0];
+        assert_eq!(call.source_stable_symbol_id, body.stable_symbol_id);
+        assert_eq!(call.call_path.as_deref(), Some(path));
+        assert_eq!((call.call_line, call.call_column), (Some(8), Some(14)));
+        assert_eq!(
+            (call.path.as_str(), call.line, call.column),
+            ("sort.ts", 1, 17)
+        );
+
+        let declarations = server
+            .find_declarations(Parameters(FindDeclarationsParams {
+                target,
+                path: file,
+                line,
+                column,
+                ..Default::default()
+            }))
+            .await
+            .expect("the contract remains the declaration")
+            .0;
+        assert_eq!(declarations.matches.len(), 1);
+        let signature = &declarations.matches[0];
+        assert_eq!(
+            (signature.path.as_str(), signature.line, signature.column),
+            (path, 3, 3)
+        );
+    }
+    let signature = server
+        .outgoing_calls(Parameters(OutgoingCallsParams {
+            path: Some(path.into()),
+            line: Some(3),
+            column: Some(3),
+            ..Default::default()
+        }))
+        .await
+        .expect("the signature must not borrow an implementation")
+        .0;
+    assert_eq!(signature.completeness.total, Some(0));
+    assert!(signature.matches.is_empty());
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn typescript_local_definition_target_owns_its_recursive_call_inside_a_callback() {
     let root = temp_workspace_root("navigation-typescript-local-recursion");
     fs::create_dir_all(&root).expect("create fixture");

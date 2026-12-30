@@ -98,8 +98,10 @@ pub(crate) enum Use {
     Order(At),
     /// Binary operators dispatch on the common outer type of both operands.
     Operator(At),
-    /// Default literal type when unconstrained.
-    Literal(&'static str),
+    /// Defaults to Str. Only plain quoted expressions have a `from_quote` site.
+    String(Option<At>),
+    /// Defaults to Dec after other literals have settled.
+    Number,
 }
 
 impl Use {
@@ -111,7 +113,11 @@ impl Use {
             }
             Self::Tag { values, .. } | Self::Interpolation { values, .. } => values.clone(),
             Self::Record { fields, .. } => fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
-            Self::Inspect(_) | Self::Order(_) | Self::Operator(_) | Self::Literal(_) => Vec::new(),
+            Self::Inspect(_)
+            | Self::Order(_)
+            | Self::Operator(_)
+            | Self::String(_)
+            | Self::Number => Vec::new(),
         }
     }
 }
@@ -600,7 +606,8 @@ impl Reader<'_, '_, '_> {
         }
         match what {
             Use::Method { name, ty, site } => self.method(&known, name, &ty, site),
-            Use::Literal(_) => {}
+            Use::String(Some(at)) => self.quote_hook(at, &known),
+            Use::String(None) | Use::Number => {}
             Use::Inspect(at) => self.inspect(at, &known),
             Use::Order(at) => {
                 if let Ty::Named { id, .. } = known {
@@ -740,15 +747,44 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    fn try_ok<'a>(&self, ty: &'a Ty) -> Option<&'a Ty> {
+    fn try_parts<'a>(&self, ty: &'a Ty) -> Option<(&'a Ty, &'a Ty)> {
         if let Ty::Named { id, arguments } = ty
-            && let [ok, _] = arguments.as_ref()
+            && let [ok, err] = arguments.as_ref()
             && let Ty::Named { id: tried, .. } = self.builtin("Try", Vec::new())
             && *id == tried
         {
-            return Some(ok);
+            return Some((ok, err));
         }
         None
+    }
+
+    /// Only a concrete project owner with `Str -> Try(Owner, [BadQuotedBytes(Str)])`
+    /// can turn a plain quote into a dependency. Never look up the hook by name alone.
+    fn quote_hook(&mut self, at: At, owner: &Ty) {
+        let Ty::Named { id, arguments } = owner else {
+            return;
+        };
+        if !arguments.is_empty()
+            || self
+                .definition(*id)
+                .is_none_or(|ty| ty.is_builtin || !ty.parameters.is_empty())
+        {
+            return;
+        }
+        let (mention, scheme) = self.named_method(*id, Name::of("from_quote"));
+        if let (Some(Mention::Refer(target)), Some(scheme)) = (mention, scheme)
+            && let Ty::Function(signature) = &scheme.ty
+            && let [input @ Ty::Named { .. }] = signature.parameters.as_slice()
+            && *input == self.builtin("Str", Vec::new())
+            && let Some((ok, Ty::Tags(errors))) = self.try_parts(&signature.result)
+            && ok == owner
+            && errors.rest == Rest::Nothing
+            && let [tag] = errors.tags.as_slice()
+            && tag.name == Name::of("BadQuotedBytes")
+            && tag.values == signature.parameters
+        {
+            self.say(at, Mention::Refer(target));
+        }
     }
 
     /// Structural inspection can depend on a payload's hook without calling it on
@@ -765,7 +801,7 @@ impl Reader<'_, '_, '_> {
                 Ty::Named { id, arguments } => {
                     let is_list = arguments.len() == 1
                         && matches!(self.builtin("List", Vec::new()), Ty::Named { id: list, .. } if *id == list);
-                    if is_list || self.try_ok(ty).is_some() {
+                    if is_list || self.try_parts(ty).is_some() {
                         pending.extend(arguments.iter().map(|ty| (ty, close)));
                     } else if at != close || arguments.is_empty() {
                         self.hook(at, *id, "to_inspect", 1, HookResult::Builtin("Str"));
@@ -809,7 +845,9 @@ impl Reader<'_, '_, '_> {
         let (name, owner) = match codec {
             Codec::Encoder => ("encoder_for", ty),
             Codec::Parser => {
-                let Some(ok) = self.try_ok(&ty) else { return };
+                let Some((ok, _)) = self.try_parts(&ty) else {
+                    return;
+                };
                 ("parser_for", self.known(ok))
             }
         };
@@ -846,7 +884,7 @@ impl Reader<'_, '_, '_> {
             && let Ty::Function(factory) = &scheme.ty
             && matches!(factory.parameters.as_slice(), [Ty::Variable(_)])
             && let Ty::Function(inner) = &factory.result
-            && let Some(ok) = self.try_ok(&inner.result)
+            && let Some((ok, _)) = self.try_parts(&inner.result)
             && match (codec, inner.parameters.as_slice(), ok) {
                 (Codec::Encoder, [value, state @ Ty::Variable(_)], _) => {
                     is_owner(value) && state == ok
@@ -1377,10 +1415,8 @@ impl Reader<'_, '_, '_> {
                 continue;
             }
             let ty = match what {
-                Use::Literal(name) if !is_function && (*name == "Dec") == are_numbers => {
-                    let name = *name;
-                    self.builtin(name, Vec::new())
-                }
+                Use::String(_) if !is_function && !are_numbers => self.builtin("Str", Vec::new()),
+                Use::Number if !is_function && are_numbers => self.builtin("Dec", Vec::new()),
                 Use::Record { is_whole: true, .. } if !are_numbers => self.fields(open),
                 Use::Record { .. } | Use::Field { .. } if !are_numbers && is_function => {
                     self.fields(open)

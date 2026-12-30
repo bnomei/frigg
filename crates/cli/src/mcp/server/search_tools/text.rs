@@ -599,13 +599,19 @@ impl FriggMcpServer {
             regex.push_str(r"(?:^|.*/)");
         }
 
-        let mut chars = glob.chars().peekable();
-        while let Some(ch) = chars.next() {
+        let mut chars = glob.char_indices().peekable();
+        while let Some((index, ch)) = chars.next() {
             match ch {
                 '*' => {
-                    if chars.peek() == Some(&'*') {
-                        let _ = chars.next();
-                        regex.push_str(".*");
+                    if chars.next_if(|&(_, c)| c == '*').is_some() {
+                        // A complete **/ component also matches zero directories.
+                        if (index == 0 || glob[..index].ends_with('/'))
+                            && chars.next_if(|&(_, c)| c == '/').is_some()
+                        {
+                            regex.push_str("(?:.*/)?");
+                        } else {
+                            regex.push_str(".*");
+                        }
                     } else {
                         regex.push_str("[^/]*");
                     }

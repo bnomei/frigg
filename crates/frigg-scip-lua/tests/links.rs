@@ -587,6 +587,149 @@ end
 }
 
 #[test]
+fn a_computed_string_call_uses_the_map_input_and_keeps_callback_writes_as_references() {
+    let spawn = "\
+---@alias Commands table<string, async fun(opts: Args): Result>
+---@type Commands
+local commands = {}
+---@class Args
+---@field on_spawn fun(pid: integer)
+---@field limits Limits
+---@class Limits
+---@field timeout number
+---@class Result
+---@field on_spawn boolean
+---@param args Args
+local function notify(args) args.on_spawn(1) end
+return commands
+";
+    let main = "\
+local spawn = require 'spawn'
+---@param opts { cmd: string }
+local function check(opts)
+    spawn[opts.cmd] {
+        on_spawn = function(pid) end,
+        limits = { timeout = 1 },
+    }
+end
+";
+    let wrapper = "\
+---@param args Args
+local function wrap(args)
+    local on_spawn = args.on_spawn
+    args.on_spawn = function(pid) on_spawn(pid) end
+end
+";
+    // The writer sorts before the declaration. Its captured local is a different symbol.
+    let run = resolve(&[("a.lua", wrapper), ("main.lua", main), ("spawn.lua", spawn)]);
+    assert_eq!(
+        field_references(&run, "spawn.lua", 5),
+        [
+            ("a.lua", 3, 27),
+            ("a.lua", 4, 10),
+            ("main.lua", 5, 9),
+            ("spawn.lua", 12, 34),
+        ]
+    );
+    assert_eq!(
+        field_references(&run, "spawn.lua", 8),
+        [("main.lua", 6, 20)]
+    );
+    assert!(field_references(&run, "spawn.lua", 10).is_empty());
+    let doc = &run.documents["a.lua"];
+    let local = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "on_spawn")
+        .expect("local callback");
+    assert!(doc.symbols[local.symbol as usize].starts_with("local "));
+    assert_eq!(
+        doc.occurrences
+            .iter()
+            .filter(|o| o.symbol == local.symbol)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_computed_call_needs_one_declared_string_map_and_a_string_key() {
+    let main = "\
+---@class Args
+---@field flag boolean
+---@class Other
+---@field flag boolean
+---@param key string
+---@param mixed string | integer
+local function run(key, mixed)
+    local commands = require 'commands'
+    commands[key] { flag = true }
+    commands[1] { flag = true }
+    commands[unknown] { flag = true }
+    commands[mixed] { flag = true }
+    commands[key](nil, { flag = true })
+    local untyped = {}
+    untyped[key] { flag = true }
+end
+---@alias MaybeArgs Args | integer
+";
+    let map = "table<string, fun(opts: Args)>";
+    for (ty, write, expected) in [
+        (map, "", Some(("main.lua", 9, 21))),
+        (
+            "table<string, fun(first, opts: Args)>",
+            "",
+            Some(("main.lua", 13, 26)),
+        ),
+        (map, "commands[unknown] = function() end", None),
+        (map, "commands.special = function() end", None),
+        ("table", "", None),
+        ("table<integer, fun(opts: Args)>", "", None),
+        ("table<'only', fun(opts: Args)>", "", None),
+        ("table<string, fun(opts: Args | unknown)>", "", None),
+        ("table<string, fun(opts: Args | Other)>", "", None),
+        ("table<string, fun(opts: MaybeArgs)>", "", None),
+        ("table<string, fun(opts: Args)> | unknown", "", None),
+        (
+            "table<string, fun(opts: Args)> | table<string, fun(opts: Other)>",
+            "",
+            None,
+        ),
+    ] {
+        let commands = format!("---@type {ty}\nlocal commands = {{}}\n{write}\nreturn commands");
+        let run = resolve(&[("commands.lua", &commands), ("main.lua", main)]);
+        let refs = field_references(&run, "main.lua", 2);
+        assert_eq!(refs, expected.as_slice(), "{ty} {write}");
+        assert!(
+            field_references(&run, "main.lua", 4).is_empty(),
+            "{ty} {write}"
+        );
+        let own = run.documents["main.lua"]
+            .declarations
+            .iter()
+            .filter(|d| d.name == "flag")
+            .count();
+        assert_eq!(own, 8 - refs.len(), "{ty} {write}");
+    }
+}
+
+#[test]
+fn declared_methods_still_define_their_annotated_slots() {
+    let main = "\
+---@class Service
+---@field run fun(self: Service)
+local Service = {}
+function Service:run() end
+Service:run()
+";
+    let run = resolve(&[("main.lua", main)]);
+    assert_eq!(
+        field_references(&run, "main.lua", 4),
+        [("main.lua", 2, 11), ("main.lua", 5, 9)]
+    );
+}
+
+#[test]
 fn an_index_signature_must_be_unambiguous_and_accept_string_keys() {
     let main = "\
 ---@class Args
@@ -1096,6 +1239,33 @@ end
     assert_eq!(references("main.lua", 5, 24), [(10, 18)]);
     assert_eq!(references("package.lua", 4, 18), [(10, 22)]);
     assert_eq!(references("options.lua", 1, 25), [(11, 13)]);
+}
+
+#[test]
+fn a_param_after_an_argument_comma_types_only_the_immediate_callback() {
+    let spawn = "---@class SpawnArgs\n---@field on_spawn fun()\n";
+    let main = "\
+stub(
+    spawn,
+    'bash', ---@param args SpawnArgs
+    function(args) args.on_spawn() end,
+    function(args) args.on_spawn() end
+)
+stub(spawn, 'pwsh',
+    ---@param args SpawnArgs
+    function(args) args.on_spawn() end)
+stub( ---@param args SpawnArgs
+    function(args) args.on_spawn() end)
+stub('wrapped', ---@param args SpawnArgs
+    wrap(function(args) args.on_spawn() end))
+local a, b = 1, ---@param args SpawnArgs
+    function(args) args.on_spawn() end
+";
+    let run = resolve(&[("spawn.lua", spawn), ("main.lua", main)]);
+    assert_eq!(
+        field_references(&run, "spawn.lua", 2),
+        [("main.lua", 4, 25), ("main.lua", 9, 25)]
+    );
 }
 
 #[test]

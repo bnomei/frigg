@@ -57,13 +57,48 @@ impl<'a, 'p> Engine<'a, 'p> {
         for parameter in parameters {
             self.bind_parameter(parameter, parameter.ty.clone());
         }
-        let code = root
-            .parts()
-            .next()
-            .and_then(|node| match node.part(Kind::Variable) {
-                Some(variable) => variable.field("value"),
-                None => node.field("body"),
-            });
+        let Some(node) = root.parts().next() else {
+            return Ty::Unknown;
+        };
+        let code = match node.part(Kind::Variable) {
+            Some(variable) => variable.field("value"),
+            None => node.field("body"),
+        };
+        // In a one-statement `auto` factory the assignment itself is void,
+        // but `result = iterator(): T = ...` supplies an explicit signature.
+        if matches!(node.k(), Kind::Proc | Kind::Func)
+            && let Some(body) = code
+            && let Some(assignment) = body.part(Kind::Assignment)
+            && body.parts().nth(1).is_none()
+            && !root.has_error()
+            && node.part(Kind::Pragmas).is_none()
+            && node
+                .field("return_type")
+                .is_some_and(|ty| ty.text(self.text) == "auto")
+            && let Some(left) = assignment.field("left")
+            && left.k() == Kind::Identifier
+            && self.name_in(left) == Name::of("result")
+            && !parameters.iter().any(|p| p.name == Name::of("result"))
+            && let Some(value) = assignment.field("right")
+            && value.k() == Kind::IteratorValue
+            && value.field("body").is_some()
+            && value.part(Kind::Pragmas).is_none()
+            && let Ty::Routine(signature) = self.item_type(value)
+            && signature.parameters.is_empty()
+        {
+            // Only share a concrete element type, not an unresolved constraint.
+            let concrete = match &signature.result {
+                Ty::Basic { kind, arguments } => {
+                    arguments.is_empty()
+                        && !kind.is_class()
+                        && !matches!(kind, Basic::Typed | Basic::Untyped)
+                }
+                _ => false,
+            };
+            if concrete {
+                return Ty::Routine(signature);
+            }
+        }
         code.map_or(Ty::Unknown, |code| self.expr(code, UNKNOWN))
     }
 
@@ -544,6 +579,17 @@ impl<'a, 'p> Engine<'a, 'p> {
                 .extend(parameters.map(|parameter| (parameter.name, parameter.id)));
         }
         if let Some(body) = node.field("body") {
+            if kind == RoutineKind::Template
+                && self.is_dirty
+                && !decl.is_exported
+                && !routine.declares_any()
+                && self.frames.is_empty()
+                && let Some(captures) = self.main_captures(node, decl)
+            {
+                for (name, (id, ty)) in captures {
+                    self.bind(name, Binding::Implicit(ty, Mention::Refer(id)));
+                }
+            }
             let result = match kind {
                 RoutineKind::Macro => node_type,
                 _ => self.awaited(node, routine.result.with(&[], self.budget())),

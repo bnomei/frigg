@@ -14,6 +14,12 @@ use crate::languages::{
 };
 use crate::mcp::types::{AnonymousCallbackLocation, PRECISE_DATA_HINT, ResultUnit, UndeclaredType};
 
+pub(super) enum GradleInput {
+    Catalog { path: &'static str, key: String },
+    BuildConfig { script: String },
+    ComposeValues { src: String },
+}
+
 /// A candidate SCIP definition for a name query.
 struct Meaning {
     /// Lexicographic penalties: case mismatch, absent from file, local to another file,
@@ -659,7 +665,7 @@ impl FriggMcpServer {
         source: &str,
         (line, column): (usize, usize),
         name: &str,
-    ) -> Option<(String, String)> {
+    ) -> Option<GradleInput> {
         if !path.ends_with(".gradle.kts") && !path.ends_with(".kt") {
             return None;
         }
@@ -672,7 +678,11 @@ impl FriggMcpServer {
             return None;
         }
         if path.ends_with(".kt") {
-            if chain.strip_prefix("BuildConfig.")? != name {
+            let receiver = chain.rsplit_once('.')?.0;
+            if !matches!(
+                receiver,
+                "BuildConfig" | "Res.string" | "Res.plurals" | "Res.array"
+            ) {
                 return None;
             }
             // Only the module owning src/<set>/{java,kotlin} can corroborate this import.
@@ -685,8 +695,16 @@ impl FriggMcpServer {
             let script = src.with_file_name("build.gradle.kts");
             let script = Self::relative_display_path(root, &script);
             let build = Self::generated_name_input(root, &script)?;
-            return frigg_scip_jvm::has_build_config_field(source, offset, name, &build)
-                .then(|| (script, name.to_owned()));
+            return if receiver == "BuildConfig" {
+                frigg_scip_jvm::has_build_config_field(source, offset, name, &build)
+                    .then_some(GradleInput::BuildConfig { script })
+            } else {
+                frigg_scip_jvm::has_compose_resource_import(source, offset, name, &build).then(
+                    || GradleInput::ComposeValues {
+                        src: Self::relative_display_path(root, src),
+                    },
+                )
+            };
         }
         let chain = chain.strip_prefix("libs.")?;
         if chain.len() > 255
@@ -720,7 +738,10 @@ impl FriggMcpServer {
                     && key.split(['-', '_']).eq(alias.split('.'))
                     && value.trim_start().starts_with(['{', '[', '\'', '"'])
                 {
-                    return Some((CATALOG.to_owned(), key.to_owned()));
+                    return Some(GradleInput::Catalog {
+                        path: CATALOG,
+                        key: key.to_owned(),
+                    });
                 }
             }
         }
@@ -2563,7 +2584,9 @@ impl CallSources {
             Some(SymbolLanguage::Roc) => {
                 matches!(
                     source.text_at(range),
-                    Some("." | "${" | "(" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-")
+                    Some(
+                        "." | "\"" | "${" | "(" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-"
+                    )
                 )
             }
             Some(SymbolLanguage::Kotlin) => {

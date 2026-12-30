@@ -86,14 +86,6 @@ impl AllNotes {
             return None;
         }
         let row = node.start_position().row;
-        // A block above `map(function(...)` must not type its nested callback.
-        // Only take a leading block directly above the function expression.
-        if node.k() == Kind::FunctionDefinition {
-            return self
-                .before
-                .remove(&row)
-                .filter(|_| starts_line(text, node.start_byte()));
-        }
         if let Some(notes) = self.before.remove(&row) {
             return Some(notes);
         }
@@ -102,6 +94,32 @@ impl AllNotes {
         let between = text.get(node.end_byte()..*start)?;
         let is_next = between.bytes().all(|byte| b" \t,;".contains(&byte));
         is_next.then(|| self.behind.remove(&row).map(|(_, notes)| notes))?
+    }
+
+    pub(crate) fn take_function(&mut self, node: Node<'_>, text: &str) -> Option<Notes> {
+        if self.before.is_empty() && self.behind.is_empty() {
+            return None;
+        }
+        let row = node.start_position().row;
+        // A block above `map(function(...)` must not type its nested callback.
+        if let Some(notes) = self.before.remove(&row) {
+            return starts_line(text, node.start_byte()).then_some(notes);
+        }
+        // In `call(arg, ---@param ...` the comma separates the note from `arg`.
+        // Only the direct callback starting the next line can claim it.
+        let previous = row.checked_sub(1)?;
+        let (start, notes) = self.behind.get(&previous)?;
+        let list = node.parent()?;
+        if notes.parameters.is_empty()
+            || list.k() != Kind::Arguments
+            || list.has_error()
+            || !text[*start..].starts_with("---")
+            || !text[..*start].trim_end().ends_with(',')
+            || !starts_line(text, node.start_byte())
+        {
+            return None;
+        }
+        self.behind.remove(&previous).map(|(_, notes)| notes)
     }
 
     pub(crate) fn take_cast(&mut self, node: Node<'_>) -> Option<TypeId> {
@@ -160,7 +178,7 @@ pub(crate) fn read_notes(lower: &mut Lower<'_>, root: Node<'_>) {
     }
 }
 
-/// A trailing annotation applies only to code on the same line.
+/// Keep trailing annotations on their own row until their owner claims them.
 fn read_behind(lower: &mut Lower<'_>, text: &str, place: usize, start: usize, row: usize) {
     let mut notes = Notes::default();
     read_line(lower, text, place, &mut notes, &mut None);
@@ -543,7 +561,13 @@ impl Reader<'_, '_> {
                 self.eat(']');
                 let list = self.lower.type_list(&all);
                 let one = add(self, Type::OneOf(list));
-                add(self, Type::Values(one))
+                add(
+                    self,
+                    Type::Values {
+                        value: one,
+                        string_inputs: List::default(),
+                    },
+                )
             }
             Some('{') => {
                 self.at += 1;
@@ -632,19 +656,38 @@ impl Reader<'_, '_> {
             _ => {}
         }
         let mut arguments = Vec::new();
+        let mut string_inputs = List::default();
         if self.rest().starts_with('<') {
             self.at += 1;
-            loop {
-                arguments.push(self.union(depth));
-                if !self.eat(',') {
-                    break;
-                }
+            let start = self.at;
+            arguments.push(self.union(depth));
+            // A quoted literal also lowers to Text but does not accept every string.
+            let string_key = text == "table" && self.text[start..self.at].trim() == "string";
+            let previous = self.parameter_default;
+            if string_key {
+                self.parameter_default = Some(ANY);
             }
-            self.eat('>');
+            while self.eat(',') {
+                arguments.push(self.union(depth));
+            }
+            self.parameter_default = previous;
+            if self.eat('>')
+                && string_key
+                && let [_, value] = arguments.as_slice()
+                && let Some(inputs) = self.lower.notes.function_parameters.remove(value)
+            {
+                string_inputs = self.lower.type_list(&inputs);
+            }
         }
         if text == "table" {
             return match arguments.last() {
-                Some(value) => add(self, Type::Values(*value)),
+                Some(&value) => add(
+                    self,
+                    Type::Values {
+                        value,
+                        string_inputs,
+                    },
+                ),
                 None => ANY,
             };
         }

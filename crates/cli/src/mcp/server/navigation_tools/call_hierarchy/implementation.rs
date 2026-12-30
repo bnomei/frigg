@@ -1,8 +1,10 @@
 //! Implementation and call hierarchy queries using SCIP, Rust facts, and language heuristics.
 
 use super::*;
+use crate::graph::PreciseRange;
 use crate::indexer::SymbolKind;
 use crate::mcp::server::navigation_precise::CallSources;
+use crate::mcp::server::session_result_cache::SessionResultHandleLookup;
 use crate::mcp::types::{
     NextAction, NextActionRole, NextActionTarget, ResultUnit, canonical_next_action,
 };
@@ -833,6 +835,67 @@ impl FriggMcpServer {
         execution.await?
     }
 
+    /// A contextual object key references the contract method, but its own outline
+    /// owns the calls. Only a cursor on that key can select this particular body.
+    fn typescript_contextual_method(
+        &self,
+        params: &OutgoingCallsParams,
+        target: &ResolvedSymbolTarget,
+        graph: &SymbolGraph,
+    ) -> Option<SymbolCandidate> {
+        let method = target.precise_symbol.as_ref()?;
+        if target.candidate.symbol.language != SymbolLanguage::TypeScript || method.kind != "method"
+        {
+            return None;
+        }
+        let corpus = &target.corpus;
+        let (path, line, column) = match &params.target {
+            // Resolution already checked the handle, repository and source revision.
+            Some(reference) => {
+                let SessionResultHandleLookup::Found(hit) =
+                    self.session_result_target_lookup(reference)
+                else {
+                    return None;
+                };
+                if hit.stable_symbol_id.is_some() {
+                    return None;
+                }
+                (hit.path.clone(), hit.line, hit.column?)
+            }
+            None => (
+                Self::canonicalize_navigation_path(&corpus.root, params.path.as_deref()?),
+                params.line?,
+                params.column?,
+            ),
+        };
+        let id = &corpus.repository_id;
+        if !graph.is_file_of_own_index(id, &path) {
+            return None;
+        }
+        let index = Self::unique_coordinate_symbol_index(corpus, &path, line, Some(column))?;
+        let body = &corpus.symbols[index];
+        if body.language != SymbolLanguage::TypeScript
+            || body.kind != SymbolKind::Method
+            || body.name != method.display_name
+            || body.line != line
+        {
+            return None;
+        }
+        // A signature is a definition, not a reference. A call inside the method
+        // may have the same spelling, even on the same line, but not this range.
+        let key = PreciseRange {
+            start_line: line,
+            start_column: body.span.start_column,
+            end_line: line,
+            end_column: body.span.start_column + body.name.len(),
+        };
+        ((key.start_column..key.end_column).contains(&column)
+            && graph
+                .precise_reference_kinds_at(id, &path, key)
+                .eq(["method"]))
+        .then(|| Self::symbol_candidate(corpus, body.clone(), target.candidate.rank))
+    }
+
     pub(in crate::mcp::server) async fn outgoing_calls_impl(
         &self,
         mut params: OutgoingCallsParams,
@@ -896,7 +959,7 @@ impl FriggMcpServer {
                     .map(|corpus| corpus.repository_id.clone())
                     .collect::<Vec<_>>();
 
-                let resolved_target = server.resolve_navigation_request(
+                let mut resolved_target = server.resolve_navigation_request(
                     &corpora,
                     params_for_blocking.target.as_ref(),
                     params_for_blocking.symbol.as_deref(),
@@ -905,6 +968,22 @@ impl FriggMcpServer {
                     params_for_blocking.column,
                     params_for_blocking.repository_id.as_deref(),
                 )?;
+                let mut separate_body = false;
+                if let NavigationTargetSelection::Resolved(target) = &mut resolved_target.selection
+                    && matches!(
+                        resolved_target.resolution_source,
+                        "location_precise" | "result_match"
+                    )
+                    && let Some(index) = &resolved_target.precise_graph
+                    && let Some(body) = server.typescript_contextual_method(
+                        &params_for_blocking,
+                        target,
+                        &index.graph,
+                    )
+                {
+                    separate_body = body.symbol.path != target.candidate.symbol.path;
+                    target.candidate = body;
+                }
                 resolution_source = Some(resolved_target.resolution_source.to_owned());
                 let symbol_query = resolved_target.symbol_query;
                 let target_selection =
@@ -991,7 +1070,7 @@ impl FriggMcpServer {
                         && target_corpus.symbol_index(source.stable_id).is_some();
                 // An assigned callback can lack a SCIP declaration. A contextual method's
                 // declaration can be in a different file from its implementation.
-                let follow_body = params_for_blocking.target.is_some()
+                let follow_body = (params_for_blocking.target.is_some() || separate_body)
                     && target.symbol.language == SymbolLanguage::TypeScript
                     && callable_outline
                     && (precise_targets.is_empty() || target.symbol.kind == SymbolKind::Method);

@@ -49,8 +49,8 @@ stored! {
         Table(TableId),
         Function(FunctionId),
         Field { base: ExprId, name: Name },
-        /// `table[index]` with an index that is not a name.
-        Element(ExprId),
+        /// Keep the computed key so a call can check it against a map signature.
+        Element { base: ExprId, index: ExprId },
         Call(Call),
         /// Additional return position beyond the call's first result.
         Result { call: ExprId, position: u32 },
@@ -176,8 +176,8 @@ stored! {
         Parameter(Name),
         /// A homogeneous array written `T[]`, distinct from a map or tuple.
         Array(TypeId),
-        /// A map or tuple with values of this type.
-        Values(TypeId),
+        /// A map or tuple. Only `table<string, fun(...)>` has positional inputs.
+        Values { value: TypeId, string_inputs: List },
         /// Union alternatives in [`Facts::type_lists`].
         OneOf(List),
         /// A function with these results, in [`Facts::type_lists`].
@@ -347,6 +347,10 @@ impl Facts {
                 name: _,
                 arguments: list,
             }
+            | Type::Values {
+                string_inputs: list,
+                ..
+            }
             | Type::OneOf(list)
             | Type::Function(list) => Some(*list),
             _ => None,
@@ -382,7 +386,7 @@ impl Facts {
                 Expr::Table(id) => is_in(id, self.tables.len()),
                 Expr::Function(id) => is_in(id, self.functions.len()),
                 Expr::Field { base, name: text } => base < id && real_name(text),
-                Expr::Element(base) => base < id,
+                Expr::Element { base, index } => base < id && index < id,
                 Expr::Call(call) => {
                     call.callee < id
                         && values(call.arguments)
@@ -446,7 +450,16 @@ impl Facts {
                     name: text,
                     arguments,
                 } => real_name(text) && types(arguments),
-                Type::Array(id) | Type::Values(id) => ty(id),
+                Type::Array(id) => ty(id),
+                Type::Values {
+                    value,
+                    string_inputs,
+                } => {
+                    ty(value)
+                        && types(string_inputs)
+                        && (string_inputs.length == 0
+                            || matches!(self.types[value as usize], Type::Function(_)))
+                }
                 Type::OneOf(parts) | Type::Function(parts) => types(parts),
                 Type::Parameter(text) | Type::Quoted(text) => real_name(text),
             })

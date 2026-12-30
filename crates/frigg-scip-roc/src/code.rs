@@ -176,7 +176,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let Some(inner) = node.parts().next() else {
             return;
         };
-        let default = match inner.k() {
+        match inner.k() {
             Kind::String | Kind::MultilineString | Kind::TypedString => {
                 let mut first = None;
                 let mut values = Vec::new();
@@ -203,30 +203,33 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                         _ => {}
                     }
                 }
+                let owner = suffix.as_ref().unwrap_or(ty);
                 // The first `${` represents one call for the entire literal, not one per value.
-                if let Some(start) = first
-                    && !inner.has_error()
-                {
-                    let at = (start, start + 2);
-                    self.apply(
-                        suffix.as_ref().unwrap_or(ty),
-                        Use::Interpolation { at, values },
-                    );
-                }
+                let quote = match first {
+                    Some(start) if !inner.has_error() => {
+                        let at = (start, start + 2);
+                        self.apply(owner, Use::Interpolation { at, values });
+                        None
+                    }
+                    None if node.k() == Kind::Const
+                        && !node.has_error()
+                        && inner.text(self.text).starts_with('"') =>
+                    {
+                        let start = at(inner).0;
+                        Some((start, start + 1))
+                    }
+                    _ => None,
+                };
+                self.apply(owner, Use::String(quote));
                 if let Some(of) = suffix {
-                    return self.unify(ty, &of);
-                }
-                "Str"
-            }
-            _ => {
-                let of = self.suffix(node);
-                match of {
-                    Some(of) => return self.unify(ty, &of),
-                    None => "Dec",
+                    self.unify(ty, &of);
                 }
             }
-        };
-        self.apply(ty, Use::Literal(default));
+            _ => match self.suffix(node) {
+                Some(of) => self.unify(ty, &of),
+                None => self.apply(ty, Use::Number),
+            },
+        }
     }
 
     /// The type in `1.U8` or `1.Money.Cents`.

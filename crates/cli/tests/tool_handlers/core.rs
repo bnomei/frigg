@@ -890,6 +890,29 @@ async fn search_text_recovery_keeps_hidden_workflows_visible_when_widening_paths
     fs::write(workflows.join("ci.yml"), "name: Unit and golden tests\n").expect("write CI");
     fs::write(workflows.join("differential.yml"), "name: Differential\n").expect("write diff");
     let server = server_for_workspace_root(&root).await;
+    let hidden = SearchTextParams {
+        query: "unit".to_owned(),
+        glob: Some("**/.github/workflows/**/*.yml".to_owned()),
+        ignore_case: Some(true),
+        ..Default::default()
+    };
+    let miss = server
+        .search_text(Parameters(hidden.clone()))
+        .await
+        .expect("default scope")
+        .0;
+    assert_eq!(miss.total_matches, 0);
+    let NextActionTarget::SearchText(retry) = &miss.recovery.next_actions[0].target else {
+        panic!("expected a hidden-file retry");
+    };
+    assert_eq!(retry.glob, hidden.glob);
+    assert_eq!(retry.include_hidden, Some(true));
+    let hits = server
+        .search_text(Parameters(retry.clone()))
+        .await
+        .expect("hidden retry")
+        .0;
+    assert_eq!(hits.matches[0].path, ".github/workflows/ci.yml");
     let miss = server
         .search_text(Parameters(SearchTextParams {
             query: "unit|gold".to_owned(),
