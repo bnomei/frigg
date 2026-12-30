@@ -1901,12 +1901,24 @@ impl CallSources {
         occurrence: &crate::graph::PreciseOccurrenceRecord,
         target: Option<&crate::graph::PreciseSymbolRecord>,
     ) -> bool {
+        let path = Path::new(&occurrence.path);
+        let language = SymbolLanguage::from_path(path);
+        // Go's T(x) is a conversion when T names a type. The Go index uses `class`
+        // for ordinary defined types. Variables, parameters and fields can be callable.
+        if language == Some(SymbolLanguage::Go)
+            && let Some(target) = target
+            && matches!(
+                target.kind.as_str(),
+                "type_parameter" | "type_alias" | "type" | "class" | "struct" | "interface"
+            )
+        {
+            return false;
+        }
         let Some(source) = self.files.of(root, occurrence) else {
             return false;
         };
         let range = &occurrence.range;
-        let path = Path::new(&occurrence.path);
-        if SymbolLanguage::TypeScript.matches_path(path) {
+        if language == Some(SymbolLanguage::TypeScript) {
             if self.typescript_path != occurrence.path {
                 self.typescript_path.clone_from(&occurrence.path);
                 self.typescript_calls.clear();

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use frigg_scip::{Name, SymbolKind};
 use frigg_syntax::Node;
 
-use crate::engine::{Binding, DeclRef, Defined, Engine, Frame, Mention};
+use crate::engine::{Again, Binding, DeclRef, Defined, Engine, Frame, Mention};
 use crate::facts::{Body, Branch, Facts, Generic, Item, RoutineKind, What, name_of};
 use crate::lower::{Lower, PRAGMAS, count_of_all, has_pragma, list, plain_path, routine_kind};
 use crate::project::{Answer, Question, address};
@@ -688,6 +688,32 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
+    /// Only the built-in `defined(symbol)` tests the same flag across scopes.
+    fn defined_symbol(&mut self, when: Node<'_>) -> Option<Name> {
+        if !self.branches.is_empty() || self.again != Again::Never || self.macros != 0 {
+            return None;
+        }
+        let condition = when
+            .field("condition")
+            .filter(|part| part.k() == Kind::Call)?;
+        let function = condition.field("function")?;
+        if function.k() != Kind::Identifier || function.text(self.text) != "defined" {
+            return None;
+        }
+        let mut arguments = condition.part(Kind::Arguments)?.parts();
+        let symbol = arguments.next()?;
+        if symbol.k() != Kind::Identifier || arguments.next().is_some() {
+            return None;
+        }
+        let found = self.candidates(Name::of("defined"), true);
+        match found.all.as_slice() {
+            [(_, decl)] if decl.is_library && !found.is_open && !found.is_behind => {
+                Some(self.name_in(symbol))
+            }
+            _ => None,
+        }
+    }
+
     /// `when` branches share their enclosing scope.
     pub(crate) fn when(&mut self, node: Node<'_>, expected: &Ty) -> Ty {
         let when = match self.frames.is_empty() {
@@ -696,6 +722,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         };
         self.whens += 1;
         let around = self.branches.clone();
+        let mut guard = self.defined_symbol(node);
         let mut found = Ty::Unknown;
         let (mut alternative, count) = (0, count_of_all(node));
         let mut read = |engine: &mut Self, node: Node<'_>| {
@@ -712,6 +739,9 @@ impl<'a, 'p> Engine<'a, 'p> {
                             alternative,
                             count,
                         };
+                        if let Some(symbol) = guard.take() {
+                            engine.guards.insert(own, symbol);
+                        }
                         engine.branches = around.iter().copied().chain([own]).collect();
                         alternative += 1;
                         let ty = engine.value(part, expected);
@@ -903,6 +933,8 @@ impl<'a, 'p> Engine<'a, 'p> {
     }
 
     pub(crate) fn import(&mut self, node: Node<'_>) {
+        // Imported or included code can change compiler symbols.
+        self.guards = Default::default();
         if let Some(module) = node.field("module") {
             self.module_path(module, "");
             let mut found = None;
@@ -1009,6 +1041,9 @@ impl<'a, 'p> Engine<'a, 'p> {
             _ if node.is_name() => {
                 let written = node.text(self.text);
                 let name = self.name_in(node);
+                if name == Name::of("define") || name == Name::of("undef") {
+                    self.guards = Default::default();
+                }
                 let mut found = self.candidates(name, true);
                 found.all.retain(|(_, decl)| match &decl.meaning {
                     Meaning::Routine(routine) => {

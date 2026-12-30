@@ -82,23 +82,21 @@ fn enclosing_kotlin_scope(node: Node<'_>) -> KotlinScope {
 }
 
 fn class_kind(source: &str, node: Node<'_>) -> SymbolKind {
-    if node
-        .named_children()
-        .any(|child| child.kind() == "enum_class_body")
-    {
-        SymbolKind::Enum
-    } else {
-        if node
-            .children()
-            .filter(|child| child.is_named() && child.kind() == "modifiers")
-            .filter_map(|child| child.utf8_text(source.as_bytes()).ok())
-            .any(|text| text.split_whitespace().any(|token| token == "enum"))
-        {
-            SymbolKind::Enum
-        } else {
-            SymbolKind::Class
+    for child in node.children() {
+        match child.kind() {
+            "interface" => return SymbolKind::Interface,
+            "enum_class_body" => return SymbolKind::Enum,
+            "modifiers"
+                if child
+                    .utf8_text(source.as_bytes())
+                    .is_ok_and(|text| text.split_whitespace().any(|token| token == "enum")) =>
+            {
+                return SymbolKind::Enum;
+            }
+            _ => {}
         }
     }
+    SymbolKind::Class
 }
 
 fn declaration_name_text(node: Node<'_>, source: &str) -> Option<String> {

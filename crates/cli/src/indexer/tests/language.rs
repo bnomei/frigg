@@ -393,6 +393,13 @@ fn symbols_kotlin_extracts_definition_metadata() -> FriggResult<()> {
         find_symbol(&symbols, SymbolKind::Function, "helper", 7).is_some(),
         "expected Kotlin top-level function symbol"
     );
+    let symbols = extract_symbols_from_source(
+        SymbolLanguage::Kotlin,
+        path,
+        "interface Tasks {\n    fun load()\n}\nclass Store : Tasks\n",
+    )?;
+    assert!(find_symbol(&symbols, SymbolKind::Interface, "Tasks", 1).is_some());
+    assert!(find_symbol(&symbols, SymbolKind::Class, "Store", 4).is_some());
 
     Ok(())
 }

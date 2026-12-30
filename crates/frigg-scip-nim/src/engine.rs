@@ -188,6 +188,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub is_loop: bool,
     pub was_iterator: bool,
     pub whens: u32,
+    /// Positive `when defined(symbol)` arms in this file, since the last symbol change.
+    pub guards: FxHashMap<Branch, Name>,
     /// Nesting depth of macros that can reinterpret their arguments.
     pub macros: u32,
     converters: OnceCell<Converters<'p>>,
@@ -248,6 +250,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             is_loop: false,
             was_iterator: false,
             whens: 0,
+            guards: FxHashMap::default(),
             macros: 0,
             converters: OnceCell::new(),
         }
@@ -457,6 +460,13 @@ impl<'a, 'p> Engine<'a, 'p> {
             });
             twins.extend(certain.map(|(id, _)| *id));
         }
+        // Separate `when`s keep distinct identities for exclusion and coverage.
+        // A matching positive guard suffices only for a directly guarded routine.
+        let guard = |branches: &[Branch]| match branches {
+            [branch] => self.guards.get(branch),
+            _ => None,
+        };
+        let here = guard(&self.branches);
         for entry in entries.iter().rev() {
             // Exclude mutually exclusive `when` branches.
             if !entry.branches.is_empty()
@@ -475,7 +485,12 @@ impl<'a, 'p> Engine<'a, 'p> {
                     return found;
                 }
                 Binding::Decl(decl) => {
-                    let is_maybe = !entry.branches.is_empty() && !twins.contains(&decl.id);
+                    let is_guarded = here.is_some()
+                        && entry.depth == 1
+                        && decl.routine().is_some()
+                        && guard(&entry.branches) == here;
+                    let is_maybe =
+                        !entry.branches.is_empty() && !twins.contains(&decl.id) && !is_guarded;
                     // An injected argument may declare an overload.
                     let is_unknown = matches!(
                         decl.meaning,

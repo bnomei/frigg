@@ -200,12 +200,14 @@ struct Arguments<'t> {
     trailing_closure: Option<Node<'t>>,
 }
 
-/// Controls which bare pattern names introduce locals.
+/// Controls which pattern names introduce locals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Binds {
     All,
-    /// `Broken` in `match`, `catch` or after `is` is a comparison, not a binding.
+    /// `Broken` in `match` or after `is` is a comparison, not a binding.
     Lowercase,
+    /// Like `Lowercase`, but shorthand fields also define arm-local symbols.
+    Catch,
 }
 
 /// Type positions exclude value-only declarations during path lookup.
@@ -2434,13 +2436,17 @@ impl<'a> Resolver<'a> {
 
     fn arms(&mut self, node: Node<'a>, kind: &str, matched: &Type, expected: &Type) -> Type {
         let mut result = expected.clone();
+        let binds = match kind {
+            "catch_arm" => Binds::Catch,
+            _ => Binds::Lowercase,
+        };
         for arm in parts(node) {
             if arm.kind() != kind {
                 continue;
             }
             let own_locals = self.locals.len();
             if let Some(pattern) = arm.child_by_field_name("pattern") {
-                self.pattern(pattern, matched, Binds::Lowercase);
+                self.pattern(pattern, matched, binds);
             }
             if let Some(guard) = arm.child_by_field_name("guard") {
                 self.condition(guard, &Type::Scalar("bool"));
@@ -2770,14 +2776,22 @@ impl<'a> Resolver<'a> {
                 continue;
             };
             let written = name_text(name, self.source);
+            let value = initializer.child_by_field_name("value");
             let mut field_type = Type::Unknown;
             if let Some((id, fields, variant)) = owner
                 && let Some(index) = self.index_of_field(fields, written)
             {
                 field_type = self.lower(&fields[index].written_type, &bindings);
-                self.record(name, field_target(id, variant, index));
+                let target = field_target(id, variant, index);
+                if binds == Binds::Catch && value.is_none() {
+                    // Give `code` in `Error { code, .. }` a local ID before the field settles it.
+                    self.declare(name, field_type, ScipSymbolKind::Variable);
+                    self.record(name, target);
+                    continue;
+                }
+                self.record(name, target);
             }
-            match initializer.child_by_field_name("value") {
+            match value {
                 Some(value) => {
                     self.settle(name);
                     self.pattern(value, &field_type, binds);

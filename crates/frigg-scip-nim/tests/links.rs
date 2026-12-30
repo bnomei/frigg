@@ -165,6 +165,57 @@ macro `->`(route, at, body: untyped): untyped = discard
 }
 
 #[test]
+fn a_repeated_defined_guard_makes_an_earlier_routine_visible() {
+    // std/xmltree also supplies newElement(sink string).
+    let code = r#"import std/xmltree
+when defined(js):
+  discard newElement("before")
+when defined(js):
+  proc newElement(name: string): string = name
+proc tag(name: string) =
+  when defined(js):
+    discard newElement(name)
+  else:
+    discard newElement("else")
+  when defined(windows):
+    discard newElement("other")
+  discard newElement("outside")
+  block:
+    proc newElement(name: string) = discard
+    when defined(js):
+      newElement("shadowed")
+when defined(js):
+  discard newElement("after")
+when defined(js) or defined(windows):
+  discard newElement("compound")
+block:
+  template defined(symbol: untyped): bool = true
+  when defined(js):
+    discard newElement("custom test")
+{.define: js.}
+when defined(js):
+  discard newElement("changed")
+"#;
+    let run = resolve(&[("tag.nim", code)]);
+    // The earlier call can see only the external routine.
+    assert_eq!(names(&run, "tag.nim", 3..=3), "");
+    assert_eq!(
+        names(&run, "tag.nim", 8..),
+        "\
+8: tag.nim/newElement(). tag.nim/tag().(name)
+10: ?newelement
+12: ?newelement
+13: ?newelement
+17: 15:9
+19: tag.nim/newElement().
+21: ?newelement
+24: 23:11
+25: ?newelement
+28: ?newelement"
+    );
+}
+
+#[test]
 fn only_standard_fmt_interpolates_names_in_the_callers_scope() {
     let helpers = "import std/strformat\nexport strformat\nconst SPA_MAIN_FILE* = \"main\"\n";
     let app = r#"import ./helpers

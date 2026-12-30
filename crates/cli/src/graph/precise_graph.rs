@@ -222,10 +222,20 @@ impl SymbolGraph {
         column: Option<usize>,
     ) -> Option<(&PreciseRepository, StoredOccurrence)> {
         let precise = self.part_with_file(repository_id, path)?;
-        // Symbol order breaks ties.
+        // TypeScript destructuring selects the local binding. Rust patterns jump to the field.
+        let prefer_binding = SymbolLanguage::TypeScript.matches_path(Path::new(path));
         let selected = occurrences_at(precise, path, line, column)
             .filter(|found| is_selectable(precise, found.symbol))
-            .min_by_key(|found| (std::cmp::Reverse(found.start_column), found.symbol))?;
+            .min_by_key(|found| {
+                let binding = prefer_binding
+                    && is_definition(found.roles)
+                    && is_local_symbol(precise.symbols.parts(found.symbol)[0]);
+                (
+                    std::cmp::Reverse(found.start_column),
+                    !binding,
+                    found.symbol,
+                )
+            })?;
         Some((precise, selected))
     }
 

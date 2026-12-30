@@ -3723,6 +3723,100 @@ fn go_build_coverage_applies_only_to_the_alternate_declaration() {
 }
 
 #[test]
+fn go_conversions_are_references_but_not_calls() {
+    let source = concat!(
+        "package app\n",
+        "type Key string\n",
+        "type Label = string\n",
+        "type Envelope struct{ Type string }\n",
+        "type Value interface{}\n",
+        "func decodeConfigurerJSON[K ~string](raw struct{ Type string }, newConfigurer func(K) string) Value {\n",
+        "\tenv := Envelope(raw)\n",
+        "\tconfigurer := newConfigurer(K(env.Type))\n",
+        "\tformat := func(key Key) Label { return Label(key) }\n",
+        "\treturn Value(format(Key(configurer)))\n",
+        "}\n",
+    );
+    let files = [
+        ("go.mod", "module example.org/app\n"),
+        ("decode.go", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let definition = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("decode.go".to_owned()),
+                line: Some(8),
+                column: Some(30),
+                ..Default::default()
+            })))
+            .expect("resolve the conversion type")
+            .0;
+        let k = &definition.matches[0];
+        assert_eq!(k.kind.as_deref(), Some("type_parameter"));
+        assert_eq!((k.line, k.column), (6, 27));
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                target: k.target_ref.clone(),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("find uses of K")
+            .0;
+        assert!(
+            references
+                .matches
+                .iter()
+                .any(|r| (r.line, r.column) == (8, 30))
+        );
+        for params in [
+            IncomingCallsParams {
+                path: Some("decode.go".to_owned()),
+                line: Some(6),
+                column: Some(27),
+                symbol: Some("K".to_owned()),
+                ..Default::default()
+            },
+            IncomingCallsParams {
+                target: k.target_ref.clone(),
+                ..Default::default()
+            },
+        ] {
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(params)))
+                .expect("inspect callers of K")
+                .0;
+            assert_eq!(incoming.mode, NavigationMode::Precise);
+            assert!(incoming.completeness.complete);
+            assert!(incoming.matches.is_empty());
+        }
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("decode.go".to_owned()),
+                line: Some(6),
+                column: Some(6),
+                ..Default::default()
+            })))
+            .expect("inspect calls in decodeConfigurerJSON")
+            .0;
+        let calls = outgoing.matches.iter().map(|call| {
+            (
+                call.target_symbol.as_str(),
+                call.call_line,
+                call.call_column,
+            )
+        });
+        assert_eq!(
+            calls.collect::<Vec<_>>(),
+            [
+                ("newConfigurer", Some(8), Some(16)),
+                ("format", Some(10), Some(15))
+            ]
+        );
+    });
+}
+
+#[test]
 fn typescript_method_and_destructured_binding_keep_distinct_callers() {
     let source = concat!(
         "interface Registry { mount(): void; }\n",
@@ -3761,7 +3855,18 @@ fn typescript_method_and_destructured_binding_keep_distinct_callers() {
             .iter()
             .find(|hit| hit.line == 4)
             .expect("method");
+        let at_binding = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("app.ts".to_owned()),
+                line: Some(8),
+                column: Some(11),
+                ..Default::default()
+            })))
+            .expect("select the local declaration")
+            .0;
+        assert_eq!(at_binding.matches[0].line, 8);
         for (target, line) in [
+            (at_binding.matches[0].target_ref.clone(), 9),
             (binding.matches[0].target_ref.clone(), 9),
             (implementation.target_ref.clone(), 11),
         ] {

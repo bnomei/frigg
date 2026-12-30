@@ -1226,7 +1226,21 @@ impl<'c> Lowering<'c> {
             && modifiers == (Visibility::Public, false)
             && let Some(class) = context.class
         {
-            for value in returned.into_iter().flatten() {
+            for mut value in returned.into_iter().flatten() {
+                // Livewire's layout macros return the same view. Follow only their receiver.
+                for _ in 0..MAX_CALLS {
+                    if value.k() == Kind::MemberCall
+                        && self.budget.spend(4)
+                        && let Some(method) = value.field("name")
+                        && method.k() == Kind::Name
+                        && matches!(method.text(self.source), "extends" | "section")
+                        && let Some(object) = value.field("object")
+                    {
+                        value = object;
+                    } else {
+                        break;
+                    }
+                }
                 if value.k() == Kind::FunctionCall
                     && let Some(function) = value.field("function")
                     && let Some(function) = context.imports.function(function.text(self.source))

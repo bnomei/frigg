@@ -55,10 +55,50 @@ fn run_with(
     (Run { documents, state }, summary)
 }
 
-#[test]
-fn local_assignments_and_shorthand_keep_their_scoped_targets() {
+type Point = (i64, i64);
+type Site = (Point, String, i64);
+
+fn sites_in(source: &str) -> Vec<Site> {
     use frigg_scip_codec::reader::{ScipDocumentReader, ScipIndexReader};
 
+    let (index, summary) = run(&[("main.blood", Some(source))], None);
+    assert_eq!(summary.unfinished, 0);
+    let bytes = &index.documents["main.blood"];
+    let (_, parts) = ScipIndexReader::new(io::Cursor::new(bytes), bytes.len())
+        .find_documents(1)
+        .expect("a valid SCIP index");
+    let document = ScipDocumentReader::new(&bytes[parts[0].clone()], parts[0].start);
+    document
+        .occurrences()
+        .map(|site| {
+            let site = site.expect("a valid occurrence");
+            let at = site.range.values().expect("a valid range");
+            (
+                (at[0] + 1, at[1] + 1),
+                site.symbol.into_owned(),
+                site.symbol_roles,
+            )
+        })
+        .collect()
+}
+
+/// Both fixtures declare their fields on line one and locals below it.
+fn uses_of(sites: &[Site], definition: Point) -> Vec<Point> {
+    let (_, symbol, _) = sites
+        .iter()
+        .find(|(at, _, roles)| {
+            *at == definition && *roles == i64::from(SCIP_SYMBOL_ROLE_DEFINITION)
+        })
+        .expect("the declaration should have a definition occurrence");
+    assert_eq!(symbol.starts_with("local "), definition.0 != 1);
+    sites
+        .iter()
+        .filter_map(|(at, name, roles)| (name == symbol && *roles == 0).then_some(*at))
+        .collect()
+}
+
+#[test]
+fn local_assignments_and_shorthand_keep_their_scoped_targets() {
     let source = r#"struct Globals { durable: bool, lock_timeout_ms: u64 }
 fn parse(args: [str]) -> Globals {
     let durable = true
@@ -77,34 +117,8 @@ fn show(g: Globals, durable: bool) -> bool {
     if g.durable { g.durable } else { durable }
 }
 "#;
-    let (index, summary) = run(&[("main.blood", Some(source))], None);
-    assert_eq!(summary.unfinished, 0);
-    let bytes = &index.documents["main.blood"];
-    let (_, parts) = ScipIndexReader::new(io::Cursor::new(bytes), bytes.len())
-        .find_documents(1)
-        .expect("a valid SCIP index");
-    let document = ScipDocumentReader::new(&bytes[parts[0].clone()], parts[0].start);
-    let sites = document
-        .occurrences()
-        .map(|site| {
-            let site = site.expect("a valid occurrence");
-            let at = site.range.values().expect("a valid range");
-            ((at[0] + 1, at[1] + 1), site.symbol, site.symbol_roles)
-        })
-        .collect::<Vec<_>>();
-    let uses = |definition| {
-        let (_, symbol, _) = sites
-            .iter()
-            .find(|(at, _, roles)| {
-                *at == definition && *roles == i64::from(SCIP_SYMBOL_ROLE_DEFINITION)
-            })
-            .expect("the declaration should have a definition occurrence");
-        assert_eq!(symbol.starts_with("local "), definition.0 != 1);
-        sites
-            .iter()
-            .filter_map(|(at, name, roles)| (name == symbol && *roles == 0).then_some(*at))
-            .collect::<Vec<_>>()
-    };
+    let sites = sites_in(source);
+    let uses = |definition| uses_of(&sites, definition);
     // The initializer reads the outer binding; the interpolation reads the inner one.
     assert_eq!(uses((3, 9)), [(7, 13), (10, 23), (13, 15)]);
     assert_eq!(uses((4, 9)), [(8, 13), (13, 24)]);
@@ -112,6 +126,29 @@ fn show(g: Globals, durable: bool) -> bool {
     assert_eq!(uses((15, 21)), [(16, 39)]);
     assert_eq!(uses((1, 18)), [(13, 15), (16, 10), (16, 22)]);
     assert!(!sites.iter().any(|(at, _, _)| *at == (7, 35)));
+}
+
+#[test]
+fn catch_shorthand_links_the_field_and_binds_only_in_its_arm() {
+    let source = r#"struct Error { code: str, line: u64 = 0 }
+fn exit_code(s: str) -> u64 { 2 }
+fn import2(code: str) fails { Error } {
+    try { fail Error { code } } catch {
+        Error { code, .. } if code != "" => {
+            if exit_code(code) == 2 { fail Error { code, line: 1 } }
+        }
+        _ => { let _ = exit_code(code) }
+    }
+    let _ = exit_code(code)
+}
+"#;
+    let sites = sites_in(source);
+    // The pattern defines a local for the guard, call and constructor shorthand.
+    assert_eq!(uses_of(&sites, (5, 17)), [(5, 31), (6, 26), (6, 52)]);
+    // Both the pattern and the constructors still refer to Error.code.
+    assert_eq!(uses_of(&sites, (1, 16)), [(4, 24), (5, 17), (6, 52)]);
+    // The guarded expression, sibling arm and following statement see the parameter.
+    assert_eq!(uses_of(&sites, (3, 12)), [(4, 24), (8, 34), (10, 23)]);
 }
 
 #[test]

@@ -455,6 +455,36 @@ class Comments extends Component {
 }
 
 #[test]
+fn livewire_layout_calls_keep_the_returned_view_as_the_action_owner() {
+    expect(&[
+        (
+            "app/Http/Livewire/TorrentDownloadSearch.php",
+            r"trait LivewireSort { public function sortBy(string $field) {} }
+class TorrentDownloadSearch extends \Livewire\Component {
+    use LivewireSort;
+    public function render() {
+        if ($this->preview) return view('preview')->replace()->section('content');
+        return view('livewire.torrent-download-search', ['downloads' => []])
+            ->extends('layout.default')->section('content');
+    }
+}",
+        ),
+        (
+            "resources/views/livewire/torrent-download-search.blade.php",
+            r#"<th wire:click="sortBy('created_at')"></th> {{--= LivewireSort#sortBy(). --}}"#,
+        ),
+        (
+            "resources/views/layout/default.blade.php",
+            r#"<th wire:click="sortBy('id')"></th> {{--= sortby? --}}"#,
+        ),
+        (
+            "resources/views/preview.blade.php",
+            r#"<th wire:click="sortBy('id')"></th> {{--= sortby? --}}"#,
+        ),
+    ]);
+}
+
+#[test]
 fn livewire_actions_require_a_public_method_and_a_real_component_owner() {
     expect(&[
         (

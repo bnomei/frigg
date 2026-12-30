@@ -24,6 +24,8 @@ there is one.
 | `rikka` | RikkaX `core-ktx` 1.4.1 and `recyclerview-adapter` 1.3.0 |
 
 `android/content.java` describes the two Android `Context.getString` overloads used for resources.
+`android/os.java` describes the public API of
+[`FileObserver`](https://developer.android.com/reference/android/os/FileObserver).
 
 `kotlin/numbers.kt` and `kotlin/builtin.kt` describe what the language builds in, for which there are no
 such classes.

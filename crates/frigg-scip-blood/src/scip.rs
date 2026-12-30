@@ -61,7 +61,7 @@ impl Resolver for Blood {
 
     /// Bump for resolver, grammar or state changes that affect results for identical sources.
     fn version(&self) -> u64 {
-        12
+        13
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -516,6 +516,7 @@ fn document(
     let most_bytes = SYMBOL_BYTES + SYMBOL_BYTES_PER_BYTE * source_bytes;
     let symbols = SymbolStrings::new(project, view, most_bytes);
     let mut definitions = symbols.definitions();
+    let project_definitions = definitions.len();
     for (number, local) in (0..).zip(&names.locals) {
         definitions.push(Definition {
             symbol: symbols.target(Target::Local(number)),
@@ -549,15 +550,18 @@ fn document(
         ),
         symbol_roles,
     };
-    let mut occurrences = definitions
-        .iter()
-        .map(|definition| {
-            let roles = SCIP_SYMBOL_ROLE_DEFINITION;
-            occurrence(definition.symbol.as_str(), definition.position, roles)
-        })
-        .collect::<Vec<_>>();
+    let mut declared = definitions.iter().map(|definition| {
+        let roles = SCIP_SYMBOL_ROLE_DEFINITION;
+        occurrence(definition.symbol.as_str(), definition.position, roles)
+    });
+    let mut occurrences =
+        Vec::with_capacity(definitions.len() + names.sites.len() + undeclared.len());
+    occurrences.extend(declared.by_ref().take(project_definitions));
     let sites = names.sites.iter();
     occurrences.extend(sites.map(|site| occurrence(&references[&site.target], site.position, 0)));
+    // A catch shorthand has a resolved field use and a local definition at the same range.
+    // Keep the field first so recovery deduplication retains both, but drops fallback names.
+    occurrences.extend(declared);
     occurrences.extend(
         undeclared
             .iter()

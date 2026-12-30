@@ -528,14 +528,8 @@ impl RecoveryFields {
     }
 
     /// Attaches scope and index diagnostics without replacing the diagnosis.
-    pub fn with_diagnostics(mut self, diagnostics: ZeroHitDiagnostics) -> Self {
-        if let Some(scope) = diagnostics.scope.filter(|scope| !scope.is_empty()) {
-            self.scope = Some(scope);
-        }
-        if let Some(index) = diagnostics.index.filter(|index| !index.is_empty()) {
-            self.index = Some(index);
-        }
-        self
+    pub fn with_diagnostics(self, diagnostics: ZeroHitDiagnostics) -> Self {
+        self.attach_scope_index(diagnostics.scope, diagnostics.index)
     }
 
     /// When a non-recursive glob produced zero hits, suggest a recursive `**` form.
@@ -562,6 +556,10 @@ impl RecoveryFields {
                 target: NextActionTarget::SearchText(SearchTextParams {
                     query: query.to_owned(),
                     glob: Some(recursive.clone()),
+                    repository_id: self
+                        .scope
+                        .as_ref()
+                        .and_then(|scope| scope.repository_id.clone()),
                     include_hidden: self.scope.as_ref().and_then(|scope| scope.include_hidden),
                     ..SearchTextParams::default()
                 }),
@@ -591,16 +589,27 @@ impl RecoveryFields {
         index: Option<ZeroHitIndex>,
     ) -> Self {
         if let Some(scope) = scope.filter(|scope| !scope.is_empty()) {
-            // Widen path filters without dropping hidden files from the search universe.
-            if let Some(include_hidden) = scope.include_hidden {
+            // Retries may widen the path, but inspection must show the original file set.
+            let scoped_miss =
+                self.zero_hit_reason == Some(ZeroHitReason::ScopeExcludedAllCandidates);
+            if scope.include_hidden.is_some() || scoped_miss {
                 let mut actions = std::mem::take(&mut self.next_actions);
                 for action in &mut actions {
                     match &mut action.target {
                         NextActionTarget::SearchText(params) => {
-                            params.include_hidden = Some(include_hidden)
+                            params.include_hidden = scope.include_hidden;
+                            if scoped_miss {
+                                params.repository_id.clone_from(&scope.repository_id);
+                            }
                         }
                         NextActionTarget::ListFiles(params) => {
-                            params.include_hidden = Some(include_hidden)
+                            params.include_hidden = scope.include_hidden;
+                            if scoped_miss {
+                                params.repository_id.clone_from(&scope.repository_id);
+                                params.path_regex.clone_from(&scope.path_regex);
+                                params.glob.clone_from(&scope.glob);
+                                params.path_class = legacy_path_class(scope.path_class.as_deref());
+                            }
                         }
                         _ => {}
                     }
@@ -2339,6 +2348,15 @@ mod tests {
         assert_eq!(scope.glob.as_deref(), Some("**/*.rs"));
         assert_eq!(scope.path_class.as_deref(), Some("runtime"));
         assert_eq!(scope.repository_id.as_deref(), Some("repo-1"));
+        let inspect = recovery
+            .suggested_next
+            .iter()
+            .find(|action| action.tool == "list_files")
+            .expect("inspect the original scope");
+        assert_eq!(inspect.path_regex, scope.path_regex);
+        assert_eq!(inspect.glob, scope.glob);
+        assert_eq!(inspect.path_class, scope.path_class);
+        assert_eq!(inspect.repository_id, scope.repository_id);
         assert_eq!(
             recovery
                 .index

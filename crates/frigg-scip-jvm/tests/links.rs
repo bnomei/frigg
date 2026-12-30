@@ -714,6 +714,31 @@ class Screen : PreferenceFragmentCompat() {
 }
 
 #[test]
+fn a_file_observer_copies_listeners_without_losing_the_element_type() {
+    let kotlin = "package app
+import android.os.FileObserver
+import java.util.*
+interface Listener { fun changed§listener() }
+interface Other { fun changed§other() }
+class Observer(path: String) : FileObserver(path, DELETE) {
+  private val listeners§listeners = mutableSetOf§-<Listener>()
+  override fun onEvent(event: Int, path: String?) {
+    ArrayList(listeners§listeners).forEach { it.changed§listener() }
+  }
+}
+abstract class Custom(path: String) : FileObserver(path) {
+  fun <T> mutableSetOf§factory(): MutableSet<Other> = HashSet()
+  private val listeners = mutableSetOf§factory<Listener>()
+  fun notifyAllListeners() { ArrayList(listeners).forEach { it.changed§other() } }
+}
+class Unknown : outside.FileObserver() {
+  private val listeners = mutableSetOf<Listener>()
+  fun notifyAllListeners() { ArrayList(listeners).forEach { it.changed§?() } }
+}";
+    check(&[("app/Observer.kt", kotlin)]);
+}
+
+#[test]
 fn java_uses_the_bound_of_a_return_only_parameter_before_a_dot() {
     check(&[(
         "Adapter.java",
