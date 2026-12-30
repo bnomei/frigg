@@ -617,7 +617,11 @@ impl JsonSchema for ImpactBundleParams {
                 "path_class": path_class,
                 "repository_id": { "type": "string" },
                 "include_implementations": { "type": "boolean" },
-                "include_test_mentions": { "type": "boolean", "default": false },
+                "include_test_mentions": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Search test directories and test files for literal mentions. Inline tests in other files are outside this scope."
+                },
                 "response_mode": response_mode
             },
             "oneOf": [

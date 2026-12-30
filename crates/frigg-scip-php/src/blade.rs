@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use frigg_blade_syntax::{Node, is_known, parse};
 
+use crate::lower::is_identifier;
+
 pub(crate) fn is_template(path: &str) -> bool {
     path.ends_with(".blade.php")
 }
@@ -55,6 +57,10 @@ pub(crate) struct Template {
     /// Component name spans exclude the `x-` or `x:` prefix.
     pub components: Vec<Range<usize>>,
     pub livewire: Vec<Range<usize>>,
+    /// Only the method identifier, never the modifier or arguments.
+    pub actions: Vec<Range<usize>>,
+    /// One witness suffices to keep potential targets open for the whole template.
+    pub dynamic_action: Option<Range<usize>>,
     /// Fragments with unmatched delimiters or other unsafe boundaries.
     pub broken: Vec<Range<usize>>,
 }
@@ -226,6 +232,8 @@ impl<'s> Reader<'s> {
                 }
             }
             "tag_name" => self.tag(nodes, at),
+            // Ordinary HTML tags can bind actions too. Embedded scripts and comments cannot.
+            "attribute" if depth == 0 => self.action(&node.range),
             _ => {}
         }
         at + 1
@@ -452,6 +460,52 @@ impl<'s> Reader<'s> {
                 self.attribute(&nodes[next + 1..nodes[next].next]);
             }
             next = nodes[next].next;
+        }
+    }
+
+    /// Livewire evaluates an action separately from the PHP in any Blade echoes in its arguments.
+    fn action(&mut self, range: &Range<usize>) {
+        const EVENTS: &[&str] = &[
+            "click", "dblclick", "submit", "change", "input", "blur", "focus", "keydown", "keyup",
+            "keypress", "init", "poll",
+        ];
+        let Some((event, value)) = self
+            .text(range)
+            .strip_prefix("wire:")
+            .and_then(|s| s.split_once('='))
+        else {
+            return;
+        };
+        let event = event.split_once('.').map_or(event, |(event, _)| event);
+        if !EVENTS.contains(&event.trim_end()) {
+            return;
+        }
+        let value = value.trim_start();
+        let (start, value) = match value.strip_prefix(['\'', '"']) {
+            Some(rest) => {
+                let rest = rest.trim_start();
+                let Some(inner) = rest.strip_suffix(&value[..1]) else {
+                    return;
+                };
+                (range.end - rest.len(), inner.trim_end())
+            }
+            None => (range.end - value.len(), value),
+        };
+        let call = value
+            .strip_suffix(')')
+            .and_then(|call| call.split_once('('));
+        let call = call.filter(|(_, args)| !args.contains(['(', ')']) || is_whole(args));
+        let name = call.map_or(value, |(name, _)| name.trim_end());
+        if is_identifier(name) {
+            self.out.actions.push(start..start + name.len());
+        } else if !matches!(
+            name,
+            "" | "$refresh" | "$commit" | "$set" | "$toggle" | "$dispatch" | "$emit"
+        ) && !name.starts_with("$parent.")
+        {
+            self.out
+                .dynamic_action
+                .get_or_insert(start..start + value.len());
         }
     }
 

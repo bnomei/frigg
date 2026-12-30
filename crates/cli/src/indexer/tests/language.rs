@@ -232,6 +232,14 @@ fn symbols_typescript_extracts_definition_metadata() -> FriggResult<()> {
     Ok(())
 }
 
+fn binding_metadata(symbols: &[SymbolDefinition]) -> Vec<(usize, SymbolKind, &str)> {
+    symbols
+        .iter()
+        .filter(|symbol| matches!(symbol.kind, SymbolKind::Static | SymbolKind::Const))
+        .map(|symbol| (symbol.line, symbol.kind, symbol.name.as_str()))
+        .collect()
+}
+
 #[test]
 fn symbols_python_extracts_definition_metadata() -> FriggResult<()> {
     let path = Path::new("fixtures/python_symbols.py");
@@ -257,6 +265,40 @@ fn symbols_python_extracts_definition_metadata() -> FriggResult<()> {
     assert!(
         find_symbol(&symbols, SymbolKind::Function, "helper", 6).is_some(),
         "expected Python function symbol"
+    );
+
+    let bindings = concat!(
+        "supported_pt_extensions: set[str] = {'.pt'}\n",
+        "supported_pt_extensions = set()\n",
+        "limit: typing.Final[int] = 3\n",
+        "limit = 4\n",
+        "MODEL_EXTENSIONS = set(supported_pt_extensions) | {'.gguf', '.onnx'}\n",
+        "if debug:\n",
+        "    cache = {}\n",
+        "else:\n",
+        "    cache = None\n",
+        "MODEL_EXTENSIONS = set()\n",
+        "config.limit: int = 4\n",
+        "config.mode = 'fast'\n",
+        "config['key'] = 1\n",
+        "first, second = pair\n",
+        "left = right = 0\n",
+        "class Service:\n",
+        "    field: int = 0\n",
+        "    enabled = True\n",
+        "    def run(self):\n",
+        "        local: int = 1\n",
+        "        result = local\n",
+    );
+    let symbols = extract_symbols_from_source(SymbolLanguage::Python, path, bindings)?;
+    assert_eq!(
+        binding_metadata(&symbols),
+        [
+            (1, SymbolKind::Static, "supported_pt_extensions"),
+            (3, SymbolKind::Const, "limit"),
+            (5, SymbolKind::Static, "MODEL_EXTENSIONS"),
+            (7, SymbolKind::Static, "cache"),
+        ]
     );
 
     Ok(())
@@ -294,6 +336,28 @@ fn symbols_go_extracts_definition_metadata() -> FriggResult<()> {
     assert!(
         find_symbol(&symbols, SymbolKind::Method, "Run", 7).is_some(),
         "expected Go method symbol"
+    );
+
+    let bindings = concat!(
+        "package templates\n",
+        "var bufPool = sync.Pool{}\n",
+        "var (\n",
+        "    sprigFuncMap = sprig.TxtFuncMap()\n",
+        "    first, second int\n",
+        ")\n",
+        "const _, Limit = 0, 1\n",
+        "func reset() { var local int; const max = 2; first = local }\n",
+    );
+    let symbols = extract_symbols_from_source(SymbolLanguage::Go, path, bindings)?;
+    assert_eq!(
+        binding_metadata(&symbols),
+        [
+            (2, SymbolKind::Static, "bufPool"),
+            (4, SymbolKind::Static, "sprigFuncMap"),
+            (5, SymbolKind::Static, "first"),
+            (5, SymbolKind::Static, "second"),
+            (7, SymbolKind::Const, "Limit"),
+        ]
     );
 
     Ok(())
@@ -534,6 +598,29 @@ fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
     let symbols = extract_symbols_from_source(SymbolLanguage::Nim, path, exported)?;
     let names = symbols.iter().map(|symbol| symbol.name.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["Trie", "toTrie", "`*`"]);
+
+    let bindings = concat!(
+        "const\n",
+        "  UnclosedTags* = [\"br\", \"hr\"]\n",
+        "  SvgElements* = [\"animate\"]\n",
+        "var first*, second: int\n",
+        "let (width, _) = size()\n",
+        "proc reset() =\n",
+        "  const local = 1\n",
+        "  var counter = local\n",
+        "  first = counter\n",
+    );
+    let symbols = extract_symbols_from_source(SymbolLanguage::Nim, path, bindings)?;
+    assert_eq!(
+        binding_metadata(&symbols),
+        [
+            (2, SymbolKind::Const, "UnclosedTags"),
+            (3, SymbolKind::Const, "SvgElements"),
+            (4, SymbolKind::Static, "first"),
+            (4, SymbolKind::Static, "second"),
+            (5, SymbolKind::Static, "width"),
+        ]
+    );
 
     Ok(())
 }

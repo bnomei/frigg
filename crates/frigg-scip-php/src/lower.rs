@@ -16,7 +16,9 @@ use crate::laravel::is_vague;
 use crate::names::{ClassAround, Context, Imports, is_relative_class};
 use crate::project::Global;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
-use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupReader, USERS, VIEW_PATHS, is_file, values};
+use crate::templates::{
+    ALIASES, LIVEWIRE, Setup, SetupReader, USERS, VIEW_PATHS, is_file, values, view_name,
+};
 use crate::types::{MAX_SIZE, Scope, Ty, class_name};
 
 const MAX_TEXT: usize = 200;
@@ -105,7 +107,7 @@ pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
     (text.len() <= MAX_TEXT).then(|| text.replace("\\\\", "\\"))
 }
 
-fn is_identifier(text: &str) -> bool {
+pub(crate) fn is_identifier(text: &str) -> bool {
     let is_part = |letter: char| letter.is_alphanumeric() || letter == '_' || !letter.is_ascii();
     text.chars().all(is_part)
         && !text.starts_with(|first: char| first.is_ascii_digit())
@@ -608,7 +610,7 @@ impl<'c> Lowering<'c> {
         let function = Function {
             text: text.into(),
             declares: self.declares(node),
-            signature: self.signature(node, doc, &context),
+            signature: self.signature(node, doc, &context, &self.returned(node)),
         };
         let number = self.out.code.functions.len() as u32;
         self.out.functions.insert(node.id(), number);
@@ -616,19 +618,19 @@ impl<'c> Lowering<'c> {
         self.out.code.functions.push(function);
     }
 
-    fn signature(&self, node: Node<'_>, mut doc: Doc<'_>, context: &Context<'_>) -> Signature {
+    fn signature(
+        &self,
+        node: Node<'_>,
+        mut doc: Doc<'_>,
+        context: &Context<'_>,
+        returned: &[Option<Node<'_>>],
+    ) -> Signature {
         let native = node.field("return_type");
         let native = native.map(|ty| context.native_type(ty, self.source));
         let result = doc.result.take();
-        let returned = self.returned(node);
-        let chains = self.chains(
-            node,
-            result.as_ref().or(native.as_ref()),
-            &returned,
-            context,
-        );
+        let chains = self.chains(node, result.as_ref().or(native.as_ref()), returned, context);
         let inferred = match native.is_none() && result.is_none() {
-            true => self.returned_type(&returned, context),
+            true => self.returned_type(returned, context),
             false => None,
         };
         let is_magic = node
@@ -1215,7 +1217,27 @@ impl<'c> Lowering<'c> {
         let (comment, start) = self.comment(node);
         Doc::declare_templates(comment, Scope::Function, &mut context);
         let doc = Doc::parse(comment, start, &context);
-        let signature = self.signature(node, doc, &context);
+        let returned = self.returned(node);
+        let signature = self.signature(node, doc, &context, &returned);
+        let modifiers = self.modifiers(node);
+        // Only a returned view establishes ownership, not a helper call or nested closure.
+        if kind == ClassKind::Class
+            && name.text(self.source).eq_ignore_ascii_case("render")
+            && modifiers == (Visibility::Public, false)
+            && let Some(class) = context.class
+        {
+            for value in returned.into_iter().flatten() {
+                if value.k() == Kind::FunctionCall
+                    && let Some(function) = value.field("function")
+                    && let Some(function) = context.imports.function(function.text(self.source))
+                    && function.fallback.unwrap_or(function.name) == class_name("view")
+                    && let Some(first) = values(value.field("arguments")).next()
+                    && let Some(view) = literal(first, self.source)
+                {
+                    self.out.code.renders.push((class.name, view_name(&view)));
+                }
+            }
+        }
         if name.text(self.source).eq_ignore_ascii_case("__construct") {
             let parameters = node.field("parameters").into_iter();
             let parameters = parameters.flat_map(|all| all.children()).filter(|node| {
@@ -1238,7 +1260,7 @@ impl<'c> Lowering<'c> {
         let is_scope = attributes
             .iter()
             .any(|(name, _)| *name == class_name(SCOPE));
-        let member = self.member(self.modifiers(node), Space::Method, name, signature);
+        let member = self.member(modifiers, Space::Method, name, signature);
         out(member.map(|(place, member)| {
             (
                 place,

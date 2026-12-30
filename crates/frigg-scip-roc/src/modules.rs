@@ -94,7 +94,13 @@ impl<'a> Modules<'a> {
                 };
                 let mut next = Vec::new();
                 for import in &facts.imports {
-                    next.push(self.import_from(file, main, import));
+                    let mut place = self.import_from(file, main, import);
+                    if matches!(import.root, Root::Up(0))
+                        && let Some(target) = self.dotted(file, Some(main), import, place)
+                    {
+                        place = Place::File(target);
+                    }
+                    next.push(place);
                 }
                 let header = facts.header.iter().filter(|_| file == main);
                 for name in header.flat_map(|header| &header.exposes) {
@@ -144,21 +150,49 @@ impl<'a> Modules<'a> {
         )
     }
 
-    /// Only an explicit package owner and a module header justify interpreting
-    /// dots as directories. A neighboring module with nested types wins first.
-    pub(crate) fn dotted(&self, file: u32, import: &Import) -> Option<u32> {
+    /// Older Roc imports name modules, whose top-level exports are not type members.
+    /// A neighboring file wins unless it is the importer itself (`Net/Wire.roc`
+    /// importing `Wire` from the root of its own package).
+    pub(crate) fn dotted(
+        &self,
+        file: u32,
+        owner: Option<u32>,
+        import: &Import,
+        place: Place,
+    ) -> Option<u32> {
         let path = import.dotted.as_deref()?;
-        let [owner] = self.owners(file) else {
-            return None;
+        let place = match place {
+            Place::File(target) if target != file => {
+                // A dotted suffix on a resolved file denotes nested types.
+                if !import.nested.is_empty() {
+                    return None;
+                }
+                place
+            }
+            Place::Outside => return None,
+            _ => {
+                let package = match &import.root {
+                    Root::Up(0) => owner?,
+                    Root::Shorthand(name) => match self.package(owner?, name) {
+                        Place::File(package) => package,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                if self.facts(package)?.header.as_ref()?.kind != HeaderKind::Package {
+                    return None;
+                }
+                match import.root {
+                    Root::Shorthand(_) => self.exposed(package, path),
+                    _ => self.beside(package, path),
+                }
+            }
         };
-        if self.facts(*owner)?.header.as_ref()?.kind != HeaderKind::Package {
-            return None;
-        }
-        let Place::File(target) = self.beside(*owner, path) else {
+        let Place::File(target) = place else {
             return None;
         };
         let header = self.facts(target)?.header.as_ref()?;
-        (header.kind == HeaderKind::Module).then_some(target)
+        (target != file && header.kind == HeaderKind::Module).then_some(target)
     }
 
     /// Resolves within one candidate package, excluding cross-package imports.

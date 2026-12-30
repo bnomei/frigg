@@ -289,12 +289,12 @@ impl<'a> Lower<'a> {
         let last = alias.or(nested.last().copied()).unwrap_or(module);
         let exposing = node.part(Kind::Exposing);
         let exposing = exposing.into_iter().flat_map(|names| names.parts());
-        let dotted = (path.k() == Kind::ImportName
-            && matches!(root, Root::Up(0))
-            && alias.is_none()
-            && !nested.is_empty()
-            && !path.has_error())
-        .then(|| self.copy(path));
+        let dotted = self
+            .text
+            .get(module.start_byte()..path.end_byte())
+            .filter(|_| path.k() == Kind::ImportName && alias.is_none() && !path.has_error())
+            .filter(|path| self.budget.spend(1 + path.len() / 16))
+            .map(Box::from);
         Some(Import {
             root,
             directories,

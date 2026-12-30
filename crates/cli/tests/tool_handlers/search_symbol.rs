@@ -1050,6 +1050,19 @@ async fn search_symbol_runtime_queries_filter_inline_rust_test_symbols() {
         "runtime symbols should outrank inline test symbols: {:?}",
         symbols
     );
+    let smoke = &broad_response.matches[smoke_index];
+    assert_eq!(smoke.path_class.as_deref(), Some("support"));
+    let support = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "simulator".to_owned(),
+            path_class: Some(SearchSymbolPathClass::Support),
+            ..Default::default()
+        }))
+        .await
+        .expect("support lookup")
+        .0;
+    assert_eq!(support.matches.len(), 1);
+    assert_eq!(support.matches[0].stable_symbol_id, smoke.stable_symbol_id);
 
     cleanup_workspace_root(&workspace_root);
 }

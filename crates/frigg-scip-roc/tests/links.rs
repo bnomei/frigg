@@ -245,6 +245,61 @@ fn dotted_module_paths_require_an_import_and_an_exported_type() {
 }
 
 #[test]
+fn package_and_module_exports_link_each_step_of_a_forwarded_value() {
+    let app = "examples/batch.roc";
+    let wrapper = "src/Pg/Batch.roc";
+    let mut files = texts(&[
+        (
+            app,
+            "app [main!] { pg: \"../src/main.roc\" }\nimport pg.Pg.Batch\nmain! = |_| [] |> Pg.Batch.sequence\n",
+        ),
+        ("src/main.roc", "package [Pg.Batch] {}\n"),
+        (
+            wrapper,
+            "module [Batch, sequence]\nimport Batch\nBatch a : Batch.Batch a\nsequence : _ -> Batch _\nsequence = Batch.sequence\n",
+        ),
+        (
+            "src/Batch.roc",
+            "module [Batch, sequence]\nBatch a := [Batch a]\nsequence = |items| items\n",
+        ),
+        ("other/Batch.roc", "module [sequence]\nsequence = |x| x\n"),
+    ]);
+    let first = run(&Roc, &files, None);
+    assert_eq!(first.summary.unfinished, 0);
+    assert!(names(&first, app, 3..=3).ends_with("src/Pg/Batch/sequence()."));
+    assert!(names(&first, wrapper, 5..=5).ends_with("src/Batch/sequence()."));
+
+    // The references themselves are unchanged. Each exported name is a dependency.
+    for (file, from, to, caller, line) in [
+        ("src/main.roc", "Pg.Batch", "Pg.Other", app, 3),
+        (wrapper, "Batch, sequence", "Batch", app, 3),
+        ("src/Batch.roc", "Batch, sequence", "Batch", wrapper, 5),
+    ] {
+        let old = files[file].clone();
+        files.insert(file.to_owned(), old.replace(from, to));
+        let next = run(&Roc, &files, Some(&first));
+        assert_eq!(next.documents, run(&Roc, &files, None).documents);
+        assert!(!names(&next, caller, line..=line).contains("/sequence()."));
+        files.insert(file.to_owned(), old);
+    }
+}
+
+#[test]
+fn conflicting_shorthands_do_not_pick_a_module_by_import_order() {
+    let run = resolve(&[
+        (
+            "main.roc",
+            "app [main!] { a: \"a/main.roc\", b: \"b/main.roc\" }\nimport a.Net.Wire\nimport b.Net.Wire\nmain! = |_| Net.Wire.send\n",
+        ),
+        ("a/main.roc", "package [Net.Wire] {}\n"),
+        ("b/main.roc", "package [Net.Wire] {}\n"),
+        ("a/Net/Wire.roc", "module [send]\nsend = |it| it\n"),
+        ("b/Net/Wire.roc", "module [send]\nsend = |it| it\n"),
+    ]);
+    assert!(!names(&run, "main.roc", 4..).contains("/send()."));
+}
+
+#[test]
 fn indented_lambdas_resolve_helpers_in_bindings_and_nested_interpolation() {
     let run = resolve(&[(
         "Cmd.roc",

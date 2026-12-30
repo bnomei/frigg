@@ -30,9 +30,31 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             |source, node| declared_name(source, node).map(|name| (SymbolKind::Method, name))
         }
         "type_declaration" => nim_type_symbol,
+        "symbol_declaration" => module_binding,
         _ => return None,
     };
     Some(reader)
+}
+
+fn module_binding(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
+    let mut list = node.parent()?;
+    while list.kind() == "tuple_deconstruct_declaration" {
+        list = list.parent()?;
+    }
+    if list.kind() != "symbol_declaration_list" || list.parent()?.kind() != "variable_declaration" {
+        return None;
+    }
+    let section = list.parent()?.parent()?;
+    if section.parent()?.kind() != "source_file" {
+        return None;
+    }
+    let kind = match section.kind() {
+        "const_section" => SymbolKind::Const,
+        "var_section" | "let_section" => SymbolKind::Static,
+        _ => return None,
+    };
+    let name = declared_name(source, node)?;
+    (name != "_").then_some((kind, name))
 }
 
 /// Strips the export marker from declarations such as `proc run*()`.

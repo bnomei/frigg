@@ -727,7 +727,6 @@ impl FriggMcpServer {
                         .map(|reference| ReferenceMatch {
                             match_id: None,
                             target_ref: None,
-                            stable_symbol_id: None,
                             repository_id: direct_precise_target.repository_id.clone(),
                             symbol: display_symbol.clone(),
                             path: Self::canonicalize_navigation_path(
@@ -741,6 +740,11 @@ impl FriggMcpServer {
                             } else {
                                 ReferenceMatchKind::Reference
                             },
+                            // A field and a variable can share one shorthand span. Replaying
+                            // just its coordinates would always select the field.
+                            stable_symbol_id: (outside_selection.is_none()
+                                && SymbolLanguage::of_names_in(Path::new(&reference.path)).is_some())
+                                .then_some(reference.symbol),
                             precision: Some(
                                 Self::precise_match_precision(
                                     direct_precise_target.coverage_mode,

@@ -30,10 +30,12 @@ mod routes;
 mod shared;
 mod syntax;
 mod templates;
+mod translations;
 mod types;
 mod view;
 
 pub use routes::route_definition_offsets;
+pub use translations::{TranslationKey, translation_definition_offsets, translation_key_at};
 
 use std::borrow::Cow;
 
@@ -67,7 +69,7 @@ const LIBRARY: &[(&str, &str)] = &[
 
 impl Language for Php {
     const NAME: &'static str = "php";
-    const VERSION: u64 = 8;
+    const VERSION: u64 = 9;
 
     type Facts = Facts;
     type Project = Project;

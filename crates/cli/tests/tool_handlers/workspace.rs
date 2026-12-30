@@ -66,27 +66,50 @@ async fn workspace_hidden_listing_and_text_search_respect_ignores_and_internal_p
 }
 
 #[tokio::test]
-async fn workspace_search_text_preserves_regex_trailing_space() {
-    let root = fresh_fixture_root("regex-trailing-space");
+async fn workspace_search_text_preserves_pattern_whitespace() {
+    let root = fresh_fixture_root("pattern-whitespace");
     fs::write(
         root.join("classes.php"),
         "class Entity {}\nclass EntityContainerData {}\n",
     )
     .expect("write fixture");
     let server = server_for_workspace_root(&root).await;
-    for query in ["^class Entity ", "^class Entity[ ]"] {
+    for (query, pattern_type, column) in [
+        ("^class Entity ", Some(SearchPatternType::Regex), 1),
+        ("^class Entity[ ]", Some(SearchPatternType::Regex), 1),
+        (" Entity ", Some(SearchPatternType::Literal), 6),
+        (" Entity ", None, 6),
+    ] {
         let found = server
             .search_text(Parameters(SearchTextParams {
                 query: query.to_owned(),
-                pattern_type: Some(SearchPatternType::Regex),
+                pattern_type,
                 ..Default::default()
             }))
             .await
-            .expect("search regex")
+            .expect("search text")
             .0;
         assert_eq!(found.total_matches, 1, "{query:?}");
         assert_eq!(found.matches[0].line, 1);
+        assert_eq!(found.matches[0].column, column);
     }
+    let miss = server
+        .search_text(Parameters(SearchTextParams {
+            query: " Entity ".to_owned(),
+            glob: Some("*.kt".to_owned()),
+            ..Default::default()
+        }))
+        .await
+        .expect("scoped miss")
+        .0;
+    let retries: Vec<_> = miss
+        .recovery
+        .suggested_next
+        .iter()
+        .filter(|next| next.tool == "search_text")
+        .map(|next| next.query.as_deref())
+        .collect();
+    assert_eq!(retries, [Some(" Entity "), Some(" Entity ")]);
     cleanup_workspace_root(&root);
 }
 

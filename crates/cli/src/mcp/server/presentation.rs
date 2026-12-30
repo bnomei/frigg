@@ -662,9 +662,9 @@ impl FriggMcpServer {
             },
             |found, match_id, target| {
                 found.match_id = match_id;
-                // A route string found by scanning PHP source is readable, but has no symbol.
+                // PHP source strings support read_match, but have no executable symbol target.
                 found.target_ref = target.filter(|_| {
-                    found.kind.as_deref() != Some("route")
+                    !matches!(found.kind.as_deref(), Some("route" | "translation"))
                         || found.precision.as_deref() != Some("heuristic")
                 });
             },
@@ -1200,12 +1200,11 @@ impl FriggMcpServer {
         index: Option<ZeroHitIndex>,
     ) -> RecoveryFields {
         let query = target_selection.map(|selection| selection.symbol_query.as_str());
-        let disambiguation_required = target_selection.is_some_and(|selection| {
+        if let Some(selection) = target_selection.filter(|selection| {
             selection.status
                 == crate::mcp::types::NavigationTargetSelectionStatus::DisambiguationRequired
-        });
-        if disambiguation_required {
-            let mut recovery = RecoveryFields::disambiguation_required(query);
+        }) {
+            let mut recovery = RecoveryFields::disambiguation_required(&selection.candidates);
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }

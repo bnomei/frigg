@@ -1,5 +1,5 @@
 //! Lua function symbols and call detection. Colon declarations define methods;
-//! dotted declarations define functions.
+//! dotted declarations and named function bindings define functions.
 
 use std::ops::Range;
 use std::path::Path;
@@ -17,7 +17,11 @@ pub(crate) fn is_lua_path(path: &Path) -> bool {
 }
 
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
-    (kind == "function_declaration").then_some(function_symbol)
+    match kind {
+        "function_declaration" => Some(function_symbol),
+        "field" | "assignment_statement" => Some(function_binding),
+        _ => None,
+    }
 }
 
 fn function_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
@@ -33,6 +37,60 @@ fn function_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)>
             .or_else(|| node_name_text(node, source))
             .map(|name| (SymbolKind::Function, name)),
     }
+}
+
+/// The binding spans both the name and the function body. Neither the anonymous
+/// function alone nor its enclosing table has the right range for call ownership.
+fn function_binding(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
+    // One assignment span cannot distinguish multiple names or initializers.
+    let single = |list, field| {
+        let list = node.named_children().find(|child| child.kind() == list)?;
+        let mut items = list.children_by_field_name(field);
+        let item = items.next()?;
+        items.next().is_none().then_some(item)
+    };
+    let mut value = if node.kind() == "field" {
+        node.child_by_field_name("value")?
+    } else {
+        single("expression_list", "value")?
+    };
+    while value.kind() == "parenthesized_expression" {
+        value = value.named_children().find(|child| !child.is_extra())?;
+    }
+    if value.kind() != "function_definition" {
+        return None;
+    }
+
+    let (key, bracketed) = if node.kind() == "field" {
+        (
+            node.child_by_field_name("name")?,
+            node.children().next()?.kind() == "[",
+        )
+    } else {
+        let target = single("variable_list", "name")?;
+        // In `get().run = function() end`, `get()` is not a call from `run`.
+        if target
+            .descendants()
+            .any(|part| part.kind() == "function_call")
+        {
+            return None;
+        }
+        (
+            target.child_by_field_name("field").unwrap_or(target),
+            target.kind() == "bracket_index_expression",
+        )
+    };
+    // `[key]` evaluates a variable, unlike `key` or `["key"]`.
+    let name = match (bracketed, key.kind()) {
+        (false, "identifier") => key,
+        (true, "string") => key.child_by_field_name("content")?,
+        _ => return None,
+    };
+    if name.children().next().is_some() {
+        return None; // Escaped string content has no literal name span.
+    }
+    let text = source.get(name.byte_range())?;
+    (!text.is_empty()).then(|| (SymbolKind::Function, text.to_owned()))
 }
 
 /// Checks a byte range for a call, including `f "x"`, `f {}` and `f [[x]]` without parentheses.
@@ -64,7 +122,74 @@ pub(crate) fn is_called(line: &str, name: Range<usize>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::is_called;
+    use crate::indexer::{SymbolKind, extract_symbols_from_source};
+    use crate::languages::SymbolLanguage;
+
+    #[test]
+    fn lua_table_function_spans_exclude_siblings_and_file_calls() {
+        let source = concat!(
+            "local c\nc = {\n",
+            "\tset_config = function()\n",
+            "\t\tc._setup()\n",
+            "\tend,\n",
+            "\t_setup = function() end,\n",
+            "}\nc._setup()\n",
+        );
+        let symbols =
+            extract_symbols_from_source(SymbolLanguage::Lua, Path::new("config.lua"), source)
+                .expect("Lua symbols");
+        let spans = symbols
+            .iter()
+            .map(|symbol| {
+                let span = &symbol.span;
+                (
+                    symbol.kind,
+                    symbol.name.as_str(),
+                    span.start_line,
+                    span.start_column,
+                    span.end_line,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                (SymbolKind::Function, "set_config", 3, 2, 5),
+                (SymbolKind::Function, "_setup", 6, 2, 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_function_bindings_require_one_static_name_and_a_direct_function() {
+        let source = r#"local helper = function() end
+local t = {
+    ["load"] = function() end,
+    [key] = function() end,
+    ['escaped\n'] = function() end,
+    alias = helper,
+    wrapped = wrap(function() end),
+    function() end,
+}
+t.run = function() end
+t['save'] = (function() end)
+t[key] = function() end
+t.a, t.b = function() end, function() end
+t.c = function() end, unrelated()
+get().start = function() end
+"#;
+        let symbols =
+            extract_symbols_from_source(SymbolLanguage::Lua, Path::new("bindings.lua"), source)
+                .expect("Lua symbols");
+        let names = symbols
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["helper", "load", "run", "save"]);
+    }
 
     /// Angle brackets mark the candidate name.
     #[test]

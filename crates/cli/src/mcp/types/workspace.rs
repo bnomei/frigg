@@ -810,7 +810,11 @@ pub struct ReadFileResponse {
 pub struct ReadMatchParams {
     pub result_handle: String,
     pub match_id: String,
+    /// Lines before the match (default 10, maximum 32). Use `read_file` for a wider window.
+    #[schemars(range(max = crate::mcp::explorer::MAX_CONTEXT_LINES))]
     pub before: Option<usize>,
+    /// Lines after the match (default 10, maximum 32). Use `read_file` for a wider window.
+    #[schemars(range(max = crate::mcp::explorer::MAX_CONTEXT_LINES))]
     pub after: Option<usize>,
     /// Use `text` for source bytes only, `json` for metadata and content fields, or `citation`
     /// for `LINE|content` text prefixes suitable for user-facing line citations.

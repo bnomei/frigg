@@ -786,8 +786,16 @@ impl FriggMcpServer {
                 );
             }
         };
-        let before = params.before.unwrap_or(10).min(MAX_CONTEXT_LINES);
-        let after = params.after.unwrap_or(10).min(MAX_CONTEXT_LINES);
+        let before = params.before.unwrap_or(10);
+        let after = params.after.unwrap_or(10);
+        if before > MAX_CONTEXT_LINES || after > MAX_CONTEXT_LINES {
+            return Err(Self::invalid_params(
+                format!(
+                    "before and after each allow at most {MAX_CONTEXT_LINES} lines; use read_file for a wider window"
+                ),
+                Some(json!({"before": before, "after": after, "maximum": MAX_CONTEXT_LINES})),
+            ));
+        }
         let line_start = anchor.line.saturating_sub(before).max(1);
         let line_end = anchor.line.saturating_add(after);
         let read_params = ReadFileParams {

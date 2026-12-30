@@ -11,6 +11,9 @@ use crate::mcp::types::{
     canonical_next_action,
 };
 
+// A bundle carries up to five child pages, with navigation rows also in the top-level arrays.
+const SECTION_LIMIT: usize = 24;
+
 // Scope the literal search before pagination: colocated tests can have a runtime path class.
 const TEST_MENTION_PATH_REGEX: &str = concat!(
     r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
@@ -225,6 +228,17 @@ impl FriggMcpServer {
         }
         .to_owned();
 
+        let mut actions = Vec::new();
+        let mut next_page = |target: NextActionTarget| {
+            let tool = target.tool_name();
+            actions.push(canonical_next_action(
+                format!("impact-more-{tool}"),
+                NextActionRole::Retry,
+                0,
+                target,
+                format!("continue the {tool} section with the same scope"),
+            ));
+        };
         let symbols_response = if let Some(resolved_target) = resolved_target.as_ref() {
             let NavigationTargetSelection::Resolved(target) = &resolved_target.selection else {
                 return Err(Self::invalid_params(
@@ -240,17 +254,13 @@ impl FriggMcpServer {
                 stable_symbol_id: Some(candidate.id.clone()),
                 repository_id: candidate.repository_id.clone(),
                 symbol: candidate.symbol.name.clone(),
-                kind: candidate.symbol.kind.as_str().to_owned(),
-                path: path.clone(),
+                kind: candidate.kind.clone(),
+                path,
                 line: candidate.symbol.line,
                 column: (candidate.symbol.span.start_column > 0)
                     .then_some(candidate.symbol.span.start_column),
-                excerpt: Some(format!(
-                    "{} {}",
-                    candidate.symbol.kind.as_str(),
-                    candidate.symbol.name
-                )),
-                path_class: Some(Self::navigation_path_class(&path).to_owned()),
+                excerpt: Some(format!("{} {}", candidate.kind, candidate.symbol.name)),
+                path_class: Some(candidate.path_class.to_owned()),
                 container: None,
                 signature: None,
             };
@@ -281,7 +291,7 @@ impl FriggMcpServer {
                 &target_corpora,
             )
         } else {
-            self.search_symbol_impl(SearchSymbolParams {
+            let mut lookup = SearchSymbolParams {
                 query: symbol.clone(),
                 repository_id: params.repository_id.clone(),
                 path_class: if is_selected {
@@ -290,12 +300,16 @@ impl FriggMcpServer {
                     params.path_class
                 },
                 path_regex: None,
-                limit: None,
+                limit: Some(SECTION_LIMIT),
                 continuation: None,
                 response_mode: params.response_mode,
-            })
-            .await?
-            .0
+            };
+            let response = self.search_symbol_impl(lookup.clone()).await?.0;
+            if let Some(token) = &response.completeness.continuation {
+                lookup.continuation = Some(token.clone());
+                next_page(NextActionTarget::SearchSymbol(lookup));
+            }
+            response
         };
 
         // Similar names are suggestions, not targets for downstream queries.
@@ -340,6 +354,10 @@ impl FriggMcpServer {
                         "textual fallback when the symbol index has no matching target",
                     ),
                 ]);
+            }
+            if !actions.is_empty() {
+                actions.append(&mut recovery.next_actions);
+                recovery.set_next_actions(actions);
             }
             self.validate_recovery_actions(&mut recovery);
             let provenance_result = self
@@ -422,6 +440,9 @@ impl FriggMcpServer {
                 &resolved_legacy_target.selection,
                 resolved_legacy_target.resolution_source,
             );
+            let mut recovery = RecoveryFields::default();
+            recovery.set_next_actions(actions);
+            self.validate_recovery_actions(&mut recovery);
             let references_completeness = unavailable_section(ResultUnit::Reference);
             let incoming_calls_completeness = unavailable_section(ResultUnit::IncomingCall);
             let completeness = ImpactBundleResponse::aggregate_completeness(&[
@@ -463,7 +484,7 @@ impl FriggMcpServer {
                     implementations_mode: None,
                     implementations_included: false,
                     completeness,
-                    recovery: RecoveryFields::default(),
+                    recovery,
                 }
                 .with_computed_summary(),
             ));
@@ -510,44 +531,43 @@ impl FriggMcpServer {
         child_target.precise_graph = Some(precise_graph);
         let child_target = Some(child_target);
 
+        let mut references = FindReferencesParams {
+            target: params.target.clone(),
+            repository_id: selected_repository_id.clone(),
+            path: (!target_mode).then(|| selected_path.clone()).flatten(),
+            line: (!target_mode).then_some(selected_line).flatten(),
+            column: (!target_mode).then_some(selected_column).flatten(),
+            include_definition: Some(false),
+            limit: Some(SECTION_LIMIT),
+            response_mode: params.response_mode,
+            ..Default::default()
+        };
+        let mut incoming = IncomingCallsParams {
+            target: references.target.clone(),
+            repository_id: references.repository_id.clone(),
+            path: references.path.clone(),
+            line: references.line,
+            column: references.column,
+            limit: Some(SECTION_LIMIT),
+            response_mode: params.response_mode,
+            ..Default::default()
+        };
         let references_response = self
-            .find_references_for_resolved_target_impl(
-                FindReferencesParams {
-                    target: params.target.clone(),
-                    symbol: None,
-                    repository_id: selected_repository_id.clone(),
-                    path: (!target_mode).then(|| selected_path.clone()).flatten(),
-                    line: (!target_mode).then_some(selected_line).flatten(),
-                    column: (!target_mode).then_some(selected_column).flatten(),
-                    include_definition: Some(false),
-                    include_follow_up_structural: None,
-                    limit: None,
-                    continuation: None,
-                    response_mode: params.response_mode,
-                },
-                child_target.clone(),
-            )
+            .find_references_for_resolved_target_impl(references.clone(), child_target.clone())
             .await?
             .0;
-
+        if let Some(token) = &references_response.completeness.continuation {
+            references.continuation = Some(token.clone());
+            next_page(NextActionTarget::FindReferences(references));
+        }
         let incoming_response = self
-            .incoming_calls_for_resolved_target_impl(
-                IncomingCallsParams {
-                    target: params.target.clone(),
-                    symbol: None,
-                    repository_id: selected_repository_id.clone(),
-                    path: (!target_mode).then(|| selected_path.clone()).flatten(),
-                    line: (!target_mode).then_some(selected_line).flatten(),
-                    column: (!target_mode).then_some(selected_column).flatten(),
-                    include_follow_up_structural: None,
-                    limit: None,
-                    continuation: None,
-                    response_mode: params.response_mode,
-                },
-                child_target.clone(),
-            )
+            .incoming_calls_for_resolved_target_impl(incoming.clone(), child_target.clone())
             .await?
             .0;
+        if let Some(token) = &incoming_response.completeness.continuation {
+            incoming.continuation = Some(token.clone());
+            next_page(NextActionTarget::IncomingCalls(incoming));
+        }
 
         let primary_kind = selected_symbol.kind.to_ascii_lowercase();
         let kind_wants_impls = primary_kind.contains("trait")
@@ -562,24 +582,24 @@ impl FriggMcpServer {
             implementations_result_handle,
             implementations_mode,
         ) = if include_implementations {
+            let mut lookup = FindImplementationsParams {
+                target: params.target.clone(),
+                repository_id: selected_repository_id.clone(),
+                path: (!target_mode).then(|| selected_path.clone()).flatten(),
+                line: (!target_mode).then_some(selected_line).flatten(),
+                column: (!target_mode).then_some(selected_column).flatten(),
+                limit: Some(SECTION_LIMIT),
+                response_mode: params.response_mode,
+                ..Default::default()
+            };
             let impl_response = self
-                .find_implementations_for_resolved_target_impl(
-                    FindImplementationsParams {
-                        target: params.target.clone(),
-                        symbol: None,
-                        repository_id: selected_repository_id.clone(),
-                        path: (!target_mode).then(|| selected_path.clone()).flatten(),
-                        line: (!target_mode).then_some(selected_line).flatten(),
-                        column: (!target_mode).then_some(selected_column).flatten(),
-                        include_follow_up_structural: None,
-                        limit: None,
-                        continuation: None,
-                        response_mode: params.response_mode,
-                    },
-                    child_target.clone(),
-                )
+                .find_implementations_for_resolved_target_impl(lookup.clone(), child_target)
                 .await?
                 .0;
+            if let Some(token) = &impl_response.completeness.continuation {
+                lookup.continuation = Some(token.clone());
+                next_page(NextActionTarget::FindImplementations(lookup));
+            }
             (
                 impl_response.matches,
                 Some(impl_response.completeness),
@@ -591,23 +611,25 @@ impl FriggMcpServer {
         };
 
         let test_response = if params.includes_test_mentions() {
-            Some(
-                self.search_text_impl(SearchTextParams {
-                    query: symbol.clone(),
-                    repository_id: selected_repository_id.clone(),
-                    path_regex: Some(TEST_MENTION_PATH_REGEX.to_owned()),
-                    pattern_type: Some(SearchPatternType::Literal),
-                    response_mode: params.response_mode,
-                    ..SearchTextParams::default()
-                })
-                .await?
-                .0,
-            )
+            let mut lookup = SearchTextParams {
+                query: symbol.clone(),
+                repository_id: selected_repository_id.clone(),
+                path_regex: Some(TEST_MENTION_PATH_REGEX.to_owned()),
+                pattern_type: Some(SearchPatternType::Literal),
+                limit: Some(SECTION_LIMIT),
+                response_mode: params.response_mode,
+                ..Default::default()
+            };
+            let response = self.search_text_impl(lookup.clone()).await?.0;
+            if let Some(token) = &response.completeness.continuation {
+                lookup.continuation = Some(token.clone());
+                next_page(NextActionTarget::SearchText(lookup));
+            }
+            Some(response)
         } else {
             None
         };
 
-        let mut actions = Vec::new();
         if !include_implementations {
             let implementation_params = match selected_symbol.target_ref.clone() {
                 Some(target) => FindImplementationsParams {
@@ -763,6 +785,11 @@ impl FriggMcpServer {
             let symbols = symbols_response.matches.iter();
             let ids = symbols.map(|symbol| symbol.repository_id.as_str());
             self.announce_if_not_indexed(&mut recovery, ids, false);
+        }
+        if test_response.is_some() && selected_symbol.path.ends_with(".rs") {
+            recovery.correction_hint.get_or_insert_with(|| {
+                "test_mention searches test paths only. For inline Rust tests in other files, check callers or use search_text with word=true.".to_owned()
+            });
         }
         self.validate_recovery_actions(&mut recovery);
 

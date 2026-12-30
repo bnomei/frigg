@@ -6,7 +6,9 @@
 //! Each file selects at most one build. Default tags (cgo, Go experiments and release tags
 //! through the version in `std/std.txt`) are tried across targets before any tag overrides.
 //! Target order starts with `linux/amd64`, `darwin/arm64` and `windows/amd64`. Links omit
-//! the build, so a portable file normally links to the Linux variant.
+//! the build, so a portable file normally links to the Linux variant. When a package name
+//! or receiver method has declarations in different builds, non-default variants carry a
+//! zero-width open marker at the start of the name: shared references can be missing.
 //!
 //! Only a unique declaration in the selected build resolves. Without a known build, a lone
 //! candidate must share the file's constraint or match the default build. Multiple candidates
@@ -108,7 +110,7 @@ static LIBRARY: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
 
 impl Language for Go {
     const NAME: &'static str = "go";
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 4;
 
     type Facts = Facts;
     type Project = Project;

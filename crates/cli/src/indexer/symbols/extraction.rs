@@ -223,10 +223,18 @@ fn collect_symbols_from_tree(
         return Ok(());
     }
     let readers = symbol_readers(language, path)?;
+    let mut python_bindings = HashSet::new();
     for node in tree.root_node().descendants() {
         if let Some(read) = readers.get(node)
             && let Some((kind, name)) = read(source, node)
         {
+            // The tree walk visits assignments in source order. Only the first binds the name.
+            if language == SymbolLanguage::Python
+                && matches!(kind, SymbolKind::Static | SymbolKind::Const)
+                && !python_bindings.insert(name.clone())
+            {
+                continue;
+            }
             push(kind, name, source_span(node));
         }
     }

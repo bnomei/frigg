@@ -1,6 +1,8 @@
 //! Navigation response metadata, structural follow-up hints, and compact target selection notes.
 
 use super::*;
+use crate::graph::PreciseSymbolRecord;
+use crate::indexer::SymbolKind;
 use crate::languages::{
     ImplementationMatchCandidate, blood_implementation_candidates,
     rust_implementation_candidates_from_facts,
@@ -188,7 +190,6 @@ impl FriggMcpServer {
             .map(|corpus| Self::symbol_context_for_stable_id(corpus, candidate.symbol.stable_id))
             .unwrap_or((None, None));
         let path = Self::relative_display_path(&candidate.root, &candidate.symbol.path);
-        let path_class = Self::navigation_path_class(&path);
         let column =
             (candidate.symbol.span.start_column > 0).then_some(candidate.symbol.span.start_column);
         let excerpt = signature
@@ -205,7 +206,7 @@ impl FriggMcpServer {
             line: candidate.symbol.line,
             column,
             excerpt,
-            path_class: Some(path_class.to_owned()),
+            path_class: Some(candidate.path_class.to_owned()),
             container,
             signature,
         }
@@ -580,6 +581,8 @@ impl FriggMcpServer {
         target_symbol: &SymbolDefinition,
         target_corpus: &RepositorySymbolCorpus,
         target_root: &Path,
+        graph: &SymbolGraph,
+        precise_targets: &[PreciseSymbolRecord],
     ) -> Vec<ImplementationMatch> {
         match heuristic_implementation_strategy(target_symbol.language) {
             Some(HeuristicImplementationStrategy::RustImplBlocks) => {
@@ -587,6 +590,8 @@ impl FriggMcpServer {
                     target_symbol,
                     target_corpus,
                     target_root,
+                    graph,
+                    precise_targets,
                 )
             }
             Some(HeuristicImplementationStrategy::PhpDeclarationRelations) => {
@@ -622,8 +627,10 @@ impl FriggMcpServer {
         target_symbol: &SymbolDefinition,
         target_corpus: &RepositorySymbolCorpus,
         target_root: &Path,
+        graph: &SymbolGraph,
+        precise_targets: &[PreciseSymbolRecord],
     ) -> Vec<ImplementationMatch> {
-        let candidates = if target_corpus.rust_implementation_facts.is_empty() {
+        let mut candidates = if target_corpus.rust_implementation_facts.is_empty() {
             heuristic_rust_implementation_candidates(target_symbol, &target_corpus.symbols)
         } else {
             let indexed = rust_implementation_candidates_from_facts(
@@ -637,6 +644,59 @@ impl FriggMcpServer {
                 indexed
             }
         };
+        // An index can resolve the receiver without recording an implementation edge.
+        // Missing or ambiguous receiver evidence must not suppress the fallback.
+        if target_symbol.kind != SymbolKind::Trait && !precise_targets.is_empty() {
+            // In `impl<T> Trait for path::Widget<T>`, only `Widget` identifies the receiver.
+            let receiver = |item: frigg_syntax::Node<'_>| {
+                if item.kind() != "impl_item" {
+                    return None;
+                }
+                let mut ty = item.child_by_field_name("type")?;
+                if ty.kind() == "generic_type" {
+                    ty = ty.child_by_field_name("type")?;
+                }
+                if ty.kind() == "scoped_type_identifier" {
+                    ty = ty.child_by_field_name("name")?;
+                }
+                (ty.kind() == "type_identifier").then(|| (item.start_byte(), ty.start_position()))
+            };
+            let repository = &target_corpus.repository_id;
+            let mut path = String::new();
+            let mut receivers = BTreeMap::new();
+            candidates.retain(|candidate| {
+                let symbol = candidate.source_symbol;
+                let relative = Self::relative_display_path(target_root, &symbol.path);
+                if path != relative {
+                    path = relative;
+                    receivers.clear();
+                    if graph.has_precise_file(repository, &path)
+                        && let Some(source) = target_corpus.source_within_root(&symbol.path)
+                        && let Ok(mut parser) =
+                            crate::languages::parser_for_path(SymbolLanguage::Rust, &symbol.path)
+                        && let Some(tree) = parser.parse(&source)
+                    {
+                        receivers.extend(tree.root_node().descendants().filter_map(receiver));
+                    }
+                }
+                let Some(at) = receivers.get(&symbol.span.start_byte) else {
+                    return true;
+                };
+                let found = graph.precise_symbols_at_location(
+                    repository,
+                    &path,
+                    at.row + 1,
+                    Some(at.column + 1),
+                );
+                let [receiver] = found.as_slice() else {
+                    return true;
+                };
+                Self::precise_symbol_label(receiver) != target_symbol.name
+                    || precise_targets
+                        .iter()
+                        .any(|target| target.symbol == receiver.symbol)
+            });
+        }
         Self::implementation_matches_from_candidates(candidates, target_corpus, target_root)
     }
 

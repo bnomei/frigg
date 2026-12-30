@@ -349,8 +349,24 @@ async fn core_read_match_content_parity_with_equivalent_read_file_window() {
         .match_id
         .clone()
         .expect("search match should expose match_id");
-    let before = 10usize;
-    let after = 10usize;
+    for (before, after) in [(33, 0), (0, 50)] {
+        let error = server
+            .read_match(Parameters(ReadMatchParams {
+                result_handle: result_handle.clone(),
+                match_id: match_id.clone(),
+                before: Some(before),
+                after: Some(after),
+                presentation_mode: Some(ReadPresentationMode::Json),
+                include_context_efficiency: None,
+                origin: None,
+            }))
+            .await
+            .expect_err("oversized windows must not silently lose lines");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("read_file"));
+    }
+    let before = 0usize;
+    let after = 32usize;
     let line_start = hit.line.saturating_sub(before).max(1);
     let line_end = hit.line.saturating_add(after);
 

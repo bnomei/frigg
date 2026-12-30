@@ -344,14 +344,36 @@ impl SymbolGraph {
         target: &PreciseSymbolRecord,
     ) -> Option<usize> {
         let name = &target.display_name;
+        let outside = resolver_of_outside_name(&target.symbol);
+        let resolver = outside.or_else(|| resolver_of_symbol(&target.symbol))?;
         let count = |symbol: String| {
-            self.occurrences_of(repository_id, &symbol, |_| true)
+            let Some(part) = self.part_with_symbol(repository_id, &symbol) else {
+                return 0;
+            };
+            let positions = part.positions_of(&symbol);
+            if resolver.name() != "go" {
+                return positions.len();
+            }
+            positions
+                .iter()
+                .filter(|&&position| {
+                    let place = part.occurrence(position);
+                    let start = (place.start_line, place.start_column);
+                    if start != (place.end_line, place.end_column) {
+                        return true;
+                    }
+                    // Go marks only the alternate build's definition as incomplete.
+                    let path = part.occurrence_record(repository_id, position).path;
+                    let at = (start.0 as usize + 1, start.1 as usize + 1);
+                    self.precise_definitions_in(repository_id, &path, at..=at)
+                        .any(|declaration| declaration.symbol == target.symbol)
+                })
                 .count()
         };
-        if let Some(resolver) = resolver_of_outside_name(&target.symbol) {
-            return Some(count(resolver.open_symbol(name)) + count(resolver.outside_symbol(name)));
-        }
-        Some(count(resolver_of_symbol(&target.symbol)?.open_symbol(name)))
+        Some(
+            count(resolver.open_symbol(name))
+                + outside.map_or(0, |r| count(r.outside_symbol(name))),
+        )
     }
 
     /// Restricts unresolved references to nearby files. Another nonlocal symbol with the

@@ -551,7 +551,6 @@ impl RecoveryFields {
         } else {
             format!("**/{glob}")
         };
-        let query = query.trim();
         let mut actions = std::mem::take(&mut self.next_actions);
         actions.insert(
             0,
@@ -655,7 +654,7 @@ impl RecoveryFields {
 
     /// Classifies an empty result and retains nonempty scope and index diagnostics.
     pub fn for_zero_hit(input: ZeroHitInput<'_>) -> Self {
-        let query = input.query.map(str::trim).filter(|value| !value.is_empty());
+        let query = input.query.filter(|value| !value.trim().is_empty());
         let scope = input.scope.filter(|scope| !scope.is_empty());
         let index = input.index.filter(|index| !index.is_empty());
         let tool = if input.tool.trim().is_empty() {
@@ -963,7 +962,6 @@ impl RecoveryFields {
 
     /// Literal query appears regex-shaped and returned zero hits.
     pub fn literal_looks_like_regex(query: &str) -> Self {
-        let query = query.trim();
         let suggested_next = vec![
             legacy_suggestion("search_text")
                 .with_query(query)
@@ -1350,7 +1348,6 @@ impl RecoveryFields {
 
     /// Scoped search returned zero; broaden path filters.
     pub fn scoped_miss(query: &str, path_regex: Option<&str>, path_class: Option<&str>) -> Self {
-        let query = query.trim();
         let mut scope_bits = Vec::new();
         if let Some(path_regex) = path_regex.filter(|value| !value.is_empty()) {
             scope_bits.push(format!("path_regex={path_regex:?}"));
@@ -1571,46 +1568,44 @@ impl RecoveryFields {
         recovery
     }
 
-    /// Multiple same-rank definition candidates require a tighter anchor.
-    pub fn disambiguation_required(query: Option<&str>) -> Self {
-        let mut suggested_next = vec![
-            legacy_suggestion("go_to_definition")
-                .with_reason("retry with path+line (and column) from target_selection.candidates"),
-            legacy_suggestion("search_symbol")
-                .with_reason("list candidate symbols before re-calling go_to_definition"),
-            legacy_suggestion("workspace")
-                .with_reason("if candidates span repos, adopt path or pass repository_id"),
-        ];
-        if let Some(query) = query.filter(|q| !q.trim().is_empty()) {
-            suggested_next.insert(
-                0,
-                legacy_suggestion("go_to_definition")
-                    .with_symbol(query)
-                    .with_reason("disambiguate by re-calling with path+line or repository_id for this symbol"),
-            );
-        }
+    /// Retrying a bare name can loop or silently select a different declaration.
+    pub fn disambiguation_required(candidates: &[crate::domain::model::SymbolMatch]) -> Self {
+        let actions = candidates
+            .iter()
+            .take(8)
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let column = row.column?;
+                Some(canonical_next_action(
+                    format!("candidate-{}", i + 1),
+                    NextActionRole::ResolveTarget,
+                    0,
+                    NextActionTarget::GoToDefinition(GoToDefinitionParams {
+                        repository_id: Some(row.repository_id.clone()),
+                        symbol: Some(row.symbol.clone()),
+                        path: Some(row.path.clone()),
+                        line: Some(row.line),
+                        column: Some(column),
+                        ..Default::default()
+                    }),
+                    format!(
+                        "choose the {} at {}:{}:{column}",
+                        row.kind, row.path, row.line
+                    ),
+                ))
+            });
         Self {
             error_code: Some("DISAMBIGUATION_REQUIRED".to_owned()),
-            message: Some(
-                "multiple same-rank candidates (possibly across attached repositories); pass path+line, stable_symbol_id, or repository_id."
-                    .to_owned(),
-            ),
+            message: Some("Multiple declarations match. Choose one before continuing.".to_owned()),
             correction_hint: Some(
-                "Inspect target_selection.candidates (including repository_id). Retry with path+line, stable_symbol_id, or repository_id. This is not a missing SCIP/precise-graph failure."
+                "Use the repository_id, path, line and column of one entry in target_selection.candidates. This is not a missing SCIP index."
                     .to_owned(),
             ),
-            related_tools: vec![
-                "go_to_definition".to_owned(),
-                "search_symbol".to_owned(),
-                "document_symbols".to_owned(),
-                "workspace".to_owned(),
-            ],
+            related_tools: vec!["go_to_definition".to_owned(), "search_symbol".to_owned()],
             zero_hit_reason: Some(ZeroHitReason::QueryMiss),
-            scope: None,
-            index: None,
             ..Self::default()
         }
-        .with_next_actions(legacy_actions(suggested_next))
+        .with_next_actions(actions)
     }
 
     /// Syntax inspection missing required line/column pair.
@@ -1858,7 +1853,7 @@ fn legacy_target(suggestion: &CanonicalActionDraft) -> Option<NextActionTarget> 
             ..WorkspaceParams::default()
         })),
         "search_text" => Some(NextActionTarget::SearchText(SearchTextParams {
-            query: non_empty(suggestion.query.as_deref())?,
+            query: suggestion.query.as_ref().filter(|q| !q.trim().is_empty())?.clone(),
             pattern_type: match suggestion.pattern_type.as_deref() {
                 Some("literal") => Some(SearchPatternType::Literal),
                 Some("regex") => Some(SearchPatternType::Regex),
@@ -1922,9 +1917,10 @@ fn broaden_path_regex_hint(path_regex: &str) -> Option<String> {
         return None;
     }
     if let Some(stripped) = trimmed.strip_prefix('^')
-        && let Some((head, _)) = stripped.split_once('/')
+        && let Some((head, tail)) = stripped.split_once('/')
         && !head.is_empty()
         && head != ".*"
+        && !matches!(tail, "" | ".*" | ".*$")
     {
         return Some(format!("^{head}/"));
     }
@@ -2651,6 +2647,15 @@ mod tests {
                 .iter()
                 .any(|next| next.path_regex.as_deref() == Some("^src/"))
         );
+        for scope in ["^src/", "^src/.*", "^src/.*$"] {
+            let retry = RecoveryFields::scoped_miss("catalog_entries", Some(scope), None);
+            assert!(
+                retry
+                    .suggested_next
+                    .iter()
+                    .all(|next| next.path_regex.is_none())
+            );
+        }
     }
 
     #[test]
@@ -2694,9 +2699,9 @@ mod tests {
     }
 
     #[test]
-    fn recovery_disambiguation_required_builder_is_actionable() {
-        let recovery = RecoveryFields::disambiguation_required(Some("Handler"));
-        assert_recovery_actionable(&recovery);
+    fn recovery_without_candidates_does_not_repeat_the_ambiguous_query() {
+        let recovery = RecoveryFields::disambiguation_required(&[]);
+        assert_recovery_descriptive_only(&recovery);
         assert_eq!(
             recovery.error_code.as_deref(),
             Some("DISAMBIGUATION_REQUIRED")

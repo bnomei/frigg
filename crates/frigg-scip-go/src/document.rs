@@ -238,6 +238,11 @@ pub(crate) fn write(
                 Target::Key(key) => {
                     what.implements = implemented.get(&key).map_or(&[], |keys| keys);
                     out.define(place.clone(), key, what);
+                    if own.alternatives.binary_search(&key).is_ok() {
+                        // A zero-width open marker at the definition signals incomplete
+                        // coverage without adding a use or obscuring the name under the cursor.
+                        out.open_as(place.start..place.start, what.name);
+                    }
                 }
                 Target::Local(number) => {
                     out.define(place.clone(), frigg_scip::Target::Local(number), what);

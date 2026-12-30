@@ -761,6 +761,24 @@ impl Project {
         (!all.is_empty()).then_some(all)
     }
 
+    /// A computed Livewire action can reach public methods on the owner, its parents and traits.
+    pub(crate) fn action_names(&self, class: Key, budget: &Budget) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        self.ancestors(self.number(class)?, budget, &mut |step| {
+            let declared = self.class(step.class);
+            if declared.entry.origin != Origin::Project || !budget.spend(declared.members.len()) {
+                return;
+            }
+            for member in &declared.members {
+                let facts = &member.facts;
+                if facts.is_action(facts.visibility) {
+                    names.push(facts.text.as_ref());
+                }
+            }
+        })?;
+        Some(names)
+    }
+
     /// Verify trait users by resolved identity, retaining one extra result to detect overflow.
     pub(crate) fn users(&self, used: Key, named: &[u32], budget: &Budget) -> Option<Vec<Key>> {
         let own = self.number(used)?;

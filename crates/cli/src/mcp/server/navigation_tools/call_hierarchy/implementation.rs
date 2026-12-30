@@ -198,6 +198,8 @@ impl FriggMcpServer {
                         &target.symbol,
                         target_corpus.as_ref(),
                         &target.root,
+                        graph.as_ref(),
+                        &precise_targets,
                     );
                     resolution_precision = Some("heuristic".to_owned());
                     fallback_reason = precise_matches

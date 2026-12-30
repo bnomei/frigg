@@ -3576,9 +3576,10 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
             "app/Cart.php",
             "<?php\nclass Cart {\n    public $total;\n    function total() { return $this->total; }\n}\n",
         ),
+        ("app/Views.php", "<?php Blade::directive('icon', $render);"),
         (
             "resources/views/cart.blade.php",
-            "@include('cart.summary')\n",
+            "@include('cart.summary')\n<span>@icon('cart')</span>\n",
         ),
         (
             "resources/views/cart/summary.blade.php",
@@ -3617,6 +3618,257 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
             let usage = &references.matches[0];
             assert_eq!((usage.path.as_str(), usage.line), (path, line));
             assert_eq!(usage.precision.as_deref(), Some("precise"));
+        }
+        for query in ["@icon", "icon"] {
+            let params = crate::mcp::types::SearchTextParams {
+                query: query.to_owned(),
+                path_regex: Some("^resources/views/".to_owned()),
+                ..Default::default()
+            };
+            let hit = runtime
+                .block_on(server.search_text(Parameters(params)))
+                .expect("search directive")
+                .0
+                .matches
+                .remove(0);
+            let target = hit.target_ref.expect("directive search target");
+            let params = GoToDefinitionParams {
+                target: Some(target),
+                ..Default::default()
+            };
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("follow directive")
+                .0;
+            assert_eq!(definition.matches.len(), 1, "{query}");
+            assert_eq!(definition.matches[0].path, "app/Views.php");
+        }
+    });
+}
+
+#[test]
+fn shorthand_reference_targets_preserve_the_selected_declaration() {
+    let source = "struct Globals {\n    durable: bool\n}\nfn config() -> Globals {\n    let durable = true\n    Globals { durable }\n}\n";
+    with_indexed_files(&[("main.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        for line in [2, 5] {
+            let params = FindReferencesParams {
+                path: Some("main.blood".to_owned()),
+                line: Some(line),
+                column: Some(column_of(source, line, "durable")),
+                include_definition: Some(false),
+                ..Default::default()
+            };
+            let references = runtime
+                .block_on(server.find_references(Parameters(params)))
+                .expect("references")
+                .0;
+            assert_eq!(references.matches.len(), 1);
+            let shared = &references.matches[0];
+            assert_eq!((shared.line, shared.column), (6, 15));
+            let params = GoToDefinitionParams {
+                target: shared.target_ref.clone(),
+                ..Default::default()
+            };
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("follow shorthand")
+                .0;
+            assert_eq!(definition.matches.len(), 1);
+            assert_eq!(definition.matches[0].line, line);
+            let impact = runtime
+                .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                    target: definition.matches[0].target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("inspect the selected declaration")
+                .0;
+            assert_eq!(impact.symbols.len(), 1);
+            assert_eq!(
+                impact.symbols[0].kind,
+                if line == 2 { "field" } else { "variable" }
+            );
+        }
+    });
+}
+
+#[test]
+fn go_build_coverage_applies_only_to_the_alternate_declaration() {
+    let files = [
+        ("go.mod", "module example.org/app\n"),
+        ("notify_linux.go", "package app\nfunc Stop() {}\n"),
+        ("notify_windows.go", "package app\nfunc Stop() {}\n"),
+        ("notify.go", "package app\nfunc run() { Stop() }\n"),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        for (path, mode, uses) in [
+            ("notify_linux.go", NavigationMode::Precise, 1),
+            ("notify_windows.go", NavigationMode::PrecisePartial, 0),
+        ] {
+            let references = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    path: Some(path.to_owned()),
+                    line: Some(2),
+                    column: Some(6),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("follow build-specific declaration")
+                .0;
+            assert_eq!(references.mode, mode, "{path}");
+            assert_eq!(references.total_matches, uses, "{path}");
+        }
+    });
+}
+
+#[test]
+fn typescript_method_and_destructured_binding_keep_distinct_callers() {
+    let source = concat!(
+        "interface Registry { mount(): void; }\n",
+        "function build(): Registry {\n",
+        "  return {\n",
+        "    mount() {}\n",
+        "  };\n",
+        "}\n",
+        "function run() {\n",
+        "  const { mount } = build();\n",
+        "  mount();\n",
+        "}\n",
+        "function direct(reg: Registry) { reg.mount(); }\n",
+    );
+    with_indexed_files(&[("app.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let binding = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("app.ts".to_owned()),
+                line: Some(9),
+                column: Some(3),
+                ..Default::default()
+            })))
+            .expect("locate destructured method")
+            .0;
+        assert_eq!(binding.matches[0].line, 8);
+        let methods = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "mount".to_owned(),
+                ..Default::default()
+            })))
+            .expect("search for method")
+            .0;
+        let implementation = methods
+            .matches
+            .iter()
+            .find(|hit| hit.line == 4)
+            .expect("method");
+        for (target, line) in [
+            (binding.matches[0].target_ref.clone(), 9),
+            (implementation.target_ref.clone(), 11),
+        ] {
+            let calls = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    target,
+                    ..Default::default()
+                })))
+                .expect("follow result target")
+                .0;
+            assert_eq!(calls.mode, NavigationMode::Precise);
+            assert_eq!(calls.matches.len(), 1);
+            assert_eq!(calls.matches[0].call_line, Some(line));
+        }
+    });
+}
+
+#[test]
+fn overload_signatures_and_body_share_only_their_own_callers() {
+    let source = "export class Client {\n  send(x: string): void;\n  send(x: number): void;\n  send(x: string | number) {}\n  run() { this.send(3); }\n}\n";
+    let unrelated = "class Other { send() {} run() { this.send(); } }\n";
+    with_indexed_files(
+        &[("client.ts", source), ("other.ts", unrelated)],
+        |server| {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+            let search = SearchSymbolParams {
+                query: "send".to_owned(),
+                path_regex: Some("^client[.]ts$".to_owned()),
+                ..Default::default()
+            };
+            let hits = runtime
+                .block_on(server.search_symbol(Parameters(search)))
+                .expect("search overloads")
+                .0
+                .matches;
+            assert_eq!(hits.len(), 3);
+            for hit in hits {
+                let params = FindReferencesParams {
+                    target: hit.target_ref,
+                    include_definition: Some(false),
+                    ..Default::default()
+                };
+                let references = runtime
+                    .block_on(server.find_references(Parameters(params)))
+                    .expect("follow overload")
+                    .0
+                    .matches;
+                assert_eq!(references.len(), 1, "declaration on line {}", hit.line);
+                assert_eq!(
+                    (references[0].path.as_str(), references[0].line),
+                    ("client.ts", 5)
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn nim_operator_search_targets_keep_their_own_overload() {
+    let source = concat!(
+        "type TagRef = object\n",
+        "type Node = object\n",
+        "func `$`*(self: TagRef): string = \"tag\"\n",
+        "func `$`*(self: Node): string = \"node\"\n",
+        "func show(self: TagRef): string = $self\n",
+        "func show(self: Node): string = $self\n",
+    );
+    with_indexed_files(&[("tag.nim", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let search = SearchSymbolParams {
+            query: "$".to_owned(),
+            path_regex: Some("^tag[.]nim$".to_owned()),
+            ..Default::default()
+        };
+        let hits = runtime
+            .block_on(server.search_symbol(Parameters(search)))
+            .expect("search operator overloads")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            assert_eq!((hit.symbol.as_str(), hit.column), ("`$`", Some(1)));
+            let params = FindReferencesParams {
+                target: hit.target_ref.clone(),
+                include_definition: Some(false),
+                ..Default::default()
+            };
+            let references = runtime
+                .block_on(server.find_references(Parameters(params)))
+                .expect("follow operator target")
+                .0
+                .matches;
+            assert_eq!(references.len(), 1);
+            assert_eq!(references[0].line, hit.line + 2);
+            assert_eq!(references[0].precision.as_deref(), Some("precise"));
+            let params = GoToDefinitionParams {
+                target: hit.target_ref,
+                ..Default::default()
+            };
+            let definitions = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("locate operator name")
+                .0
+                .matches;
+            assert_eq!(definitions.len(), 1);
+            assert_eq!((definitions[0].line, definitions[0].column), (hit.line, 7));
+            assert_eq!(definitions[0].precision.as_deref(), Some("precise"));
         }
     });
 }
@@ -4060,7 +4312,9 @@ fn a_place_is_not_answered_precisely_from_another_language() {
         let definition = |symbol: &str, line: usize| json!({"symbol": symbol, "range": [line, 5, 9], "symbol_roles": 1});
         let go_index = json!({"documents": [{
             "relative_path": "wire.go",
-            "occurrences": [definition("go word().", 1), definition("go read().", 2), definition("local 1", 3)],
+            "occurrences": [definition("go word().", 1), definition("go read().", 2),
+                {"symbol": "local 1", "range": [3, 5, 10], "symbol_roles": 1},
+                {"symbol": "local 1", "range": [4, 5, 10]}],
             "symbols": [{"symbol": "go word().", "display_name": "word", "kind": "function"},
                 {"symbol": "go read().", "display_name": "read", "kind": "function"},
                 {"symbol": "local 1", "display_name": "tally", "kind": "variable"}],
@@ -4074,7 +4328,7 @@ fn a_place_is_not_answered_precisely_from_another_language() {
             ("src/lib.rs", rust),
             (
                 "wire.go",
-                "package wire\nfunc word() {}\nfunc read() {}\nvar  tally = 1\n",
+                "package wire\nfunc word() {}\nfunc read() {\n\tvar tally = 1\n\t_ = tally\n}\n",
             ),
             (".frigg/scip/go.json", &go_index.to_string()),
             (".frigg/precise.json", WITHOUT_TYPESCRIPT),
@@ -4729,6 +4983,20 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                 let listed = selection["candidates"]
                     .as_array()
                     .expect("there are candidates");
+                if tool == "go_to_definition" {
+                    let actions = answer["next_actions"]
+                        .as_array()
+                        .expect("candidate choices")
+                        .iter()
+                        .filter(|action| action["tool"] == "go_to_definition")
+                        .collect::<Vec<_>>();
+                    assert_eq!(actions.len(), listed.len(), "{}", answer["next_actions"]);
+                    for (action, candidate) in actions.iter().zip(listed) {
+                        for key in ["repository_id", "symbol", "path", "line", "column"] {
+                            assert_eq!(action["arguments"][key], candidate[key], "{key}");
+                        }
+                    }
+                }
                 let listed = listed.iter().map(|row| json!([row["line"], row["column"]]));
                 assert_eq!(
                     listed.collect::<Vec<_>>(),

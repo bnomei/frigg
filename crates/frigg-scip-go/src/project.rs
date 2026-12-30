@@ -181,6 +181,8 @@ written! {
         pub(crate) constraint: Text,
         /// Also declared in another package file, possibly in another build.
         pub(crate) shared: Vec<Name>,
+        /// Sorted keys of build variants that can miss references from shared files.
+        pub(crate) alternatives: Vec<Key>,
         /// Import targets in source order.
         pub(crate) imports: Vec<Imported>,
         /// Flattened declaration keys in source order, with placeholders for blank names.
@@ -989,6 +991,7 @@ impl Project {
                 is_test,
                 constraint,
                 shared: Vec::new(),
+                alternatives: Vec::new(),
                 imports: all,
                 keys: Vec::with_capacity(count_names(file)),
                 literals: Vec::new(),
@@ -1005,6 +1008,7 @@ impl Project {
         let Self {
             code,
             files,
+            constraints,
             scopes,
             methods,
             method_names,
@@ -1068,9 +1072,6 @@ impl Project {
             for candidate in candidates {
                 files[candidate.file as usize].shared.push(*name);
             }
-        }
-        for file in &mut *files {
-            file.shared.sort_unstable();
         }
         for (number, (_, file)) in code.iter().enumerate() {
             let info = &mut files[number];
@@ -1144,6 +1145,34 @@ impl Project {
         method_names
             .values_mut()
             .for_each(|names| names.sort_unstable());
+
+        // Portable callers prefer the usual build. A different build's declaration can
+        // therefore miss uses, even when every caller resolved. Compare only candidates
+        // in the same package and, for methods, on the same receiver.
+        let world = |file: &FileInfo| constraints[&file.constraint].1.as_ref();
+        let groups = scopes.values().chain(methods.values());
+        for candidates in groups.filter(|all| all.len() > 1) {
+            if !budget.spend(candidates.len()) {
+                return;
+            }
+            let mut builds = candidates
+                .iter()
+                .filter_map(|c| world(&files[c.file as usize]));
+            let Some(first) = builds.next() else { continue };
+            if builds.all(|other| other == first) {
+                continue;
+            }
+            for candidate in candidates {
+                let file = &mut files[candidate.file as usize];
+                if world(file).is_some_and(|build| *build != World::USUAL) {
+                    file.alternatives.push(candidate.key);
+                }
+            }
+        }
+        for file in files {
+            file.shared.sort_unstable();
+            file.alternatives.sort_unstable();
+        }
     }
 
     fn add_interfaces(&mut self, budget: &Budget) {

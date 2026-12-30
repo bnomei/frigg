@@ -31,6 +31,8 @@ frigg_scip::stored! {
         InnerType { of: Key, name: Name },
         /// A type exposed by an explicitly imported dotted module.
         DottedType { file: Name, path: Vec<Name> },
+        /// An exported top-level value, not a method on a type.
+        DottedValue { file: Name, path: Vec<Name> },
         Definition(Key),
         Value { file: Name, around: Option<Key>, name: Name },
         Member { of: Key, name: Name },
@@ -138,8 +140,8 @@ struct File {
     keys: Vec<(Name, Key)>,
     imports: Vec<Import>,
     places: Vec<Place>,
-    /// Package-relative module paths from older Roc, not nested types.
-    dotted: FxHashMap<Vec<Name>, u32>,
+    /// Package-relative module paths from older Roc. Conflicting imports have no target.
+    dotted: FxHashMap<Vec<Name>, Option<u32>>,
     exports: FxHashSet<Name>,
     /// Module type and nested types for each import path.
     imported: Vec<Vec<Found>>,
@@ -236,22 +238,28 @@ impl Project {
         for (number, source) in sources.iter().enumerate() {
             let imports = source.facts.iter().flat_map(|facts| &facts.imports);
             let file = &mut project.files[number];
-            for import in imports {
-                let place = modules.import(number as u32, import);
-                if place == Place::Unknown
-                    && let Some(target) = modules.dotted(number as u32, import)
-                    && budget.spend(import.nested.len())
-                {
-                    let first = Name::of(&import.module);
-                    let path = std::iter::once(first).chain(import.nested.iter().copied());
-                    file.dotted.insert(path.collect(), target);
-                }
-                file.places.push(place);
-            }
-            project.files[number].owner = match modules.owners(number as u32) {
+            file.owner = match modules.owners(number as u32) {
                 [owner] => Some(*owner),
                 _ => None,
             };
+            for import in imports {
+                let mut place = modules.import(number as u32, import);
+                if import.dotted.is_some() && budget.spend(1 + import.nested.len()) {
+                    let target = modules.dotted(number as u32, file.owner, import, place);
+                    let first = Name::of(&import.module);
+                    let path = std::iter::once(first).chain(import.nested.iter().copied());
+                    let entry = file.dotted.entry(path.collect()).or_insert(target);
+                    if *entry != target {
+                        *entry = None;
+                    }
+                    if import.nested.is_empty()
+                        && let Some(target) = target
+                    {
+                        place = Place::File(target);
+                    }
+                }
+                file.places.push(place);
+            }
             project.files[number].platform = modules.platform(number as u32);
             if let Some(header) = source
                 .facts
@@ -649,16 +657,16 @@ impl Project {
         Found::Unknown
     }
 
-    fn dotted_type(&self, file: u32, path: &[Name], budget: &Budget) -> Option<u32> {
+    fn dotted(&self, file: u32, path: &[Name], space: Space, budget: &Budget) -> Option<u32> {
         let (name, module) = path.split_last()?;
         if !budget.spend(path.len()) {
             return None;
         }
-        let target = *self.files[file as usize].dotted.get(module)?;
-        if !self.files[target as usize].exports.contains(name) {
+        let target = self.files[file as usize].dotted.get(module).copied()??;
+        if !self.files[target as usize].exports.contains(name) || self.is_uncertain(target, *name) {
             return None;
         }
-        self.entry(Around::File(target), Space::Type, *name)
+        self.entry(Around::File(target), space, *name)
     }
 
     fn type_at(&self, from: From, path: &[Name], budget: &Budget) -> Found {
@@ -669,13 +677,15 @@ impl Project {
             true => self.type_from(from, *first, budget),
             // In a qualified type path the module name takes precedence.
             false => match self.module_type(Place::File(from.file)) {
+                // `Wire : Wire.Wire` can refer to the imported module, not the alias itself.
+                Found::Type(ty) if Some(ty) == from.besides => self.type_from(from, *first, budget),
                 Found::Unknown => self.type_from(from, *first, budget),
                 module => module,
             },
         };
         if found == Found::Unknown && path.len() >= 3 {
             return self
-                .dotted_type(from.file, path, budget)
+                .dotted(from.file, path, Space::Type, budget)
                 .map_or(Found::Unknown, Found::Type);
         }
         for name in others {
@@ -1014,8 +1024,15 @@ impl Project {
                 file: path,
                 path: names,
             } => {
-                let number = self.dotted_type(file(path)?, names, budget)?;
+                let number = self.dotted(file(path)?, names, Space::Type, budget)?;
                 Answer::Type(self.type_answer(Found::Type(number)))
+            }
+            Question::DottedValue {
+                file: path,
+                path: names,
+            } => {
+                let number = self.dotted(file(path)?, names, Space::Value, budget)?;
+                Answer::Value(self.value_answer(number, budget))
             }
             Question::InnerType { of, name } => {
                 let around = Found::Type(*self.by_key.get(of)?);

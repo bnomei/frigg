@@ -273,7 +273,8 @@ impl<'p> Coder<'_, '_, 'p> {
 
     // Choosing.
 
-    fn places(
+    /// Map arguments to parameters before comparing types, accounting for defaults and varargs.
+    pub(super) fn places(
         &self,
         found: &Candidate<'p>,
         calling: &Calling,
@@ -2152,22 +2153,30 @@ impl<'p> Coder<'_, '_, 'p> {
             Some((class, args)) => self.view.own_members(*class, args, name.name),
             None => Candidates::default(),
         };
-        match self.choose_constructor(&found, &calling) {
+        let choice = self.choose_constructor(&found, &calling);
+        let is_java_super = construct.what == Constructed::Super && !self.view.is_kotlin();
+        let link = match &choice {
+            Choice::One(found) => self.view.link_to_member(found.key),
+            _ => match class.and_then(|(class, _)| self.view.info(class)) {
+                // With only `implements`, Java calls Object's constructor.
+                Some(info) if is_java_super && info.kind == ClassKind::Interface => Link::Outside,
+                Some(info) if !info.is_std => Link::Open,
+                _ => otherwise,
+            },
+        };
+        // Unlike a class name, Java's `super` has no separate type occurrence.
+        if is_java_super || link != Link::Outside && !matches!(choice, Choice::None) {
+            self.say(name.span, link);
+        }
+        match choice {
             Choice::One(found) => {
-                self.say_constructor(name.span, &found);
                 self.apply(&found, None, &calling);
             }
             Choice::Open(among) => {
-                if let Some((class, _)) = &class {
-                    self.say_open_constructor(name.span, *class);
-                }
                 self.apply_any(&among, &calling);
             }
             Choice::None => {
-                self.last = match class {
-                    Some((class, _)) if !self.view.is_std(class) => Link::Open,
-                    _ => otherwise,
-                };
+                self.last = link;
                 self.loose(&calling);
             }
         }

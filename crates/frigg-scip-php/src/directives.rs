@@ -6,10 +6,11 @@ use frigg_syntax::Node;
 use crate::Php;
 use crate::blade::{DIRECTIVE, Template};
 use crate::body::Body;
+use crate::facts::{ClassKind, Space};
 use crate::lower::{literal, literal_place};
 use crate::project::{Answer, Origin, Question};
 use crate::syntax::{Kind, NodeExt, Span};
-use crate::templates::{SetupKind, values};
+use crate::templates::{SetupKind, values, view_name};
 use crate::types::{Ty, class_name};
 use crate::view::{Choice, ProjectView};
 
@@ -17,11 +18,8 @@ const COMPONENT: usize = 64;
 
 impl<'v> ProjectView<'v, '_> {
     fn template(&self, name: &str) -> Choice<Key> {
-        // `/` is the same as `.`, but not in a namespace.
-        let start = name.find("::").map_or(0, |at| at + 2);
-        let name = name[..start].to_owned() + &name[start..].replace('/', ".");
         let question = Question::Template {
-            name: Name::of(&name),
+            name: view_name(name),
             from: self.path,
         };
         match self.ask(question) {
@@ -100,6 +98,27 @@ impl<'v> ProjectView<'v, '_> {
             }
         }
         found
+    }
+
+    /// Resolve the actual PHP method, including trait precedence and visibility adaptations.
+    /// Livewire does not dispatch arbitrary PHPDoc or mixin methods as actions.
+    fn action(&self, owners: &[Key], name: &str) -> Option<Key> {
+        let &[of] = owners else { return None };
+        let question = Question::Inherited {
+            of,
+            space: Space::Method,
+            name: class_name(name),
+        };
+        let Answer::Inherited(method) = self.ask(question)? else {
+            return None;
+        };
+        let found = method.found.as_ref()?;
+        (!method.is_open
+            && !found.is_unsure
+            && found.origin == Origin::Project
+            && matches!(found.kind, ClassKind::Class | ClassKind::Trait)
+            && found.member.facts.is_action(found.visibility))
+        .then_some(found.member.key)
     }
 
     /// Resolve `<x-name>` in Laravel class and template precedence order.
@@ -198,6 +217,30 @@ pub(crate) fn link_components(
         match view.livewire(source.get(place.clone()).unwrap_or("")) {
             Choice::One(key) => out.refer(place.clone(), key),
             _ => out.open(place.clone()),
+        }
+    }
+    if template.actions.is_empty() && template.dynamic_action.is_none() {
+        return;
+    }
+    let owners = match view.ask(Question::LivewireOwners(view.path)) {
+        Some(Answer::Owners(owners)) => owners,
+        _ => &[],
+    };
+    for place in &template.actions {
+        match view.action(owners, &source[place.clone()]) {
+            Some(key) => out.refer(place.clone(), key),
+            None => out.open(place.clone()),
+        }
+    }
+    // A computed method has no literal spelling. Keep reverse results partial without
+    // creating a definite reference to any of the possible declarations.
+    if let Some(place) = &template.dynamic_action {
+        for &owner in owners {
+            if let Some(Answer::ActionNames(names)) = view.ask(Question::ActionNames(owner)) {
+                for name in &*names {
+                    out.open_as(place.clone(), name);
+                }
+            }
         }
     }
 }

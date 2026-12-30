@@ -48,6 +48,10 @@ stored! {
         /// Model or factory paired by naming convention.
         Counterpart(Key),
         Template { name: Name, from: Name },
+        /// Components returning this physical Blade file, not merely sharing its basename.
+        LivewireOwners(Name),
+        /// Potential targets of a dynamically computed action name.
+        ActionNames(Key),
         Directive { name: Name, from: Name },
         /// Registration visible from `from`. An empty class prefix requests the app namespace.
         Setup { kind: SetupKind, name: Name, from: Name },
@@ -73,6 +77,8 @@ written! {
         Bindings(Rc<Bindings>),
         Alias(Name),
         Template(Key),
+        Owners(&'p [Key]),
+        ActionNames(Rc<Vec<&'p str>>),
         Directive(Key),
         Text(&'p str),
         /// Multiple files declare the name; selection needs the requesting file.
@@ -190,6 +196,7 @@ pub struct Project {
     below: FxHashMap<Name, Vec<u32>>,
     autoload: Autoload,
     templates: Templates,
+    livewire_owners: FxHashMap<u32, SmallVec<[Key; 1]>>,
     /// Basenames of unreadable files are potential class names under PSR autoloading.
     unknown: FxHashSet<Name>,
     /// An unreadable provider could register arbitrary component names.
@@ -238,6 +245,7 @@ impl Project {
         let mut project = Self::default();
         let mut manifests = Vec::new();
         let mut setups = Vec::new();
+        let mut renders = Vec::new();
         // Keep built-ins and project polyfills in distinct SCIP packages.
         let packages = [symbols.package("php"), symbols.package("")];
         let mut namespaces = FxHashMap::default();
@@ -279,6 +287,7 @@ impl Project {
             if let Some(mut code) = code {
                 let own = std::mem::take(&mut code.setups).into_iter();
                 setups.extend(own.map(|setup| (file, setup)));
+                renders.extend(code.renders.drain(..).map(|pair| (file, pair)));
                 let package = packages[usize::from(file > LARAVEL)];
                 let mut namespace = |symbols: &mut Symbols, name: &str| {
                     let Some(end) = name.rfind('\\') else {
@@ -323,6 +332,33 @@ impl Project {
         project.autoload = Autoload::new(manifests.into_iter());
         project.templates =
             Templates::new(&project.paths, setups, &project.autoload, symbols, budget);
+        // Resolve from the renderer's scope, including configured roots and package overrides.
+        let component = class_name("Livewire\\Component");
+        for (file, (class, view)) in renders {
+            let path = &project.paths[file as usize];
+            if !budget.spend(8 + path.len() / 16) {
+                break;
+            }
+            let Some(Ok((_, target))) = project.templates.template(view, (file, path), budget)
+            else {
+                continue;
+            };
+            if of_tests(path).is_some_and(|base| !project.paths[target as usize].starts_with(base))
+            {
+                continue;
+            }
+            let Some(Answer::Class(owner)) = project.global(Global::Class, class) else {
+                continue;
+            };
+            let key = owner.key;
+            if !owner.others.is_empty() || project.is_a(key, component, budget) != Some(true) {
+                continue;
+            }
+            let owners = project.livewire_owners.entry(target).or_default();
+            if owners.last() != Some(&key) {
+                owners.push(key);
+            }
+        }
         project
     }
 
@@ -793,7 +829,20 @@ impl Project {
             Question::Template { name, from } => {
                 let (number, _) = self.files.get(&from)?;
                 let path = self.paths.get(*number as usize)?;
-                self.templates.template(name, (*number, path), budget)
+                Some(
+                    match self.templates.template(name, (*number, path), budget)? {
+                        Ok((key, _)) => Answer::Template(key),
+                        Err(()) => Answer::Unclear,
+                    },
+                )
+            }
+            Question::LivewireOwners(path) => {
+                let (number, _) = self.files.get(&path)?;
+                Some(Answer::Owners(self.livewire_owners.get(number)?))
+            }
+            Question::ActionNames(of) => {
+                let names = self.action_names(of, budget)?;
+                Some(Answer::ActionNames(Rc::new(names)))
             }
             Question::Directive { name, from } => {
                 let candidates = self.directives.get(&name)?;

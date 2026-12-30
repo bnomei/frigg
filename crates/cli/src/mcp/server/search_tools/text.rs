@@ -529,10 +529,7 @@ impl FriggMcpServer {
             .pattern_type
             .clone()
             .unwrap_or(SearchPatternType::Literal);
-        let query = match pattern_type {
-            SearchPatternType::Regex => params.query.clone(),
-            SearchPatternType::Literal => params.query.trim().to_owned(),
-        };
+        let query = params.query.clone();
         let ignore_case = params.ignore_case == Some(true) || params.case_sensitive == Some(false);
         let word = params.word == Some(true);
         if !ignore_case && !word {

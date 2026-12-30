@@ -3516,6 +3516,96 @@ async fn navigation_find_implementations_falls_back_to_symbol_impl_heuristic() {
 }
 
 #[tokio::test]
+async fn navigation_find_implementations_rejects_rust_namesake_with_precise_receiver() {
+    let workspace_root = temp_workspace_root("navigation-implementations-rust-receiver");
+    let src = workspace_root.join("src");
+    fs::create_dir_all(&src).expect("source directory");
+    fs::write(src.join("props.rs"), "pub struct ColorInput;\n").expect("properties fixture");
+    fs::write(
+        src.join("widget.rs"),
+        "use crate::props::ColorInput as Props;\n\
+         pub struct ColorInput<'a> { props: &'a Props }\n\
+         impl<'a> ColorInput<'a> {}\n\
+         pub struct Plain;\n\
+         impl Plain {}\n",
+    )
+    .expect("widget fixture");
+    // Both types are indexed, but only the generic impl has a receiver occurrence.
+    write_scip_fixture(
+        &workspace_root,
+        "receivers.json",
+        r#"{
+          "documents": [
+            {
+              "relative_path": "src/props.rs",
+              "occurrences": [
+                { "symbol": "scip-rust pkg props#ColorInput", "range": [0, 11, 21], "symbol_roles": 1 }
+              ],
+              "symbols": [
+                { "symbol": "scip-rust pkg props#ColorInput", "display_name": "ColorInput", "kind": "struct" }
+              ]
+            },
+            {
+              "relative_path": "src/widget.rs",
+              "occurrences": [
+                { "symbol": "scip-rust pkg props#ColorInput", "range": [0, 18, 28], "symbol_roles": 2 },
+                { "symbol": "scip-rust pkg widget#ColorInput", "range": [1, 11, 21], "symbol_roles": 1 },
+                { "symbol": "scip-rust pkg props#ColorInput", "range": [1, 39, 44], "symbol_roles": 8 },
+                { "symbol": "scip-rust pkg widget#ColorInput", "range": [2, 9, 19], "symbol_roles": 8 },
+                { "symbol": "scip-rust pkg widget#Plain", "range": [3, 11, 16], "symbol_roles": 1 }
+              ],
+              "symbols": [
+                { "symbol": "scip-rust pkg widget#ColorInput", "display_name": "ColorInput", "kind": "struct" },
+                { "symbol": "scip-rust pkg widget#Plain", "display_name": "Plain", "kind": "struct" }
+              ]
+            }
+          ]
+        }"#,
+    );
+    let server = server_for_workspace_root(&workspace_root).await;
+    for (name, path, expected) in [
+        ("ColorInput", "props.rs", None),
+        ("ColorInput", "widget.rs", Some(3)),
+        ("Plain", "widget.rs", Some(5)),
+    ] {
+        let search = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: name.to_owned(),
+                path_regex: Some(format!("{path}$")),
+                ..Default::default()
+            }))
+            .await
+            .expect("find struct declarations")
+            .0;
+        let target = search
+            .matches
+            .iter()
+            .find(|row| row.kind == "struct" && row.symbol == name)
+            .and_then(|row| row.target_ref.clone())
+            .expect("search should identify the requested struct");
+        let response = server
+            .find_implementations(Parameters(FindImplementationsParams {
+                target: Some(target),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("find implementations of the selected struct")
+            .0;
+        let sites = response
+            .matches
+            .iter()
+            .map(|row| (row.path.as_str(), row.line));
+        assert!(
+            sites.eq(expected.map(|line| ("src/widget.rs", line))),
+            "{name} in {path}: {:?}",
+            response.matches
+        );
+    }
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn navigation_find_implementations_reports_missing_precise_matches_when_php_symbols_lack_relationships()
  {
     let workspace_root = temp_workspace_root("navigation-implementations-php-missing-edges");
@@ -5653,6 +5743,48 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
     serde_json::from_value::<ImpactSectionResult>(wire.clone()).expect("bounded proofs round-trip");
     wire["proof_targets_truncated"] = false.into();
     assert!(serde_json::from_value::<ImpactSectionResult>(wire).is_err());
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
+async fn impact_bundle_pages_large_sections_with_executable_continuations() {
+    let root = fresh_fixture_root("impact-bundle-many-calls");
+    let calls = (0..300)
+        .map(|n| format!("fn caller_{n}() {{ greeting(); }}\n"))
+        .collect::<String>();
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("fn greeting() {{}}\n{calls}"),
+    )
+    .expect("source");
+    let server = server_for_workspace_root(&root).await;
+    let impact = server
+        .impact_bundle(Parameters(ImpactBundleParams {
+            symbol: "greeting".into(),
+            ..Default::default()
+        }))
+        .await
+        .expect("large impact")
+        .0;
+    assert!(serde_json::to_vec(&impact).expect("wire response").len() < 256 * 1024);
+    assert!(impact.references_completeness.truncated);
+    assert_eq!(impact.references_completeness.total, Some(300));
+    let next = impact
+        .recovery
+        .next_actions
+        .iter()
+        .find_map(|a| match &a.target {
+            NextActionTarget::FindReferences(params) => Some(params.clone()),
+            _ => None,
+        })
+        .expect("next reference page");
+    let page = server
+        .find_references(Parameters(next))
+        .await
+        .expect("continue")
+        .0;
+    assert_eq!(page.completeness.total, Some(300));
+    assert_eq!(page.matches[0].line, impact.references.len() + 2);
     cleanup_workspace_root(&root);
 }
 

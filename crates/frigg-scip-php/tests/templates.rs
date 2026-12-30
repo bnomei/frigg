@@ -384,6 +384,113 @@ Livewire::component('form', $class); Livewire::component('lost', \Vendor\Lost::c
     }
 }
 
+#[test]
+fn livewire_actions_share_method_symbols_and_follow_render_edits() {
+    let comments = "app/Http/Livewire/Comments.php";
+    let sort = "app/Traits/LivewireSort.php";
+    let view = "resources/views/livewire/comments.blade.php";
+    let source = r"<?php namespace App\Http\Livewire;
+use Livewire\Component;
+use App\Traits\LivewireSort;
+class Comments extends Component {
+    use LivewireSort, \Livewire\WithPagination;
+    final public function postComment() {}
+    final public function loadMore() {}
+    final public function render(): \Illuminate\Contracts\View\View {
+        return view('livewire.comments', ['comments' => []]);
+    }
+}";
+    let template = r#"        <form wire:submit="postComment"></form>
+<button title="Ö" wire:click.prevent = '  loadMore  '></button>
+                        <th wire:click="sortBy('created_at')"></th>"#;
+    let mut files = [
+        (comments, source),
+        (sort, r"<?php namespace App\Traits; trait LivewireSort { final public function sortBy(string $field) {} }"),
+        (view, template),
+    ]
+    .map(|(path, text)| (path.to_owned(), text.to_owned()))
+    .into();
+    let run = check::run(&Php, &files, None);
+    let doc = &run.documents[view];
+    let wanted = [
+        (comments, "postComment"),
+        (comments, "loadMore"),
+        (sort, "sortBy"),
+    ];
+    let references = &doc.occurrences[1..]; // Omit the file definition.
+    assert_eq!(references.len(), wanted.len());
+    for (line, (path, name)) in wanted.into_iter().enumerate() {
+        let php = &run.documents[path];
+        let reference = references[line];
+        let symbol = &doc.symbols[reference.symbol as usize];
+        assert!(!reference.is_definition);
+        assert!(
+            php.declarations
+                .iter()
+                .any(|d| { d.name == name && &php.symbols[d.symbol as usize] == symbol })
+        );
+        let text = template.lines().nth(line).expect(name);
+        let start = text.find(name).expect(name);
+        assert_eq!(reference.place.start_line, line as u32);
+        assert_eq!(reference.place.start_column, start as u32);
+        assert_eq!(reference.place.end_column, (start + name.len()) as u32);
+    }
+    // A competing renderer invalidates the unchanged Blade file, even for unique method names.
+    let other = r"<?php class Another extends \Livewire\Component {
+        function render() { return view('livewire/comments'); }
+    }";
+    files.insert("app/Another.php".into(), other.into());
+    let shared = check::run(&Php, &files, Some(&run));
+    let symbols = &shared.documents[view].symbols;
+    assert!(!symbols.iter().any(|s| s.ends_with("().")));
+    for name in ["postcomment", "loadmore", "sortby"] {
+        assert!(symbols.contains(&format!("frigg open php . {name}.")));
+    }
+    files.insert(
+        "app/Another.php".into(),
+        other.replace("livewire/comments", "other"),
+    );
+    let changed = check::run(&Php, &files, Some(&shared));
+    assert_eq!(changed.documents[view], run.documents[view]);
+}
+
+#[test]
+fn livewire_actions_require_a_public_method_and_a_real_component_owner() {
+    expect(&[
+        (
+            "app/Livewire/Panel.php",
+            r"namespace App\Livewire;
+trait Actions { function apply() {} }
+class Panel extends \Livewire\Component {
+    use Actions;
+    function save() {}
+    protected function hidden() {}
+    private function secret() {}
+    public static function util() {}
+    function other() { return view('livewire.panel'); }
+    function render() {
+        $callback = function () { return view('livewire.panel'); };
+        return view('custom.form');
+    }
+}
+class Ordinary { function save() {} function render() { return view('livewire.panel'); } }",
+        ),
+        (
+            "resources/views/custom/form.blade.php",
+            r#"<button wire:click="save({{ $id }})" /> {{--= App/Livewire/Panel#save(). --}}
+<input wire:keydown.enter="apply()" /> {{--= App/Livewire/Actions#apply(). --}}
+<div wire:model.live="save" wire:target="save" wire:click="$refresh" /> {{--= --}}
+<!-- <button wire:click="save" /> --> <script>'<button wire:click="save" />'</script> {{--= --}}
+<div wire:click="hidden" wire:submit="secret" wire:init="util" /> {{--= hidden? secret? util? --}}
+<button wire:click="{{ $action }}" /> {{--= apply?|other?|save? --}}"#,
+        ),
+        (
+            "resources/views/livewire/panel.blade.php",
+            r#"<button wire:click="save" /> {{--= save? --}}"#,
+        ),
+    ]);
+}
+
 /// Template columns count source bytes, including multibyte prefixes.
 #[test]
 fn places_are_those_of_the_template() {

@@ -24,7 +24,8 @@ struct SelectedNavigationLocationArgs {
     precision: Option<String>,
 }
 
-struct DefinitionCursor {
+struct DefinitionCursor<'a> {
+    corpora: &'a [Arc<RepositorySymbolCorpus>],
     path: String,
     line: usize,
     column: Option<usize>,
@@ -72,20 +73,38 @@ impl FriggMcpServer {
         }
     }
 
-    fn route_helper_definition_matches(
+    fn php_helper_definition_matches(
         corpora: &[Arc<RepositorySymbolCorpus>],
-        route_name: &str,
+        helper: NavigationPhpHelperKind,
+        name: &str,
         include_follow_up_structural: bool,
-        limit: usize,
     ) -> Vec<NavigationLocation> {
-        if route_name.is_empty() || route_name.contains(['\n', '\r', '*']) {
+        if name.is_empty() || name.contains(['\n', '\r', '*']) {
             return Vec::new();
         }
+        let (kind, translation) = match helper {
+            NavigationPhpHelperKind::Route => ("route", None),
+            NavigationPhpHelperKind::Translation => {
+                let Some((group, item)) = name.split_once('.') else {
+                    return Vec::new();
+                };
+                if group.is_empty() || group.contains(['/', '\\', ':']) || item.is_empty() {
+                    return Vec::new();
+                }
+                ("translation", Some((format!("{group}.php"), item)))
+            }
+            _ => return Vec::new(),
+        };
 
         let mut matches = Vec::new();
         for corpus in corpora {
             let mut corpus_matches = Vec::new();
             for path in &corpus.source_paths {
+                if let Some((file, _)) = &translation
+                    && !path.ends_with(file)
+                {
+                    continue;
+                }
                 if supported_language_for_path(path, LanguageCapability::StructuralSearch)
                     != Some(SymbolLanguage::Php)
                 {
@@ -93,7 +112,17 @@ impl FriggMcpServer {
                 }
 
                 let relative_path = Self::relative_display_path(&corpus.root, path);
-                if !relative_path.starts_with("routes/") {
+                if let Some((file, _)) = &translation {
+                    let locale_file = relative_path
+                        .strip_prefix("lang/")
+                        .or_else(|| relative_path.strip_prefix("resources/lang/"));
+                    if locale_file
+                        .and_then(|path| path.split_once('/'))
+                        .is_none_or(|(locale, tail)| locale.is_empty() || tail != file)
+                    {
+                        continue;
+                    }
+                } else if !relative_path.starts_with("routes/") {
                     continue;
                 }
 
@@ -105,18 +134,24 @@ impl FriggMcpServer {
                     continue;
                 };
 
-                for offset in frigg_scip_php::route_definition_offsets(&source, route_name) {
+                let offsets = match &translation {
+                    Some((_, item)) => {
+                        frigg_scip_php::translation_definition_offsets(&source, item)
+                    }
+                    None => frigg_scip_php::route_definition_offsets(&source, name),
+                };
+                for offset in offsets {
                     let (line, column) = crate::indexer::line_column_for_offset(&source, offset);
                     corpus_matches.push(NavigationLocation {
                         match_id: None,
                         target_ref: None,
                         stable_symbol_id: None,
-                        symbol: route_name.to_owned(),
+                        symbol: name.to_owned(),
                         repository_id: corpus.repository_id.clone(),
                         path: relative_path.clone(),
                         line,
                         column,
-                        kind: Some("route".to_owned()),
+                        kind: Some(kind.to_owned()),
                         container: None,
                         signature: None,
                         precision: Some("heuristic".to_owned()),
@@ -144,9 +179,6 @@ impl FriggMcpServer {
                 && left.kind == right.kind
                 && left.precision == right.precision
         });
-        if matches.len() > limit {
-            matches.truncate(limit);
-        }
         matches
     }
 
@@ -244,28 +276,50 @@ impl FriggMcpServer {
                 }
             }
 
-            if token_hint.helper_kind == Some(NavigationPhpHelperKind::Route) {
-                let matches = Self::route_helper_definition_matches(
+            if let Some(
+                kind @ (NavigationPhpHelperKind::Route | NavigationPhpHelperKind::Translation),
+            ) = token_hint.helper_kind
+            {
+                let matches = Self::php_helper_definition_matches(
                     corpora,
+                    kind,
                     &token_hint.symbol_query,
                     include_follow_up_structural,
-                    usize::MAX,
                 );
                 if !matches.is_empty() {
-                    let resolution_source = "location_token_php_helper_route_source";
+                    let (resolution_source, helper, field) =
+                        if kind == NavigationPhpHelperKind::Route {
+                            (
+                                "location_token_php_helper_route_source",
+                                "route",
+                                "target_route_name",
+                            )
+                        } else {
+                            (
+                                "location_token_php_helper_translation_source",
+                                "translation",
+                                "target_translation_key",
+                            )
+                        };
                     let metadata = json!({
                         "precision": "heuristic",
                         "heuristic": true,
-                        "fallback_reason": "route_helper_source",
+                        "fallback_reason": format!("{helper}_helper_source"),
                         "resolution_source": resolution_source,
-                        "helper_kind": "route",
-                        "target_route_name": token_hint.symbol_query,
+                        "helper_kind": helper,
+                        (field): token_hint.symbol_query,
                     });
-                    let selection = Self::navigation_target_selection_summary_for_direct(
+                    let mut selection = Self::navigation_target_selection_summary_for_direct(
                         &token_hint.symbol_query,
                         None,
                         resolution_source,
                     );
+                    if kind == NavigationPhpHelperKind::Translation {
+                        // No application locale is known. Every matching locale ranks equally.
+                        selection.candidate_count = matches.len();
+                        selection.same_rank_candidate_count = matches.len();
+                        selection.ambiguous_query = matches.len() > 1;
+                    }
                     let mode = NavigationMode::HeuristicNoPrecise;
                     let answer = PlaceAnswer {
                         response: respond(matches, mode, selection, metadata),
@@ -281,6 +335,12 @@ impl FriggMcpServer {
             }
         }
 
+        // An absent or dynamic translation is not a reference to its containing view.
+        if location_hint
+            .is_some_and(|hint| hint.helper_kind == Some(NavigationPhpHelperKind::Translation))
+        {
+            return Ok((None, None));
+        }
         let [corpus] = corpora else {
             return Ok((None, None));
         };
@@ -349,13 +409,14 @@ impl FriggMcpServer {
 
     /// A text hit in a PHP helper literal has no symbol ID. Resolve it like a cursor
     /// at that literal, before the enclosing template can claim the result.
-    fn definition_cursor(
+    fn definition_cursor<'a>(
         &self,
-        corpora: &[Arc<RepositorySymbolCorpus>],
+        corpora: &'a [Arc<RepositorySymbolCorpus>],
         target: Option<&TargetRef>,
         repository_id: Option<&str>,
         place: (Option<&str>, Option<usize>, Option<usize>),
-    ) -> Result<Option<DefinitionCursor>, ErrorData> {
+    ) -> Result<Option<DefinitionCursor<'a>>, ErrorData> {
+        let mut scope = corpora;
         let (path, line, column) = match target {
             Some(
                 target @ TargetRef::ResultMatch {
@@ -372,6 +433,13 @@ impl FriggMcpServer {
                 if anchor.stable_symbol_id.is_some() || !anchor.path.ends_with(".php") {
                     return Ok(None);
                 }
+                let Some(corpus) = corpora
+                    .iter()
+                    .find(|c| c.repository_id == anchor.repository_id)
+                else {
+                    return Ok(None);
+                };
+                scope = std::slice::from_ref(corpus);
                 self.verify_result_target_anchor_freshness(result_handle, match_id, &anchor)?;
                 (anchor.path.clone(), anchor.line, anchor.column)
             }
@@ -382,24 +450,40 @@ impl FriggMcpServer {
             _ => return Ok(None),
         };
         let hint = column.and_then(|column| {
-            Self::navigation_symbol_query_token_from_location(
-                corpora,
-                repository_id,
-                &path,
-                line,
-                column,
-            )
+            if !path.ends_with(".php") {
+                return Self::navigation_symbol_query_token_from_location(
+                    corpora,
+                    repository_id,
+                    &path,
+                    line,
+                    column,
+                );
+            }
+            // Bind both the source read and the language-file search to the same repository.
+            let mut files = scope.iter().filter_map(|corpus| {
+                let only = std::slice::from_ref(corpus);
+                let relative = Self::file_beside_symbol(only, Some(&path), repository_id)?;
+                Some((corpus, relative))
+            });
+            let (corpus, relative_path) = files.next()?;
+            if files.next().is_some() {
+                return None;
+            }
+            let hint = Self::php_definition_hint(corpus, relative_path, line, column)?;
+            if hint.helper_kind == Some(NavigationPhpHelperKind::Translation) {
+                scope = std::slice::from_ref(corpus);
+            }
+            Some(hint)
         });
         if target.is_some()
             && !hint.as_ref().is_some_and(|hint| {
-                hint.helper_kind == Some(NavigationPhpHelperKind::Route)
-                    || column
-                        .is_some_and(|column| Self::is_blade_directive(corpora, hint, line, column))
+                column.is_some_and(|column| Self::is_laravel_binding(scope, hint, line, column))
             })
         {
             return Ok(None);
         }
         Ok(Some(DefinitionCursor {
+            corpora: scope,
             path,
             line,
             column,
@@ -407,12 +491,72 @@ impl FriggMcpServer {
         }))
     }
 
-    fn is_blade_directive(
+    fn php_definition_hint(
+        corpus: &RepositorySymbolCorpus,
+        relative_path: String,
+        line: usize,
+        column: usize,
+    ) -> Option<NavigationLocationTokenHint> {
+        let file = corpus.root.join(&relative_path);
+        let text = Self::read_source_line_for_navigation(&corpus.root, &file, line).ok()?;
+        let offset = byte_offset_for_line_column(&text, 1, column)?;
+        let helper = Self::php_helper_string_token_around_offset(&text, offset);
+        let (symbol_query, helper_kind, resolution_source) = if let Some((name, kind)) = helper {
+            (name, Some(kind), "location_token_php_helper")
+        } else {
+            (
+                Self::identifier_token_around_offset(&text, offset)?,
+                None,
+                "location_token",
+            )
+        };
+        let mut hint = NavigationLocationTokenHint {
+            symbol_query,
+            relative_path,
+            resolution_source,
+            helper_kind,
+            rust_hint: None,
+        };
+        // A quoted prefix can be part of a concatenation; a dynamic argument may have no
+        // quotes at all. Only parse the file when the cursor line contains a helper call.
+        if helper_kind == Some(NavigationPhpHelperKind::Translation)
+            || (helper_kind.is_none()
+                && ["__", "trans", "trans_choice", "Lang::get"]
+                    .into_iter()
+                    .any(|name| {
+                        text.match_indices(name).any(|(at, _)| {
+                            at <= offset && text[at + name.len()..].trim_start().starts_with('(')
+                        })
+                    }))
+        {
+            let source = workspace_file::read_to_string(&corpus.root, &file).ok()?;
+            let offset = byte_offset_for_line_column(&source, line, column)?;
+            let key = frigg_scip_php::translation_key_at(&hint.relative_path, &source, offset);
+            if key.is_some() || helper_kind == Some(NavigationPhpHelperKind::Translation) {
+                hint.helper_kind = Some(NavigationPhpHelperKind::Translation);
+                if let Some(frigg_scip_php::TranslationKey::Literal(key)) = key {
+                    hint.symbol_query = key;
+                    hint.resolution_source = "location_token_php_helper";
+                } else {
+                    hint.resolution_source = "location_token_php_unresolved_translation";
+                }
+            }
+        }
+        Some(hint)
+    }
+
+    fn is_laravel_binding(
         corpora: &[Arc<RepositorySymbolCorpus>],
         hint: &NavigationLocationTokenHint,
         line: usize,
         column: usize,
     ) -> bool {
+        if matches!(
+            hint.helper_kind,
+            Some(NavigationPhpHelperKind::Route | NavigationPhpHelperKind::Translation)
+        ) {
+            return true;
+        }
         if hint.helper_kind.is_some() || !hint.relative_path.ends_with(".blade.php") {
             return false;
         }
@@ -441,11 +585,10 @@ impl FriggMcpServer {
         location_hint: Option<NavigationLocationTokenHint>,
         precise_graph: Option<CachedPreciseGraph>,
     ) -> Result<ResolvedNavigationTarget, ErrorData> {
-        // A named route or Blade directive has its own namespace. Missing bindings
+        // Laravel helpers and Blade directives have their own namespaces. Missing bindings
         // must not select a same-named member or the enclosing Blade section.
         if let (Some(hint), Some(column)) = (&location_hint, column)
-            && (hint.helper_kind == Some(NavigationPhpHelperKind::Route)
-                || Self::is_blade_directive(corpora, hint, line, column))
+            && Self::is_laravel_binding(corpora, hint, line, column)
         {
             return Ok(ResolvedNavigationTarget {
                 symbol_query: hint.symbol_query.clone(),
@@ -636,7 +779,7 @@ impl FriggMcpServer {
                             let location_hint = cursor.hint;
 
                             let (precise_graph, answer) = server.answer_at_place(
-                                &corpora,
+                                cursor.corpora,
                                 (path, line, column),
                                 location_hint.as_ref(),
                                 include_follow_up_structural,
@@ -655,7 +798,7 @@ impl FriggMcpServer {
                                 Json(answer.response)
                             } else {
                                 let resolved_target = Self::resolve_place_fallback(
-                                    &corpora,
+                                    cursor.corpora,
                                     (path, line, column),
                                     params_for_blocking.repository_id.as_deref(),
                                     location_hint,
@@ -1780,7 +1923,7 @@ impl FriggMcpServer {
                             (cursor.path.as_str(), cursor.line, cursor.column);
                         let location_hint = cursor.hint;
                         let (precise_graph, answer) = server.answer_at_place(
-                            &corpora,
+                            cursor.corpora,
                             (path, line, column),
                             location_hint.as_ref(),
                             include_follow_up_structural,
@@ -1799,7 +1942,7 @@ impl FriggMcpServer {
                             return Ok(Json(Self::declarations_of(answer.response)));
                         }
                         Self::resolve_place_fallback(
-                            &corpora,
+                            cursor.corpora,
                             (path, line, column),
                             params_for_blocking.repository_id.as_deref(),
                             location_hint,
@@ -2145,5 +2288,120 @@ impl FriggMcpServer {
             execution.result,
             execution.provenance_result,
         )
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn blade_translation_keys_resolve_all_locales_from_cursors_and_text_hits() {
+    let root = tempfile::tempdir().expect("temporary workspace");
+    std::fs::create_dir(root.path().join(".git")).expect("fixture git marker");
+    let view = "resources/views/achievement.blade.php";
+    let key = "common.unlocked-achievement";
+    let english = "lang/en/common.php";
+    let french = "resources/lang/fr/common.php";
+    let blade = "{{ __('common.unlocked-achievement', ['name' => $name]) }}\n\
+                 {{ __('common.missing') }}\n\
+                 {{ __('common.unlocked-achievement' . $suffix) }}\n\
+                 {{ __($key) }}\n\
+                 {{-- {{ __('common.unlocked-achievement') }} --}}";
+    let lang = "<?php return [\n    'unlocked-achievement' => 'Unlocked',\n];";
+    for (path, text) in [
+        (view, blade),
+        (english, lang),
+        (
+            french,
+            "<?php return array(\n    \"unlocked-achievement\" => 'Débloqué');",
+        ),
+        (
+            "lang/de/common.php",
+            "<?php return [/* 'unlocked-achievement' => '' */ 'other' => ['unlocked-achievement' => '']];",
+        ),
+        ("lang/es/user.php", lang),
+        ("other/lang/en/common.php", lang),
+    ] {
+        let file = root.path().join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("fixture directory");
+        std::fs::write(file, text).expect("fixture source");
+    }
+    let server = FriggMcpServer::new(crate::test_support::config_for(root.path()));
+    let workspace = server.known_workspaces().remove(0);
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("adopt fixture");
+    let definitions = server
+        .go_to_definition_impl(GoToDefinitionParams {
+            path: Some(view.to_owned()),
+            line: Some(1),
+            column: Some(8),
+            symbol: Some(key.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("definition")
+        .0;
+    let search = server
+        .search_text_impl(SearchTextParams {
+            query: key.to_owned(),
+            ..Default::default()
+        })
+        .await
+        .expect("text search")
+        .0;
+    let hit = search
+        .matches
+        .iter()
+        .find(|hit| hit.line == 1)
+        .expect("first use");
+    let declarations = server
+        .find_declarations_impl(FindDeclarationsParams {
+            target: Some(hit.target_ref.clone().expect("text target")),
+            ..Default::default()
+        })
+        .await
+        .expect("declarations")
+        .0;
+    for rows in [&definitions.matches, &declarations.matches] {
+        let places: Vec<_> = rows
+            .iter()
+            .map(|row| (row.path.as_str(), row.line, row.column))
+            .collect();
+        assert_eq!(places, [(english, 2, 6), (french, 2, 6)]);
+        for row in rows {
+            assert_eq!(row.symbol, key);
+            assert_eq!(row.kind.as_deref(), Some("translation"));
+            assert_eq!(row.precision.as_deref(), Some("heuristic"));
+            assert!(row.match_id.is_some() && row.target_ref.is_none());
+        }
+    }
+    let read = server
+        .read_match_impl(ReadMatchParams {
+            result_handle: declarations.result_handle.expect("readable results"),
+            match_id: declarations.matches[0].match_id.clone().expect("match"),
+            before: None,
+            after: None,
+            presentation_mode: None,
+            include_context_efficiency: None,
+            origin: None,
+        })
+        .await
+        .expect("read language entry");
+    assert!(read.content.contains("Unlocked"));
+    for line in 2..=5 {
+        let answer = server
+            .go_to_definition_impl(GoToDefinitionParams {
+                path: Some(view.to_owned()),
+                line: Some(line),
+                column: Some(if line == 5 { 13 } else { 8 }),
+                ..Default::default()
+            })
+            .await
+            .expect("unresolved key")
+            .0;
+        assert!(
+            answer.matches.is_empty(),
+            "line {line}: {:?}",
+            answer.matches
+        );
     }
 }

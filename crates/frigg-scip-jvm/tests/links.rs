@@ -633,11 +633,22 @@ fun use(after: After, before: Before, late: Late) { after.known§?(); before.kno
 fn a_library_base_does_not_hide_a_single_direct_method() {
     let java = "package a;
 class Adapter extends outside.Base {
+  Adapter() { super§-(); }
   void update§update(java.util.List<outside.Item> data) {}
   void setValue§set(int value) {}
   void pick(int value) {} void pick(String value) {}
   void restore() { setValue§set(read()); pick§?(read()); }
-}";
+}
+class Setting extends androidx.preference.Preference {
+  Setting§setting(android.content.Context context§context) { super§-(context§context); }
+  Setting() { this§setting(null); }
+}
+class Option extends Setting { Option() { super§setting(null); } }
+class Plain {}
+class Custom extends Plain { Custom() { super§?(); } }
+interface Marker {}
+class Marked implements Marker { Marked() { super§-(); } }
+class Failure extends RuntimeException { Failure() { super§-(); } }";
     let kotlin = "package a
 class Other { fun update() {} }
 class Screen {
@@ -645,6 +656,35 @@ class Screen {
   fun show() { outside.observe { adapter.update§update(it.data); it.update§?(it.data) } }
 }";
     check(&[("a/Adapter.java", java), ("a/Screen.kt", kotlin)]);
+}
+
+#[test]
+fn kotlin_can_delegate_to_a_longer_override_on_this() {
+    let text = "package app
+import outside.View
+import outside.ViewGroup
+import outside.FrameLayout
+abstract class Activity : outside.Base()
+abstract class Screen : Activity() {
+  override fun setContentView(id: Int) {}
+  override fun setContentView(view§view: View?) {
+    setContentView§pair(view§view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    setContentView§?(outside.read())
+    setContentView§?(outside.read(), outside.params())
+    setContentView§?(view, params = outside.params())
+  }
+  override fun setContentView§pair(view: View?, params: ViewGroup.LayoutParams?) {}
+}
+class Child : Screen() {
+  override fun setContentView(view: View?) { setContentView§?(view, outside.params()) }
+}
+class Other : Activity() {
+  override fun setContentView(view: View?) { setContentView§?(view, outside.params()) }
+  override fun setContentView(view: View?, params: ViewGroup.LayoutParams?) {}
+  fun setContentView(view: View?, width: Int) {}
+}
+fun use(base: outside.Base, view: View?) { base.setContentView§-(view, outside.params()) }";
+    check(&[("app/Screen.kt", text)]);
 }
 
 #[test]

@@ -162,7 +162,7 @@ stored! {
         pub module: Box<str>,
         /// `ParseErr` of `import Url.ParseErr`.
         pub nested: Vec<Name>,
-        /// Unaliased `import Net.Wire` can also name a package-relative file in older Roc.
+        /// Unaliased module path without the package shorthand, e.g. `Net.Wire` in `lib.Net.Wire`.
         pub dotted: Option<Box<str>>,
         /// Local name after aliasing.
         pub name: Name,

@@ -498,10 +498,10 @@ authoritative envelope: each section has `section`, `execution`, `trust`, `compl
 and row-bound `proof_targets`. `execution` distinguishes `included`, `omitted_by_policy`, and
 `not_run_target_unresolved`; it is not truncation or an exact zero. `trust` is independently
 `resolved_target`, `exact_literal_text`, or `navigation { mode }`. `proof_targets[].action_id`
-selects the exact canonical `next_actions[]` replay for that section row. Test evidence is absent
-unless `include_test_mentions=true`; that opt-in performs an exact-literal test-path pass and a
-zero result remains an included, honest zero section. `impact_bundle` does not compose outgoing
-calls; use that provisional navigation tool separately when needed.
+selects the exact canonical `next_actions[]` replay for that section row. `include_test_mentions=true`
+searches for literal mentions in test directories and test files. A zero count applies only to
+those paths. For inline Rust tests in other files, check callers or use `search_text` with
+`word=true`. Use `outgoing_calls` separately to see what the selected symbol calls.
 
 Use `impact_bundle` when you already know the symbol and need its references, callers, and implementations in one response:
 

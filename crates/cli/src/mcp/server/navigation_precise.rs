@@ -263,7 +263,10 @@ impl FriggMcpServer {
                 .map(|occurrence| NavigationLocation {
                     match_id: None,
                     target_ref: None,
-                    stable_symbol_id: None,
+                    // A destructured local can be defined on a reference to a property.
+                    // The coordinates alone would select the property on a follow-up.
+                    stable_symbol_id: crate::graph::is_local_symbol(&occurrence.symbol)
+                        .then_some(occurrence.symbol),
                     symbol: if precise_target.display_name.is_empty() {
                         precise_target.symbol.clone()
                     } else {
@@ -342,7 +345,7 @@ impl FriggMcpServer {
         ))
     }
 
-    /// Preserve both meanings of Rust shorthand such as `Server { port }`, field before variable.
+    /// Preserve both meanings of shorthand such as `Server { port }`, field before variable.
     fn precise_symbols_at(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -351,7 +354,20 @@ impl FriggMcpServer {
         column: Option<usize>,
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
         let repository_id = &corpus.repository_id;
-        let found = graph.precise_symbols_at_location(repository_id, path, line, column);
+        let mut found = graph.precise_symbols_at_location(repository_id, path, line, column);
+        // Blade indexes the directive name without its leading `@`. A text match
+        // can start on that mark. Never extend the range of unrelated PHP symbols.
+        if found.is_empty()
+            && path.ends_with(".blade.php")
+            && let Some(column) = column
+            && let Some(next) = column.checked_add(1)
+            && let Ok(text) =
+                Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(path), line)
+            && text.as_bytes().get(column.saturating_sub(1)) == Some(&b'@')
+        {
+            found = graph.precise_symbols_at_location(repository_id, path, line, Some(next));
+            found.retain(|target| target.symbol.ends_with('!'));
+        }
         let names = found.iter().map(Self::precise_symbol_label);
         let names = names.collect::<Vec<_>>();
         if found.is_empty() || Self::is_name_there(graph, corpus, (path, line, column), &names) {
@@ -1300,6 +1316,25 @@ impl FriggMcpServer {
         let repository_id = &corpus.repository_id;
         let language = SymbolLanguage::of_names_in(&target_symbol.path);
         let file = Self::relative_display_path(&corpus.root, &target_symbol.path);
+        // A contextually typed object method can reference the interface member
+        // at its name, without declaring a second symbol for the implementation.
+        if target_symbol.language == SymbolLanguage::TypeScript
+            && target_symbol.kind == SymbolKind::Method
+            && graph.is_file_of_own_index(repository_id, &file)
+        {
+            let at_name = graph.precise_symbols_at_location(
+                repository_id,
+                &file,
+                target_symbol.line,
+                Some(target_symbol.span.start_column),
+            );
+            if let [method] = at_name.as_slice()
+                && method.display_name == target_symbol.name
+                && method.kind == "method"
+            {
+                return at_name;
+            }
+        }
         // Blade outlines use dotted view names. The PHP index binds the template to the
         // file itself, whose empty definition range intentionally never wins a cursor lookup.
         if target_symbol.language == SymbolLanguage::Blade
@@ -1310,6 +1345,35 @@ impl FriggMcpServer {
                 .find(|symbol| symbol.kind == "file")
         {
             return vec![template];
+        }
+        // Nim outlines keep the backticks and start at the routine keyword. The built-in
+        // index binds the text inside the quotes. Never substitute a namesake overload.
+        if target_symbol.language == SymbolLanguage::Nim
+            && matches!(
+                target_symbol.kind,
+                SymbolKind::Function | SymbolKind::Method
+            )
+            && let Some(name) = target_symbol
+                .name
+                .strip_prefix('`')
+                .and_then(|name| name.strip_suffix('`'))
+            && graph.is_file_of_own_index(repository_id, &file)
+        {
+            let mut routines = graph
+                .precise_definitions_in_line(repository_id, &file, target_symbol.line)
+                .filter(|entry| {
+                    Self::source_span_contains_precise_range(&target_symbol.span, &entry.range)
+                })
+                .filter_map(|entry| graph.precise_symbol(repository_id, &entry.symbol))
+                .filter(|symbol| {
+                    symbol.display_name == name
+                        && (symbol.kind == target_symbol.kind.as_str()
+                            || target_symbol.kind == SymbolKind::Function && symbol.kind == "macro")
+                });
+            return match (routines.next(), routines.next()) {
+                (Some(symbol), None) => vec![symbol],
+                _ => Vec::new(),
+            };
         }
         let name = match (language, target_symbol.kind) {
             (Some(SymbolLanguage::Php), SymbolKind::Property) => {
@@ -1334,16 +1398,27 @@ impl FriggMcpServer {
             return named;
         }
         let is_file_known = graph.has_precise_file(repository_id, &file);
+        // One SCIP identity can have several declarations, including an overload's
+        // implementation. Check the selected line before ranking by the first one.
+        let declared_here: BTreeMap<_, _> = graph
+            .precise_definitions_in_line(repository_id, &file, target_symbol.line)
+            .map(|definition| (definition.symbol, definition.range.start_column))
+            .collect();
         let mut candidates = named
             .into_iter()
             .map(|candidate| {
-                let rank = Self::precise_navigation_candidate_anchor_rank(
-                    graph,
-                    repository_id,
-                    &corpus.root,
-                    target_symbol,
-                    &candidate,
-                );
+                let rank = if let Some(&column) = declared_here.get(&candidate.symbol) {
+                    let rank = u8::from(column != target_symbol.span.start_column);
+                    (rank, file.clone(), target_symbol.line, column)
+                } else {
+                    Self::precise_navigation_candidate_anchor_rank(
+                        graph,
+                        repository_id,
+                        &corpus.root,
+                        target_symbol,
+                        &candidate,
+                    )
+                };
                 (rank, candidate)
             })
             // Locals and built-in definitions must match the target file and line. Allow
@@ -1568,7 +1643,8 @@ impl FriggMcpServer {
             .map(|(symbol, occurrence)| NavigationLocation {
                 match_id: None,
                 target_ref: None,
-                stable_symbol_id: None,
+                stable_symbol_id: crate::graph::is_local_symbol(&occurrence.symbol)
+                    .then_some(occurrence.symbol),
                 symbol: if name.is_empty() {
                     symbol_fallback.to_owned()
                 } else {

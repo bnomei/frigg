@@ -81,6 +81,12 @@ pub(crate) fn is_file(path: &str, name: &str) -> bool {
 
 const VIEWS: &str = "resources/views";
 
+/// `/` is the same as `.`, but not in a view namespace.
+pub(crate) fn view_name(name: &str) -> Name {
+    let start = name.find("::").map_or(0, |at| at + 2);
+    Name::of(&(name[..start].to_owned() + &name[start..].replace('/', ".")))
+}
+
 /// Reject oversized symbol paths rather than truncating them into collisions.
 const MAX_PATH: usize = 200;
 
@@ -109,6 +115,7 @@ struct Root {
 
 struct Template {
     root: u32,
+    file: u32,
     /// Lower ranks win within a root: Blade before plain PHP.
     rank: u8,
     /// Application overrides take precedence over package views.
@@ -181,7 +188,7 @@ impl Templates {
             });
         }
         let package = symbols.package("");
-        for path in paths {
+        for (number, path) in paths.iter().enumerate() {
             let Some(name) = path.strip_suffix(".php") else {
                 continue;
             };
@@ -241,6 +248,7 @@ impl Templates {
                         let files = templates.files.entry(Name::of(name)).or_default();
                         files.push(Template {
                             root,
+                            file: number as u32,
                             rank,
                             is_of_package,
                             key,
@@ -266,12 +274,13 @@ impl Templates {
         templates
     }
 
+    /// The symbol and physical file must agree for forward view links and reverse ownership.
     pub(crate) fn template(
         &self,
         name: Name,
         (number, from): (u32, &str),
         budget: &Budget,
-    ) -> Option<Answer<'_>> {
+    ) -> Option<Result<(Key, u32), ()>> {
         let files = self.files.get(&name)?;
         let work = 1 + from.len() / 16;
         if !budget.spend(files.len().saturating_mul(work * 4)) {
@@ -300,14 +309,11 @@ impl Templates {
         let mut keys = found
             .values()
             .filter(|file| !(is_replaced && file.is_of_package))
-            .map(|file| file.key);
+            .map(|file| file.key.map(|key| (key, file.file)));
         // Directory order depends on runtime configuration; distinct winners remain ambiguous.
         let first = keys.next()?;
         let is_only = keys.all(|key| key == first);
-        Some(match first.filter(|_| is_only) {
-            Some(key) => Answer::Template(key),
-            None => Answer::Unclear,
-        })
+        Some(first.filter(|_| is_only).ok_or(()))
     }
 
     /// Registrations must agree on a nonempty target within the applicable scope.

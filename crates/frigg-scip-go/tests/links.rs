@@ -502,6 +502,79 @@ fn a_file_uses_what_its_own_build_has() {
 }
 
 #[test]
+fn shared_calls_keep_one_link_but_alternative_builds_can_miss_references() {
+    let (mut texts, wanted) = project(&[
+        (
+            "app.go",
+            "package app\nimport \"example.com/app/notify\"\nfunc stop() { notify.<<Stopping>>() }\n",
+        ),
+        // The first symbol in path order is not the default build.
+        (
+            "notify/a_windows.go",
+            "package notify\nfunc Stopping() {}\nfunc WindowsOnly() {}\n\
+             func (Service) Stop() {}\nfunc (Other) Stop() {}\n",
+        ),
+        (
+            "notify/a_windows_test.go",
+            "package notify\nfunc check() { <<Stopping>>() }\n",
+        ),
+        (
+            "notify/other.go",
+            "//go:build !linux && !windows\n\npackage notify\nfunc Stopping() {}\n",
+        ),
+        (
+            "notify/shared.go",
+            "package notify\ntype Service struct{}\ntype Other struct{}\n",
+        ),
+        (
+            "notify/z_linux.go",
+            "package notify\nfunc Stopping() {}\nfunc (Service) Stop() {}\n",
+        ),
+        ("other/a_windows.go", "package other\nfunc Stopping() {}\n"),
+    ]);
+    let indexed = run(&Go, &texts, None);
+    assert_eq!(indexed.summary.unfinished, 0);
+    assert_eq!(
+        links_in(&indexed, &wanted),
+        [
+            "example.com/app/notify/Stopping(+2).",
+            "example.com/app/notify/Stopping().",
+        ]
+    );
+
+    let mut markers = Vec::new();
+    for (path, document) in &indexed.documents {
+        for occurrence in &document.occurrences {
+            let symbol = &document.symbols[occurrence.symbol as usize];
+            if symbol.starts_with(frigg_scip::OPEN_PREFIX) {
+                let place = occurrence.place;
+                assert!(!occurrence.is_definition);
+                assert_eq!(place.start_line, place.end_line);
+                assert_eq!(place.start_column, place.end_column);
+                markers.push((path.as_str(), place.start_line, place.start_column, symbol));
+            }
+        }
+    }
+    let stopping = frigg_scip::open_symbol(&Go, "Stopping");
+    let stop = frigg_scip::open_symbol(&Go, "Stop");
+    assert_eq!(
+        markers,
+        [
+            ("notify/a_windows.go", 1, 5, &stopping),
+            ("notify/a_windows.go", 3, 15, &stop),
+            ("notify/other.go", 3, 5, &stopping),
+        ]
+    );
+
+    // Removing the competing builds also clears markers on unchanged declarations.
+    texts.remove("notify/z_linux.go");
+    texts.remove("notify/other.go");
+    let next = run(&Go, &texts, Some(&indexed));
+    let symbols = &next.documents["notify/a_windows.go"].symbols;
+    assert!(!symbols.contains(&stopping) && !symbols.contains(&stop));
+}
+
+#[test]
 fn what_another_build_declares_hides_nothing() {
     let found = links(&[
         (

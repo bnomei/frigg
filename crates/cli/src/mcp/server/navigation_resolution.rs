@@ -588,15 +588,32 @@ impl FriggMcpServer {
         }
     }
 
+    fn is_inline_rust_test(corpus: &RepositorySymbolCorpus, index: usize) -> bool {
+        corpus
+            .rust_symbol_context_by_index
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(crate::languages::RustSymbolContext::is_test_context)
+    }
+
     pub(in crate::mcp::server) fn symbol_candidate(
         corpus: &RepositorySymbolCorpus,
         symbol: SymbolDefinition,
         rank: u8,
     ) -> SymbolCandidate {
         let relative_path = Self::relative_display_path(&corpus.root, &symbol.path);
+        let path_class = if symbol.language == SymbolLanguage::Rust
+            && corpus
+                .symbol_index(symbol.stable_id)
+                .is_some_and(|i| Self::is_inline_rust_test(corpus, i))
+        {
+            "support"
+        } else {
+            Self::navigation_path_class(&relative_path)
+        };
         SymbolCandidate {
             rank,
-            path_class: Self::navigation_path_class(&relative_path),
+            path_class,
             repository_id: corpus.repository_id.clone(),
             root: corpus.root.clone(),
             id: symbol.stable_id.to_string(),
@@ -661,11 +678,14 @@ impl FriggMcpServer {
         path_regex: Option<&regex::Regex>,
     ) -> Option<RankedSymbolMatch<'a>> {
         let symbol = &corpus.symbols[symbol_index];
-        let (path, path_class) = files.get_or_read(&symbol.path, || {
+        let (path, file_class) = files.get_or_read(&symbol.path, || {
             let path = Self::relative_display_path(&corpus.root, &symbol.path);
             let path_class = Self::navigation_path_class(&path);
             (path.into(), path_class)
         });
+        // Inline tests share a file with production code. Scope them per symbol, not per file.
+        let inline_test = Self::is_inline_rust_test(corpus, symbol_index);
+        let path_class = if inline_test { "support" } else { file_class };
         if let Some(path_class_filter) = path_class_filter
             && path_class_filter.is_concrete_filter()
             && path_class != path_class_filter.as_str()
@@ -677,25 +697,10 @@ impl FriggMcpServer {
         {
             return None;
         }
-        let rust_context = corpus
-            .rust_symbol_context_by_index
-            .get(symbol_index)
-            .and_then(Option::as_ref);
-        if path_class_filter == Some(SearchSymbolPathClass::Runtime)
-            && rust_context.is_some_and(crate::languages::RustSymbolContext::is_test_context)
-        {
-            return None;
-        }
         Some(RankedSymbolMatch {
             rank,
-            path_class_rank: Self::navigation_path_class_rank(path_class),
-            context_rank: if rust_context
-                .is_some_and(crate::languages::RustSymbolContext::is_test_context)
-            {
-                1
-            } else {
-                0
-            },
+            path_class_rank: Self::navigation_path_class_rank(file_class),
+            context_rank: u8::from(inline_test),
             corpus,
             symbol_index,
             path,
@@ -1834,7 +1839,7 @@ impl FriggMcpServer {
         })
     }
 
-    fn read_source_line_for_navigation(
+    pub(super) fn read_source_line_for_navigation(
         root: &Path,
         path: &Path,
         line: usize,

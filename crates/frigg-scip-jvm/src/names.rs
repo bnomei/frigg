@@ -1260,22 +1260,55 @@ impl<'p> Coder<'_, '_, 'p> {
         if fits != Likely::Maybe {
             return fits == Likely::No;
         }
-        // An unknown argument alone need not hide the sole fixed-arity Java method
-        // declared on the receiver itself just because its base is external.
+        // An unknown argument alone need not hide a fixed-arity method declared
+        // on the receiver itself just because its base is external.
         let (Some(Ty::Class(class, _)), Some(types)) = (receiver, found.types) else {
             return true;
         };
         let info = found.info;
-        let mut args = calling.passed.iter();
-        let direct = among.len() == 1
-            && info.owner == Some(*class)
+        let direct = info.owner == Some(*class)
             && !info.is_std
-            && info.language == Language::Java
             && info.values.len() == calling.count()
             && !info.values.iter().any(|value| value.is_vararg)
-            && types.values.iter().all(Ty::is_complete)
-            && args.any(|arg| matches!(&arg.what, What::Value(value) if value.ty.is_unknown()));
-        !direct
+            && types.values.iter().all(Ty::is_complete);
+        if !direct {
+            return true;
+        }
+        if info.language == Language::Java {
+            let mut args = calling.passed.iter();
+            return among.len() != 1
+                || !args
+                    .any(|arg| matches!(&arg.what, What::Value(value) if value.ty.is_unknown()));
+        }
+
+        // Kotlin overrides often delegate on `this`: f(x) calls f(x, make(...)).
+        // Require an exact positional prefix and an unknown final value.
+        let args = calling.passed.as_slice();
+        let (Owner::Member(index), [prefix @ .., last]) = (self.place.owner, args) else {
+            return true;
+        };
+        let here = self.view.keys.members[index.at()];
+        let wanted = types.values.iter().zip(&types.values_null);
+        let mut passed = prefix.iter().zip(wanted);
+        let delegates = self.view.is_kotlin()
+            && info.flags.has(Flags::OVERRIDE)
+            && info.parameters.is_empty()
+            && matches!(calling.stable.as_deref(), Some([Step::This(_)]))
+            && !prefix.is_empty()
+            && matches!(&last.what, What::Value(value) if value.ty.is_unknown())
+            && args.iter().all(|arg| arg.name.is_none() && !arg.is_spread)
+            && passed.all(|(arg, (ty, null))| {
+                matches!(&arg.what, What::Value(value) if value.ty == *ty && value.null == *null)
+            })
+            && among.iter().any(|other| {
+                other.key == here && other.info.owner == info.owner && other.info.values.len() == prefix.len()
+            });
+        // Even a different arity can compete through defaults or varargs.
+        !delegates
+            || !self.view.spend(among.len() * calling.steps())
+            || among
+                .iter()
+                .any(|other| other.key != found.key && self.places(other, calling).is_some())
     }
 
     /// A low-priority overload must yield to other applicable candidates in the same scope.

@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 
 use crate::facts::{Item, TypeCode, TypeKind};
 use crate::lower::{Lower, is_general, is_lambda, single_name};
-use crate::project::{Answer, Question};
+use crate::project::{Answer, Question, ValueAnswer};
 use crate::read::{At, Local, LocalType, Mention, Named, Reader, at, local_mention};
 use crate::solve::Use;
 use crate::syntax::{Kind, NodeExt};
@@ -276,7 +276,27 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         if path.is_empty() {
             return self.single_value(name, at, node);
         }
+        let before = self.said.len();
         let (named, answer) = self.type_before(&path, name);
+        // Legacy modules export values directly. A same-named type (including
+        // a local alias for the imported type) need not have those methods.
+        let module = match named {
+            Named::Unknown => self.said.len() == before,
+            Named::Key { .. } if path.len() == 1 => {
+                matches!(answer, None | Some(Answer::Value(ValueAnswer::Unknown)))
+            }
+            _ => false,
+        };
+        if module && self.budget.spend(path.len()) {
+            let question = Question::DottedValue {
+                file: self.file,
+                path: path.iter().map(|(part, _)| *part).chain([name]).collect(),
+            };
+            if let Some(answer) = self.view.ask(question) {
+                self.said.truncate(before);
+                return self.answered_at(Some(answer), at);
+            }
+        }
         match named {
             Named::Key { .. } => self.answered_at(answer, at),
             Named::Local(number) => {

@@ -24,6 +24,8 @@ stored! {
         /// Names recovered from incomplete class and function declarations.
         pub broken: Vec<(Global, Name)>,
         pub setups: Vec<Setup>,
+        /// Named class and logical view returned by its public `render` method.
+        pub renders: Vec<(Name, Name)>,
         /// Literal names registered with `Blade::directive`.
         pub directives: Vec<Box<str>>,
         /// Runtime method registrations such as `Str::macro('initials', ...)`.
@@ -183,6 +185,17 @@ impl Parameter {
 impl Member {
     pub(crate) fn is_private(&self) -> bool {
         self.visibility == Visibility::Private
+    }
+
+    /// Trait adaptations can change the visibility at the point of dispatch.
+    pub(crate) fn is_action(&self, visibility: Visibility) -> bool {
+        self.space == Space::Method
+            && visibility == Visibility::Public
+            && !self.is_static
+            && !self.is_doc
+            && !self.is_abstract
+            && !self.text.starts_with("__")
+            && !self.text.eq_ignore_ascii_case("render")
     }
 }
 
