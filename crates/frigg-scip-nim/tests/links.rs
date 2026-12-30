@@ -1199,6 +1199,60 @@ draw(unknown)
 }
 
 #[test]
+fn an_external_parameter_needs_the_same_unambiguous_import_to_choose_an_overload() {
+    let switcher = "\
+import tools/[cli, version, options]
+type Params* = object
+  command*: string
+proc switchTo*(version: Version, p: Params) = discard
+proc switchTo*(path: string, p: Params) = discard
+proc inspect*(v: Version) = discard
+proc inspect*(v: Other) = discard
+";
+    let app = "\
+import tools/[cli, version], switcher
+import tools/common as toolCommon
+proc choose(v: Version, p: Params) =
+  switchTo(v, p)
+  switchTo(p.command, p)
+  let other = p.command.newVersion
+  switchTo(other, p)
+  inspect(v)
+";
+    // Only channel isolates tools/version as the supplier of Version.
+    let channel = "import tools/version\nproc check(v: Version) = discard\n";
+    let mut files = texts(&[
+        ("app.nim", app),
+        ("switcher.nim", switcher),
+        ("channel.nim", channel),
+        (
+            "other.nim",
+            "import other/version, switcher\nproc choose(v: Version, p: Params) = switchTo(v, p)\n",
+        ),
+    ]);
+    let before = run(&Nim, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert_eq!(
+        names(&before, "app.nim", 4..).replace("app.nim/", ""),
+        "\
+4: switcher.nim/switchTo(). choose().(v) choose().(p)
+5: switcher.nim/switchTo(+1). choose().(p) switcher.nim/Params#command. choose().(p)
+6: choose().(p) switcher.nim/Params#command.
+7: ?switchto 6:6 choose().(p)
+8: ?inspect choose().(v)"
+    );
+    assert!(names(&before, "other.nim", 2..).contains("?switchto"));
+    // A second possible origin invalidates the link, even without editing either signature.
+    files.insert(
+        "more.nim".into(),
+        channel.replace("tools/version", "tools/cli"),
+    );
+    let after = run(&Nim, &files, Some(&before));
+    assert_eq!(after.documents, run(&Nim, &files, None).documents);
+    assert!(names(&after, "app.nim", 4..=4).contains("?switchto"));
+}
+
+#[test]
 fn imported_globals_keep_the_type_of_long_object_constructors() {
     let settings = format!(
         r#"type

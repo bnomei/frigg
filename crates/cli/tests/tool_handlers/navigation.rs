@@ -4777,6 +4777,91 @@ async fn navigation_incoming_calls_requires_the_typescript_callee_at_each_site()
 }
 
 #[tokio::test]
+async fn typescript_destructured_calls_reach_the_inline_arrow_but_navigate_to_each_binding() {
+    let root = temp_workspace_root("navigation-typescript-inline-arrow");
+    fs::create_dir_all(&root).expect("create fixture");
+    let path = "output.ts";
+    let source = r#"export function suite() {
+  test(async () => {
+    let { stream: output, collect: collectOutput } = createOutput()
+    expect(collectOutput())
+  })
+  test(async () => {
+    const { collect: collectOutput } = createOutput()
+    expect(JSON.parse(collectOutput()))
+  })
+  let { collect: changed } = createOutput()
+  changed = () => ''
+  changed()
+}
+function createOutput() {
+  let stream = 1
+  return { stream, collect: () => '' }
+}"#;
+    fs::write(root.join(path), source).expect("write TypeScript");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable TypeScript");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate TypeScript index");
+    server.finish_precise_generation(run);
+
+    let calls = server
+        .incoming_calls(Parameters(IncomingCallsParams {
+            path: Some(path.into()),
+            line: Some(16),
+            column: Some(20),
+            ..Default::default()
+        }))
+        .await
+        .expect("callers of the returned arrow")
+        .0;
+    assert_eq!(calls.mode, NavigationMode::Precise);
+    assert_eq!(calls.matches.len(), 2);
+    for (call, (line, column)) in calls.matches.iter().zip([(4, 12), (8, 23)]) {
+        assert_eq!(
+            (call.call_line, call.call_column),
+            (Some(line), Some(column))
+        );
+        let binding = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some(path.into()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            }))
+            .await
+            .expect("select the written binding")
+            .0;
+        assert_eq!(binding.matches.len(), 1);
+        assert_eq!(binding.matches[0].line, line - 1);
+        let local = server
+            .incoming_calls(Parameters(IncomingCallsParams {
+                target: binding.matches[0].target_ref.clone(),
+                ..Default::default()
+            }))
+            .await
+            .expect("callers of just this binding")
+            .0;
+        assert_eq!(local.matches.len(), 1);
+        assert_eq!(local.matches[0].call_line, Some(line));
+    }
+    let outgoing = server
+        .outgoing_calls(Parameters(OutgoingCallsParams {
+            symbol: Some("suite".into()),
+            ..Default::default()
+        }))
+        .await
+        .expect("one edge per call")
+        .0;
+    let targets = outgoing.matches.iter().filter_map(|call| {
+        matches!(call.call_line, Some(4 | 8)).then_some((call.line, call.column))
+    });
+    assert_eq!(targets.collect::<Vec<_>>(), [(16, 20), (16, 20)]);
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn typescript_calls_show_anonymous_callbacks_without_retargeting_their_owner() {
     let root = temp_workspace_root("navigation-typescript-callbacks");
     fs::create_dir_all(&root).expect("create fixture");

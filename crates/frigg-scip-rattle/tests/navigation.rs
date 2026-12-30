@@ -156,3 +156,73 @@ fn only_explicit_local_bazel_edges_connect_crates() {
     assert!(references(&separate, path, 1)[0].starts_with(OPEN_PREFIX));
     assert_eq!(separate.documents, run(&Rattle, &files, None).documents);
 }
+
+#[test]
+fn only_a_proven_build_edge_can_select_the_local_std() {
+    let build = "tests/BUILD.bazel";
+    let path = "tests/editing.rt";
+    let program = "#![dialect(Rust)]\n\
+                   use std::collections::binary_heap::PeekMut;\n\
+                   fn main() { println!(\"{}\",\n\
+                       PeekMut::pop()); }";
+    let heap = "pub struct PeekMut; impl PeekMut { pub fn pop() {} }";
+    let mut files = Texts::from([
+        (
+            "library/std/BUILD.bazel".into(),
+            "rattle_library(name = 'std')".into(),
+        ),
+        (
+            "library/std/src/lib.rt".into(),
+            format!("pub mod collections {{ pub mod binary_heap {{ {heap} }} }}"),
+        ),
+        ("dialect/binary_heap.rt".into(), heap.into()),
+        (
+            build.into(),
+            "[program_test(name = name, root = name + '.rt', deps = ['//library/std'])\n\
+              for name in ['editing', 'heap_batches']]"
+                .into(),
+        ),
+        (path.into(), program.into()),
+        ("tests/heap_batches.rt".into(), program.into()),
+    ]);
+    let loose = run(&Rattle, &files, None);
+    let open = ["frigg open rattle . PeekMut.", "frigg open rattle . pop."];
+    assert_eq!(references(&loose, path, 3), open);
+
+    files.insert(
+        build.into(),
+        "rattle_binary(name = 'editing', root = 'editing.rt', deps = ['//library/std'])".into(),
+    );
+    let linked = run(&Rattle, &files, Some(&loose));
+    assert_eq!(
+        references(&linked, path, 3),
+        [
+            "frigg rattle std . lib/collections/binary_heap/PeekMut#",
+            "frigg rattle std . lib/collections/binary_heap/impl#[PeekMut]pop().",
+        ]
+    );
+    // Another file in the same directory is not part of that binary.
+    assert_eq!(references(&linked, "tests/heap_batches.rt", 3), open);
+    assert_eq!(linked.documents, run(&Rattle, &files, None).documents);
+}
+
+#[test]
+fn unproven_crates_and_their_members_stay_open() {
+    let files = Texts::from([(
+        "lib.rt".into(),
+        "extern crate core;\n\
+         fn run() { core::a(); alloc::b(); std::c(); proc_macro::d(); test::e(); }"
+            .into(),
+    )]);
+    let index = run(&Rattle, &files, None);
+    assert_eq!(
+        references(&index, "lib.rt", 0),
+        ["frigg open rattle . core."]
+    );
+    let calls = references(&index, "lib.rt", 1);
+    assert_eq!(calls.len(), 10);
+    assert!(
+        calls.iter().all(|s| s.starts_with(OPEN_PREFIX)),
+        "{calls:?}"
+    );
+}

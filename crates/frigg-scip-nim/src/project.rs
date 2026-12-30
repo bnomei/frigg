@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::Engine;
 use crate::facts::{
-    Body, Choice, Declared, Facts, Ident, Item, RoutineKind, TupleField, What, excludes,
+    Body, Choice, Declared, Facts, Ident, Item, RoutineKind, TupleField, TypeCode, What, excludes,
     is_certain, name_of,
 };
 use crate::library::PLACE;
@@ -577,6 +577,7 @@ impl Project {
         project.find_visible(system, budget);
         if !budget.is_spent() {
             project.resolve_types(budget);
+            project.identify_external_parameters(budget);
             project.declare_through(budget);
             project.infer_values(budget);
             (0..project.files.len()).for_each(|number| project.join_alternatives(number, budget));
@@ -793,7 +794,7 @@ impl Project {
             for (import, found) in file.facts.imports.iter().zip(&file.imports) {
                 let target = match found {
                     Found::File(target) => self.files[*target as usize].root,
-                    Found::Unknown => OUTSIDE,
+                    Found::Package | Found::Unknown => OUTSIDE,
                 };
                 let access = Access::of(&import.choice);
                 imports[root].push(Shown {
@@ -818,7 +819,7 @@ impl Project {
                     }
                     let target = match found {
                         Found::File(target) => self.files[*target as usize].root,
-                        Found::Unknown => OUTSIDE,
+                        Found::Package | Found::Unknown => OUTSIDE,
                     };
                     let access = match export.module {
                         Some(_) => Access::Only(Arc::new([export.name].into_iter().collect())),
@@ -1076,6 +1077,100 @@ impl Project {
             if is_complete {
                 for (known, decl) in self.files[number].decls.iter_mut().zip(decls) {
                     known.meaning = decl.meaning;
+                }
+            }
+        }
+    }
+
+    /// A bare annotation with only one possible external import establishes that
+    /// the module supplies this type. Use that evidence in grouped imports too,
+    /// but never infer ownership from the spelling of a module or a constructor.
+    fn identify_external_parameters(&mut self, budget: &Budget) {
+        let mut known = FxHashSet::default();
+        let mut pending = Vec::new();
+        for (number, file) in self.files.iter_mut().enumerate() {
+            if file.is_library
+                || file.root as usize != number
+                || !file.includes.is_empty()
+                || !file.friends.is_empty()
+                || !file.imports.contains(&Found::Package)
+            {
+                continue;
+            }
+            let mut imports = Vec::new();
+            for (import, found) in file.facts.imports.iter().zip(&file.imports) {
+                let mut access = Access::of(&import.choice);
+                if !budget.spend(8 + access.size() + import.path.len() / 8) {
+                    return;
+                }
+                let source = match found {
+                    Found::Package if !import.is_maybe && !import.with_private => {
+                        let path = import.path.strip_prefix("pkg/").unwrap_or(&import.path);
+                        let package = path.split_once('/').map_or(path, |(package, _)| package);
+                        Some((Name::of(package), Name::of(&import.path)))
+                    }
+                    // An external re-export could supply the name, but not its origin.
+                    Found::File(target) => {
+                        let Some(other) = self.exported[*target as usize].access(OUTSIDE) else {
+                            continue;
+                        };
+                        if !budget.spend(other.size()) {
+                            return;
+                        }
+                        access = access.and(other);
+                        None
+                    }
+                    _ => None,
+                };
+                imports.push((access, source));
+            }
+            let mut grouped = Vec::new();
+            for (item, decl) in file.facts.items.iter().zip(&mut file.decls) {
+                let (What::Routine(code), Meaning::Routine(routine)) =
+                    (&item.what, &mut decl.meaning)
+                else {
+                    continue;
+                };
+                if decl.is_maybe || routine.is_meta() {
+                    continue;
+                }
+                for (written, parameter) in code.parameters.iter().zip(&mut routine.parameters) {
+                    let (Some(TypeCode::Name(name)), Ty::Outside(identity)) =
+                        (&written.ty, &mut parameter.ty)
+                    else {
+                        continue;
+                    };
+                    if !budget.spend(8 + 8 * imports.len()) {
+                        return;
+                    }
+                    let allowed = imports.iter().filter(|(access, _)| access.allows(*name));
+                    let mut paths = allowed.map(|(_, path)| *path).peekable();
+                    let Some(Some((package, path))) = paths.next() else {
+                        continue;
+                    };
+                    if paths.peek().is_none() {
+                        known.insert((path, *name));
+                        *identity = Some((path, *name));
+                    } else if paths.all(|source| source.is_some_and(|(other, _)| package == other))
+                    {
+                        grouped.push((identity, *name));
+                    }
+                }
+            }
+            if !grouped.is_empty() {
+                pending.push((imports, grouped));
+            }
+        }
+        // Do not propagate through guesses: require exactly one independently
+        // established source among the visible imports of the same package.
+        for (imports, grouped) in pending {
+            for (identity, name) in grouped {
+                let allowed = imports.iter().filter(|(access, _)| access.allows(name));
+                let mut matches = allowed
+                    .filter_map(|(_, source)| source.map(|(_, path)| (path, name)))
+                    .filter(|id| known.contains(id));
+                if let (Some(only), None) = (matches.next(), matches.next()) {
+                    *identity = Some(only);
                 }
             }
         }

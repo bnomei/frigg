@@ -624,17 +624,34 @@ impl FriggMcpServer {
                 // SCIP reference relationships have no call site. A call elsewhere in the
                 // same file cannot prove that the related symbol invoked this target.
                 for precise_target in &precise_targets {
+                    // Without a `constructor` keyword, Kotlin's primary constructor is
+                    // declared at the class name. Follow that exact overload's links,
+                    // not type references or constructors with their own declarations.
+                    let id = &target_corpus.repository_id;
+                    let primary = if target.symbol.language == SymbolLanguage::Kotlin
+                        && precise_target.kind == "class"
+                        && let Some(class) = graph
+                            .precise_definition_occurrence_for_symbol(id, &precise_target.symbol)
+                        && graph.is_file_of_own_index(id, &class.path)
+                    {
+                        let at = (class.range.start_line, class.range.start_column);
+                        graph
+                            .precise_definitions_in(id, &class.path, at..=at)
+                            .filter(|site| site.range == class.range && site.symbol != class.symbol)
+                            .filter_map(|site| graph.precise_symbol(id, &site.symbol))
+                            .find(|symbol| symbol.kind == "constructor")
+                    } else {
+                        None
+                    };
+                    let callee = primary.as_ref().unwrap_or(precise_target);
                     let matches = Self::precise_incoming_matches_from_occurrences(
                         &graph,
                         target_corpus.as_ref(),
                         &target.root,
                         &target.symbol.name,
                         Self::precise_match_precision(precise_coverage),
-                        precise_target,
-                        graph.precise_references_for_symbol(
-                            &target_corpus.repository_id,
-                            &precise_target.symbol,
-                        ),
+                        callee,
+                        graph.precise_references_for_symbol(id, &callee.symbol),
                     );
                     if !matches.is_empty() {
                         selected_precise_symbol = Some(precise_target.symbol.clone());
@@ -863,7 +880,7 @@ impl FriggMcpServer {
                 (hit.path.clone(), hit.line, hit.column?)
             }
             None => (
-                Self::canonicalize_navigation_path(&corpus.root, params.path.as_deref()?),
+                Self::requested_location_path_for_corpus(corpus, params.path.as_deref()?),
                 params.line?,
                 params.column?,
             ),

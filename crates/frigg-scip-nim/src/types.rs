@@ -107,8 +107,9 @@ written! {
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) enum Ty {
         Unknown,
-        /// External package type with no repository-defined components.
-        Outside,
+        /// No repository-defined components. A known import path and type name
+        /// can establish equality, never inequality (external aliases are opaque).
+        Outside(Option<(Name, Name)>),
         Basic { kind: Basic, arguments: Arc<[Ty]> },
         /// Named declaration, including aliases.
         Named { id: Id, arguments: Arc<[Ty]> },
@@ -245,7 +246,7 @@ impl Ty {
 
     pub(crate) fn var(self) -> Self {
         match self {
-            Self::Var(_) | Self::Unknown | Self::Outside => self,
+            Self::Var(_) | Self::Unknown | Self::Outside(_) => self,
             ty => Self::Var(ty.into()),
         }
     }

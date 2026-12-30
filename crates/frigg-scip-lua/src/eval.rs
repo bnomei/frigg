@@ -2015,23 +2015,26 @@ impl<'p> Eval<'p> {
             Expr::Table(id) if set.kind == SetKind::Key => self.facts.tables[id as usize].expected,
             _ => NONE,
         };
-        // A failed projection or untyped call still permits same-name re-exports.
-        let source =
-            self.facts.exprs.get(expected as usize).filter(|expr| {
-                matches!(expr, Expr::Typed(_)) || self.eval(expected) != Vals::NOTHING
-            });
+        // An untyped parameter still identifies a literal passed as an argument.
+        let expectation = self.facts.exprs.get(expected as usize);
+        let is_data_write = match set.kind {
+            SetKind::Assigned => matches!(table_expr, Expr::Local(_)),
+            SetKind::Key => matches!(expectation, Some(Expr::Parameter { .. })),
+            _ => false,
+        };
+        let source = expectation
+            .filter(|expr| matches!(expr, Expr::Typed(_)) || self.eval(expected) != Vals::NOTHING);
         // A typed constructor initializes the declared field, not a same-named
         // field that supplied its value. Keep the literal's own key if uncertain.
         let alias = match source {
             None => match self.alias(value_expr, set.name, value, 0) {
                 // In `{ f = f }`, only the value names the local function.
                 Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
-                // A data write `item.x = x` does not rename the field after the local.
+                // Neither `item.x = x` nor `send({ x = x })` names the field after the local.
                 // Keep module exports, attached functions and aliases through `other.x`.
                 Some(Target::Local(file, local))
-                    if set.kind == SetKind::Assigned
+                    if is_data_write
                         && !is_function
-                        && matches!(table_expr, Expr::Local(_))
                         && file == self.id
                         && value_expr == Expr::Local(local)
                         && export.is_none_or(|owner| tables.single() != Some(owner)) =>

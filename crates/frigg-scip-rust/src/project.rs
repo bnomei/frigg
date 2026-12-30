@@ -1489,11 +1489,13 @@ impl Builder<'_> {
         let same = self.dependencies_of.entry(package);
         let linked = same.or_insert_with(|| {
             let mut linked = Dependencies::default();
-            for (name, found) in [(Name::STD, STD), (Name::CORE, CORE), (Name::ALLOC, ALLOC)] {
-                linked.insert(name, Some(found));
-            }
-            for name in ["proc_macro", "test"] {
-                linked.insert(project.names.intern(name), None);
+            if project.workspace.implicit_rust_deps {
+                for (name, found) in [(Name::STD, STD), (Name::CORE, CORE), (Name::ALLOC, ALLOC)] {
+                    linked.insert(name, Some(found));
+                }
+                for name in ["proc_macro", "test"] {
+                    linked.insert(project.names.intern(name), None);
+                }
             }
             let package = project.workspace.packages.get(package);
             for (name, dependency) in package.into_iter().flat_map(|own| &own.dependencies) {
@@ -1541,7 +1543,10 @@ impl Builder<'_> {
                 package: around.map_or(usize::MAX, |(number, _)| number),
             };
             let number = self.add_crate(&target);
-            self.link_dependencies(number as usize);
+            // Proximity to a standalone rule does not establish membership in it.
+            if self.project.workspace.implicit_rust_deps {
+                self.link_dependencies(number as usize);
+            }
             let root = self.project.crates[number as usize].root;
             self.load_file(file, root, Removal::KEPT);
         }
@@ -1725,7 +1730,12 @@ impl Builder<'_> {
                         self.project.crates[krate as usize].has_macro_imports = true;
                     }
                     let found = self.project.extern_crate(krate, *name);
-                    Meaning::ty(found.unwrap_or(Res::External))
+                    let missing = if self.project.workspace.implicit_rust_deps {
+                        Res::External
+                    } else {
+                        Res::Unknown
+                    };
+                    Meaning::ty(found.unwrap_or(missing))
                 }
                 ItemData::Macro => Meaning::from([None, None, Some(Res::Def(id))]),
                 ItemData::MacroRules { is_exported, .. } => {

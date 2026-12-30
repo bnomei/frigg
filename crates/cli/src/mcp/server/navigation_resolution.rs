@@ -1438,7 +1438,17 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         raw_path: &str,
     ) -> String {
-        Self::canonicalize_navigation_path(&corpus.root, raw_path)
+        let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
+        // The crawler skips symlinks. Resolve an editor's alias only on an outline miss,
+        // never for each occurrence returned by a query.
+        if !corpus.symbols_by_relative_path.contains_key(&path)
+            && let Ok(file) = corpus.root.join(&path).canonicalize()
+            && let Ok(root) = corpus.root.canonicalize()
+            && file.starts_with(&root)
+        {
+            return Self::relative_display_path(&root, &file);
+        }
+        path
     }
 
     fn navigation_symbol_context_ranks(
@@ -1675,7 +1685,7 @@ impl FriggMcpServer {
         (line, column): (usize, usize),
         matches: impl Fn(&str) -> bool,
     ) -> bool {
-        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        let path = Self::requested_location_path_for_corpus(corpus, path);
         let mut made = precise_graph
             .graph
             .precise_definitions_in_line(&corpus.repository_id, &path, line)
@@ -1784,7 +1794,7 @@ impl FriggMcpServer {
         let known = match corpora {
             [corpus] => {
                 let budgets = self.find_references_resource_budgets();
-                let path = Self::canonicalize_navigation_path(&corpus.root, path);
+                let path = Self::requested_location_path_for_corpus(corpus, path);
                 let precise = self.precise_graph_for_corpus(corpus, budgets).ok();
                 precise.map_or_else(Vec::new, |precise| {
                     let graph = &precise.graph;

@@ -622,6 +622,69 @@ export function run() {
 }
 
 #[test]
+fn destructured_inline_arrows_require_an_unchanged_pick_from_one_fresh_literal() {
+    links(&[
+        (
+            "factory.ts",
+            "\
+export function make() { return { collect: () => 1 }; }
+export function other() { return { collect: () => 2 }; }
+export function masked() {
+  const Symbol = { key: 'collect' };
+  return { collect: () => 3, [Symbol.key]: () => 4 };
+}
+export function overlaid() { return { collect: () => 5, ...other() }; }
+export function typed(): { collect: () => number } { return { collect: () => 6 }; }
+export function literal() { return { '[Symbol.key]': () => 7, collect: () => 8 }; }
+",
+        ),
+        (
+            "use.ts",
+            "\
+import { make, other, masked, overlaid, typed, literal } from './factory';
+export function run() {
+  let { collect: read } = make(); // collect = make().collect., read = local 0
+  void read; // read = local 0
+  read(); // read = local 0 & make().collect.
+  {
+    const { collect: read } = other();
+    read(); // read = local 1 & other().collect.
+  }
+  const { collect } = make();
+  collect(); // collect = local 2 & make().collect.
+  let { collect: changed } = make();
+  changed = () => 0;
+  changed(); // changed = local 3 & ?
+  function reset() { captured = () => 0; }
+  let { collect: captured } = make();
+  reset();
+  captured(); // captured = local 5 & ?
+  let { collect: fallback = () => 0 } = make();
+  fallback(); // fallback = local 6 & ?
+  let { collect: dynamic } = masked();
+  dynamic(); // dynamic = local 7 & ?
+  let { collect: spread } = overlaid();
+  spread(); // spread = local 8 & ?
+  const { collect: contract } = typed();
+  contract(); // contract = local 9 & ?
+  let { collect: cast } = make();
+  (cast as any) = () => 0;
+  cast(); // cast = local 10 & ?
+  const Symbol = { key: 'collect' };
+  let { [Symbol.key]: computed } = literal();
+  computed(); // computed = local 13 & ?
+}
+export function uncertain() {
+  let { collect: alias } = make();
+  eval('alias = () => 0');
+  alias(); // alias = local 14 & ?
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn named_callbacks_follow_fresh_receivers_but_not_escapes_or_namesakes() {
     links(&[
         (

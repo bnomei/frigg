@@ -552,6 +552,47 @@ source.run(copy.defaults)
 }
 
 #[test]
+fn an_inline_argument_key_is_not_a_reexport_of_its_local_value() {
+    let text = "\
+local function warn(chstate, node)
+   local indexing
+   if node then
+      indexing = {}
+      indexing[1] = true
+      indexing[2] = false
+      indexing[3] = node[1]
+   end
+   chstate:warn_range('111', node, {
+      indexing = indexing,
+   })
+end
+local defaults = {}
+return setmetatable({ defaults = defaults }, {})
+";
+    let path = "warnings.lua";
+    let run = resolve(&[
+        (path, text),
+        ("main.lua", "print(require('warnings').defaults)"),
+    ]);
+    assert_eq!(
+        field_references(&run, path, 2),
+        [
+            (path, 4, 7),
+            (path, 5, 7),
+            (path, 6, 7),
+            (path, 7, 7),
+            (path, 10, 18),
+        ]
+    );
+    assert!(field_references(&run, path, 10).is_empty());
+    // A call argument that is itself the module export still exposes the local.
+    assert_eq!(
+        field_references(&run, path, 13),
+        [("main.lua", 1, 27), (path, 14, 23), (path, 14, 34)]
+    );
+}
+
+#[test]
 fn a_typed_table_key_is_not_a_reexport_of_its_value() {
     let run = resolve(&[
         (

@@ -221,6 +221,12 @@ impl Resolver<'_, '_, '_, '_> {
                     {
                         // Member syntax already referred to the property. A bare call
                         // instead referred to its local binding, which stays distinct.
+                        if property == binding {
+                            if key.is_some() {
+                                self.decls(span, &[property]);
+                            }
+                            continue;
+                        }
                         let mut targets = SmallVec::<[At; 4]>::new();
                         if key.is_some() {
                             targets.push(property);
@@ -900,7 +906,7 @@ impl Resolver<'_, '_, '_, '_> {
         let callbacks = self.returned_bindings(call, calls)?;
         callbacks
             .values()
-            .all(|&(_, binding)| self.is_returned_callback(binding))
+            .all(|&(property, binding)| property == binding || self.is_returned_callback(binding))
             .then_some(callbacks)
     }
 
@@ -975,6 +981,20 @@ impl Resolver<'_, '_, '_, '_> {
                 {
                     return None;
                 }
+                continue;
+            }
+            // In `{ collect: () => ... }` the property itself names the arrow.
+            // An annotated return instead names a contract, not this implementation.
+            if function.ty == NONE
+                && property.name != WORDS.proto
+                && let Expr::Declared(value) = *self.checker.expr_node(object.to(property.value))
+                && let arrow = self.checker.decl(object.to(value))
+                && arrow.has(flags::ARROW)
+                && arrow.has(flags::HAS_BODY)
+                && !arrow.has(flags::BROKEN)
+            {
+                let key = object.to(index);
+                bindings.insert(property.name, (key, key));
                 continue;
             }
             if !property.has(flags::BINDING_PROPERTY) {

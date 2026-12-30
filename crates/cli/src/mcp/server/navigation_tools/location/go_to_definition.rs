@@ -370,7 +370,7 @@ impl FriggMcpServer {
         let precise_graph = self.precise_graph_for_corpus(corpus, resource_budgets).ok();
         let mut choices = None;
         let found = precise_graph.clone().and_then(|precise_graph| {
-            let path = Self::canonicalize_navigation_path(&corpus.root, path);
+            let path = Self::requested_location_path_for_corpus(corpus, path);
             let precise_graph = Self::precise_graph_for_file(precise_graph, &path);
             let mut targets =
                 Self::precise_symbols_at(&precise_graph.graph, corpus, &path, line, column);
@@ -910,7 +910,12 @@ impl FriggMcpServer {
         if !jvm
             && !matches!(
                 language,
-                Some(SymbolLanguage::Lua | SymbolLanguage::Rust | SymbolLanguage::Roc)
+                Some(
+                    SymbolLanguage::Lua
+                        | SymbolLanguage::Rust
+                        | SymbolLanguage::Roc
+                        | SymbolLanguage::Rattle
+                )
             )
             && !Self::unsupported_navigation_source(path)
         {
@@ -928,16 +933,12 @@ impl FriggMcpServer {
         let (Some((corpus, file)), None) = (files.next(), files.next()) else {
             return;
         };
-        if language == Some(SymbolLanguage::Roc) {
-            let Some((line, column)) = cursor else { return };
-            let Ok(text) =
+        if language == Some(SymbolLanguage::Roc)
+            && let Some((line, column)) = cursor
+            && let Ok(text) =
                 Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(&file), line)
-            else {
-                return;
-            };
-            let Some(asset) = Self::roc_import_at(&text, column.saturating_sub(1)) else {
-                return;
-            };
+            && let Some(asset) = Self::roc_import_at(&text, column.saturating_sub(1))
+        {
             if Path::new(asset).is_absolute() || asset.contains('\\') {
                 return;
             }
@@ -966,23 +967,24 @@ impl FriggMcpServer {
             )]);
             return;
         }
-        if language == Some(SymbolLanguage::Rust) {
-            // Preserve the written qualifier when several impls share a short name.
+        // Preserve the written qualifier when several impls share a short name.
+        let qualified_path = || {
             static QUALIFIED: LazyLock<regex::Regex> = LazyLock::new(|| {
                 regex::Regex::new(r"\b(?:\w+::)+(\w+)\b").expect("Rust qualified name")
             });
-            let Some((line, column)) = cursor else { return };
-            let Ok(text) =
-                Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(file), line)
-            else {
-                return;
-            };
-            let Some(hit) = QUALIFIED.captures_iter(&text).find(|hit| {
-                hit.get(1).is_some_and(|member| {
-                    member.as_str() == selection.symbol_query
-                        && member.range().contains(&column.saturating_sub(1))
-                })
-            }) else {
+            let (line, column) = cursor?;
+            let text =
+                Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(&file), line)
+                    .ok()?;
+            QUALIFIED.captures_iter(&text).find_map(|hit| {
+                let member = hit.get(1)?;
+                (member.as_str() == selection.symbol_query
+                    && member.range().contains(&column.saturating_sub(1)))
+                .then(|| hit[0].to_owned())
+            })
+        };
+        if language == Some(SymbolLanguage::Rust) {
+            let Some(query) = qualified_path() else {
                 return;
             };
             if recovery.is_empty() {
@@ -998,7 +1000,7 @@ impl FriggMcpServer {
                 0,
                 NextActionTarget::SearchText(SearchTextParams {
                     repository_id: Some(corpus.repository_id.clone()),
-                    query: hit[0].to_owned(),
+                    query,
                     word: Some(true),
                     case_sensitive: Some(true),
                     ..Default::default()
@@ -1008,44 +1010,67 @@ impl FriggMcpServer {
             recovery.set_next_actions(actions);
             return;
         }
-        if language == Some(SymbolLanguage::Lua) {
+        if let Some(
+            language @ (SymbolLanguage::Lua | SymbolLanguage::Roc | SymbolLanguage::Rattle),
+        ) = language
+        {
             let name = &selection.symbol_query;
             if !corpus
                 .symbols_by_name()
                 .named(name)
-                .any(|i| corpus.symbols[i].language == SymbolLanguage::Lua)
+                .any(|i| corpus.symbols[i].language == language)
             {
                 return;
             }
+            let qualified = (language == SymbolLanguage::Rattle)
+                .then(qualified_path)
+                .flatten();
+            // An import alias need not appear in the declaration's canonical path.
+            let lookup = qualified.as_ref().filter(|query| {
+                crate::languages::scoped_symbols_named(
+                    query,
+                    &corpus.symbols,
+                    corpus.symbols_by_name(),
+                    &corpus.canonical_symbol_names,
+                )
+                .into_iter()
+                .any(|(i, _)| {
+                    corpus.symbols[i].language == language && corpus.symbols[i].name == *name
+                })
+            });
             *recovery = RecoveryFields::unresolved_name(name);
             recovery.message = Some(format!(
                 "Frigg found declarations named `{name}` but cannot link this occurrence to one of them."
             ));
             recovery.correction_hint = Some(
-                "Check the receiver before treating a same-name declaration as the target."
+                "Check the type or import before treating a same-name declaration as the target."
                     .to_owned(),
             );
             recovery.related_tools.insert(0, "search_symbol".to_owned());
             recovery.set_next_actions([
                 canonical_next_action(
-                    "inspect-lua-declarations",
+                    format!("inspect-{}-declarations", language.as_str()),
                     NextActionRole::Inspect,
                     0,
                     NextActionTarget::SearchSymbol(SearchSymbolParams {
                         repository_id: Some(corpus.repository_id.clone()),
-                        query: name.clone(),
+                        query: lookup.unwrap_or(name).clone(),
                         path_class: Some(SearchSymbolPathClass::Any),
+                        path_regex: Path::new(&file)
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(|ext| format!(r"\.{}$", regex::escape(ext))),
                         ..Default::default()
                     }),
                     "inspect possible declarations without assuming a resolved link",
                 ),
                 canonical_next_action(
-                    "search-lua-uses",
+                    format!("search-{}-uses", language.as_str()),
                     NextActionRole::VerifyExact,
                     1,
                     NextActionTarget::SearchText(SearchTextParams {
                         repository_id: Some(corpus.repository_id.clone()),
-                        query: name.clone(),
+                        query: qualified.unwrap_or_else(|| name.clone()),
                         ..Default::default()
                     }),
                     "compare how the repository uses this name",

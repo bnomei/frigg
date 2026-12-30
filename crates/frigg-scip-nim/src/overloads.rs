@@ -272,7 +272,7 @@ impl<'p> Engine<'_, 'p> {
             })
         };
         let complexity = self.budget().deeper(|| match &self.expanded(ty) {
-            Ty::Unknown | Ty::Outside => 0,
+            Ty::Unknown | Ty::Outside(_) => 0,
             Ty::Param(number) => match constraints.get(*number as usize) {
                 None
                 | Some(
@@ -401,7 +401,7 @@ impl<'p> Engine<'_, 'p> {
                     // Converting to a temporary would lose assignability.
                     _ => Fit::No,
                 },
-                Ty::Unknown | Ty::Outside => self.fit(wanted, given, call).min(Fit::Unknown),
+                Ty::Unknown | Ty::Outside(_) => self.fit(wanted, given, call).min(Fit::Unknown),
                 _ => Fit::No,
             };
         }
@@ -466,7 +466,7 @@ impl<'p> Engine<'_, 'p> {
                     _ => self.fit(wanted, given, call),
                 };
             }
-            (Ty::Typedesc(_), Ty::Outside) => return Fit::Unknown,
+            (Ty::Typedesc(_), Ty::Outside(_)) => return Fit::Unknown,
             (Ty::Typedesc(_), _) | (_, Ty::Typedesc(_)) => return Fit::No,
             _ => {}
         }
@@ -475,7 +475,12 @@ impl<'p> Engine<'_, 'p> {
             _ => None,
         };
         let (wanted, given) = (self.expanded(wanted), self.expanded(given));
-        if given == Ty::Outside && !matches!(wanted, Ty::Or(_)) {
+        if let Ty::Outside(identity) = &given
+            && !matches!(wanted, Ty::Or(_))
+        {
+            if identity.is_some() && wanted == given {
+                return Fit::Exact;
+            }
             return match self.is_ours(&wanted) {
                 true => Fit::No,
                 false => Fit::Unknown,
@@ -487,7 +492,7 @@ impl<'p> Engine<'_, 'p> {
             fit => fit,
         };
         match (&wanted, &given) {
-            (Ty::Unknown | Ty::Outside | Ty::Value | Ty::Number(_), _)
+            (Ty::Unknown | Ty::Outside(_) | Ty::Value | Ty::Number(_), _)
             | (_, Ty::Unknown | Ty::Value) => Fit::Unknown,
             // Two ranges can have different ends.
             (
@@ -671,7 +676,7 @@ impl<'p> Engine<'_, 'p> {
                 fit
             }
             // External types may have distinct identities.
-            Some(Ty::Outside) if given == Ty::Outside => Fit::Unknown,
+            Some(Ty::Outside(None)) if given == Ty::Outside(None) => Fit::Unknown,
             Some(known) if known == given => fit,
             // A later argument can convert to the type bound by the first.
             Some(known) => fit.min(self.fit(&known, literal, &mut Call::none())),
@@ -1164,7 +1169,7 @@ impl<'p> Engine<'_, 'p> {
         };
         let mut pairs = chosen.places.iter().zip(&chosen.fits).zip(arguments);
         pairs.all(|((&place, &fit), argument)| {
-            if matches!(argument.ty.plain(), Ty::Unknown | Ty::Outside) || fit == Fit::No {
+            if matches!(argument.ty.plain(), Ty::Unknown | Ty::Outside(_)) || fit == Fit::No {
                 return false;
             }
             if fit != Fit::Unknown {
@@ -1204,6 +1209,11 @@ impl<'p> Engine<'_, 'p> {
             }
             if types.0 == types.1 && fit == against && !has_parameter(&types.0) {
                 continue;
+            }
+            // Another opaque parameter may alias the very same imported type.
+            let opaque = |ty: &Ty| matches!(ty, Ty::Outside(_) | Ty::Unknown);
+            if fit != against && opaque(&types.0) && opaque(&types.1) {
+                return None;
             }
             // Score unknown matches at their upper bound, but track which scores are guesses.
             is_guess |= fit == Fit::Unknown;
@@ -1463,7 +1473,7 @@ impl<'p> Engine<'_, 'p> {
         // A candidate may survive solely because its parameter type is unknown.
         let is_left = count > 1
             && (0..arguments.len()).any(|number| {
-                let is_unclear = |ty: &Ty| matches!(ty, Ty::Unknown | Ty::Outside);
+                let is_unclear = |ty: &Ty| matches!(ty, Ty::Unknown | Ty::Outside(_));
                 let parameter = wanted(&routine.parameters[chosen.places[number]].ty);
                 *parameter == Ty::Unknown && !is_unclear(&arguments[number].ty)
             });

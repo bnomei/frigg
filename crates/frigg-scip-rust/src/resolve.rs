@@ -397,9 +397,12 @@ impl<'v, 'p> FileResolver<'v, 'p> {
     fn not_understood(&mut self, text: &str, span: Span) -> Target {
         let (before, written) = text[..span.end as usize].split_at(span.start as usize);
         let before = before.trim_end();
-        // After `::` or `.`, but not `..`, a local variable cannot supply the name.
-        let is_member = before.ends_with("::") || before.ends_with('.') && !before.ends_with("..");
-        match is_member && !self.is_declared(written) {
+        // An incomplete build rule can hide the owner of an entire `::` path.
+        // Do not upgrade its unresolved segments to external by spelling alone.
+        let is_rust_path =
+            before.ends_with("::") && self.view.unrecorded().workspace.implicit_rust_deps;
+        let is_member = before.ends_with('.') && !before.ends_with("..");
+        match (is_rust_path || is_member) && !self.is_declared(written) {
             true => Target::Outside,
             false => Target::Open,
         }

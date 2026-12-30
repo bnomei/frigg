@@ -396,7 +396,7 @@ impl<'p> Engine<'_, 'p> {
                 self.hide_all(candidates, &mut []);
                 self.mention_open(node, candidates);
                 match candidates.is_outside() && self.macros == 0 {
-                    true => Ty::Outside,
+                    true => Ty::Outside(None),
                     false => Ty::Unknown,
                 }
             }
@@ -1942,7 +1942,7 @@ impl<'p> Engine<'_, 'p> {
         let is_conversion = is_conversion && !candidates.all.is_empty();
         if !matches!(ty, Ty::Typedesc(_)) && !is_conversion && self.is_unclear(&ty) {
             // External types cannot own repository-defined fields.
-            let is_outside = self.expanded(ty.plain()) == Ty::Outside;
+            let is_outside = matches!(self.expanded(ty.plain()), Ty::Outside(_));
             let is_member =
                 !is_outside && matches!(self.ask(Question::IsMember(name)), Some(Answer::Yes));
             let mut could_be_field = is_member || (given.is_none() && candidates.is_open);
@@ -1968,7 +1968,11 @@ impl<'p> Engine<'_, 'p> {
                     false => self.mention(right, Mention::Outside),
                 }
                 self.call_value(UNKNOWN, given.unwrap_or_default());
-                return if is_outside { Ty::Outside } else { Ty::Unknown };
+                return if is_outside {
+                    Ty::Outside(None)
+                } else {
+                    Ty::Unknown
+                };
             }
             if is_outside && candidates.all.is_empty() {
                 self.mention(right, Mention::Outside);

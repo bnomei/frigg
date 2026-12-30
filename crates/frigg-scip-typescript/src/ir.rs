@@ -53,6 +53,7 @@ words! {
     unshift = "unshift",
     export_equals = "export=",
     error = "Error",
+    eval = "eval",
     function = "Function",
     function_word = "function",
     generator = "Generator",
@@ -70,6 +71,7 @@ words! {
     promise = "Promise",
     promise_like = "PromiseLike",
     props = "props",
+    proto = "__proto__",
     prototype = "prototype",
     readonly_array = "ReadonlyArray",
     regexp = "RegExp",
@@ -237,7 +239,7 @@ pub(crate) mod flags {
     pub(crate) const RETURNED: u32 = 1 << 25;
     /// A const arrow or receiver-independent function declaration in a returned property.
     pub(crate) const RETURNED_FUNCTION: u32 = 1 << 26;
-    /// Local `const`/`let` identifier or `const` pattern initialized by a direct call.
+    /// Local `const` or `let` binding initialized by a direct call, including patterns.
     /// Consumers must also rule out reassignment.
     pub(crate) const CALL_RESULT: u32 = 1 << 27;
     /// A returned binding wrapping an arrow. The wrapper still needs resolution.

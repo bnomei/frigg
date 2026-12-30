@@ -547,7 +547,7 @@ impl FriggMcpServer {
                 self.precise_graph_for_corpus(corpus, self.find_references_resource_budgets())?
             }
         };
-        let path = path.map(|path| Self::canonicalize_navigation_path(&corpus.root, path));
+        let path = path.map(|path| Self::requested_location_path_for_corpus(corpus, path));
         let own_name = &candidate.symbol.name;
         let is_in_other_case = resolution_source == "symbol"
             && own_name != symbol_query
@@ -769,7 +769,7 @@ impl FriggMcpServer {
             return None;
         };
         let (graph, repository_id) = (&precise_graph.graph, &corpus.repository_id);
-        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        let path = Self::requested_location_path_for_corpus(corpus, path);
         let names = graph.outside_name_at(repository_id, &path, line, columns)?;
         let found = names.last()?;
         let source =
@@ -860,7 +860,7 @@ impl FriggMcpServer {
         (path, line, column): (&str, usize, usize),
     ) -> Option<ResolvedNavigationTarget> {
         let id = &corpus.repository_id;
-        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        let path = Self::requested_location_path_for_corpus(corpus, path);
         if !graph.is_file_of_own_index(id, &path) {
             return None;
         }
@@ -934,7 +934,7 @@ impl FriggMcpServer {
             Ok(_) => return resolved,
         };
         let open_name = || {
-            let path = Self::canonicalize_navigation_path(&corpus.root, path);
+            let path = Self::requested_location_path_for_corpus(corpus, path);
             let graph = &precise_graph?.graph;
             let file = corpus.root.join(&path);
             if let Some(found) = graph.open_name_at(&corpus.repository_id, &path, line, column) {
@@ -1158,7 +1158,7 @@ impl FriggMcpServer {
             }
             // Unknown macro arguments can look like items. Verify the macro rule itself.
             let mut sources = OccurrenceSources::default();
-            let path = Self::canonicalize_navigation_path(&corpus.root, path);
+            let path = Self::requested_location_path_for_corpus(corpus, path);
             let id = &corpus.repository_id;
             let graph = &index.graph;
             for (line, column, called) in expansion.calls {
@@ -1190,7 +1190,7 @@ impl FriggMcpServer {
             let declared = found?.1?;
             let question = GoToDefinitionParams {
                 repository_id: Some(corpus.repository_id.clone()),
-                path: Some(Self::canonicalize_navigation_path(&corpus.root, path)),
+                path: Some(Self::requested_location_path_for_corpus(corpus, path)),
                 line: Some(line),
                 column: Some(column),
                 ..GoToDefinitionParams::default()
@@ -1274,7 +1274,7 @@ impl FriggMcpServer {
         line: usize,
         column: usize,
     ) -> Option<PreciseTarget> {
-        let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
+        let path = Self::requested_location_path_for_corpus(corpus, raw_path);
         let graph = Arc::clone(&precise_graph.graph);
         let symbols = Self::precise_symbols_at(&graph, corpus, &path, line, Some(column));
         let repository_id = &corpus.repository_id;
@@ -2661,6 +2661,23 @@ impl CallSources {
                 .line(range.end_line.saturating_sub(1))
                 .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
                 .is_some_and(|suffix| suffix.trim_start().starts_with(['{', '/', '@', '<']));
+        // Java `new T()` and Kotlin `T()` also reference the class. Keep only the
+        // constructor edge, including for `T<A>()` and `T { ... }` on the AST path.
+        // An implicit constructor has only the class reference.
+        if (looks_called || kotlin_lambda)
+            && matches!(
+                language,
+                Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
+            )
+            && let Some(target) = target
+            && target.kind == "class"
+            && is_symbol_of_own_index(&target.symbol)
+            && graph
+                .precise_reference_kinds_at(&occurrence.repository_id, &occurrence.path, *range)
+                .any(|kind| kind == "constructor")
+        {
+            return false;
+        }
         // Only a resolved function or method can turn Go's `f[T]()` into an instantiated call.
         // A variable, parameter or field in `handlers[i]()` is the collection, not the callee.
         let go_instantiation = language == Some(SymbolLanguage::Go)
@@ -2804,20 +2821,6 @@ impl CallSources {
             return source
                 .line_calls(range.start_line.saturating_sub(1), &name)
                 .unwrap_or(looks_called);
-        }
-        // Java `new T()` and Kotlin `T()` also reference the class at the call site.
-        // An implicit constructor has only the class reference.
-        if matches!(
-            language,
-            Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
-        ) && let Some(target) = target
-            && target.kind == "class"
-            && is_symbol_of_own_index(&target.symbol)
-            && graph
-                .precise_reference_kinds_at(&occurrence.repository_id, &occurrence.path, *range)
-                .any(|kind| kind == "constructor")
-        {
-            return false;
         }
         looks_called
     }
@@ -3383,8 +3386,8 @@ impl FriggMcpServer {
                 if !sources.calls(graph, root, occurrence, Some(&callee_symbol)) {
                     return None;
                 }
-                // Destructuring adds a local binding to the shorthand's property and
-                // function. Keep all three references but only one call edge.
+                // Destructuring keeps the local reference, but only the callback
+                // gets an outgoing edge. An inline arrow has just the property key.
                 let shorthand = typescript && {
                     let mut property = false;
                     let mut function = false;
@@ -3393,6 +3396,12 @@ impl FriggMcpServer {
                     {
                         property |= kind == "property";
                         function |= kind == "function";
+                    }
+                    if property
+                        && crate::graph::is_local_symbol(&callee_symbol.symbol)
+                        && matches!(callee_symbol.kind.as_str(), "constant" | "variable")
+                    {
+                        return None;
                     }
                     property && function
                 };

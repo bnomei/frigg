@@ -9,7 +9,9 @@ use crate::lower::join;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Found {
     File(u32),
-    /// External, missing or ambiguous module.
+    /// Package path with no repository or standard library candidate.
+    Package,
+    /// Missing, relative or ambiguous module.
     Unknown,
 }
 
@@ -187,7 +189,16 @@ impl<'a> Modules<'a> {
             Some((found, true)) => found,
             other => standard()
                 .or(other.map(|(found, _)| found))
-                .unwrap_or(Found::Unknown),
+                .unwrap_or_else(|| {
+                    if !from.is_unclear
+                        && (is_package || path.contains('/'))
+                        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                    {
+                        Found::Package
+                    } else {
+                        Found::Unknown
+                    }
+                }),
         }
     }
 }

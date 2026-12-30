@@ -531,10 +531,14 @@ impl<'a> Lowerer<'a> {
 
     fn finish_unit(&mut self) {
         let mut uses = FxHashMap::<u32, usize>::default();
+        let mut has_eval = false;
         for (what, scope, meaning) in std::mem::take(&mut self.pending) {
             let name = match what {
                 Pending::Expr(number) => match &self.unit.exprs[number as usize] {
-                    Expr::Name { binding, .. } => binding.name,
+                    Expr::Name { binding, .. } => {
+                        has_eval |= binding.name == WORDS.eval;
+                        binding.name
+                    }
                     _ => continue,
                 },
                 Pending::Type(number) => match &self.unit.types[number as usize] {
@@ -577,6 +581,15 @@ impl<'a> Lowerer<'a> {
                 }
                 Pending::Mention(number) => {
                     self.mentions[number as usize].what = Mention::Binding(found);
+                }
+            }
+        }
+        // Direct eval can replace a `let` without a visible assignment in this unit.
+        if has_eval {
+            for &local in uses.keys() {
+                let decl = self.decl(local);
+                if !decl.has(flags::CONST) {
+                    decl.flags |= flags::REASSIGNED;
                 }
             }
         }
@@ -998,6 +1011,13 @@ impl<'a> Lowerer<'a> {
             }
             _ => Some(self.text(node)),
         }
+    }
+
+    /// A lookup spelling like `[Symbol.iterator]` cannot rule out overwriting
+    /// another returned property: `Symbol` may be local.
+    fn uncertain_return_key(&self, key: Node<'_>) -> bool {
+        self.unit.decls[self.walk.parent as usize].has(flags::RETURNED)
+            && (self.k(key) == Kind::ComputedName || self.text(key).contains('\\'))
     }
 
     fn computed_name(&mut self, node: Node<'_>) {
@@ -2035,7 +2055,7 @@ impl<'a> Lowerer<'a> {
             let value = declarator.child_by_field_name("value");
             let mut flags = flags;
             if self.walk.is_local
-                && (kind == "const" || kind == "let" && self.k(name) == Kind::Identifier)
+                && matches!(kind, "const" | "let")
                 && ty.is_none()
                 && value.is_some_and(|value| self.k(value) == Kind::Call)
             {
@@ -2517,12 +2537,7 @@ impl<'a> Lowerer<'a> {
                 };
                 self.computed_name(name);
                 let text = self.property_name(name);
-                // A lookup spelling like `[Symbol.iterator]` is not proof that a
-                // method cannot overwrite a returned binding: `Symbol` may be local.
-                if text.is_none()
-                    || self.unit.decls[self.walk.parent as usize].has(flags::RETURNED)
-                        && (self.k(name) == Kind::ComputedName || self.text(name).contains('\\'))
-                {
+                if text.is_none() || self.uncertain_return_key(name) {
                     flags |= flags::COMPUTED;
                 }
                 let text = text.unwrap_or("");
@@ -2850,7 +2865,7 @@ impl<'a> Lowerer<'a> {
                 Target::Assign => {
                     let name = self.name(self.text(node));
                     self.mention(span_of(node), Mention::Value(name));
-                    self.assigned(name, source);
+                    self.assigned(node, name, source);
                 }
             },
             Kind::RestPattern => {
@@ -2862,7 +2877,7 @@ impl<'a> Lowerer<'a> {
             Kind::Object | Kind::Array => {}
             _ => {
                 let place = self.expr(node, NONE);
-                self.assigned(place, source);
+                self.assigned(node, place, source);
             }
         }
     }
@@ -2957,6 +2972,12 @@ impl<'a> Lowerer<'a> {
                     None => self.add_expr(Expr::Unknown),
                 };
                 if let Some(inner) = inner {
+                    let target = match target {
+                        Target::Declare(flags, scope) if self.k(key) == Kind::ComputedName => {
+                            Target::Declare(flags & !flags::CALL_RESULT, scope)
+                        }
+                        _ => target,
+                    };
                     self.pattern(inner, picked, target);
                 }
             }
@@ -2976,7 +2997,26 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Record assignments that invalidate earlier narrowing.
-    fn assigned(&mut self, target: u32, value: u32) {
+    fn assigned(&mut self, mut left: Node<'_>, mut target: u32, value: u32) {
+        // The asserted type supplies context to the RHS, but `(alias as T) = ...`
+        // still writes the underlying name, even inside an earlier closure.
+        if matches!(
+            self.unit.exprs[target as usize],
+            Expr::Typed(_) | Expr::NonNull(_) | Expr::Same(_)
+        ) {
+            while let Some(inner) = match self.k(left) {
+                Kind::Parenthesized | Kind::AsExpression | Kind::NonNull | Kind::Satisfies => {
+                    self.parts(left).next()
+                }
+                Kind::TypeAssertion => self.parts(left).last(),
+                _ => None,
+            } {
+                left = inner;
+            }
+            if self.k(left) == Kind::Identifier {
+                target = self.name(self.text(left));
+            }
+        }
         let names = match &self.unit.exprs[target as usize] {
             Expr::Name { binding, .. } => name_bit(binding.name),
             _ => self.names_in(target, 0),
@@ -3785,7 +3825,7 @@ impl<'a> Lowerer<'a> {
                 if let Some(inner) = node.child_by_field_name("argument") {
                     let target = self.expr(inner, NONE);
                     let value = self.add_expr(Expr::Keyword(Keyword::Number));
-                    self.assigned(target, value);
+                    self.assigned(inner, target, value);
                 }
                 Expr::Keyword(Keyword::Number)
             }
@@ -3805,7 +3845,7 @@ impl<'a> Lowerer<'a> {
                         let target = self.expr(left, NONE);
                         let context = self.add_context(Context::Target(target));
                         let value = right.map_or(NONE, |right| self.expr(right, context));
-                        self.assigned(target, value);
+                        self.assigned(left, target, value);
                         value
                     }
                     None => self.add_expr(Expr::Unknown),
@@ -3814,8 +3854,8 @@ impl<'a> Lowerer<'a> {
             Kind::AugmentedAssignment => {
                 let operator = node.child_by_field_name("operator");
                 let operator = operator.map_or("", |operator| self.text(operator));
-                let left = node.child_by_field_name("left");
-                let left = left.map_or(NONE, |left| self.expr(left, NONE));
+                let place = node.child_by_field_name("left");
+                let left = place.map_or(NONE, |left| self.expr(left, NONE));
                 let context = self.add_context(Context::Target(left));
                 let (flow, assignments) = (self.walk.flow, self.assigned.len());
                 let right = node.child_by_field_name("right");
@@ -3827,8 +3867,8 @@ impl<'a> Lowerer<'a> {
                     "+=" => self.add_expr(Expr::Plus { left, right }),
                     _ => self.add_expr(Expr::Keyword(Keyword::Number)),
                 };
-                if left != NONE {
-                    self.assigned(left, value);
+                if let Some(place) = place {
+                    self.assigned(place, left, value);
                 }
                 return value;
             }
@@ -4279,6 +4319,7 @@ impl<'a> Lowerer<'a> {
         let name = self.property_name(key);
         let flags = match name {
             None => flags::COMPUTED,
+            Some(_) if self.uncertain_return_key(key) => flags::COMPUTED,
             // `__proto__: value` sets the prototype instead of defining an own property.
             Some("__proto__" | "") => 0,
             Some(_)

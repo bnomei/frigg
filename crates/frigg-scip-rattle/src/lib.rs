@@ -22,7 +22,7 @@ fn dialect() -> Dialect {
 impl Language for Rattle {
     const NAME: &'static str = "rattle";
     // The shared resolver and the Rattle-specific workspace rules can change independently.
-    const VERSION: u64 = (Rust::VERSION << 32) | 1;
+    const VERSION: u64 = (Rust::VERSION << 32) | 2;
 
     type Facts = Facts;
     type Project = Known;

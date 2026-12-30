@@ -66,6 +66,9 @@ pub(crate) enum Dependency {
 pub struct Workspace {
     pub(crate) packages: Vec<Package>,
     pub(crate) targets: Vec<Target>,
+    /// Rust's extern prelude and package-wide dependencies. Standalone build
+    /// rules expose only their explicit edges.
+    pub(crate) implicit_rust_deps: bool,
 }
 
 impl Workspace {
@@ -152,7 +155,10 @@ pub(crate) fn read_workspace<T: AsRef<str>>(
         .map(|(number, manifest)| (manifest.directory.as_str(), number))
         .collect::<HashMap<_, _>>();
 
-    let mut workspace = Workspace::default();
+    let mut workspace = Workspace {
+        implicit_rust_deps: true,
+        ..Workspace::default()
+    };
     let mut edges = Vec::new();
     for (number, manifest) in members.iter().enumerate() {
         let root = ancestors(&manifest.directory).find_map(|at| Some((at, roots.get(at)?)));

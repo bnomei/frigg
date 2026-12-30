@@ -296,7 +296,16 @@ impl SymbolGraph {
                 if (other.start_line, other.start_column) != start {
                     break;
                 }
-                let shared_binding = is_local(other.symbol) != is_local(selected.symbol);
+                // A private TypeScript factory's returned property and the bare
+                // variable that calls it can both have file-local SCIP identities.
+                let shared_binding = is_local(other.symbol) != is_local(selected.symbol)
+                    || language == Some(SymbolLanguage::TypeScript)
+                        && kind == Some("property")
+                        && is_local(other.symbol)
+                        && precise.symbol_labels[other.symbol as usize].is_some_and(|label| {
+                            matches!(precise.labels.get(label.kind), "constant" | "variable")
+                        })
+                        && self.is_file_of_own_index(repository_id, path);
                 // A Roc record pattern reads a field and declares a local at the same span.
                 let binds_local =
                     roc_pattern && is_local(other.symbol) && is_definition(other.roles);

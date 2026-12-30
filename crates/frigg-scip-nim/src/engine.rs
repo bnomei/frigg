@@ -822,7 +822,7 @@ impl<'a, 'p> Engine<'a, 'p> {
     /// An external result stays unknown if an input could carry a repository type.
     pub(crate) fn outside(&self, types: &[Ty]) -> Ty {
         match types.iter().all(|ty| self.is_foreign(ty)) {
-            true => Ty::Outside,
+            true => Ty::Outside(None),
             false => Ty::Unknown,
         }
     }
@@ -831,7 +831,9 @@ impl<'a, 'p> Engine<'a, 'p> {
         let all = |types: &[Ty]| types.iter().all(|ty| self.is_foreign(ty));
         let is_foreign = self.budget().deeper(|| match self.expanded(ty) {
             Ty::Unknown | Ty::Param(_) | Ty::Choice(_) | Ty::Routine(_) | Ty::Not(_) => false,
-            Ty::Outside | Ty::Value | Ty::Number(_) | Ty::FloatLiteral | Ty::Nil | Ty::Void => true,
+            Ty::Outside(_) | Ty::Value | Ty::Number(_) | Ty::FloatLiteral | Ty::Nil | Ty::Void => {
+                true
+            }
             Ty::Basic { arguments, .. } | Ty::Or(arguments) => all(&arguments),
             Ty::Named { id, arguments } => {
                 self.type_decl(id).is_some_and(|decl| decl.is_library) && all(&arguments)
@@ -940,7 +942,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         for _ in 0..MAX_STEPS {
             match &object {
                 Ty::Unknown
-                | Ty::Outside
+                | Ty::Outside(_)
                 | Ty::Value
                 | Ty::Param(_)
                 | Ty::Choice(_)

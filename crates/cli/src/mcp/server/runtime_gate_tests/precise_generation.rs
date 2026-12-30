@@ -3578,6 +3578,42 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn navigation_through_a_workspace_symlink_uses_the_indexed_file() {
+    let files = [
+        ("src/lib.rt", "mod io;\nmod fmt;\n"),
+        (
+            "src/io.rt",
+            "pub trait Write {}\nstruct Sink;\nimpl Write for Sink {}\n",
+        ),
+        (
+            "src/fmt.rt",
+            "pub trait Write {}\nstruct Buffer;\nimpl Write for Buffer {}\n",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let root = &server.known_workspaces()[0].root;
+        std::os::unix::fs::symlink("src/io.rt", root.join("alias.rt")).expect("alias");
+        let answers = navigation_answers(server, &json!({"path":"alias.rt","line":1,"column":12}));
+        for (tool, answer) in answers {
+            let lines: &[u64] = match tool {
+                "go_to_definition" | "find_declarations" => &[1],
+                "find_implementations" => &[3],
+                "find_references" => &[1, 3],
+                _ => continue,
+            };
+            let rows = answer["matches"].as_array().expect("matches");
+            assert_eq!(rows.len(), lines.len(), "{tool}: {answer}");
+            for (row, &line) in rows.iter().zip(lines) {
+                assert_eq!(row["path"], "src/io.rt", "{tool}");
+                assert_eq!(row["line"], line, "{tool}");
+                assert_eq!(row["precision"], "precise", "{tool}");
+            }
+        }
+    });
+}
+
 #[test]
 fn rattle_navigation_follows_program_imports_but_not_proof_text() {
     let path = "src/lib.rt";
@@ -3660,6 +3696,42 @@ fn rattle_navigation_follows_program_imports_but_not_proof_text() {
                     json!([]),
                     "{tool} at {line}:{name}: {answer}"
                 );
+            }
+        }
+    });
+}
+
+#[test]
+fn rattle_unresolved_paths_suggest_only_matching_owners_when_available() {
+    let path = "example.rt";
+    let source = "fn run() { Queue::pop(); Alias::pop(); }";
+    let queue = "pub struct Queue; impl Queue { pub fn pop() {} }";
+    let files = [
+        (path, source),
+        ("first.rt", queue),
+        ("second.rt", queue),
+        ("other.rt", "pub fn pop() {}"),
+        ("example.rs", queue),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (offset, expected) in source.match_indices("pop").zip([2, 3]) {
+            let cursor = json!({"path":path, "line":1, "column":offset.0 + 1});
+            for (tool, answer) in navigation_answers(server, &cursor) {
+                if !matches!(tool, "go_to_definition" | "find_declarations") {
+                    continue;
+                }
+                assert_eq!(answer["matches"], json!([]));
+                assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+                let action = &answer["next_actions"][0];
+                assert_eq!(action["tool"], "search_symbol");
+                let params = serde_json::from_value(action["arguments"].clone()).expect("lookup");
+                let results = runtime
+                    .block_on(server.search_symbol(Parameters(params)))
+                    .expect("candidates")
+                    .0;
+                assert_eq!(results.matches.len(), expected);
+                assert!(results.matches.iter().all(|m| m.path.ends_with(".rt")));
             }
         }
     });
@@ -7026,6 +7098,35 @@ fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
 }
 
 #[test]
+fn an_untyped_roc_pattern_offers_declarations_without_choosing_a_union() {
+    let source = "ConnectErr : [TimedOut, Refused]\nStreamErr : [TimedOut, Busy]\n\
+                  show = |err| match err {\n    TimedOut => 0\n    Busy => 1\n}\n";
+    with_indexed_files(&[("Main.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, expected) in [(4, &[1, 2][..]), (5, &[2][..])] {
+            let question = json!({"path":"Main.roc", "line":line, "column":5});
+            for (tool, answer) in navigation_answers(server, &question) {
+                if !matches!(tool, "go_to_definition" | "find_declarations") {
+                    continue;
+                }
+                assert_eq!(answer["matches"], json!([]));
+                assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+                let action = &answer["next_actions"][0];
+                assert_eq!(action["tool"], "search_symbol");
+                let params = serde_json::from_value(action["arguments"].clone()).expect("lookup");
+                let results = runtime
+                    .block_on(server.search_symbol(Parameters(params)))
+                    .expect("symbols")
+                    .0;
+                let mut lines = results.matches.iter().map(|m| m.line).collect::<Vec<_>>();
+                lines.sort_unstable();
+                assert_eq!(lines, expected, "{tool} at {line}");
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_import_paths_are_files_even_when_the_basename_is_a_symbol() {
     let source = "import \"page.html\" as html : List(U8)\npage = 1\nbody = html\n";
     with_indexed_files(
@@ -9009,6 +9110,63 @@ fun open(): Query {
             .expect("factory calls")
             .0;
         assert!(factory.matches.is_empty());
+    });
+}
+
+#[test]
+fn kotlin_class_name_shares_primary_constructor_calls_but_not_type_uses() {
+    let path = "src/main/kotlin/Editor.kt";
+    let source = concat!(
+        "class Session<T>(val accepts: (T) -> Boolean = { true })\n",
+        "class Editor {\n",
+        "    private var session = Session<Boolean>()\n",
+        "    fun startEditing(previous: Session<Boolean>) {\n",
+        "        session = Session()\n",
+        "        session = Session<Boolean> { it }\n",
+        "    }\n",
+        "}\n",
+    );
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let column = |line| Some(column_of(source, line, "Session"));
+        // The type annotation on line 4 selects the class but isn't itself a call.
+        for line in [1, 3, 4, 5] {
+            let calls = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(path.into()),
+                    line: Some(line),
+                    column: column(line),
+                    ..Default::default()
+                })))
+                .expect("session callers")
+                .0;
+            let sites = calls
+                .matches
+                .iter()
+                .map(|hit| (hit.call_line, hit.call_column));
+            assert_eq!(
+                sites.collect::<Vec<_>>(),
+                [3, 5, 6].map(|n| (Some(n), column(n)))
+            );
+            assert_eq!(calls.matches[1].source_symbol, "startEditing");
+        }
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some(path.into()),
+                line: Some(4),
+                column: Some(column_of(source, 4, "startEditing")),
+                ..Default::default()
+            })))
+            .expect("calls in startEditing")
+            .0;
+        assert_eq!(outgoing.matches.len(), 2);
+        for (call, line) in outgoing.matches.iter().zip([5, 6]) {
+            assert_eq!(
+                (call.call_line, call.call_column),
+                (Some(line), column(line))
+            );
+            assert!(call.target_stable_symbol_id.is_some());
+        }
     });
 }
 
