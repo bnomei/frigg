@@ -170,11 +170,11 @@ impl Parser {
     pub fn new(language: Language) -> Self {
         Self {
             language,
+            builder: Builder::new(language.tables),
             productions: Productions::new(language.tables),
             table: ParseTable::new(language.tables),
             arena: Arena::new(),
             stack: Stack::new(),
-            builder: Builder::new(language.tables),
             scratch: Scratch {
                 extras: Vec::new(),
                 other_extras: Vec::new(),

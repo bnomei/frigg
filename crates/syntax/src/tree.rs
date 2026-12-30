@@ -1,7 +1,6 @@
 //! Visible syntax nodes in preorder, with each subtree stored as a contiguous range.
 //! The builder resolves fields and supertypes through hidden nodes before traversal.
 
-use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -11,8 +10,7 @@ use frigg_syntax_tables::{BUILTIN_SYM_ERROR, FieldId, LanguageTables, Symbol};
 
 use crate::arena::{Arena, ChildRange, EXTRA, MISSING, NodeId, VISIBLE, clear};
 use crate::language::{
-    Language, Productions, alias_at, alias_sequence, field_id_for_name, field_map, public_symbol,
-    symbol_metadata,
+    Language, Productions, alias_at, field_id_for_name, public_symbol, symbol_metadata,
 };
 use crate::lines::{LineStarts, Point};
 
@@ -552,26 +550,14 @@ impl Builder {
             } else {
                 let index = frame.structural_index;
                 frame.structural_index += 1;
-                if !productions.is_plain(production) {
-                    let aliases = alias_sequence(language.tables, production);
-                    if let Some(&alias) = aliases.get(index as usize)
-                        && alias != 0
-                    {
-                        (symbol, is_visible) = (alias, true);
+                if let Some(slot) = productions.child(production, index) {
+                    if slot.alias != 0 {
+                        (symbol, is_visible) = (slot.alias, true);
                     }
-                    let mut own = None;
-                    for entry in field_map(language.tables, production) {
-                        let field = 1 << entry.field_id;
-                        match u32::from(entry.child_index).cmp(&index) {
-                            Ordering::Less => {}
-                            Ordering::Equal if entry.inherited => passed |= field,
-                            // The first field counts.
-                            Ordering::Equal => own = own.or(Some(entry.field_id)),
-                            Ordering::Greater => later |= field,
-                        }
-                    }
-                    passed &= listed;
-                    if let Some(own) = own {
+                    later |= slot.later;
+                    passed = slot.inherited & listed;
+                    let own = slot.field;
+                    if own != 0 {
                         let mut field = u32::from(own) << Info::FIELD_SHIFT;
                         if later & 1 << own != 0 {
                             field |= Info::FIELD_CONTINUES;

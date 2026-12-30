@@ -327,37 +327,82 @@ pub(crate) fn alias_at(language: &LanguageTables, production: u16, index: u32) -
     alias.copied().unwrap_or(0)
 }
 
-/// Which productions name or rename their children. Most do neither, and a node asks for each child.
-pub(crate) struct Productions(Box<[u8]>);
+/// Per-production metadata indexed by child position, excluding extras.
+pub(crate) struct Productions {
+    rows: Box<[Production]>,
+    children: Box<[Child]>,
+}
+
+// A grammar has at most u16::MAX rows of at most u16::MAX aliases or 256 field positions.
+struct Production {
+    start: u32,
+    len: u16,
+    has_aliases: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Child {
+    pub(crate) alias: Symbol,
+    /// First direct field, or zero if only hidden rules supply fields.
+    pub(crate) field: FieldId,
+    pub(crate) inherited: u64,
+    /// All fields assigned to later siblings, including inherited ones.
+    pub(crate) later: u64,
+}
 
 impl Productions {
-    const ALIASES: u8 = 1;
-    const FIELDS: u8 = 2;
-
     pub(crate) fn new(language: &LanguageTables) -> Self {
-        let productions = 0..language.production_id_count as u16;
-        Self(
-            productions
-                .map(|production| {
-                    let has_aliases = alias_sequence(language, production)
-                        .iter()
-                        .any(|&alias| alias != 0);
-                    let has_fields = !field_map(language, production).is_empty();
-                    (u8::from(has_aliases) * Self::ALIASES) | (u8::from(has_fields) * Self::FIELDS)
-                })
-                .collect(),
-        )
+        let mut children = Vec::with_capacity(language.field_map_entries.len());
+        let rows = (0..language.production_id_count as u16)
+            .map(|production| {
+                let aliases = alias_sequence(language, production);
+                let fields = field_map(language, production);
+                let last_alias = aliases.iter().rposition(|&alias| alias != 0);
+                let last_field = fields
+                    .iter()
+                    .map(|entry| usize::from(entry.child_index))
+                    .max();
+                let len = last_field.max(last_alias).map_or(0, |index| index + 1);
+                let start = children.len();
+                children.resize(start + len, Child::default());
+                let row = &mut children[start..];
+                for (child, &alias) in row.iter_mut().zip(aliases) {
+                    child.alias = alias;
+                }
+                for entry in fields {
+                    let index = usize::from(entry.child_index);
+                    let bit = 1 << entry.field_id;
+                    for earlier in &mut row[..index] {
+                        earlier.later |= bit;
+                    }
+                    if entry.inherited {
+                        row[index].inherited |= bit;
+                    } else if row[index].field == 0 {
+                        row[index].field = entry.field_id;
+                    }
+                }
+                Production {
+                    start: start as u32,
+                    len: len as u16,
+                    has_aliases: last_alias.is_some(),
+                }
+            })
+            .collect();
+        Self {
+            rows,
+            children: children.into_boxed_slice(),
+        }
     }
 
-    /// Whether the children of a production are nodes with their own names and no fields.
     #[inline]
-    pub(crate) fn is_plain(&self, production: u16) -> bool {
-        self.0[usize::from(production)] == 0
+    pub(crate) fn child(&self, production: u16, index: u32) -> Option<&Child> {
+        let row = &self.rows[usize::from(production)];
+        (index < u32::from(row.len)).then(|| &self.children[(row.start + index) as usize])
     }
 
     #[inline]
     pub(crate) fn has_aliases(&self, production: u16) -> bool {
-        self.0[usize::from(production)] & Self::ALIASES != 0
+        self.rows[usize::from(production)].has_aliases
     }
 }
 
