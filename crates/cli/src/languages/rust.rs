@@ -10,7 +10,8 @@ use frigg_syntax::{Node, Parser};
 use crate::indexer::{SymbolDefinition, SymbolKind, byte_offset_for_line_column};
 
 use super::registry::{
-    SymbolLanguage, SymbolReader, node_field_text, node_name_text, parser_for_path,
+    SymbolLanguage, SymbolReader, node_field_text, node_name_text, parser_for_language,
+    parser_for_path,
 };
 
 /// Candidate implementation relation found without SCIP precise coverage.
@@ -341,6 +342,11 @@ pub(crate) fn analyze_indexed_source(
             .then(left.index.cmp(&right.index))
     });
 
+    let (file_gate, module_gates) = rust_inner_test_gates(source).unwrap_or_default();
+    let file_context = RustSymbolContext {
+        inside_cfg_test: file_gate,
+        ..RustSymbolContext::default()
+    };
     let mut stack = Vec::<ContextStackEntry>::new();
     let mut symbol_contexts_by_index = Vec::new();
     let mut gap_start = 0;
@@ -357,10 +363,12 @@ pub(crate) fn analyze_indexed_source(
         // item's body: a test-only member must not mark its enclosing impl or module.
         let leading = source.get(gap_start..entry.start).unwrap_or_default();
         gap_start = entry.start;
-        let own = rust_symbol_self_context(leading, &symbols[entry.index]);
-        let mut context = stack.last().map(|entry| entry.context).unwrap_or_default();
-        context.inside_test_module |= own.inside_test_module;
-        context.inside_cfg_test |= own.inside_cfg_test;
+        let symbol = &symbols[entry.index];
+        let own = rust_symbol_self_context(leading, symbol);
+        let module_gate = symbol.kind == SymbolKind::Module && module_gates.contains(&entry.start);
+        let mut context = stack.last().map_or(file_context, |entry| entry.context);
+        context.inside_test_module |= own.inside_test_module || module_gate;
+        context.inside_cfg_test |= own.inside_cfg_test || module_gate;
         context.inside_test_fn |= own.inside_test_fn;
         if context.is_test_context() {
             symbol_contexts_by_index.push((entry.index, context));
@@ -1024,6 +1032,71 @@ fn rust_focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
     current
 }
 
+/// Inner attributes gate their entire file or inline module, not the next item.
+/// Check only the opening attributes of each scope, never strings or macro bodies.
+fn rust_inner_test_gates(source: &str) -> Option<(bool, BTreeSet<usize>)> {
+    // Reparse only files with a possible support gate, not every file with a cfg_attr.
+    if !source
+        .split("#![")
+        .skip(1)
+        .filter_map(|tail| tail.split_once(']'))
+        .any(|(attr, _)| rust_support_cfg(attr.trim()))
+    {
+        return None;
+    }
+    let tree = parser_for_language(SymbolLanguage::Rust)
+        .ok()?
+        .parse(source)?;
+    let gated = |scope: Node<'_>| {
+        scope
+            .named_children()
+            .filter(|node| !node.is_extra() && node.kind() != "shebang")
+            .take_while(|node| node.kind() == "inner_attribute_item")
+            .filter_map(|node| {
+                node.named_children()
+                    .find(|part| part.kind() == "attribute")
+            })
+            .any(|attr| rust_support_cfg(&source[attr.byte_range()]))
+    };
+    let root = tree.root_node();
+    let modules = root
+        .descendants()
+        .filter(|node| {
+            node.kind() == "mod_item" && node.child_by_field_name("body").is_some_and(gated)
+        })
+        .map(|node| node.start_byte())
+        .collect();
+    Some((gated(root), modules))
+}
+
+fn rust_cfg_arguments<'a>(attr: &'a str, name: &str) -> Option<&'a str> {
+    let args = attr
+        .strip_prefix(name)?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .trim();
+    Some(args.strip_suffix(',').unwrap_or(args).trim_end())
+}
+
+fn rust_support_cfg(attr: &str) -> bool {
+    let Some(condition) = rust_cfg_arguments(attr, "cfg") else {
+        return false;
+    };
+    // A single production alternative makes `any` a possible runtime gate.
+    let support_only = |term: &str| {
+        matches!(term, "test" | "fuzzing")
+            || term.split_once('=').is_some_and(|(key, value)| {
+                key.trim_end() == "feature" && value.trim_start() == "\"testing\""
+            })
+    };
+    if let Some(terms) = rust_cfg_arguments(condition, "any") {
+        terms.split(',').all(|term| support_only(term.trim()))
+    } else {
+        support_only(condition)
+    }
+}
+
 fn rust_symbol_self_context(leading: &str, symbol: &SymbolDefinition) -> RustSymbolContext {
     let mut cfg_test = false;
     let mut test = false;
@@ -1033,11 +1106,7 @@ fn rust_symbol_self_context(leading: &str, symbol: &SymbolDefinition) -> RustSym
     while let Some(first) = rest.chars().next() {
         if let Some((attr, tail)) = rest.strip_prefix("#[").and_then(|s| s.split_once(']')) {
             let attr = attr.trim();
-            cfg_test |= attr
-                .strip_prefix("cfg")
-                .and_then(|s| s.trim_start().strip_prefix('('))
-                .and_then(|s| s.strip_suffix(')'))
-                .is_some_and(|s| s.trim().trim_end_matches(',').trim_end() == "test");
+            cfg_test |= rust_support_cfg(attr);
             test |= attr.starts_with("test") || attr.ends_with("::test");
             rest = tail;
         } else if rest.starts_with("//") {
@@ -1351,6 +1420,91 @@ mod tests {
         );
         assert_eq!(impl_fact.self_type, "Wrapper<T>");
         assert_eq!(impl_fact.kind, RustImplementationKind::BlanketTrait);
+    }
+
+    #[test]
+    fn rust_inner_file_gate_covers_helpers_after_imports_and_other_items() {
+        let source = r#"#![cfg(any(test, fuzzing, feature = "testing"))]
+            //! Helpers for lint rules.
+            use std::cell::Cell;
+            pub fn set_max_iterations(max: usize) {}
+            pub(crate) fn max_iterations() -> usize { 10 }
+            pub fn test_contents() {}
+        "#;
+        let symbols = crate::indexer::extract_symbols_from_source(
+            SymbolLanguage::Rust,
+            Path::new("src/helpers.rs"),
+            source,
+        )
+        .expect("rust source should extract symbols");
+        let analysis = analyze_source(source, &symbols);
+        assert_eq!(symbols.len(), 3);
+        for symbol in &symbols {
+            let context = analysis.symbol_contexts_by_stable_id[&symbol.stable_id];
+            assert!(context.inside_cfg_test, "{}", symbol.name);
+            assert_eq!(context.inside_test_fn, symbol.name == "test_contents");
+        }
+    }
+
+    #[test]
+    fn rust_inner_module_gates_only_cover_their_own_support_scopes() {
+        let source = r##"#![cfg(any(test, feature = "runtime"))]
+            // #![cfg(test)]
+            const ATTR: &str = "#![cfg(test)]";
+            mod outer {
+                fn before() {}
+                pub mod helpers {
+                    //! Module documentation.
+                    #![allow(dead_code)]
+                    #![cfg(any(test, fuzzing, feature="testing",))]
+                    fn first() {}
+                    mod nested { fn second() {} }
+                }
+                fn after() {}
+            }
+            mod mixed { #![cfg(any(test, unix))] fn run() {} }
+            mod inverse { #![cfg(not(test))] fn build() {} }
+            mod conditional { #![cfg_attr(test, cfg(test))] fn start() {} }
+            mod unit { #![cfg(test)] }
+            mod fuzz { #![cfg(fuzzing)] }
+            mod fixtures { #![cfg(feature = "testing")] }
+            #[cfg(any(test, fuzzing, feature = "testing"))]
+            pub mod test;
+            #[cfg(any(test, feature = "runtime"))]
+            pub mod production;
+            #[cfg(test)] fn only_this_item() {}
+            fn neighbor() {}
+        "##;
+        let symbols = crate::indexer::extract_symbols_from_source(
+            SymbolLanguage::Rust,
+            Path::new("src/lib.rs"),
+            source,
+        )
+        .expect("rust source should extract symbols");
+        let analysis = analyze_source(source, &symbols);
+        let support = symbols
+            .iter()
+            .filter(|symbol| {
+                analysis
+                    .symbol_contexts_by_stable_id
+                    .contains_key(&symbol.stable_id)
+            })
+            .map(|symbol| symbol.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            support,
+            [
+                "helpers",
+                "first",
+                "nested",
+                "second",
+                "unit",
+                "fuzz",
+                "fixtures",
+                "test",
+                "only_this_item"
+            ]
+        );
     }
 
     #[test]

@@ -14,15 +14,6 @@ use crate::mcp::types::{
 // A bundle carries up to five child pages, with navigation rows also in the top-level arrays.
 const SECTION_LIMIT: usize = 24;
 
-// Scope the literal search before pagination: colocated tests can have a runtime path class.
-const TEST_MENTION_PATH_REGEX: &str = concat!(
-    r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
-    r"|(?:^|/)src/androidTest/",
-    r"|(?:^|[/_])tests?\.(?:go|blood|goose|rs|py)$",
-    r"|(?:^|/)test_[^/]+\.py$",
-    r"|\.(?:test|spec)\.[cm]?[jt]sx?$",
-);
-
 fn unavailable_section(unit: ResultUnit) -> ResultCompleteness {
     ResultCompleteness::try_new(
         unit,

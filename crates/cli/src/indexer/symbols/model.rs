@@ -32,11 +32,13 @@ pub enum SymbolKind {
     Property,
     Constant,
     Type,
+    Variable,
+    Field,
 }
 
 impl SymbolKind {
     /// Every kind, in the order of the declaration.
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::Module,
         Self::Component,
         Self::Section,
@@ -58,6 +60,8 @@ impl SymbolKind {
         Self::Property,
         Self::Constant,
         Self::Type,
+        Self::Variable,
+        Self::Field,
     ];
 
     /// Stable snake_case label for the symbol kind used in ids, logs, and wire formats.
@@ -84,6 +88,8 @@ impl SymbolKind {
             Self::Property => "property",
             Self::Constant => "constant",
             Self::Type => "type",
+            Self::Variable => "variable",
+            Self::Field => "field",
         }
     }
 }

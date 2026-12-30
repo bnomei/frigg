@@ -590,12 +590,19 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Account for aliases and implicit JVM names when checking possible project declarations.
     pub(crate) fn declares(&self, name: Name) -> bool {
+        self.declares_with_arity(name, None)
+    }
+
+    /// Account for aliases and implicit JVM names when checking possible project declarations.
+    pub(crate) fn declares_with_arity(&self, name: Name, arity: Option<usize>) -> bool {
         // Java uses implicit names for Kotlin object instances and unnamed companions.
         let is_implicit =
             !self.is_kotlin() && ["INSTANCE", "Companion"].map(Name::of).contains(&name);
-        let is_declared = |name| self.ask(Question::Declared(name)).is_some();
+        let is_declared = |name| match self.ask(Question::Declared(name)) {
+            Some(Answer::JavaArity(count)) => arity.is_none_or(|n| n == usize::from(count)),
+            answer => answer.is_some(),
+        };
         let mut imports = self.imports_of(name).iter().map(|index| *index as usize);
         is_implicit
             || is_declared(name)

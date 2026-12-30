@@ -685,6 +685,80 @@ async fn document_symbols_returns_additional_baseline_language_outlines() {
 }
 
 #[tokio::test]
+async fn nim_enum_cases_share_targets_between_search_and_nested_outlines() {
+    let root = temp_workspace_root("nim-enum-cases");
+    let path = "src/messageenums.nim";
+    fs::create_dir_all(root.join("src")).expect("create fixture directory");
+    fs::write(
+        root.join(path),
+        concat!(
+            "type\n",
+            "  ErrorCode* {.pure.} = enum\n",
+            "    RequestCancelled = -32800 # NotACase\n",
+            "    ServerNotInitialized = -32002\n",
+            "discard ErrorCode.ServerNotInitialized\n",
+        ),
+    )
+    .expect("write Nim fixture");
+    let server = server_for_workspace_root(&root).await;
+    let outline = |top_level_only| {
+        server.document_symbols(Parameters(DocumentSymbolsParams {
+            path: path.to_owned(),
+            repository_id: Some("repo-001".to_owned()),
+            top_level_only: Some(top_level_only),
+            ..Default::default()
+        }))
+    };
+    let top = outline(true).await.expect("top-level outline").0;
+    assert_eq!(top.symbols.len(), 1);
+    assert_eq!(top.symbols[0].symbol, "ErrorCode");
+    assert!(top.symbols[0].children.is_empty());
+
+    let nested = outline(false).await.expect("nested outline").0;
+    assert_eq!(nested.symbols.len(), 1);
+    let owner = &nested.symbols[0];
+    assert_eq!(owner.kind, "enum");
+    let cases = [("RequestCancelled", 3), ("ServerNotInitialized", 4)];
+    assert_eq!(owner.children.len(), cases.len());
+    for (case, (name, line)) in owner.children.iter().zip(cases) {
+        assert_eq!(case.symbol, name);
+        assert_eq!(case.kind, "enum_case");
+        assert_eq!(case.container.as_deref(), Some("ErrorCode"));
+        assert_eq!((case.line, case.column), (line, 5));
+        let search = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: name.to_owned(),
+                repository_id: Some(owner.repository_id.clone()),
+                ..Default::default()
+            }))
+            .await
+            .expect("search for enum member")
+            .0;
+        assert_eq!(search.matches.len(), 1);
+        let hit = &search.matches[0];
+        assert_eq!(hit.symbol, name);
+        assert_eq!((hit.line, hit.column), (line, Some(5)));
+        assert_eq!(hit.kind, case.kind);
+        assert_eq!(hit.container, case.container);
+        assert!(case.stable_symbol_id.is_some());
+        assert_eq!(hit.stable_symbol_id, case.stable_symbol_id);
+        for target in [&case.target_ref, &hit.target_ref] {
+            let replay = server
+                .go_to_definition(Parameters(GoToDefinitionParams {
+                    target: Some(target.clone().expect("enum member target")),
+                    ..Default::default()
+                }))
+                .await
+                .expect("resolve enum member target")
+                .0;
+            assert_eq!(replay.matches.len(), 1);
+            assert_eq!(replay.matches[0].stable_symbol_id, case.stable_symbol_id);
+        }
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn document_symbols_returns_hierarchy_for_nested_symbols() {
     let workspace_root = temp_workspace_root("document-symbols-hierarchy");
     let src_root = workspace_root.join("src");

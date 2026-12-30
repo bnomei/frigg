@@ -36,6 +36,7 @@ stored! {
         Implements(Key),
         Mixins(Key),
         IsA { of: Key, class: Name },
+        ExtendsFilament(Key),
         /// Parent type parameters expressed in the subclass's context.
         Parent { of: Key, class: Name },
         /// Possible override in a descendant or one of its traits.
@@ -807,6 +808,10 @@ impl Project {
             }
             Question::Mixins(of) => Some(Answer::Mixins(Rc::new(self.mixins(of, budget)?))),
             Question::IsA { of, class } => match self.is_a(of, class, budget)? {
+                true => Some(Answer::Yes),
+                false => Some(Answer::No),
+            },
+            Question::ExtendsFilament(of) => match self.extends_filament(of, budget)? {
                 true => Some(Answer::Yes),
                 false => Some(Answer::No),
             },

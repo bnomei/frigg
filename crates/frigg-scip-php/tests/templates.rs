@@ -244,9 +244,145 @@ response()->view('plain'); $x->view('missing'); $x->make('plain'); view($x); //=
 $x->markdown('plain')->text('layouts.app'); $x->text('plain'); //= x? `resources/views/plain.php`/ `resources/views/layouts/app.blade.php`/ x?
 Mail::send(['html' => 'light', 'text' => 'plain'], []); $x->assertViewIs('light'); //= `themes/light/light.blade.php`/ `resources/views/plain.php`/ x? `themes/light/light.blade.php`/
 class Own { function view($x) {} function f() { $this->view('plain'); } }     //= Own#view().
+use Filament\Forms\Components\Grid as Base;
+class Preview extends Base {
+    protected string $view = 'layouts.app'; //= `resources/views/layouts/app.blade.php`/
+    protected string $label = 'layouts.app'; //=
+}
+class Other extends Own {
+    protected string $view = 'layouts.app'; //=
+}
 ",
         ),
     ]);
+}
+
+#[test]
+fn view_getters_link_only_returned_literals_to_unique_templates() {
+    let report = "app/Transformers/Report.php";
+    let cash = "resources/views/reports/cash-flow-pdf.blade.php";
+    let summary = "resources/views/reports/summary-pdf.blade.php";
+    let source = r#"<?php
+abstract class Report {
+    public function getPdfView(): string {
+        $callback = function () { return 'reports.summary-pdf'; };
+        return 'reports.cash-flow-pdf';
+    }
+    public function getSummaryPdfView(): string { return "reports.summary-pdf"; }
+    public function getView(): string { return 'reports/summary-pdf'; }
+    public function getTitle(): string { return 'reports.cash-flow-pdf'; }
+    public function getPreview(): string { return 'reports.cash-flow-pdf'; }
+    public function getMissingView(): string { return 'reports.missing'; }
+    public function getOtherView(): string { return 'reports.cash-flow-pdf' . '-other'; }
+    public function getListView(): mixed { return 'reports.summary-pdf'; }
+    public function getCustomView($key): string { return 'reports.summary-pdf'; }
+    public static function getDefaultView(): string { return 'reports.summary-pdf'; }
+}
+function getPdfView(): string { return 'reports.cash-flow-pdf'; }"#;
+    let mut files: check::Texts = [
+        (report, source),
+        (cash, ""),
+        (summary, ""),
+        (
+            "config/view.php",
+            "<?php return ['paths' => [resource_path('views'), base_path('theme')]];",
+        ),
+    ]
+    .map(|(path, text)| (path.to_owned(), text.to_owned()))
+    .into();
+    let run = check::run(&Php, &files, None);
+    let doc = &run.documents[report];
+    let references = doc
+        .occurrences
+        .iter()
+        .filter(|occ| !occ.is_definition)
+        .map(|occ| {
+            let place = occ.place;
+            let line = source
+                .lines()
+                .nth(place.start_line as usize)
+                .expect("source line");
+            let text = &line[place.start_column as usize..place.end_column as usize];
+            (place.start_line, text, &doc.symbols[occ.symbol as usize])
+        });
+    let target = &run.documents[cash].symbols[0];
+    assert_eq!(
+        references.collect::<Vec<_>>(),
+        [
+            (4, "reports.cash-flow-pdf", target),
+            (6, "reports.summary-pdf", &run.documents[summary].symbols[0]),
+            (7, "reports/summary-pdf", &run.documents[summary].symbols[0]),
+        ]
+    );
+
+    // A competing view root invalidates the unchanged getter without choosing either file.
+    let other = "theme/reports/cash-flow-pdf.blade.php";
+    files.insert(other.into(), String::new());
+    let changed = check::run(&Php, &files, Some(&run));
+    let symbols = &changed.documents[report].symbols;
+    assert!(!symbols.contains(target));
+    assert!(!symbols.contains(&changed.documents[other].symbols[0]));
+    assert!(symbols.contains(&frigg_scip::open_symbol(&Php, "reports.cash-flow-pdf")));
+}
+
+#[test]
+fn filament_view_defaults_follow_local_parent_edits() {
+    let report = "app/Filament/Reports/CashFlowStatement.php";
+    let view = "resources/views/filament/company/pages/reports/cash-flow-statement.blade.php";
+    let source = r"<?php namespace App\Filament\Reports;
+class CashFlowStatement extends BaseReportPage {
+    protected static string $view = 'filament.company.pages.reports.cash-flow-statement';
+}";
+    let mut files: check::Texts = [
+        (report, source),
+        (view, ""),
+        (
+            "app/Filament/Reports/BaseReportPage.php",
+            r"<?php namespace App\Filament\Reports; abstract class BaseReportPage extends ReportPage {}",
+        ),
+    ]
+    .map(|(path, text)| (path.to_owned(), text.to_owned()))
+    .into();
+    let line = source.lines().nth(2).expect("view default");
+    let target = format!("frigg php . . `{view}`/");
+    // Only the grandparent's import changes. Nothing declares the vendor class.
+    let mut previous = None;
+    for (parent, linked) in [
+        (r"Filament\Pages\Page", true),
+        (r"App\Filament\Pages\Page", false),
+        (r"App\Filament\Reports\BaseReportPage", false), // cycle
+        (r"Filament\Pages\Page", true),
+    ] {
+        files.insert(
+            "app/Filament/Reports/ReportPage.php".into(),
+            format!(
+                r"<?php namespace App\Filament\Reports;
+use {parent} as Page;
+abstract class ReportPage extends Page {{}}"
+            ),
+        );
+        let run = check::run(&Php, &files, previous.as_ref());
+        assert_eq!(run.summary.unfinished, 0, "{parent}");
+        let doc = &run.documents[report];
+        let references = doc.occurrences.iter().filter_map(|occ| {
+            let place = occ.place;
+            if occ.is_definition || place.start_line != 2 {
+                return None;
+            }
+            let text = &line[place.start_column as usize..place.end_column as usize];
+            Some((text, doc.symbols[occ.symbol as usize].as_str()))
+        });
+        let expected = linked.then_some((
+            "filament.company.pages.reports.cash-flow-statement",
+            target.as_str(),
+        ));
+        assert_eq!(
+            references.collect::<Vec<_>>(),
+            expected.as_slice(),
+            "{parent}"
+        );
+        previous = Some(run);
+    }
 }
 
 #[test]

@@ -160,6 +160,9 @@ impl Resolver<'_, '_, '_, '_> {
                     self.meant(span, meant, meaning);
                 }
                 Mention::Key(ty) => self.key(span, at(self, ty)),
+                Mention::PickKey { pick, object, name } => {
+                    self.pick_key(span, at(self, pick), at(self, object), name);
+                }
                 Mention::Tag(name) => {
                     let all = self.checker.jsx_type(WORDS.intrinsic_elements);
                     self.member(span, all, name);
@@ -618,5 +621,27 @@ impl Resolver<'_, '_, '_, '_> {
         };
         let object = self.checker.type_at(at.to(*object));
         self.member(span, object, name);
+    }
+
+    fn pick_key(&mut self, span: Range<usize>, pick: At, object: At, name: Name) {
+        // A project alias or import named `Pick` need not take property keys.
+        let Meant::Symbol(sym) = self.checker.entity(pick, Meaning::TYPE) else {
+            return;
+        };
+        let Some(decl) = self.checker.decl_with(sym, Meaning::TYPE) else {
+            return;
+        };
+        if !self.checker.is_library(decl) || self.checker.decl(decl).name != WORDS.pick {
+            return;
+        }
+        let ty = self.checker.type_at(object);
+        match self.checker.property(ty, name) {
+            Lookup::Found(member) if !member.is_open && !member.decls.is_empty() => {
+                let decls = member.decls.iter().map(|(at, _)| *at);
+                self.decls(span, &decls.collect::<SmallVec<[At; 4]>>());
+            }
+            Lookup::Outside => self.outside(span),
+            _ => self.out.open(span),
+        }
     }
 }

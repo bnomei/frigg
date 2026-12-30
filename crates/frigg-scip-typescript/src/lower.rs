@@ -2997,6 +2997,22 @@ impl<'a> Lowerer<'a> {
         self.parts(node).map(|part| self.ty(part)).collect()
     }
 
+    /// Only direct literal keys count, not strings inside other type expressions.
+    fn pick_keys(&mut self, keys: Node<'_>, pick: u32, object: u32) {
+        let mut pending = vec![keys];
+        while let Some(node) = pending.pop() {
+            if matches!(
+                self.k(node),
+                Kind::UnionType | Kind::ParenthesizedType | Kind::LiteralType
+            ) {
+                pending.extend(self.parts(node));
+            } else if let Some((text, span)) = self.string(node) {
+                let name = Name::of(text);
+                self.mention(span, Mention::PickKey { pick, object, name });
+            }
+        }
+    }
+
     /// Lower a possibly qualified name.
     fn entity(&mut self, node: Node<'_>, meaning: Meaning) -> u32 {
         match self.k(node) {
@@ -3101,8 +3117,15 @@ impl<'a> Lowerer<'a> {
             Kind::GenericType => {
                 let name = node.child_by_field_name("name");
                 let entity = name.map_or(NONE, |name| self.entity(name, Meaning::TYPE));
-                let arguments = node.child_by_field_name("type_arguments");
-                let arguments = arguments.map_or(Box::default(), |list| self.types(list));
+                let list = node.child_by_field_name("type_arguments");
+                let arguments = list.map_or(Box::default(), |list| self.types(list));
+                if let Type::Name(binding) = &self.unit.types[entity as usize]
+                    && binding.name == WORDS.pick
+                    && let [object, _] = arguments.as_ref()
+                    && let Some(keys) = list.and_then(|list| self.parts(list).nth(1))
+                {
+                    self.pick_keys(keys, entity, *object);
+                }
                 Type::Reference {
                     name: entity,
                     arguments,

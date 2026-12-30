@@ -138,6 +138,17 @@ async fn list_files_supports_rg_aligned_filters_and_resume_from() {
     assert_eq!(second_page.files.len(), 1);
     assert_eq!(second_page.files[0].path, "src/main.rs");
 
+    let all = server
+        .list_files(Parameters(ListFilesParams {
+            language: Some("rust".to_owned()),
+            path_class: Some(crate::mcp::types::SearchSymbolPathClass::Any),
+            ..Default::default()
+        }))
+        .await
+        .expect("any includes runtime and test sources")
+        .0;
+    assert_eq!(all.total_files, 3);
+
     let _ = fs::remove_dir_all(workspace_root);
 }
 

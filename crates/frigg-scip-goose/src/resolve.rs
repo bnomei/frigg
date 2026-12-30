@@ -44,6 +44,8 @@ pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Write
         end: usize::MAX,
         said: FxHashSet::default(),
         locals: Vec::new(),
+        tags: FxHashMap::default(),
+        body: None,
         blocks: 0,
         level: 0,
     };
@@ -88,9 +90,30 @@ struct Code<'a, 'v, 'w> {
     said: FxHashSet<usize>,
     /// Declaration offsets indexed by local symbol number.
     locals: Vec<usize>,
+    /// Runtime tags of unaliased enum locals, separate from their declared types.
+    tags: FxHashMap<u32, Tag<'a>>,
+    /// Direct statement block, absent in deferred or repeated expressions.
+    body: Option<Node<'a>>,
     /// Next block ID and current function depth.
     blocks: u32,
     level: u32,
+}
+
+struct Tag<'a> {
+    block: Node<'a>,
+    key: Option<Key>,
+    /// An ordinary use can bind a writable reference, even without `&`.
+    /// Keep its offset until we recognize a direct write or a by-value case call.
+    pending: Option<usize>,
+}
+
+fn tag_of(declared: &Type, value: &Type) -> Option<Key> {
+    let Type::Variant(variant) = value else {
+        return None;
+    };
+    declared
+        .is_same(&Type::Named(variant.of.clone()))
+        .then_some(variant.key)
 }
 
 struct Head<'a> {
@@ -216,6 +239,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             around.end = end;
             self.scopes.close(0);
+            self.tags.clear();
             self.damaged = FxHashSet::default();
             self.broken_variables = FxHashMap::default();
             self.end = usize::MAX;
@@ -788,6 +812,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     }
 
     fn statements(&mut self, node: Node<'a>) -> Type {
+        let outer = self.body.replace(node);
         self.blocks += 1;
         let block = self.blocks;
         let mut heads = Vec::new();
@@ -835,6 +860,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 _ => self.value(statement),
             };
         }
+        self.body = outer;
         last
     }
 
@@ -863,7 +889,19 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 }
                 continue;
             }
+            let mut tag = None;
             let ty = match (&written, ty) {
+                (Some(declared @ Type::Named(of)), value) if of.is_enum && !of.is_variable => {
+                    tag = self
+                        .body
+                        .filter(|block| !block.has_error())
+                        .map(|block| Tag {
+                            block,
+                            key: tag_of(declared, &value),
+                            pending: None,
+                        });
+                    declared.clone()
+                }
                 (Some(ty), _) => ty.clone(),
                 // Constants retain their contextual literal type.
                 (None, Type::Float) if is_constant => Type::Float,
@@ -874,8 +912,34 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 (None, ty) => ty.stored(),
             };
             self.variable(name, ty);
+            if let Some(tag) = tag
+                && let Some(local) = self.local(name)
+            {
+                self.tags.insert(local.number, tag);
+            }
         }
         self.skip_words(node);
+    }
+
+    /// A write in a conditional, loop or nested function is not a straight-line write.
+    fn assignment(&mut self, node: Node<'a>) {
+        let mut target = None;
+        for (position, left) in all(node, "left").enumerate() {
+            self.value(left);
+            target = (position == 0 && left.kind() == "identifier").then_some(left);
+        }
+        let value = self.field(node, "right");
+        let operator = node.child_by_field_name("operator");
+        if let Some(name) = target
+            && operator.is_some_and(|op| op.kind() == "=")
+            && let Some(local) = self.local(name)
+            && let Some(tag) = self.tags.get_mut(&local.number)
+            && node.parent() == Some(tag.block)
+            && tag.pending == Some(name.start_byte())
+        {
+            tag.pending = None;
+            tag.key = tag_of(&local.ty, &value);
+        }
     }
 
     /// `const for <N, A> in fields<T>`
@@ -927,6 +991,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     fn read_value(&mut self, node: Node<'a>) -> Type {
         if node.start_byte() >= self.end || is_misread(node, self.view.budget()) {
+            self.tags.clear();
             return Type::Unknown;
         }
         match node.kind() {
@@ -1011,6 +1076,10 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 self.declaration(node);
                 Type::Unknown
             }
+            "assignment_statement" => {
+                self.assignment(node);
+                Type::Unknown
+            }
             "const_for_statement" => {
                 let start = self.scopes.open();
                 self.compile_time_loop(node);
@@ -1039,10 +1108,15 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             "ERROR" => Type::Unknown,
             kind => {
+                let body = self.body;
+                if matches!(kind, "while_expression" | "defer_statement") {
+                    self.body = None;
+                }
                 let mut last = Type::Unknown;
                 for child in node.named_children() {
                     last = self.value(child);
                 }
+                self.body = body;
                 if kind == "parenthesized_expression" {
                     last
                 } else {
@@ -1347,24 +1421,29 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         if is_alone {
             if let Some(local) = self.local(name) {
                 self.refer_local(name, &local);
+                // A previous use we could not prove harmless may have exposed the storage.
+                if local.kind == Kind::Variable
+                    && let Some(tag) = self.tags.get_mut(&local.number)
+                    && tag.pending.replace(name.start_byte()).is_some()
+                {
+                    self.tags.remove(&local.number);
+                }
                 return match local.kind {
                     // A type is no value, so this is a function.
                     Kind::TypeParameter => Type::Function,
                     _ => local.ty,
                 };
             }
-            match *self.nested(name) {
-                [] => {}
-                [function] => {
-                    let number = function.number;
+            // A function value denotes the whole visible overload set until called.
+            let functions = self.nested(name).into_iter();
+            let numbers = functions
+                .map(|function| function.number)
+                .collect::<Vec<_>>();
+            if !numbers.is_empty() {
+                for number in numbers {
                     self.say(name, Some(Target::Local(number)));
-                    return Type::Function;
                 }
-                // A function value can represent an entire overload set until called.
-                _ => {
-                    self.open(name);
-                    return Type::Function;
-                }
+                return Type::Function;
             }
             if self.is_hidden(text) {
                 self.open(name);
@@ -1389,14 +1468,19 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         };
         match self.view.ask(question) {
             Some(Answer::Functions(functions)) => {
-                match &*functions.all {
-                    [only] if only.is_everywhere && !functions.has_more => {
-                        self.link(name, only.function.key, only.function.is_outside);
+                let all = &functions.all;
+                if functions.has_more || !self.view.budget().spend(all.len()) {
+                    self.open(name);
+                } else if all
+                    .iter()
+                    .all(|one| one.is_everywhere && !one.function.is_outside)
+                {
+                    for one in all {
+                        self.say(name, Some(Target::Symbol(one.function.key)));
                     }
-                    all => {
-                        let is_outside = all.iter().all(|one| one.function.is_outside);
-                        self.open_unless(name, is_outside && !functions.has_more);
-                    }
+                } else {
+                    // An outside marker would disappear beside a project target.
+                    self.open_unless(name, all.iter().all(|one| one.function.is_outside));
                 }
                 Type::Function
             }
@@ -1555,6 +1639,21 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     // --- Calls ---
 
+    fn dispatch_tag(&mut self, call: Node<'a>, function: Node<'a>, position: usize) -> Option<Key> {
+        let receiver = function.child_by_field_name("value");
+        let mut arguments = receiver.into_iter().chain(entries(call, "arguments"));
+        let name = arguments
+            .nth(position)
+            .filter(|name| name.kind() == "identifier")?;
+        let local = self.local(name)?;
+        let tag = self.tags.get_mut(&local.number)?;
+        if tag.pending != Some(name.start_byte()) {
+            return None;
+        }
+        tag.pending = None;
+        tag.key.filter(|_| Some(tag.block) == self.body)
+    }
+
     fn results(&mut self, node: Node<'a>) -> Vec<Type> {
         if node.kind() != "call_expression" {
             return vec![self.value(node)];
@@ -1635,13 +1734,20 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         }
                     }
                     // Enum dispatch depends on the runtime variant.
-                    Choice::Cases(cases) => {
-                        let cases = cases.iter().map(|case| &all[*case]).collect::<Vec<_>>();
-                        results = cases[0].signature.results.clone();
-                        if cases.iter().all(|case| case.is_everywhere) {
-                            cases.iter().for_each(|case| self.say(name, case.target));
-                        } else {
+                    Choice::Cases(position, cases) => {
+                        let tag = self.dispatch_tag(node, function, position);
+                        results = all[cases[0].1].signature.results.clone();
+                        if !cases.iter().all(|(_, case)| all[*case].is_everywhere) {
                             self.open(name);
+                        } else if let Some(tag) = tag {
+                            match cases.iter().find(|(key, _)| *key == tag) {
+                                Some((_, case)) => self.say(name, all[*case].target),
+                                None => self.open(name),
+                            }
+                        } else {
+                            cases
+                                .iter()
+                                .for_each(|(_, case)| self.say(name, all[*case].target));
                         }
                     }
                     Choice::Nothing if rival == Rival::BuiltIn => {

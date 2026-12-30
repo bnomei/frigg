@@ -1194,6 +1194,49 @@ import { list } from '@/lib'; // list = ?
 }
 
 #[test]
+fn pick_string_keys_refer_to_the_selected_type() {
+    links(&[
+        (
+            "entities/person.ts",
+            "export class Person { id!: number; firstName!: string; lastName!: string }\n",
+        ),
+        (
+            "repositories/person.repository.ts",
+            "\
+import type { Person } from '../entities/person';
+interface Other { firstName: number; otherOnly: string }
+declare class PersonRepository {
+  get(): Promise<Pick<Person, 'id' | 'firstName' | 'lastName'>>; // firstName = Person#firstName., id = Person#id., lastName = Person#lastName.
+}
+type One = Pick<Other, ('firstName')>; // firstName = Other#firstName.
+type Missing = Pick<Person, 'otherOnly' | 'notDeclared'>; // otherOnly = ?, notDeclared = ?
+type Unclear = Pick<any, 'firstName'>; // firstName = ?
+type Index = Pick<Record<string, number>, 'firstName'>; // firstName = ?
+type Nested = Pick<Person, Extract<keyof Person, 'firstName'>>; // firstName = nothing
+type Label = 'firstName'; // firstName = nothing
+const text = 'firstName'; // firstName = nothing
+",
+        ),
+        (
+            "custom.ts",
+            "\
+import type { Person } from './entities/person';
+type Label = Pick<Person, 'firstName'>; // firstName = nothing
+export type Pick<T, K> = K;
+",
+        ),
+        (
+            "imported.ts",
+            "\
+import type { Person } from './entities/person';
+import type { Pick } from './custom';
+type Label = Pick<Person, 'firstName'>; // firstName = nothing
+",
+        ),
+    ]);
+}
+
+#[test]
 fn types_about_types_are_not_guessed() {
     links(&[(
         "a.ts",

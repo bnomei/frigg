@@ -398,7 +398,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
 
     /// An incomplete lookup stays open only if the name could refer to a project or local symbol.
     pub(super) fn not_found(&mut self, at: Ident, is_open: bool) {
-        let could_be = self.view.declares(at.name) || self.locals_named(at.name).next().is_some();
+        self.not_found_with_arity(at, is_open, None);
+    }
+
+    pub(super) fn not_found_with_arity(&mut self, at: Ident, is_open: bool, arity: Option<usize>) {
+        let could_be = self.view.declares_with_arity(at.name, arity)
+            || self.locals_named(at.name).next().is_some();
         let link = match is_open && could_be {
             true => Link::Open,
             false => Link::Outside,
@@ -1250,9 +1255,18 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     | On::Value(Value {
                         ty: Ty::Unknown, ..
                     }) => match &code.exprs[parent.at()] {
-                        Expr::Field { on: class, .. } => {
-                            matches!(&code.exprs[class.at()], Expr::Name(root) if root.name == Name::of("R"))
-                        }
+                        Expr::Field { on: class, .. } => match &code.exprs[class.at()] {
+                            Expr::Name(root) => root.name == Name::of("R"),
+                            Expr::Field {
+                                on,
+                                name,
+                                is_safe: false,
+                            } => {
+                                name.name == Name::of("R")
+                                    && !matches!(&code.exprs[on.at()], Expr::Name(root) if root.name == Name::of("android"))
+                            }
+                            _ => false,
+                        },
                         Expr::Name(root) => self
                             .view
                             .imports_of(root.name)

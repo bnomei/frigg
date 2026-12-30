@@ -112,6 +112,7 @@ pub(crate) fn is_called(line: &str, name: Range<usize>) -> bool {
     }
     let after = after.trim_start();
     let has_argument = after.starts_with(['(', '{', '"', '\''])
+        || after.starts_with("?(")
         || after.starts_with("[[")
         || after.starts_with("[=");
     // Reject `function a.name(` only after checking for arguments: the name can span the line.
@@ -202,6 +203,7 @@ get().start = function() end
         };
         for text in [
             "<run>(1)",
+            "<run>?(1)",
             "it:<run> (1)",
             "local x = it.<run>{ 1 }",
             "<run> 'x'",
@@ -217,6 +219,8 @@ get().start = function() end
         for text in [
             "<run>",
             "<run> = {}",
+            "<run>?.it()",
+            "---@param <run>?(x)",
             "<run>[1](2)",
             "<run>.it()",
             "require '<run>'",

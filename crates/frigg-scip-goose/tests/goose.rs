@@ -386,6 +386,77 @@ fn main() {
 }
 
 #[test]
+fn passing_a_project_overload_set_references_only_visible_functions() {
+    check(&[
+        (
+            "main.goose",
+            "import std‹@std.goose›;
+fn bump‹=integer›(x: i64) -> i64 { x + 1 }
+fn bump‹=real›(x: f64) -> f64 { x + 0.5 }
+fn bump‹=text›(s: u8[:]) -> i64 { s.len }
+fn twice‹=twice›<F‹=callback›>(x: i64) -> i64 { F‹callback›(F‹callback›(x)) }
+fn each_sorted‹=each›<F>(xs: i64[:]) { F(xs); }
+fn main() {
+    print(twice‹twice›(1, bump‹integer+real+text›), bump‹integer›(1));
+    var xs = [3, 1, 2];
+    each_sorted‹each›(xs, sort‹plain+by›);
+    let bump‹=local› = 0;
+    print(bump‹local›, twice(2, ::bump‹integer+real+text›));
+}
+",
+        ),
+        (
+            "std.goose",
+            "fn sort‹=plain›<T>(xs: T[:]) {}\nfn sort‹=by›<T, F>(xs: T[:]) {}\n",
+        ),
+        (
+            "other.goose",
+            "fn main() {}\nfn bump(x: bool) {}\nfn sort(x: i64) {}\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_passed_overload_set_must_be_complete_and_agree_across_programs() {
+    let shared = (
+        "shared.goose",
+        "fn bump(x: i64) -> i64 { x + 1 }
+fn bump(x: f64) -> f64 { x + 0.5 }
+fn apply<F>(x: i64) -> i64 { F(x) }
+fn run() { print(apply(1, bump‹?›)); }
+",
+    );
+    let extra = ("extra.goose", "fn bump(s: u8[:]) -> i64 { s.len }\n");
+    // Without a main, the caller could import the extra overload.
+    check(&[shared, extra]);
+    check(&[
+        shared,
+        extra,
+        ("one.goose", "import shared;\nfn main() { run(); }\n"),
+        (
+            "two.goose",
+            "import shared;\nimport extra;\nfn main() { run(); }\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_passed_set_with_bundled_overloads_is_outside_or_open() {
+    check(&[(
+        "main.goose",
+        "import std‹!›;
+fn max(x: i64) -> i64 { x }
+fn each_sorted<F>(xs: i64[:]) { F(xs); }
+fn main() {
+    var xs = [3, 1, 2];
+    each_sorted(xs, sort‹!›);
+    print(fold(xs, 0, max‹?›));
+}
+",
+    )]);
+}
+
+#[test]
 fn callback_parameters_keep_their_result_positions_for_overloads() {
     check(&[(
         "main.goose",
@@ -450,6 +521,63 @@ fn main() {
     let shapes: Shape[2] = [Shape.Circle‹Circle› { r‹r›: 1.0 }, Shape.Point‹Point›];
     for shape in shapes { print(size‹circle+square+point›(shape), width(shape)); }
     print(size‹square›(Shape.Square { side: 1.0 }));
+}
+",
+    )]);
+}
+
+#[test]
+fn case_dispatch_follows_straight_line_assignments_to_the_same_local() {
+    check(&[(
+        "main.goose",
+        "enum Opt<T> { Some { v: T }, None }
+fn get‹=some›(o: Opt<i64>.Some) -> i64 { o.v }
+fn get‹=none›(o: Opt<i64>.None) -> i64 { -1 }
+fn run(flag: bool, other: Opt<i64>) {
+    let some = Opt<i64>.Some { v: 5 };
+    var o‹=outer›: Opt<i64> = some;
+    let got = get‹some›(o‹outer›);
+    o‹outer› = Opt<i64>.None {};
+    print(got, \" \", get‹none›(o‹outer›));
+    if flag {
+        var o‹=inner›: Opt<i64> = Opt<i64>.None {};
+        o‹inner› = some;
+        print(o‹inner›.get‹some›());
+    }
+    print(get‹none›(o‹outer›));
+    o = other;
+    print(get‹some+none›(o));
+    o = some;
+    print(get‹some›(o));
+    if flag { o = Opt<i64>.None {}; }
+    print(get‹some+none›(o));
+    var repeated: Opt<i64> = some;
+    while get‹some+none›(repeated) > 0 { repeated = Opt<i64>.None {}; }
+}
+fn main() { run(true, Opt<i64>.None {}); }
+",
+    )]);
+}
+
+#[test]
+fn tags_refine_only_case_dispatch_and_not_after_a_possible_borrow() {
+    check(&[(
+        "main.goose",
+        "enum Opt<T> { Some { v: T }, None }
+fn get‹=some›(n: i64, o: Opt<i64>.Some) -> i64 { o.v }
+fn get‹=none›(n: i64, o: Opt<i64>.None) -> i64 { n }
+fn get(n: i64, o: Opt<bool>.Some) -> i64 { 1 }
+fn get(n: i64, o: Opt<bool>.None) -> i64 { 0 }
+fn inspect‹=whole›(o: Opt<i64>) {}
+fn inspect(o: Opt<i64>.None) {}
+fn change(o: Opt<i64>&) { o = Opt<i64>.None {}; }
+fn main() {
+    let a: Opt<i64> = Opt<i64>.None {};
+    inspect‹whole›(a);
+    var b: Opt<i64> = Opt<i64>.Some { v: 1 };
+    print(get‹some›(0, b));
+    change(b);
+    print(get‹some+none›(0, b));
 }
 ",
     )]);
@@ -565,6 +693,28 @@ fn main() {
     fn parse‹=one›(n: i64) -> i64 { n + 1 }
     fn parse‹=two›(x: f64) -> f64 { x }
     print(parse‹one›(1), parse‹two›(1.5));
+}
+",
+    )]);
+}
+
+#[test]
+fn passing_a_nested_overload_set_references_only_visible_functions() {
+    check(&[(
+        "main.goose",
+        "fn note‹=top›(x: i64) {}
+fn main() {
+    note‹top›(0);
+    fn note‹=outer›(x: i64) {}
+    {
+        fn note‹=integer›(x: i64) {}
+        fn note‹=text›(s: u8[:]) {}
+        fn note‹=real›(x: f64) {}
+        fn apply‹=apply›<F‹=callback›>(a: i64, s: u8[:]) { F‹callback›(a); F‹callback›(s); }
+        apply‹apply›(7, \"\", note‹integer+text+real›);
+        note‹integer›(1);
+    }
+    note‹outer›(2);
 }
 ",
     )]);

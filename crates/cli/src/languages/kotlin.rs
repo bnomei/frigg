@@ -80,6 +80,7 @@ fn enclosing_kotlin_scope(node: Node<'_>) -> KotlinScope {
             "class_declaration"
             | "interface_declaration"
             | "object_declaration"
+            | "object_literal"
             | "companion_object" => {
                 return KotlinScope::ClassLike;
             }

@@ -313,7 +313,7 @@ impl<'a> Lower<'a> {
         let mut items = Vec::new();
         // An annotation belongs to the value that follows it.
         let mut annotated: Option<Value> = None;
-        for part in around.parts() {
+        for (part, _) in declarations(around, self.text, self.budget) {
             if !self.budget.spend(1) {
                 break;
             }
@@ -684,6 +684,92 @@ pub(crate) fn single_name(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
+/// The parser can read `{ name }` as a block containing a single variable.
+pub(crate) fn record_in_braces(node: Node<'_>) -> Option<Node<'_>> {
+    fn only(node: Node<'_>, kind: Kind) -> Option<Node<'_>> {
+        let mut parts = node.parts();
+        let first = parts.next().filter(|part| part.k() == kind)?;
+        parts.next().is_none().then_some(first)
+    }
+    if node.has_error() {
+        return None;
+    }
+    let block = match node.k() {
+        Kind::Body => only(node, Kind::Block)?,
+        Kind::Block => node,
+        _ => return None,
+    };
+    only(only(block, Kind::Variable)?, Kind::Identifier)
+}
+
+pub(crate) struct Unpack<'t> {
+    pub lambda: usize,
+    pub tag: Node<'t>,
+    pub name: Node<'t>,
+    pub value: Node<'t>,
+    pub rest: Vec<Node<'t>>,
+}
+
+/// A leading `@Wrapper({ field }) = value` is parsed as a lambda returning a
+/// constructor, an erroneous `=`, and file-level statements. Keep the indented
+/// continuation local in both declaration extraction and expression resolution.
+pub(crate) fn declarations<'t>(
+    around: Node<'t>,
+    text: &str,
+    budget: &Budget,
+) -> impl Iterator<Item = (Node<'t>, Option<Unpack<'t>>)> {
+    let mut parts = around.parts().peekable();
+    std::iter::from_fn(move || {
+        let part = parts.next()?;
+        let mut unpack = || {
+            if around.k() != Kind::File || part.k() != Kind::Value || !part.has_error() {
+                return None;
+            }
+            let lambda = part.field("body")?.part(Kind::Lambda)?;
+            let call = lambda.field("body")?.part(Kind::Call)?;
+            let marker = lambda.part(Kind::Error)?;
+            let start = call.start_position();
+            if marker.text(text).trim_start() != "@"
+                || marker.end_byte() != call.start_byte()
+                || start.row == lambda.start_position().row
+                || start.column <= part.start_position().column + 1
+                || call.has_error()
+            {
+                return None;
+            }
+            let tag = call.field("caller")?.part(Kind::Tag)?;
+            let mut args = call.fields("args");
+            let name = record_in_braces(args.next()?)?;
+            if tag.parts().count() != 1 || args.next().is_some() {
+                return None;
+            }
+            let line = call.end_position().row;
+            parts.next_if(|node| {
+                node.is_error() && node.text(text) == "=" && node.start_position().row == line
+            })?;
+            let value = parts.next_if(|node| {
+                node.k() == Kind::Body && !node.has_error() && node.start_position().row == line
+            })?;
+            let mut rest = Vec::new();
+            while let Some(next) = parts.next_if(|node| {
+                matches!(node.k(), Kind::Value | Kind::Body)
+                    && node.start_position().column + 1 == start.column
+                    && budget.spend(1)
+            }) {
+                rest.push(next);
+            }
+            Some(Unpack {
+                lambda: lambda.id(),
+                tag,
+                name,
+                value,
+                rest,
+            })
+        };
+        Some((part, unpack()))
+    })
+}
+
 /// A missing delimiter can merge unrelated scopes into one statement. After a parse
 /// error, earlier declarations are unreliable until that statement ends. Each pair
 /// records a byte offset and the active cutoff there (zero for no cutoff).
@@ -706,7 +792,8 @@ pub(crate) fn cuts(text: &str, root: Node<'_>, budget: &Budget) -> Vec<(u32, u32
         let is_statement = node
             .parent()
             .is_none_or(|around| matches!(around.k(), Kind::File | Kind::Members | Kind::Block));
-        if is_statement {
+        // A broken pattern can shadow names in its arm, not the next arm.
+        if is_statement || node.k() == Kind::MatchBranch {
             around.push((node.end_byte(), before));
         }
         if node.is_error()

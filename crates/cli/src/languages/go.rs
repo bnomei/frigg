@@ -37,6 +37,13 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "type_alias" => |source, node| {
             node_field_text(node, source, "name").map(|name| (SymbolKind::TypeAlias, name))
         },
+        "field_identifier" => |source, node| {
+            if node.field_name() != Some("name") || node.parent()?.kind() != "field_declaration" {
+                return None;
+            }
+            let name = node.utf8_text(source.as_bytes()).ok()?;
+            (name != "_").then(|| (SymbolKind::Field, name.to_owned()))
+        },
         "const_spec" | "var_spec" | "identifier" => package_binding,
         _ => return None,
     };
@@ -55,7 +62,7 @@ fn package_binding(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)>
     };
     let kind = match spec.kind() {
         "const_spec" => SymbolKind::Const,
-        "var_spec" => SymbolKind::Static,
+        "var_spec" => SymbolKind::Variable,
         _ => return None,
     };
     let mut declaration = spec.parent()?;

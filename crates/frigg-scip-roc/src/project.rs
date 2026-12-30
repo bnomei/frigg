@@ -356,6 +356,7 @@ impl Project {
             let file = &self.files[number];
             let mut imported = Vec::with_capacity(file.imports.len());
             let mut names = Vec::new();
+            let mut exposed = FxHashSet::default();
             for (position, (import, place)) in file.imports.iter().zip(&file.places).enumerate() {
                 if !budget.spend(4 + import.nested.len() + import.exposing.len()) {
                     return;
@@ -372,12 +373,30 @@ impl Project {
                 imported.push(found);
                 names.push((import.name, position));
                 names.extend(import.exposing.iter().map(|name| (*name, position)));
+                if !import.nested.is_empty()
+                    && import.dotted.is_some()
+                    && import.exposing.contains(&import.name)
+                {
+                    exposed.insert(import.name);
+                }
             }
-            self.files[number].imported = imported;
             for (name, position) in names {
+                // With `import Wire` and `import Net.Wire exposing [Wire]`, the
+                // bare type is the explicit exposure. `Wire.send` still uses the
+                // package module through `dotted`, not the neighboring wrapper.
+                let import = &file.imports[position];
+                if import.nested.is_empty()
+                    && import.dotted.is_some()
+                    && import.exposing.is_empty()
+                    && exposed.contains(&name)
+                    && file.dotted.get(&[name][..]).is_some_and(Option::is_some)
+                {
+                    continue;
+                }
                 let entry = self.imported.entry((number as u32, name));
                 entry.or_default().push(position as u32);
             }
+            self.files[number].imported = imported;
         }
     }
 

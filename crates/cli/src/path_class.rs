@@ -46,10 +46,17 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .iter()
         .any(|component| is_non_first_party_boundary_component(component));
     let go_source = normalized.ends_with(".go");
+    // Python monorepos often put the import package beside pyproject.toml without a src/ root.
+    let python_package = matches!(components.as_slice(), ["libs" | "packages", _, _, .., file]
+        if file.ends_with(".py") || file.ends_with(".pyi"));
     if support_component_index
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
+        || (python_package
+            && components.last().is_some_and(|file| {
+                file.starts_with("test_") || file.ends_with("_test.py") || *file == "conftest.py"
+            }))
         || is_jvm_test_source(normalized)
         || is_blood_test_path(Path::new(normalized))
         || is_goose_test_path(Path::new(normalized))
@@ -73,6 +80,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         || is_repo_root_supported_source_file(normalized)
         // These languages keep package sources outside a `src/` directory too.
         || go_source
+        || python_package
         || is_blood_path(Path::new(normalized))
         || is_goose_path(Path::new(normalized))
     {
@@ -134,6 +142,20 @@ mod tests {
     use crate::domain::PathClass;
 
     use super::{classify_repository_path, repository_path_class};
+
+    #[test]
+    fn python_package_sources_can_live_beside_the_manifest() {
+        for (path, class) in [
+            ("libs/core/messages/history.py", PathClass::Runtime),
+            ("packages/api/client/__init__.pyi", PathClass::Runtime),
+            ("libs/core/tests/history.py", PathClass::Support),
+            ("libs/core/messages/test_history.py", PathClass::Support),
+            ("libs/core/setup.py", PathClass::Project),
+            ("libs/core/pyproject.toml", PathClass::Project),
+        ] {
+            assert_eq!(classify_repository_path(path), class, "{path}");
+        }
+    }
 
     #[test]
     fn repository_path_class_treats_laravel_runtime_surfaces_as_runtime() {

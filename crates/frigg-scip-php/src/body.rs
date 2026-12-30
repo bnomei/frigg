@@ -17,7 +17,7 @@ use crate::names::{
     Context, ImportKind, Imports, builtin_type, is_relative_class, last_part, name_text,
 };
 use crate::out::Out;
-use crate::project::{ClassEntry, Keys, Origin};
+use crate::project::{Answer, ClassEntry, Keys, Origin, Question};
 use crate::shared::Shared;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::types::{Scope, Ty, class_name};
@@ -133,6 +133,10 @@ pub(crate) fn resolve_file<'v>(
         frame: Frame::default(),
         inside: None,
     };
+    for &id in &lowered.view_returns {
+        // A getter's name suggests a view but doesn't warrant opening a missing name.
+        body.link_views(Some(tree.node(id)), false);
+    }
     body.frame.variables.push(Variables::default());
     body.statements(tree.root_node());
     body.link_variables(0);
@@ -1386,6 +1390,16 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 {
                     if let Some(value) = element.field("default_value") {
                         self.expr(value);
+                        // Filament renders the view named by a component's `$view` default.
+                        if element.field("name").and_then(|n| variable(n, self.source))
+                            == Some("view")
+                            && matches!(
+                                self.view.ask(Question::ExtendsFilament(inside.class.key)),
+                                Some(Answer::Yes)
+                            )
+                        {
+                            self.link_views(Some(value), true);
+                        }
                     }
                     if let Some(hooks) = element.part(Kind::PropertyHookList) {
                         self.hooks(hooks, &ty);

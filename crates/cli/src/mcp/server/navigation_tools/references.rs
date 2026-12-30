@@ -4,6 +4,19 @@ use super::*;
 use crate::languages::GooseReferences;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::ResultUnit;
+use std::sync::LazyLock;
+
+/// Keep path order inside each group, before appending guesses or applying a page offset.
+fn production_references_first(rows: &mut [ReferenceMatch]) {
+    static TEST_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(TEST_MENTION_PATH_REGEX).expect("valid test path regex")
+    });
+    if let [first, .., last] = rows
+        && first.path != last.path
+    {
+        rows.sort_by_cached_key(|row| TEST_PATH.is_match(&row.path));
+    }
+}
 
 fn error_code_tag(error: &ErrorData) -> Option<&str> {
     error
@@ -757,6 +770,7 @@ impl FriggMcpServer {
                             follow_up_structural: Vec::new(),
                         })
                         .collect::<Vec<_>>();
+                    production_references_first(&mut matches);
                     let guesses = Self::guessed_references(
                         &direct_precise_target.graph,
                         &direct_precise_target.repository_id,
@@ -984,8 +998,21 @@ impl FriggMcpServer {
                 let open_places = precise_target.as_ref().and_then(|target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, target)
                 });
+                // Local IDs lack a resolver prefix. Trust the selected binding's own file,
+                // not a name-ranked candidate or a scan that would pick up sibling locals.
+                let local_file = target_resolution
+                    .precise_symbol
+                    .as_ref()
+                    .and_then(|symbol| crate::graph::local_symbol_file(&symbol.symbol));
 
-                if !precise_references.is_empty() || open_places.is_some() {
+                if !precise_references.is_empty()
+                    || open_places.is_some()
+                    || !include_definition
+                        && precise_coverage == PreciseCoverageMode::Full
+                        && local_file.is_some_and(|path| {
+                            graph.is_file_of_own_index(&target_corpus.repository_id, path)
+                        })
+                {
                     let mut matches = precise_references
                         .into_iter()
                         .take(limit)
@@ -1026,6 +1053,7 @@ impl FriggMcpServer {
                             )
                         })
                         .collect::<Vec<_>>();
+                    production_references_first(&mut matches);
                     // A broad PHP scan would reintroduce names resolved to other symbols.
                     let should_supplement_php_method_references = open_places.is_none()
                         && target.symbol.language == SymbolLanguage::Php

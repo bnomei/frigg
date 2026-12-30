@@ -229,11 +229,20 @@ impl SymbolGraph {
         let is_local = |symbol| is_local_symbol(precise.symbols.parts(symbol)[0]);
         let mut symbols = vec![selected.symbol];
         if !is_definition(selected.roles) {
-            // A contextual key can belong to several members of a TypeScript union.
+            // Union keys, extension imports and variant dispatch can share a source span.
             let labels = precise.symbol_labels[selected.symbol as usize];
-            let union_key = labels
-                .is_some_and(|label| precise.labels.get(label.kind) == "property")
-                && SymbolLanguage::TypeScript.matches_path(Path::new(path));
+            let alternatives = labels.is_some_and(|label| {
+                matches!(
+                    (
+                        precise.labels.get(label.kind),
+                        SymbolLanguage::from_path(Path::new(path))
+                    ),
+                    (
+                        "property",
+                        Some(SymbolLanguage::TypeScript | SymbolLanguage::Kotlin)
+                    ) | ("function", Some(SymbolLanguage::Goose))
+                )
+            });
             let occurrences = precise.occurrences_in(path);
             let start = (selected.start_line, selected.start_column);
             let first = occurrences.partition_point(|item| {
@@ -252,10 +261,10 @@ impl SymbolGraph {
                     }) == selected
                     && is_selectable(precise, other.symbol)
                     && (is_local(other.symbol) != is_local(selected.symbol)
-                        || union_key && precise.symbol_labels[other.symbol as usize] == labels)
+                        || alternatives && precise.symbol_labels[other.symbol as usize] == labels)
                 {
                     symbols.push(other.symbol);
-                    if !union_key {
+                    if !alternatives {
                         break;
                     }
                 }

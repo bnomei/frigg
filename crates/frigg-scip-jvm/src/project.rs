@@ -93,6 +93,8 @@ written! {
         Type(&'p Ty),
         Places(Places),
         Blanks(&'p [Blank]),
+        /// The only declaration is a fixed-arity Java method.
+        JavaArity(u8),
     }
 
     /// Possible package for a file with no readable contents.
@@ -890,7 +892,8 @@ pub struct Project {
     pub abstracts: Lists<Key, Key>,
     /// `None` if several have the name.
     nested: FxHashMap<(Key, Name), Option<Key>>,
-    declared: FxHashSet<Name>,
+    /// Keep the arity only for a unique, fixed-arity Java method.
+    declared: FxHashMap<Name, Option<u8>>,
     /// Packages indexed by top-level name.
     placed: Lists<Name, PathId>,
     /// Enclosing classes indexed by nested class name.
@@ -1695,13 +1698,12 @@ impl Project {
                 }
                 Answer::Places(places)
             }
-            Question::Declared(name) => {
-                let could_be = self.gaps.has(*name) || !self.gaps.blanks.is_empty();
-                if !could_be && !self.declared.contains(name) {
-                    return None;
-                }
-                Answer::Yes
-            }
+            Question::Declared(name) => match self.declared.get(name) {
+                _ if self.gaps.has(*name) || !self.gaps.blanks.is_empty() => Answer::Yes,
+                Some(Some(arity)) => Answer::JavaArity(*arity),
+                Some(None) => Answer::Yes,
+                None => return None,
+            },
         })
     }
 
@@ -1872,7 +1874,7 @@ impl Adder<'_> {
         }
         // Generated members use their declaring class as a placeholder key.
         for made in &self.facts.made {
-            self.project.declared.insert(made.name);
+            self.project.declared.insert(made.name, None);
             if let Some(class) = made.class.and_then(|class| self.classes[class.at()]) {
                 let named = ((class, made.name), (class, Use::Both));
                 self.pairs.named.push(named);
@@ -1961,7 +1963,7 @@ impl Adder<'_> {
                 let class = &facts.classes[index.at()];
                 class.flags.has(Flags::COMPANION)
             });
-            self.declare(class.name.name);
+            self.declare(class.name.name, None);
             let info = ClassInfo {
                 name: class.name.name,
                 kind: class.kind,
@@ -2005,9 +2007,13 @@ impl Adder<'_> {
         flags
     }
 
-    fn declare(&mut self, name: Name) {
+    fn declare(&mut self, name: Name, java_arity: Option<u8>) {
         if !self.is_std {
-            self.project.declared.insert(name);
+            self.project
+                .declared
+                .entry(name)
+                .and_modify(|arity| *arity = None)
+                .or_insert(java_arity);
         }
     }
 
@@ -2068,7 +2074,7 @@ impl Adder<'_> {
         let mut values = Vec::with_capacity(member.values.len());
         for value in &member.values {
             let own = self.symbols.add(key, Suffix::Parameter, &value.name.text);
-            self.declare(value.name.name);
+            self.declare(value.name.name, None);
             let property = value.property;
             values.push(ValueInfo {
                 name: value.name.name,
@@ -2090,7 +2096,11 @@ impl Adder<'_> {
             _ => member.name.name,
         };
         if member.kind != MemberKind::Constructor {
-            self.declare(name);
+            let fixed = facts.language == Language::Java
+                && member.kind == MemberKind::Method
+                && !member.flags.has(Flags::VARARGS)
+                && !member.flags.has(Flags::BROKEN);
+            self.declare(name, fixed.then_some(member.values.len() as u8));
         }
         let finder = match member.owner {
             Owner::Class(index) if is_top => self.file_class(&facts.classes[index.at()]),
@@ -2111,9 +2121,7 @@ impl Adder<'_> {
             };
             self.pairs.named.push(((owner, name), (key, own)));
             for other in &more.other_names {
-                if !self.is_std {
-                    self.project.declared.insert(*other);
-                }
+                self.declare(*other, None);
                 self.pairs.named.push(((owner, *other), (key, Use::Other)));
             }
             let is_hidden = is_top || self.is_std || member.flags.has(Flags::PRIVATE);

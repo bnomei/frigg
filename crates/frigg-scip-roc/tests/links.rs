@@ -639,6 +639,110 @@ sequence = |xs| xs
 }
 
 #[test]
+fn record_arguments_link_the_parameter_field_and_the_captured_value() {
+    let client = "Pg/Client.roc";
+    let mut files = texts(&[
+        ("main.roc", "package [Pg.Client, Pg.Cmd] {}\n"),
+        (
+            client,
+            r#"module [prepare!]
+import Cmd
+import Pg.Cmd exposing [Cmd]
+import Protocol.Frontend
+Client := { stream : Str }
+prepare! : Str, { name : Str, client : Client } => Cmd
+prepare! = |sql, { name, client }|
+    @Client({ stream }) = client
+    messages = [
+        Protocol.Frontend.parse({ sql, name }),
+        Protocol.Frontend.describe({ name }),
+    ]
+    send!(stream, messages)?
+    loop!(|msg, state|
+        when msg is
+            Params parameters -> next({ state & fields: parameters })
+            Ready -> Cmd.prepared({ name, fields: state.fields }),
+    )
+outside = (name, messages)
+name = "outer"
+"#,
+        ),
+        (
+            "Protocol/Frontend.roc",
+            "module [parse, describe]\nparse : { sql : Str, name ?? Str } -> Str\nparse = |args| args.sql\ndescribe : { name ?? Str } -> Str\ndescribe = |args| args.name\n",
+        ),
+        (
+            "Cmd.roc",
+            "module [Cmd, prepared]\nCmd := []\nprepared : { name : Str, fields : Str } -> Cmd\nprepared = |args| @Cmd([])\n",
+        ),
+        (
+            "Pg/Cmd.roc",
+            "module [Cmd, prepared]\nimport Cmd\nCmd : Cmd.Cmd\nprepared : { name : Str } -> Str\nprepared = |args| args.name\n",
+        ),
+    ]);
+    let first = run(&Roc, &files, None);
+    assert_eq!(first.summary.unfinished, 0);
+    assert_eq!(names(&first, client, 2..=2), "2: Cmd/Cmd#");
+    assert!(names(&first, client, 6..=6).ends_with("Pg/Cmd/Cmd#"));
+    assert_eq!(
+        names(&first, client, 8..=13),
+        "\
+8: Pg/Client/Client# Pg/Client/Client#stream. 7:25
+10: Protocol/Frontend/parse(). 7:12 Protocol/Frontend/parse().sql. 7:19 Protocol/Frontend/parse().name.
+11: Protocol/Frontend/describe(). 7:19 Protocol/Frontend/describe().name.
+13: 8:14 9:4"
+    );
+    assert!(
+        names(&first, client, 17..=17)
+            .contains(" Cmd/prepared(). 7:19 Cmd/prepared().name. Cmd/prepared().fields. 14:16")
+    );
+    assert_eq!(names(&first, client, 19..=19), "19: Pg/Client/name.");
+
+    // The neighbor still exports `prepared`, but is not the imported `Cmd`.
+    let hidden = files["Cmd.roc"].replace("Cmd, prepared", "Cmd");
+    files.insert("Cmd.roc".to_owned(), hidden);
+    let next = run(&Roc, &files, Some(&first));
+    assert_eq!(next.documents, run(&Roc, &files, None).documents);
+    let line = names(&next, client, 17..=17);
+    assert!(line.contains("7:19") && !line.contains("/prepared()."));
+}
+
+#[test]
+fn only_a_single_unqualified_argument_can_be_a_record_shorthand() {
+    let run = resolve(&[(
+        "M.roc",
+        r#"describe : { name : Str } -> Str
+describe = |row| row.name
+scalar : Str -> Str
+scalar = |s| s
+check = |name| (
+    describe({ name }),
+    scalar({ name }),
+    describe({ name: name }),
+    describe({ saved = name
+        saved }),
+    |name| describe({ name }),
+    describe({ Labels.name }),
+)
+Labels := [].{ name = "label" }
+forward = |row| (describe({ row }), row.name)
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "M.roc", 6..),
+        "\
+6: M/describe(). M/describe().name. 5:9
+7: M/scalar(). 5:9
+8: M/describe(). M/describe().name. 5:9
+9: M/describe(). 5:9
+10: 9:15
+11: M/describe(). M/describe().name. 11:5
+12: M/describe(). M/Labels# M/Labels#name.
+15: M/describe(). 15:11 15:11 M/describe().name."
+    );
+}
+
+#[test]
 fn then_can_start_an_indented_arm_or_name_a_function() {
     let run = resolve(&[(
         "M.roc",

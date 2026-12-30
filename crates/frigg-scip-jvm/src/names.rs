@@ -2380,7 +2380,8 @@ impl<'p> Coder<'_, '_, 'p> {
             || self.is_lost(receiver, name.name)
             || self.is_visible(name.name, true)
             || self.is_doubtful(&all, usize::MAX, &[], could_fit);
-        self.not_found(name, is_open);
+        // Reject impossible guesses here: SCIP method suffixes encode overload order, not arity.
+        self.not_found_with_arity(name, is_open, Some(calling.count()));
         self.loose(calling);
         Ty::Unknown
     }

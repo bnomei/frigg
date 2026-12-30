@@ -937,9 +937,9 @@ impl FriggMcpServer {
         })
     }
 
-    /// Property alternatives share a spelling and a span. Picking the first would also
-    /// send reference and impact queries to an arbitrary member of the union.
-    pub(in crate::mcp::server) fn property_choices(
+    /// A shared reference must not send follow-ups to an arbitrary declaration.
+    /// Shorthand fields and local bindings have distinct roles and stay selectable.
+    pub(in crate::mcp::server) fn shared_reference_choices(
         corpus: &RepositorySymbolCorpus,
         graph: &SymbolGraph,
         symbols: &[crate::graph::PreciseSymbolRecord],
@@ -947,16 +947,20 @@ impl FriggMcpServer {
         if symbols.len() < 2 {
             return None;
         }
-        let mut properties = symbols.iter().filter(|s| s.kind == "property");
-        let name = Self::precise_symbol_label(properties.next()?);
-        properties.next()?;
-        let candidates = symbols.iter().filter_map(|symbol| {
-            if symbol.kind != "property" {
-                return None;
-            }
+        let first = &symbols[0];
+        if !matches!(first.kind.as_str(), "property" | "function") {
+            return None;
+        }
+        let peers = symbols
+            .iter()
+            .filter(|s| s.kind == first.kind && s.display_name == first.display_name);
+        let name = Self::precise_symbol_label(first);
+        let candidates = peers.filter_map(|symbol| {
             let definition = graph
                 .precise_definition_occurrence_for_symbol(&corpus.repository_id, &symbol.symbol)?;
-            Self::candidate_outside_corpus(corpus, symbol, &definition, &name)
+            Self::corpus_symbol_of(corpus, graph, symbol, &definition)
+                .map(|item| Self::symbol_candidate(corpus, item.clone(), 0))
+                .or_else(|| Self::candidate_outside_corpus(corpus, symbol, &definition, &name))
         });
         let mut candidates = candidates.collect::<Vec<_>>();
         let count = candidates.len();
@@ -989,7 +993,7 @@ impl FriggMcpServer {
         let graph = Arc::clone(&precise_graph.graph);
         let symbols = Self::precise_symbols_at(&graph, corpus, &path, line, Some(column));
         let repository_id = &corpus.repository_id;
-        let choices = Self::property_choices(corpus, &graph, &symbols);
+        let choices = Self::shared_reference_choices(corpus, &graph, &symbols);
         let (precise_target, definition) = symbols.into_iter().find_map(|symbol| {
             let definition =
                 graph.precise_definition_occurrence_for_symbol(repository_id, &symbol.symbol)?;
@@ -2240,7 +2244,19 @@ impl CallSources {
             })
             && !looks_called
             && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path);
-        // `Variant(x)` can construct or destructure. Only parse potential constructors.
+        // In `{ Pg.Result.combine <- ... }` the arrow can follow a line break or comment.
+        // Only the AST distinguishes a builder from a comparison like `x <-1`.
+        let roc_builder = language == Some(SymbolLanguage::Roc)
+            && !looks_called
+            && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
+            && source
+                .line(range.end_line.saturating_sub(1))
+                .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
+                .is_some_and(|suffix| {
+                    let suffix = suffix.trim_start();
+                    suffix.starts_with("<-") || suffix.is_empty() || suffix.starts_with(['#', '\\'])
+                });
+        // `Variant(x)` can construct or destructure.
         let possible_constructor =
             matches!(language, Some(SymbolLanguage::Rust | SymbolLanguage::Roc))
                 && looks_called
@@ -2256,6 +2272,7 @@ impl CallSources {
                 || kotlin_lambda
                 || go_instantiation
                 || nim_dot
+                || roc_builder
                 || possible_constructor)
         {
             if self.parsed_path != occurrence.path {
@@ -2267,9 +2284,22 @@ impl CallSources {
                     && let Some(tree) = parser.parse(&source.text)
                 {
                     let nodes = tree.root_node().descendants();
-                    if possible_constructor {
-                        self.pattern_ends
-                            .extend(nodes.filter_map(constructor_pattern_end));
+                    if possible_constructor || roc_builder {
+                        // Both checks share parsed_path, regardless of which site comes first.
+                        for node in nodes {
+                            if let Some(end) = constructor_pattern_end(node) {
+                                self.pattern_ends.insert(end);
+                            } else if language == SymbolLanguage::Roc
+                                && node.kind() == "record_expr"
+                                && let Some(builder) = node.child_by_field_name("builder")
+                                && builder.kind() == "variable_expr"
+                                && let Some(name) = builder
+                                    .named_children()
+                                    .find(|part| part.kind() == "identifier")
+                            {
+                                self.callees.insert(call_name_range(name));
+                            }
+                        }
                     } else if kotlin_lambda {
                         self.callees.extend(nodes.filter_map(|call| {
                             if call.kind() != "call_expression" {

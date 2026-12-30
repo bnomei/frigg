@@ -92,6 +92,8 @@ stored! {
         pub entity: EntityId,
         /// A same-named field can expose this local to other files.
         pub is_shared: bool,
+        /// A conditional initializer writes this local back to its source field.
+        pub writes_back: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

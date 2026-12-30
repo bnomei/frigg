@@ -134,6 +134,8 @@ pub(super) struct LocalDefinition {
 #[derive(Debug, Default)]
 pub(super) struct ResolvedNames {
     pub locals: Vec<LocalDefinition>,
+    /// Further definition sites of a local introduced by the first alternative of `|`.
+    pub alternatives: Vec<(u32, Position)>,
     pub sites: Vec<Site>,
     /// Possible project references without a reliable target.
     pub unsettled: Vec<(Position, Box<str>)>,
@@ -208,6 +210,13 @@ enum Binds {
     Lowercase,
     /// Like `Lowercase`, but shorthand fields in `let`, `match` and `catch` also define locals.
     Destructure,
+}
+
+#[derive(Clone, Copy)]
+struct Pattern<'p> {
+    binds: Binds,
+    /// Only the first alternative introduces locals. Later ones rebind them by name.
+    first: Option<&'p [Local<'p>]>,
 }
 
 /// Type positions exclude value-only declarations during path lookup.
@@ -981,13 +990,14 @@ impl<'a> Resolver<'a> {
 
     /// Recovers possible project references left unresolved by the typed traversal.
     fn add_unsettled_names(&mut self, root: Node<'_>) {
-        // This pass visits every node, including punctuation. Classify the grammar's
+        // This pass visits even punctuation. Classify the grammar's
         // kinds once so unrelated nodes need no string comparisons or source spans.
         #[derive(Clone, Copy)]
         enum Kind {
             Name,
             Interpolation,
             Block,
+            Quote,
             Error,
         }
         static KINDS: LazyLock<KindTable<Kind>> = LazyLock::new(|| {
@@ -995,28 +1005,31 @@ impl<'a> Resolver<'a> {
                 "identifier" | "raw_identifier" => Some(Kind::Name),
                 "interpolation_name" => Some(Kind::Interpolation),
                 "block_string" => Some(Kind::Block),
+                "quote_expr" => Some(Kind::Quote),
                 "ERROR" => Some(Kind::Error),
                 _ => None,
             })
         });
         let kinds = &*KINDS;
-        let mut end_of_error = 0;
-        for node in root.descendants() {
+        let mut nodes = root.descendants();
+        let mut skip = 0;
+        while let Some(node) = nodes.nth(skip) {
+            skip = 0;
             let Some(kind) = kinds.get(node) else {
                 continue;
             };
             let range = node.byte_range();
-            if range.start < end_of_error {
-                continue;
-            }
             match kind {
                 Kind::Interpolation => self.add_unsettled_word(range.start + 1..range.end),
                 Kind::Block => {
                     let places = self.interpolations_in_block(range).into_iter();
                     places.for_each(|place| self.add_unsettled_words(place));
                 }
+                // `quote_splices` scans generator operands separately. Skip the entire
+                // subtree here, even for nested quotes. `descendants` includes this node.
+                Kind::Quote => skip = node.descendants().len() - 1,
                 Kind::Error if node.is_error() => {
-                    end_of_error = range.end;
+                    skip = node.descendants().len() - 1;
                     self.add_unsettled_words(range);
                 }
                 Kind::Name if !self.is_settled(range.start) => {
@@ -1698,13 +1711,49 @@ impl<'a> Resolver<'a> {
                 }
                 body.map_or(Type::Unknown, |body| self.value(body, expected))
             }
-            // Quoted code does not share the enclosing program's scope.
-            "quote_expr" | "dollar_hole" => Type::Unknown,
+            "quote_expr" => {
+                self.quote_splices(node);
+                Type::Unknown
+            }
+            // Outside a template, `$name` is a hole, not a read of `name`.
+            "dollar_hole" => {
+                self.settle_field(node, "name");
+                Type::Unknown
+            }
             _ => {
                 self.inner_values(node, &Type::Unknown);
                 Type::Unknown
             }
         }
+    }
+
+    /// Walk template syntax without introducing its bindings. Both `$x` and `..$x`
+    /// contain a `dollar_hole`; `$(expr)` switches back to ordinary generator code.
+    fn quote_splices(&mut self, node: Node<'a>) {
+        if self.depth == MAX_DEPTH || self.is_spent() || node.has_error() {
+            return;
+        }
+        self.depth += 1;
+        for child in parts(node) {
+            match child.kind() {
+                "dollar_hole" => {
+                    let mut operands = parts(child);
+                    let (Some(operand), None) = (operands.next(), operands.next()) else {
+                        // `$name: Type` is not a splice.
+                        continue;
+                    };
+                    if is_name(&operand) {
+                        self.path(&[operand], false);
+                    } else {
+                        self.value(operand, &Type::Unknown);
+                    }
+                    self.add_unsettled_names(operand);
+                }
+                "quote_expr" => {}
+                _ => self.quote_splices(child),
+            }
+        }
+        self.depth -= 1;
     }
 
     fn inner_values(&mut self, node: Node<'a>, expected: &Type) {
@@ -2656,26 +2705,30 @@ impl<'a> Resolver<'a> {
     }
 
     fn pattern(&mut self, node: Node<'a>, matched: &Type, binds: Binds) {
+        self.pattern_part(node, matched, Pattern { binds, first: None });
+    }
+
+    fn pattern_part(&mut self, node: Node<'a>, matched: &Type, pattern: Pattern<'_>) {
         if self.depth == MAX_DEPTH || self.is_spent() {
             return;
         }
         self.depth += 1;
-        self.bind_pattern(node, matched, binds);
+        self.bind_pattern(node, matched, pattern);
         self.depth -= 1;
     }
 
-    fn bind_pattern(&mut self, node: Node<'a>, matched: &Type, binds: Binds) {
+    fn bind_pattern(&mut self, node: Node<'a>, matched: &Type, pattern: Pattern<'_>) {
         match node.kind() {
             "primary" => {
                 for child in parts(node) {
-                    self.pattern(child, matched, binds);
+                    self.pattern_part(child, matched, pattern);
                 }
             }
             "path" => {
                 let names = self.path_names(node).unwrap_or_default();
                 match names[..] {
                     [] => {}
-                    [name] => self.lone_name(name, matched, binds),
+                    [name] => self.lone_name(name, matched, pattern),
                     _ => {
                         self.path(&names, false);
                     }
@@ -2699,37 +2752,47 @@ impl<'a> Resolver<'a> {
                         self.lower(&field.written_type, &bindings)
                     });
                     if let Some(value) = argument.child_by_field_name("value") {
-                        self.pattern(value, &field_type, binds);
+                        self.pattern_part(value, &field_type, pattern);
                     }
                 }
             }
-            "construct_expr" => self.fields_pattern(node, matched, binds),
+            "construct_expr" => self.fields_pattern(node, matched, pattern),
+            "binary_expr" if has_token(node, "|") => {
+                let start = self.locals.len();
+                if let Some(left) = node.child_by_field_name("left") {
+                    self.pattern_part(left, matched, pattern);
+                }
+                // Resolve both sides in the original scope, then expose just the first
+                // side's locals to the guard and body. Nested alternatives share the map.
+                let locals = self.locals.split_off(start);
+                if let Some(right) = node.child_by_field_name("right") {
+                    let first = Some(pattern.first.unwrap_or(&locals));
+                    self.pattern_part(right, matched, Pattern { first, ..pattern });
+                }
+                self.locals.extend(locals);
+            }
             "binary_expr" => {
-                let is_alternative = has_token(node, "|");
                 for side in parts(node) {
-                    if is_alternative {
-                        self.pattern(side, matched, binds);
-                    } else {
-                        self.value(side, matched);
-                    }
+                    self.value(side, matched);
                 }
             }
             "tuple_expr" => {
                 let children = parts(node).collect::<Vec<_>>();
                 if let [inner] = children[..] {
-                    return self.pattern(inner, matched, binds);
+                    return self.pattern_part(inner, matched, pattern);
                 }
                 let wanted = match self.expand(matched) {
                     Type::Tuple(wanted) => wanted,
                     _ => Rc::new([]),
                 };
                 for (index, child) in children.into_iter().enumerate() {
-                    self.pattern(child, wanted.get(index).unwrap_or(&Type::Unknown), binds);
+                    let field = wanted.get(index).unwrap_or(&Type::Unknown);
+                    self.pattern_part(child, field, pattern);
                 }
             }
             "unary_expr" if has_token(node, "move") => {
                 for child in parts(node) {
-                    self.pattern(child, matched, binds);
+                    self.pattern_part(child, matched, pattern);
                 }
             }
             _ => {
@@ -2738,12 +2801,26 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn pattern_local(&mut self, name: Node<'a>, ty: Type, pattern: Pattern<'_>) {
+        let Some(first) = pattern.first else {
+            return self.declare(name, ty, ScipSymbolKind::Variable);
+        };
+        let written = name_text(name, self.source);
+        if !self.is_settled(name.start_byte())
+            && let Some(index) = self.index_of(written, first.iter().map(|local| local.name))
+            && let Some(number) = first[index].number
+        {
+            self.names.alternatives.push((number, Position::of(name)));
+        }
+        self.settle(name);
+    }
+
     /// Prefer variants of the matched type. When that type is unknown, only a constant
     /// can resolve a capitalized comparison pattern.
-    fn lone_name(&mut self, name: Node<'a>, matched: &Type, binds: Binds) {
+    fn lone_name(&mut self, name: Node<'a>, matched: &Type, pattern: Pattern<'_>) {
         let written = name_text(name, self.source);
-        if binds == Binds::All || !starts_uppercase(written) {
-            self.declare(name, matched.clone(), ScipSymbolKind::Variable);
+        if pattern.binds == Binds::All || !starts_uppercase(written) {
+            self.pattern_local(name, matched.clone(), pattern);
         } else if let Some((id, variant)) = self.expected_variant(matched, written) {
             self.record(name, Target::Variant(id, variant));
         } else {
@@ -2780,7 +2857,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn fields_pattern(&mut self, node: Node<'a>, matched: &Type, binds: Binds) {
+    fn fields_pattern(&mut self, node: Node<'a>, matched: &Type, pattern: Pattern<'_>) {
         let mut children = parts(node).peekable();
         let head = children
             .peek()
@@ -2813,9 +2890,9 @@ impl<'a> Resolver<'a> {
             {
                 field_type = self.lower(&fields[index].written_type, &bindings);
                 let target = field_target(id, variant, index);
-                if binds == Binds::Destructure && value.is_none() {
+                if pattern.binds == Binds::Destructure && value.is_none() {
                     // Give `code` in `Error { code, .. }` a local ID before the field settles it.
-                    self.declare(name, field_type, ScipSymbolKind::Variable);
+                    self.pattern_local(name, field_type, pattern);
                     self.record(name, target);
                     continue;
                 }
@@ -2824,9 +2901,9 @@ impl<'a> Resolver<'a> {
             match value {
                 Some(value) => {
                     self.settle(name);
-                    self.pattern(value, &field_type, binds);
+                    self.pattern_part(value, &field_type, pattern);
                 }
-                None => self.declare(name, field_type, ScipSymbolKind::Variable),
+                None => self.pattern_local(name, field_type, pattern),
             }
         }
     }

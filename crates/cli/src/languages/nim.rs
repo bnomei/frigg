@@ -30,6 +30,17 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             |source, node| declared_name(source, node).map(|name| (SymbolKind::Method, name))
         }
         "type_declaration" => nim_type_symbol,
+        "enum_field_declaration" => |source, node| {
+            let owner = node.parent()?;
+            if owner.kind() != "enum_declaration" || owner.parent()?.kind() != "type_declaration" {
+                return None;
+            }
+            let binding = node
+                .named_children()
+                .find(|child| child.kind() == "symbol_declaration")?;
+            let name = declared_name(source, binding)?;
+            (!name.is_empty() && name != "_").then_some((SymbolKind::EnumCase, name))
+        },
         "symbol_declaration" => module_binding,
         _ => return None,
     };

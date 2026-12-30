@@ -1,6 +1,7 @@
 //! Implementation and call hierarchy queries using SCIP, Rust facts, and language heuristics.
 
 use super::*;
+use crate::indexer::SymbolKind;
 use crate::mcp::server::navigation_precise::CallSources;
 use crate::mcp::types::ResultUnit;
 
@@ -991,6 +992,10 @@ impl FriggMcpServer {
                 // An indexed variable alone does not identify the body of its value.
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
+                    && matches!(
+                        target.symbol.kind,
+                        SymbolKind::Function | SymbolKind::Method
+                    )
                     && target_corpus
                         .symbol_index(target.symbol.stable_id)
                         .is_some()

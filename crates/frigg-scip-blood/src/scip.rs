@@ -61,7 +61,7 @@ impl Resolver for Blood {
 
     /// Bump for resolver, grammar or state changes that affect results for identical sources.
     fn version(&self) -> u64 {
-        16
+        18
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -550,18 +550,23 @@ fn document(
         ),
         symbol_roles,
     };
-    let mut declared = definitions.iter().map(|definition| {
-        let roles = SCIP_SYMBOL_ROLE_DEFINITION;
-        occurrence(definition.symbol.as_str(), definition.position, roles)
-    });
-    let mut occurrences =
-        Vec::with_capacity(definitions.len() + names.sites.len() + undeclared.len());
+    let roles = SCIP_SYMBOL_ROLE_DEFINITION;
+    let mut declared = definitions
+        .iter()
+        .map(|definition| occurrence(definition.symbol.as_str(), definition.position, roles));
+    let mut occurrences = Vec::with_capacity(
+        definitions.len() + names.alternatives.len() + names.sites.len() + undeclared.len(),
+    );
     occurrences.extend(declared.by_ref().take(project_definitions));
     let sites = names.sites.iter();
     occurrences.extend(sites.map(|site| occurrence(&references[&site.target], site.position, 0)));
     // A destructuring shorthand has a field use and a local definition at the same range.
     // Keep the field first so recovery deduplication retains both, but drops fallback names.
     occurrences.extend(declared);
+    for &(number, position) in &names.alternatives {
+        let local = &definitions[project_definitions + number as usize];
+        occurrences.push(occurrence(&local.symbol, position, roles));
+    }
     occurrences.extend(
         undeclared
             .iter()

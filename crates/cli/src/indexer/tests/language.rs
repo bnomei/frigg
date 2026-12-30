@@ -275,7 +275,12 @@ fn symbols_typescript_extracts_definition_metadata() -> FriggResult<()> {
 fn binding_metadata(symbols: &[SymbolDefinition]) -> Vec<(usize, SymbolKind, &str)> {
     symbols
         .iter()
-        .filter(|symbol| matches!(symbol.kind, SymbolKind::Static | SymbolKind::Const))
+        .filter(|symbol| {
+            matches!(
+                symbol.kind,
+                SymbolKind::Static | SymbolKind::Variable | SymbolKind::Const
+            )
+        })
         .map(|symbol| (symbol.line, symbol.kind, symbol.name.as_str()))
         .collect()
 }
@@ -402,15 +407,25 @@ fn symbols_go_extracts_definition_metadata() -> FriggResult<()> {
         ")\n",
         "const _, Limit = 0, 1\n",
         "func reset() { var local int; const max = 2; first = local }\n",
+        "type Options struct { Budget func() int; X, Y int; _ int; Embedded }\n",
+        "func use(o Options) int { return o.Budget() + o.X }\n",
     );
     let symbols = extract_symbols_from_source(SymbolLanguage::Go, path, bindings)?;
     assert_eq!(
+        symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Field)
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Budget", "X", "Y"]
+    );
+    assert_eq!(
         binding_metadata(&symbols),
         [
-            (2, SymbolKind::Static, "bufPool"),
-            (4, SymbolKind::Static, "sprigFuncMap"),
-            (5, SymbolKind::Static, "first"),
-            (5, SymbolKind::Static, "second"),
+            (2, SymbolKind::Variable, "bufPool"),
+            (4, SymbolKind::Variable, "sprigFuncMap"),
+            (5, SymbolKind::Variable, "first"),
+            (5, SymbolKind::Variable, "second"),
             (7, SymbolKind::Const, "Limit"),
         ]
     );
@@ -666,6 +681,10 @@ fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
     assert!(
         find_symbol(&symbols, SymbolKind::Enum, "Mode", 2).is_some(),
         "expected Nim enum-like type symbol"
+    );
+    assert!(
+        find_symbol(&symbols, SymbolKind::EnumCase, "Ready", 3).is_some(),
+        "expected bare Nim enum member"
     );
     assert!(
         find_symbol(&symbols, SymbolKind::Function, "helper", 4).is_some(),

@@ -66,6 +66,7 @@ words! {
     number_word = "number",
     object = "Object",
     object_word = "object",
+    pick = "Pick",
     promise = "Promise",
     promise_like = "PromiseLike",
     props = "props",
@@ -679,6 +680,12 @@ pub(crate) enum Mention {
     Type(u32, Meaning),
     /// The text in `T["x"]`.
     Key(u32),
+    /// A candidate key in `Pick<T, "x">`, pending resolution of `Pick` itself.
+    PickKey {
+        pick: u32,
+        object: u32,
+        name: Name,
+    },
     /// Object property by declaration index.
     ObjectKey(u32),
     /// Intrinsic JSX element, not a component.

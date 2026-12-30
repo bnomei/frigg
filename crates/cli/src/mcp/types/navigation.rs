@@ -1282,7 +1282,7 @@ pub struct SearchStructuralParams {
     pub repository_id: Option<String>,
     pub path_regex: Option<String>,
     pub limit: Option<usize>,
-    /// Grouped or raw result shape.
+    /// `matches` (default) groups captures by match. `captures` returns one row per capture.
     pub result_mode: Option<StructuralResultMode>,
     /// Anchor capture name for grouped results.
     pub primary_capture: Option<String>,

@@ -618,7 +618,8 @@ fn terms_of_kind(kind: SymbolKind) -> &'static [&'static str] {
         SymbolKind::Impl => &["impl", "implementation"],
         SymbolKind::Function => &["function"],
         SymbolKind::Method => &["function", "method"],
-        SymbolKind::Property => &["property", "field"],
+        SymbolKind::Property | SymbolKind::Field => &["property", "field"],
+        SymbolKind::Variable => &["variable"],
         SymbolKind::Const | SymbolKind::Static | SymbolKind::Constant => &["constant"],
     }
 }

@@ -62,6 +62,8 @@ stored! {
         pub templates: Vec<Template>,
         /// `extends` targets, including multiple parents for interfaces.
         pub parents: Vec<Ty>,
+        /// The direct parent resolves to `Filament\…`, even without a vendor declaration.
+        pub has_filament_parent: bool,
         pub interfaces: Vec<Ty>,
         pub traits: Vec<Ty>,
         pub rules: Vec<TraitRule>,

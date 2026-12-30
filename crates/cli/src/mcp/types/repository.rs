@@ -68,7 +68,7 @@ pub struct ListFilesParams {
     pub glob: Option<String>,
     /// Optional source-language filter such as `rust`, `php`, `typescript`, or `python`.
     pub language: Option<String>,
-    /// Optional path class filter: `runtime`, `support`, or `project`.
+    /// Filter by `runtime`, `support`, or `project`. Omit or use `any` for all classes.
     pub path_class: Option<SearchSymbolPathClass>,
     /// Equivalent to `rg --hidden` when true. Defaults to false for rg-shaped behavior.
     pub include_hidden: Option<bool>,

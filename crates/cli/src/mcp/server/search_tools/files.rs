@@ -109,7 +109,9 @@ impl FriggMcpServer {
                         }
                         None => None,
                     };
-                    let path_class = params_for_blocking.path_class.map(|class| class.as_str());
+                    let path_class = params_for_blocking.path_class
+                        .filter(|class| class.is_concrete_filter())
+                        .map(|class| class.as_str());
                     let include_hidden = params_for_blocking.include_hidden.unwrap_or(false);
 
                     let scoped_execution_context = server.scoped_read_only_tool_execution_context(

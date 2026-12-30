@@ -841,6 +841,33 @@ impl Project {
         (is_complete && !visited.is_cut).then_some(false)
     }
 
+    /// Only follow class `extends` links. The final Filament parent need not be indexed.
+    pub(crate) fn extends_filament(&self, class: Key, budget: &Budget) -> Option<bool> {
+        let mut number = self.number(class)?;
+        let mut visited = Visited::new(budget);
+        while visited.enter(number) {
+            let entry = &self.class(number).entry;
+            if entry.header.kind != ClassKind::Class
+                || entry.origin != Origin::Project
+                || (entry.key != class && !entry.others.is_empty())
+            {
+                return None;
+            }
+            if entry.header.has_filament_parent {
+                return Some(true);
+            }
+            let parents = &self.made_from(number, budget)?.parents;
+            if !parents.is_complete {
+                return None;
+            }
+            let [parent] = parents.known.as_slice() else {
+                return Some(false);
+            };
+            number = parent.class;
+        }
+        None
+    }
+
     /// Reconcile generic bindings across every inheritance path to the same parent.
     pub(crate) fn as_parent(&self, class: Key, parent: Name, budget: &Budget) -> Option<Bindings> {
         let mut found = None::<Bindings>;

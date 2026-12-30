@@ -13,7 +13,7 @@ use crate::facts::{
     Signature, Space, TraitRule, Visibility,
 };
 use crate::laravel::is_vague;
-use crate::names::{ClassAround, Context, Imports, is_relative_class};
+use crate::names::{ClassAround, Context, Imports, is_relative_class, name_text};
 use crate::project::Global;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::templates::{
@@ -68,6 +68,8 @@ pub(crate) struct Lowered {
     pub function_places: Vec<Span>,
     pub constant_places: Vec<Span>,
     pub directive_places: Vec<Span>,
+    /// Node IDs of strings returned by view getters in this tree, not render ownership.
+    pub view_returns: Vec<u32>,
     declared: FxHashSet<Span>,
     unnamed: usize,
 }
@@ -953,7 +955,8 @@ impl<'c> Lowering<'c> {
             let types = types.filter(|ty| matches!(ty, Ty::Class(_)));
             types.collect::<Vec<_>>()
         };
-        let mut parents = list(node.part(Kind::BaseClause));
+        let base = node.part(Kind::BaseClause);
+        let mut parents = list(base);
         if kind != ClassKind::Interface {
             parents.truncate(1);
         }
@@ -962,6 +965,17 @@ impl<'c> Lowering<'c> {
             Some(Ty::Class((parent, _))) if kind == ClassKind::Class => Some(*parent),
             _ => None,
         };
+        let has_filament_parent = parent.is_some()
+            && base.is_some_and(|base| {
+                let [name] = base.parts()[..] else {
+                    return false;
+                };
+                let Some(full) = context.imports.full_class(&name_text(name, self.source)) else {
+                    return false;
+                };
+                full.split_once('\\')
+                    .is_some_and(|(root, _)| root.eq_ignore_ascii_case("Filament"))
+            });
         if kind == ClassKind::Enum {
             let is_backed = node.part(Kind::PrimitiveType).is_some();
             interfaces.push(Ty::of_php(if is_backed {
@@ -1003,6 +1017,7 @@ impl<'c> Lowering<'c> {
                 kind,
                 templates: doc.templates,
                 parents,
+                has_filament_parent,
                 interfaces,
                 traits: Vec::new(),
                 rules: Vec::new(),
@@ -1220,6 +1235,22 @@ impl<'c> Lowering<'c> {
         let returned = self.returned(node);
         let signature = self.signature(node, doc, &context, &returned);
         let modifiers = self.modifiers(node);
+        // Match getView() and getPdfView(), but not getPreview() or arbitrary string returns.
+        if kind == ClassKind::Class
+            && modifiers == (Visibility::Public, false)
+            && signature.parameters.is_empty()
+            && signature.native == Some(Ty::AnyText)
+            && let Some(rest) = name.text(self.source).strip_prefix("get")
+            && rest.starts_with(|first: char| first.is_ascii_uppercase())
+            && rest.ends_with("View")
+            && !node.has_error()
+        {
+            for value in returned.iter().flatten() {
+                if matches!(value.k(), Kind::String | Kind::Encapsed) {
+                    self.out.view_returns.push(value.id() as u32);
+                }
+            }
+        }
         // Only a returned view establishes ownership, not a helper call or nested closure.
         if kind == ClassKind::Class
             && name.text(self.source).eq_ignore_ascii_case("render")

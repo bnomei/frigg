@@ -75,6 +75,8 @@ pub(crate) struct AllNotes {
     behind: FxHashMap<usize, (usize, Notes)>,
     /// `--[[@as type]]` casts indexed by the preceding expression's end offset.
     casts: FxHashMap<usize, TypeId>,
+    /// Positional parameter types needed only until a local's implementation is known.
+    pub function_parameters: FxHashMap<TypeId, Vec<TypeId>>,
 }
 
 impl AllNotes {
@@ -188,6 +190,7 @@ fn read_line(
         at: 0,
         lower,
         is_cut: false,
+        is_type: tag == "type",
         generics: &notes.generics,
         class_generics: around.as_ref().map_or(&[], |around| &around.generics),
     };
@@ -339,6 +342,7 @@ struct Reader<'r, 'a> {
     lower: &'r mut Lower<'a>,
     /// Exceeding the nesting limit invalidates the entire enclosing type.
     is_cut: bool,
+    is_type: bool,
     generics: &'r [Name],
     class_generics: &'r [Name],
 }
@@ -625,9 +629,11 @@ impl Reader<'_, '_> {
     }
 
     fn function(&mut self, depth: u32) -> TypeId {
-        if self.rest().starts_with('<') {
+        let is_generic = self.rest().starts_with('<');
+        if is_generic {
             self.at += self.rest().find('>').map_or(self.rest().len(), |at| at + 1);
         }
+        let mut parameters = Vec::new();
         let mut results = Vec::new();
         if self.eat('(') {
             loop {
@@ -635,14 +641,21 @@ impl Reader<'_, '_> {
                     break;
                 }
                 self.eat('?');
-                if self.eat(':') {
-                    self.union(depth);
+                let ty = if self.eat(':') {
+                    self.union(depth)
+                } else {
+                    NONE
+                };
+                if self.is_type && !is_generic {
+                    parameters.push(ty);
                 }
                 if !self.eat(',') {
                     break;
                 }
             }
-            self.eat(')');
+            if !self.eat(')') {
+                parameters.clear();
+            }
             if self.eat(':') {
                 results.push(self.union(depth));
                 while depth == 1 && self.eat(',') {
@@ -651,8 +664,13 @@ impl Reader<'_, '_> {
             }
         }
         let results = self.lower.type_list(&results);
-        self.lower
-            .add_type(Type::Function(results), Span::default())
+        let ty = self
+            .lower
+            .add_type(Type::Function(results), Span::default());
+        if !parameters.is_empty() {
+            self.lower.notes.function_parameters.insert(ty, parameters);
+        }
+        ty
     }
 }
 

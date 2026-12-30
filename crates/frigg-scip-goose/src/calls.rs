@@ -1,5 +1,7 @@
 //! Goose overload ranking, generic argument inference and enum dispatch.
 
+use frigg_scip::Key;
+
 use crate::builtins;
 use crate::project::Signature;
 use crate::types::{EXACT, Fit, GENERIC, ListKind, TO_FLOAT, Type};
@@ -41,8 +43,8 @@ pub enum Rival {
 pub enum Choice {
     /// Signature index and inferred type arguments.
     One(usize, Vec<Type>),
-    /// Runtime dispatch by enum variant.
-    Cases(Vec<usize>),
+    /// Dispatch argument and the signature index for each possible tag.
+    Cases(usize, Vec<(Key, usize)>),
     Nothing,
     Unclear,
 }
@@ -191,7 +193,6 @@ fn cases(call: &Call, all: &[&Signature]) -> Option<Choice> {
         if !of.is_enum {
             continue;
         }
-        let mut variants = Vec::new();
         let mut cases = Vec::new();
         for (position, signature) in all.iter().enumerate() {
             let parameter = signature.parameters.get(number);
@@ -200,7 +201,8 @@ fn cases(call: &Call, all: &[&Signature]) -> Option<Choice> {
                 continue;
             };
             let mut arguments = call.arguments.clone();
-            arguments[number] = Type::Variant(variant.clone());
+            // The tag comes from the case; the type arguments come from the caller.
+            arguments[number] = Type::variant(of.clone(), variant.key);
             let call = Call {
                 types: call.types.clone(),
                 arguments,
@@ -209,17 +211,16 @@ fn cases(call: &Call, all: &[&Signature]) -> Option<Choice> {
             };
             let is_whole = signature.parameters.len() == call.arguments.len();
             if variant.of.key == of.key && is_whole && fit(signature, &call).is_some() {
-                variants.push(variant.key);
-                cases.push(position);
+                cases.push((variant.key, position));
             }
         }
         if cases.is_empty() {
             continue;
         }
-        variants.sort_unstable();
-        let is_clear = variants.windows(2).all(|pair| pair[0] != pair[1]) && found.is_none();
+        cases.sort_unstable();
+        let is_clear = cases.windows(2).all(|pair| pair[0].0 != pair[1].0) && found.is_none();
         found = Some(if is_clear {
-            Choice::Cases(cases)
+            Choice::Cases(number, cases)
         } else {
             Choice::Unclear
         });

@@ -212,6 +212,10 @@ impl<'a> Lower<'a> {
         self.name(node.text(self.text))
     }
 
+    fn name_at(&mut self, span: Span) -> Name {
+        self.name(&self.text[span.start as usize..span.end as usize])
+    }
+
     pub(crate) fn add_expr(&mut self, expr: Expr) -> ExprId {
         self.add_expr_at(expr, Span::default())
     }
@@ -270,6 +274,26 @@ impl<'a> Lower<'a> {
                 start,
                 length: self.facts.values.len() as u32 - start,
             };
+        }
+        // A forward declaration and its implementation share a lexical binding,
+        // not an annotation block. Require a single direct function assignment.
+        if !self.notes.function_parameters.is_empty() {
+            for (id, value) in self.assigned {
+                let local = self.facts.locals[id as usize];
+                if local.kind == LocalKind::Variable
+                    && local.values.length == 1
+                    && let Expr::Function(function) = self.facts.exprs[value as usize]
+                    && let Some(types) = self.notes.function_parameters.get(&local.ty)
+                {
+                    let parameters = self.facts.functions[function as usize].parameters;
+                    for (&id, &ty) in self.facts.values[parameters.range()].iter().zip(types) {
+                        let parameter = &mut self.facts.locals[id as usize];
+                        if parameter.ty == NONE && parameter.values.length == 0 {
+                            parameter.ty = ty;
+                        }
+                    }
+                }
+            }
         }
         self.returned.sort_by_key(|(function, _)| *function);
         let mut returned = self.returned.iter().peekable();
@@ -335,6 +359,7 @@ impl<'a> Lower<'a> {
             ty,
             entity,
             is_shared: false,
+            writes_back: false,
         });
         if span != Span::default() {
             self.places.locals.push((span, id, true));
@@ -522,11 +547,11 @@ impl<'a> Lower<'a> {
         self.condition(node);
         for part in node.parts() {
             match part.k() {
-                Kind::Block => self.block(part),
+                Kind::Block => self.then_block(node, part),
                 Kind::ElseIf => {
                     self.condition(part);
                     if let Some(body) = part.part(Kind::Block) {
-                        self.block(body);
+                        self.then_block(part, body);
                     }
                 }
                 Kind::Else => {
@@ -536,6 +561,47 @@ impl<'a> Lower<'a> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `local x = obj.key; if not x then x = make(); obj.key = x end`.
+    /// Require consecutive assignments in this block, not writes on separate paths.
+    fn then_block(&mut self, branch: Node<'_>, block: Node<'_>) {
+        let locals = self.assigned.len();
+        let sets = self.facts.sets.len();
+        self.block(block);
+        let [(local, _)] = self.assigned[locals..] else {
+            return;
+        };
+        let [set] = self.facts.sets[sets..] else {
+            return;
+        };
+        let slot = self.facts.locals[local as usize];
+        let guarded = branch
+            .child_by_field_name("condition")
+            .filter(|test| test.k() == Kind::Unary && test.has_token("not"))
+            .and_then(|test| test.child_by_field_name("operand"));
+        let assignments = block.parts().map(|statement| {
+            let values = statement.part(Kind::ExpressionList)?;
+            let value = values.parts().next()?;
+            (statement.k() == Kind::Assignment).then_some(value.k())
+        });
+        if slot.kind != LocalKind::Variable
+            || guarded.is_none_or(|var| var.text(self.text) != self.facts.text(slot.name))
+            || !assignments.eq([Some(Kind::Call), Some(Kind::Identifier)])
+        {
+            return;
+        }
+        let expr = |id: ExprId| self.facts.exprs[id as usize];
+        if let Some(&(source, read)) = self.assigned[..locals].last()
+            && source == local
+            && let Expr::Field { base, name } = expr(read)
+            && matches!(expr(base), Expr::Local(_))
+            && expr(base) == expr(set.table)
+            && name == set.name
+            && expr(set.value) == Expr::Local(local)
+        {
+            self.facts.locals[local as usize].writes_back = true;
         }
     }
 
@@ -865,7 +931,7 @@ impl<'a> Lower<'a> {
                 let table = self.expr(table?);
                 let field = node.child_by_field_name("field");
                 let field = field.or_else(|| node.child_by_field_name("method"))?;
-                Some(self.field_target(table, field.place()))
+                Some(self.field_target(table, self.name_span(node, field)))
             }
             Kind::BracketIndex => {
                 let table = self.expr(table?);
@@ -885,7 +951,7 @@ impl<'a> Lower<'a> {
     }
 
     fn field_target(&mut self, table: ExprId, span: Span) -> (ExprId, Name, Span) {
-        let name = self.name(&self.text[span.start as usize..span.end as usize]);
+        let name = self.name_at(span);
         // `_G.x` is the global variable `x`.
         match self.facts.exprs[table as usize] {
             Expr::Global(table) if self.facts.text(table) == "_G" => (GLOBALS, name, span),
@@ -1030,16 +1096,35 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// LuaLS `f?()` and `t.f?()` include `?` in the final identifier. Only split
+    /// it from the callee of an intact call with an adjacent argument list.
+    fn name_span(&self, expr: Node<'_>, name: Node<'_>) -> Span {
+        let mut span = name.place();
+        if let Some(base) = name.text(self.text).strip_suffix('?')
+            && is_identifier(base)
+            && let Some(call) = expr.parent()
+            && call.k() == Kind::Call
+            && !call.has_error()
+            && let Some(args) = call.child_by_field_name("arguments")
+            && args.start_byte() == name.end_byte()
+            && args.text(self.text).starts_with('(')
+        {
+            span.end -= 1;
+        }
+        span
+    }
+
     fn variable(&mut self, node: Node<'_>) -> ExprId {
-        let name = self.name_of(node);
+        let span = self.name_span(node, node);
+        let name = self.name_at(span);
         match self.binding(name) {
-            Binding::Local(local) => self.local_read(local, node.place()),
+            Binding::Local(local) => self.local_read(local, span),
             Binding::Global => match self.environment() {
                 Some(local) => {
                     let table = self.add_expr(Expr::Local(local));
-                    self.add_expr_at(Expr::Field { base: table, name }, node.place())
+                    self.add_expr_at(Expr::Field { base: table, name }, span)
                 }
-                None => self.add_expr_at(Expr::Global(name), node.place()),
+                None => self.add_expr_at(Expr::Global(name), span),
             },
         }
     }
@@ -1050,14 +1135,15 @@ impl<'a> Lower<'a> {
     }
 
     /// A contiguous LuaLS `?.field` suffix starting at the end of the receiver.
-    fn optional_field<'t>(&self, node: Node<'t>, start: usize) -> Option<Node<'t>> {
+    fn optional_field<'t>(&self, node: Node<'t>, start: usize) -> Option<(Node<'t>, Span)> {
         if node.k() != Kind::DotIndex || node.has_error() {
             return None;
         }
         let field = node.child_by_field_name("field")?;
+        let span = self.name_span(node, field);
         (self.text.get(start..field.start_byte()) == Some("?.")
-            && is_identifier(field.text(self.text)))
-        .then_some(field)
+            && is_identifier(&self.text[span.start as usize..span.end as usize]))
+        .then_some((field, span))
     }
 
     fn index(&mut self, node: Node<'_>) -> ExprId {
@@ -1068,15 +1154,15 @@ impl<'a> Lower<'a> {
             && table.k() == Kind::Identifier
             && let Some(receiver) = table.text(self.text).strip_suffix('?')
             && is_identifier(receiver)
-            && let Some(field) = self.optional_field(node, table.end_byte() - 1)
+            && let Some((_, field)) = self.optional_field(node, table.end_byte() - 1)
             && let Some(&name) = self.names.get(receiver)
             && let Binding::Local(local) = self.binding(name)
         {
             let mut span = table.place();
             span.end -= 1;
             let base = self.local_read(local, span);
-            let name = self.name_of(field);
-            return self.add_expr_at(Expr::Field { base, name }, field.place());
+            let name = self.name_at(field);
+            return self.add_expr_at(Expr::Field { base, name }, field);
         }
         match self.target(node) {
             Some((GLOBALS, name, span)) => self.add_expr_at(Expr::Global(name), span),
@@ -1102,7 +1188,7 @@ impl<'a> Lower<'a> {
                     && index.byte_range() == part.byte_range()
                     && !index.has_error()
                     && let Some(suffix) = parts.peek()
-                    && let Some(field) = self.optional_field(*suffix, index.end_byte())
+                    && let Some((field, _)) = self.optional_field(*suffix, index.end_byte())
                 {
                     parts.next();
                     self.expr(index);

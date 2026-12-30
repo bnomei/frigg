@@ -132,6 +132,60 @@ fn show(g: Globals, durable: bool) -> bool {
 }
 
 #[test]
+fn quote_match_splices_read_the_generator_not_the_guard() {
+    let sites = sites_in(
+        "fn fallback() -> u64 { 0 }
+fn derive_tokens(ready: bool) {
+    let zero = 0
+    if ready {
+        let arms = []
+        let k = 1
+        let spelling = quote { match $k { ..$arms } }
+        quote { match $k { 0 if ready => $zero, ..$arms, _ => $(fallback()) } }
+    }
+}
+",
+    );
+    assert_eq!(uses_of(&sites, (6, 13)), [(7, 39), (8, 24)]);
+    assert_eq!(uses_of(&sites, (5, 13)), [(7, 46), (8, 52)]);
+    assert_eq!(uses_of(&sites, (3, 9)), [(8, 43)]);
+    assert_eq!(uses_of(&sites, (1, 4)), [(8, 65)]);
+    assert_eq!(uses_of(&sites, (2, 18)), [(4, 8)]);
+}
+
+#[test]
+fn quote_splices_keep_template_names_and_ordinary_holes_inert() {
+    let sites = sites_in(
+        r#"struct Row { name: str }
+fn render(row: Row, k: u64) {
+    let _ = quote { let k: u64 = 1; $row.name(k, $k, $row.$(row.name)) }
+    let _ = quote { "$k $$k $name ${$k}" } // $k
+    let _ = quote { $($k) + $($k: u64) + $(quote { $k }) }
+    let _ = $name
+    let _ = $k: u64
+    let _ = quote { $k: u64 }
+    let _ = quote { $(unknown.name) }
+    k
+}
+const name: str = ""
+"#,
+    );
+    assert_eq!(
+        uses_of(&sites, (2, 21)),
+        [(3, 51), (4, 38), (5, 53), (10, 5)]
+    );
+    assert_eq!(uses_of(&sites, (2, 11)), [(3, 38), (3, 55), (3, 61)]);
+    assert_eq!(uses_of(&sites, (1, 14)), [(3, 65)]);
+    // Only the generator's unresolved member is open, not the template or hole names.
+    assert!(sites.contains(&((9, 31), Blood.open_symbol("name"), 0)));
+    assert!(
+        !sites
+            .iter()
+            .any(|(at, _, _)| matches!(at, (3, 25 | 42) | (4, 30) | (6, 14)))
+    );
+}
+
+#[test]
 fn catch_shorthand_links_the_field_and_binds_only_in_its_arm() {
     let source = r#"struct Error { code: str, line: u64 = 0 }
 fn exit_code(s: str) -> u64 { 2 }
@@ -172,6 +226,33 @@ fn importa(move item: Result<u64, Error>, que: str) fails { Error } {
     assert_eq!(uses_of(&sites, (4, 22)), [(4, 32), (5, 28)]);
     assert_eq!(uses_of(&sites, (1, 16)), [(4, 22), (6, 26)]);
     assert_eq!(uses_of(&sites, (2, 43)), [(8, 26), (10, 15)]);
+}
+
+#[test]
+fn or_patterns_share_locals_by_name_only_within_the_arm() {
+    let sites = sites_in(
+        "enum Expr { A { expr: u64, line: u64 }, B { expr: u64, line: u64 } }
+fn read(x: Expr, value: u64) -> u64 {
+    match x {
+        Expr.A { expr: value, line } | Expr.B { line, expr: value } if line > 0 => value
+        Expr.A { expr: value, .. } => value
+        _ => value
+    }
+}
+",
+    );
+    // Both spellings are definitions, even when the binding order changes.
+    for column in [24, 61] {
+        assert_eq!(uses_of(&sites, (4, column)), [(4, 84)]);
+    }
+    for column in [31, 49] {
+        assert_eq!(uses_of(&sites, (4, column)), [(4, 72)]);
+    }
+    // The shorthand still refers to each variant's own field.
+    assert_eq!(uses_of(&sites, (1, 28)), [(4, 31)]);
+    assert_eq!(uses_of(&sites, (1, 56)), [(4, 49)]);
+    assert_eq!(uses_of(&sites, (5, 24)), [(5, 39)]);
+    assert_eq!(uses_of(&sites, (2, 18)), [(6, 14)]);
 }
 
 #[test]

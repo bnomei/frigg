@@ -439,6 +439,20 @@ impl<'p> Eval<'p> {
             self.locals[id as usize] = Slot::Busy(out);
             out.join(self.eval(*value));
         }
+        // Both branches supply the same annotated slot. Use its type for an
+        // opaque initializer, but never discard a competing value or reassignment.
+        if local.writes_back
+            && self.world.is_complete()
+            && let [read, fallback] = *values
+            && self.eval(fallback) == Vals::UNKNOWN
+            && let Expr::Field { base, name } = self.facts.exprs[read as usize]
+            && let Some(owner) = self.eval(base).single()
+            && self.is_certain(owner, name)
+            && let Some(typed) = self.world.field(owner, name).and_then(|field| field.typed)
+            && matches!(typed.single().map(Val::kind), Some(Kind::Class(_)))
+        {
+            return typed;
+        }
         if out.is_empty() && out.is_open && values.len() == 1 {
             // A single unknown assignment still gives the local a consistent identity.
             return Vals::one(own);
@@ -1870,11 +1884,20 @@ impl<'p> Eval<'p> {
         };
         let mut first = None;
         for (table, is_foreign) in targets {
+            // A class and its instances share an identity. A typed slot in the
+            // declaring file outranks ordinary writes, regardless of file order.
+            let declares_slot = match table.kind() {
+                Kind::Class(name) if set.ty != NONE => {
+                    self.project.classes.get(&name) == Some(&Only::One(self.id))
+                }
+                _ => false,
+            };
             let rank = match set.kind {
                 SetKind::Function => 0,
                 SetKind::Annotated => 1,
                 _ if is_function => 1,
-                _ => 2,
+                _ if declares_slot => 2,
+                _ => 3,
             };
             let is_test = self.file.is_test;
             let field = Field {

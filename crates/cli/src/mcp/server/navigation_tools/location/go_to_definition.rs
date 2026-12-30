@@ -6,6 +6,7 @@ use crate::mcp::types::{
     DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultUnit, TargetRef,
     canonical_next_action,
 };
+use std::sync::LazyLock;
 
 fn error_code_tag(error: &ErrorData) -> Option<&str> {
     error
@@ -351,7 +352,7 @@ impl FriggMcpServer {
             let precise_graph = Self::precise_graph_for_file(precise_graph, &path);
             let targets =
                 Self::precise_symbols_at(&precise_graph.graph, corpus, &path, line, column);
-            choices = Self::property_choices(corpus, &precise_graph.graph, &targets);
+            choices = Self::shared_reference_choices(corpus, &precise_graph.graph, &targets);
             if choices.is_some() {
                 return None;
             }
@@ -420,8 +421,8 @@ impl FriggMcpServer {
         Ok((precise_graph, Some(answer)))
     }
 
-    /// Use the cursor's language-specific lookup for PHP helpers and Goose overloads
-    /// when a search result has coordinates but no symbol ID.
+    /// Unbound search hits can name a PHP helper, a Goose overload set, or both
+    /// the field and value of a Roc shorthand. An issued symbol ID takes priority.
     fn definition_cursor<'a>(
         &self,
         corpora: &'a [Arc<RepositorySymbolCorpus>],
@@ -446,7 +447,7 @@ impl FriggMcpServer {
                 if anchor.stable_symbol_id.is_some()
                     || !matches!(
                         SymbolLanguage::of_names_in(Path::new(&anchor.path)),
-                        Some(SymbolLanguage::Php | SymbolLanguage::Goose)
+                        Some(SymbolLanguage::Php | SymbolLanguage::Goose | SymbolLanguage::Roc)
                     )
                 {
                     return Ok(None);
@@ -494,6 +495,7 @@ impl FriggMcpServer {
             Some(hint)
         });
         if target.is_some()
+            && SymbolLanguage::of_names_in(Path::new(&path)) != Some(SymbolLanguage::Roc)
             && !hint.as_ref().is_some_and(|hint| {
                 hint.resolution_source == "location_token_goose"
                     || column
@@ -639,28 +641,123 @@ impl FriggMcpServer {
         Ok(target)
     }
 
-    fn recover_unsupported_source(
+    /// An Android resource name may appear only in the filename, not in the file's contents.
+    /// Match the actual cursor token, not a different resource on the line or `android.R`.
+    fn android_resource_files(
+        &self,
+        corpus: &RepositorySymbolCorpus,
+        file: &str,
+        cursor: Option<(usize, usize)>,
+        name: &str,
+    ) -> Option<ListFilesParams> {
+        static RESOURCE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?:^|[^\w.$])((?:[a-zA-Z_]\w*\.)*)R\.",
+                r"(anim|animator|color|drawable|font|interpolator|",
+                r"layout|menu|mipmap|navigation|raw|transition|xml)\.([a-z_][a-z0-9_]*)\b",
+            ))
+            .expect("valid Android resource reference")
+        });
+        let (line, column) = cursor?;
+        let offset = column.checked_sub(1)?;
+        // Skip the extra source read for names that cannot be Android filenames.
+        if name.len() > 255 || !name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
+            return None;
+        }
+        let source = self
+            .file_content_snapshot(&corpus.root, &corpus.root.join(file))
+            .ok()?;
+        let text = source.line_text(line)?;
+        let resource = RESOURCE.captures_iter(text).find(|resource| {
+            &resource[1] != "android."
+                && resource
+                    .get(3)
+                    .is_some_and(|leaf| leaf.range().contains(&offset) && leaf.as_str() == name)
+        })?;
+        let kind = &resource[2];
+        Some(ListFilesParams {
+            repository_id: Some(corpus.repository_id.clone()),
+            glob: Some(format!("{name}.*")),
+            path_regex: Some(format!(r"(?:^|/)res/{kind}(?:-[^/]+)?/[^/]+$")),
+            limit: Some(10),
+            ..Default::default()
+        })
+    }
+
+    fn recover_unresolved_source(
+        &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
+        target: Option<&TargetRef>,
         path: Option<&str>,
+        cursor: Option<(usize, usize)>,
         selection: Option<&NavigationTargetSelectionSummary>,
         recovery: &mut RecoveryFields,
     ) {
-        let (Some(path), Some(selection)) = (path, selection) else {
+        let Some(selection) = selection else {
             return;
         };
-        if selection.status != NavigationTargetSelectionStatus::Unresolved
-            || !Self::unsupported_navigation_source(path)
-        {
+        if selection.status != NavigationTargetSelectionStatus::Unresolved {
+            return;
+        }
+        // Resolution has already validated the handle and checked its revision.
+        let anchor = target.and_then(|target| match self.session_result_target_lookup(target) {
+            SessionResultHandleLookup::Found(anchor) => Some(anchor),
+            _ => None,
+        });
+        let (path, cursor) = match (&anchor, path) {
+            (Some(hit), _) => (
+                hit.path.as_str(),
+                hit.column.map(|column| (hit.line, column)),
+            ),
+            (None, Some(path)) => (path, cursor),
+            _ => return,
+        };
+        let jvm = matches!(
+            SymbolLanguage::from_path(Path::new(path)),
+            Some(SymbolLanguage::Kotlin | SymbolLanguage::Java)
+        );
+        if !jvm && !Self::unsupported_navigation_source(path) {
             return;
         }
         // Only pin a search when the requested path identifies one repository file.
         let mut files = corpora.iter().filter_map(|corpus| {
-            let file = Self::file_beside_symbol(std::slice::from_ref(corpus), Some(path), None)?;
-            Some((&corpus.repository_id, file))
+            let file = Self::file_beside_symbol(
+                std::slice::from_ref(corpus),
+                Some(path),
+                anchor.as_ref().map(|hit| hit.repository_id.as_str()),
+            )?;
+            Some((corpus, file))
         });
-        let (Some((repository_id, file)), None) = (files.next(), files.next()) else {
+        let (Some((corpus, file)), None) = (files.next(), files.next()) else {
             return;
         };
+        if jvm {
+            let Some(params) =
+                self.android_resource_files(corpus, &file, cursor, &selection.symbol_query)
+            else {
+                return;
+            };
+            *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
+            recovery.correction_hint = Some(
+                "`list_files` finds candidate Android resources by filename, not resolved definitions."
+                    .to_owned(),
+            );
+            recovery.related_tools.insert(0, "list_files".to_owned());
+            // Text can still find aliases declared in res/values.
+            let mut actions = std::mem::take(&mut recovery.next_actions);
+            for action in &mut actions {
+                action.order = 1;
+            }
+            actions.push(canonical_next_action(
+                "list-android-resource-files",
+                NextActionRole::Inspect,
+                0,
+                NextActionTarget::ListFiles(params),
+                "look for Android resource files with this name, including qualified variants",
+            ));
+            recovery.set_next_actions(actions);
+            return;
+        }
         *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
         recovery.message = Some(
             "Frigg cannot outline this file type and found no precise link for the name here."
@@ -672,7 +769,7 @@ impl FriggMcpServer {
             0,
             NextActionTarget::SearchText(SearchTextParams {
                 query: selection.symbol_query.clone(),
-                repository_id: Some(repository_id.clone()),
+                repository_id: Some(corpus.repository_id.clone()),
                 path_regex: Some(format!("^{}$", regex::escape(&file))),
                 word: selection
                     .symbol_query
@@ -1821,9 +1918,11 @@ impl FriggMcpServer {
                 );
 
                 let result = result.map(|Json(mut response)| {
-                    Self::recover_unsupported_source(
+                    server.recover_unresolved_source(
                         &held_corpora,
+                        params_for_blocking.target.as_ref(),
                         params_for_blocking.path.as_deref(),
+                        params_for_blocking.line.zip(params_for_blocking.column),
                         response.target_selection.as_ref(),
                         &mut response.recovery,
                     );
@@ -2344,9 +2443,11 @@ impl FriggMcpServer {
                 );
 
                 let result = result.map(|Json(mut response)| {
-                    Self::recover_unsupported_source(
+                    server.recover_unresolved_source(
                         &held_corpora,
+                        params_for_blocking.target.as_ref(),
                         params_for_blocking.path.as_deref(),
+                        params_for_blocking.line.zip(params_for_blocking.column),
                         response.target_selection.as_ref(),
                         &mut response.recovery,
                     );

@@ -664,7 +664,12 @@ fn generated_app_resources_can_have_local_xml_definitions() {
         (
             "app/ui/Screen.kt",
             "package app.ui\nimport app.R\nfun label() = R.string.clear§?\n\
+             fun icon() = app.notifications.R.drawable.badge§?\n\
              fun system() = android.R.string.cancel§-",
+        ),
+        (
+            "app/notifications/Alert.kt",
+            "package app.notifications\nclass Alert",
         ),
         (
             "app/ui/Imported.kt",
@@ -1685,6 +1690,27 @@ fun f(own: Own§own) { own.size§?; own.f§?(); own.has§-(); make().tools { \"\
 }
 
 #[test]
+fn an_unknown_kotlin_receiver_only_leaves_plausible_java_calls_open() {
+    let java = "package p;
+public class Hidden {
+  public int getBoundsInScreen§getter() { return 0; }
+  public int getPoint(int index) { return index; }
+  public void getPoints(int... indices) {}
+}";
+    let kotlin = "package app
+import p.Node
+import p.Hidden
+fun use(node: Node, hidden: Hidden, bounds: Int) {
+  node.getBoundsInScreen§-(bounds)
+  node.getBoundsInScreen§?()
+  node.getPoint§?(bounds)
+  node.getPoints§?(1, 2)
+  hidden.getBoundsInScreen§getter()
+}";
+    check(&[("src/p/Hidden.java", java), ("src/app/Use.kt", kotlin)]);
+}
+
+#[test]
 fn only_names_that_no_library_has_can_be_guessed() {
     let can_guess = |name: &str| {
         let guess = Guess {
@@ -1697,6 +1723,7 @@ fn only_names_that_no_library_has_can_be_guessed() {
         Jvm.can_guess(&guess)
     };
     assert!(can_guess("toNonEmptyListOrNull"));
+    assert!(can_guess("getBoundsInScreen"));
     assert!(
         !["toMap", "writeInt", "assertThat"]
             .into_iter()

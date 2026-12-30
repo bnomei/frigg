@@ -1644,6 +1644,33 @@ impl FriggMcpServer {
             } else {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
+            // Class-qualified calls can survive a missing import edge. Keep the bare
+            // name search too: instances and aliases need not spell the class name.
+            if response.mode == NavigationMode::PrecisePartial
+                && let [corpus] = held_corpora
+                && let Some(id) = response
+                    .target_selection
+                    .as_ref()
+                    .and_then(|s| s.selected_stable_symbol_id.as_deref())
+                    .and_then(StableSymbolId::parse)
+                && let Some(index) = corpus.symbol_index(id)
+                && let Some(method) = corpus.symbols.get(index)
+                && method.language == SymbolLanguage::Python
+                && method.kind == crate::indexer::SymbolKind::Method
+                && let Some(owner) = Self::symbol_context_for_index(corpus, index).0
+            {
+                response.recovery.next_actions.push(canonical_next_action(
+                    "verify-qualified-call",
+                    NextActionRole::VerifyExact,
+                    0,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        query: format!("{owner}.{}(", method.name),
+                        repository_id: Some(corpus.repository_id.clone()),
+                        ..Default::default()
+                    }),
+                    "check possible class-qualified calls in text; verify each match against the source",
+                ));
+            }
         }
         self.announce_missing_data(
             &mut response.recovery,

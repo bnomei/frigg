@@ -151,8 +151,8 @@ impl<'a> Modules<'a> {
     }
 
     /// Older Roc imports name modules, whose top-level exports are not type members.
-    /// A neighboring file wins unless it is the importer itself (`Net/Wire.roc`
-    /// importing `Wire` from the root of its own package).
+    /// Inside a legacy package `import Wire` and `import Net.Wire` are distinct,
+    /// even in `Net/Client.roc` right next to `Net/Wire.roc`.
     pub(crate) fn dotted(
         &self,
         file: u32,
@@ -161,11 +161,23 @@ impl<'a> Modules<'a> {
         place: Place,
     ) -> Option<u32> {
         let path = import.dotted.as_deref()?;
+        let kind = |file| Some(self.facts(file)?.header.as_ref()?.kind);
         let place = match place {
             Place::File(target) if target != file => {
                 // A dotted suffix on a resolved file denotes nested types.
                 if !import.nested.is_empty() {
                     return None;
+                }
+                if matches!(import.root, Root::Up(0))
+                    && let Some(package) = owner
+                    && kind(package) == Some(HeaderKind::Package)
+                    && kind(file) == Some(HeaderKind::Module)
+                    && kind(target) == Some(HeaderKind::Module)
+                    && let Place::File(root) = self.beside(package, path)
+                    && root != file
+                    && kind(root) == Some(HeaderKind::Module)
+                {
+                    return Some(root);
                 }
                 place
             }
@@ -179,7 +191,7 @@ impl<'a> Modules<'a> {
                     },
                     _ => return None,
                 };
-                if self.facts(package)?.header.as_ref()?.kind != HeaderKind::Package {
+                if kind(package) != Some(HeaderKind::Package) {
                     return None;
                 }
                 match import.root {
@@ -191,8 +203,7 @@ impl<'a> Modules<'a> {
         let Place::File(target) = place else {
             return None;
         };
-        let header = self.facts(target)?.header.as_ref()?;
-        (target != file && header.kind == HeaderKind::Module).then_some(target)
+        (target != file && kind(target) == Some(HeaderKind::Module)).then_some(target)
     }
 
     /// Resolves within one candidate package, excluding cross-package imports.

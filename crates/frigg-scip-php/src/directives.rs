@@ -358,7 +358,7 @@ impl Body<'_, '_, '_> {
     }
 
     /// Leave missing view names open only in positions known to expect a view.
-    fn link_views(&mut self, value: Option<Node<'_>>, is_view: bool) {
+    pub(crate) fn link_views(&mut self, value: Option<Node<'_>>, is_view: bool) {
         if self.is_dry() {
             return;
         }

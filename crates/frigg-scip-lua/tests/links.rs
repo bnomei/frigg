@@ -225,6 +225,165 @@ end
 }
 
 #[test]
+fn a_typed_class_field_owns_its_conditional_initialization() {
+    let document = "\
+---@class Document
+local M = Class 'Document'
+---@type Diagnostic.File?
+M.diagnostic = nil
+";
+    let diagnostic = "\
+---@class Diagnostic.File
+local M = Class 'Diagnostic.File'
+function M:refreshAfter(delay) end
+---@class Diagnostic.Scope
+local Scope = {}
+function Scope:refreshAfter(delay) end
+---@return Diagnostic.Scope
+function other() end
+";
+    let main = "\
+---@param document Document
+local function changed(document)
+  local diagnostic = document.diagnostic
+  if not diagnostic then
+    diagnostic = New 'Diagnostic.File' (document)
+    document.diagnostic = diagnostic
+  end
+  diagnostic:refreshAfter(1)
+end
+";
+    // The writer sorts before the declaration.
+    let files = |main| {
+        [
+            ("main.lua", main),
+            ("scope/document.lua", document),
+            ("file.lua", diagnostic),
+        ]
+    };
+    let run = resolve(&files(main));
+    assert_eq!(
+        names(&run, "scope/document.lua"),
+        "\
+1: =@class/Document#
+3: @class/Diagnostic.File#
+4: =@class/Document#diagnostic."
+    );
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: @class/Document#
+3: =main.lua/changed().diagnostic. @class/Document#diagnostic.
+4: main.lua/changed().diagnostic.
+5: main.lua/changed().diagnostic.
+6: @class/Document#diagnostic. main.lua/changed().diagnostic.
+8: main.lua/changed().diagnostic. @class/Diagnostic.File#refreshAfter()."
+    );
+    // Neither a matching constructor string nor the first read suffices.
+    for changed in &[
+        main.replace("if not diagnostic", "if enabled"),
+        main.replace("document.diagnostic =", "another.diagnostic ="),
+        main.replace("document.diagnostic =", "document.other ="),
+        main.replace(" = diagnostic\n", " = enabled and diagnostic\n"),
+        main.replace("New 'Diagnostic.File' (document)", "other()"),
+        main.replace("  diagnostic:", "  diagnostic = other()\n  diagnostic:"),
+    ] {
+        assert_eq!(
+            last(&files(changed), "refreshAfter"),
+            "frigg open lua . refreshAfter.",
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn a_forward_signature_types_the_captured_receiver() {
+    let scope = "\
+---@class Scope
+local M = Class 'Scope'
+---@return Document?
+function M:getDocument(uri) end
+";
+    let document = "\
+---@class Document
+local M = Class 'Document'
+---@type Feature.Diagnostic.File?
+M.diagnostic = nil
+---@class Feature.Diagnostic.File
+local File = Class 'Feature.Diagnostic.File'
+function File:isCurrent(document) end
+";
+    let main = "\
+---@class Feature.Diagnostic.Scope
+---@field scope Scope
+local M = Class 'Feature.Diagnostic.Scope'
+
+---@type fun(self: Feature.Diagnostic.Scope, resume: boolean): Task
+local refreshWorkspace
+
+refreshWorkspace = function (self, resume)
+  local scope = self.scope
+  executeSync(function (task)
+    local document = scope:getDocument(uri)
+    if document then
+      local diagnostic = document.diagnostic
+      if not diagnostic then
+        diagnostic = New 'Feature.Diagnostic.File' (scope, uri)
+        document.diagnostic = diagnostic
+      end
+      diagnostic:isCurrent(document)
+    end
+  end)
+end
+";
+    let files = |main| {
+        [
+            ("main.lua", main),
+            ("scope/document.lua", document),
+            ("scope/scope.lua", scope),
+        ]
+    };
+    let run = resolve(&files(main));
+    assert!(names(&run, "scope/document.lua").contains("4: =@class/Document#diagnostic."));
+    assert_eq!(
+        names(&run, "main.lua"),
+        "\
+1: =@class/Feature.Diagnostic.Scope#
+2: =@class/Feature.Diagnostic.Scope#scope. @class/Scope#
+5: @class/Feature.Diagnostic.Scope#
+9: @class/Feature.Diagnostic.Scope#scope.
+11: @class/Scope#getDocument().
+13: =main.lua/refreshWorkspace()._().diagnostic. @class/Document#diagnostic.
+14: main.lua/refreshWorkspace()._().diagnostic.
+15: main.lua/refreshWorkspace()._().diagnostic.
+16: @class/Document#diagnostic. main.lua/refreshWorkspace()._().diagnostic.
+18: main.lua/refreshWorkspace()._().diagnostic. @class/Feature.Diagnostic.File#isCurrent()."
+    );
+    let renamed = main.replace("fun(self:", "fun(owner:");
+    assert_eq!(
+        last(&files(&renamed), "getDocument"),
+        "@class/Scope#getDocument()."
+    );
+    for changed in &[
+        main.replace(
+            "local refreshWorkspace",
+            "local refreshWorkspace\nlocal refreshWorkspace",
+        ),
+        main.replace(
+            "refreshWorkspace =",
+            "---@param self any\nrefreshWorkspace =",
+        ),
+        format!("{main}refreshWorkspace = function () end\n"),
+    ] {
+        assert_eq!(
+            last(&files(changed), "getDocument"),
+            "frigg open lua . getDocument.",
+            "{changed}"
+        );
+    }
+}
+
+#[test]
 fn a_typed_table_key_is_not_a_reexport_of_its_value() {
     let run = resolve(&[
         (
@@ -322,6 +481,59 @@ print(sizes.state, sizes.only)
     assert_eq!(
         names(&run, "e_spec.lua"),
         "1: b.lua/ b.lua/M#start(). ?stop"
+    );
+}
+
+#[test]
+fn optional_calls_refer_to_the_name_without_the_question_mark() {
+    let text = "\
+---@param parameterLabels? fun(prefix: string, parts: string[])
+local function render(parameterLabels, prefix, parts)
+  local labels = parameterLabels?(prefix, parts)
+  local function parameterLabels?() end
+  print(parameterLabels?)
+  parameterLabels? ()
+  parameterLabels??()
+end
+local t = {}
+function t.run() end
+t.run?()
+t:run?()
+t?.run?()
+print(t.run?, t['run?'])
+";
+    let run = resolve(&[("main.lua", text)]);
+    let document = &run.documents["main.lua"];
+    let lines = text.lines().collect::<Vec<_>>();
+    let occurrences = |name: &str| {
+        let target = document
+            .declarations
+            .iter()
+            .find(|d| d.name == name)
+            .expect("declaration");
+        document
+            .occurrences
+            .iter()
+            .filter(|o| o.symbol == target.symbol)
+            .map(|o| {
+                let p = o.place;
+                let line = lines[p.start_line as usize];
+                assert_eq!(&line[p.start_column as usize..p.end_column as usize], name);
+                (p.start_line + 1, o.is_definition)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        occurrences("parameterLabels"),
+        [(1, false), (2, true), (3, false)]
+    );
+    assert_eq!(
+        occurrences("parameterLabels?"),
+        [(4, true), (5, false), (6, false)]
+    );
+    assert_eq!(
+        occurrences("run"),
+        [(10, true), (11, false), (12, false), (13, false)]
     );
 }
 

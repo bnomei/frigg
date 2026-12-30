@@ -8,7 +8,7 @@ use frigg_syntax::Node;
 use rustc_hash::FxHashMap;
 
 use crate::facts::{Item, TypeCode, TypeKind};
-use crate::lower::{Lower, is_general, is_lambda, single_name};
+use crate::lower::{Lower, is_general, is_lambda, record_in_braces, single_name};
 use crate::project::{Answer, Question, ValueAnswer};
 use crate::read::{At, Local, LocalType, Mention, Named, Reader, at, local_mention};
 use crate::solve::Use;
@@ -566,7 +566,15 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             for (pattern, ty) in patterns.into_iter().zip(&parameters) {
                 reader.pattern(pattern, ty, SymbolKind::Parameter);
             }
-            if let Some(body) = node.field("body") {
+            if let Some(unpack) = reader.unpacks.remove(&node.id()) {
+                let value = reader.any(unpack.value);
+                let record = reader.fresh();
+                reader.tag_name(unpack.tag, vec![record.clone()], &value);
+                let field = reader.pattern_field(unpack.name, &record);
+                reader.patterns += 1;
+                reader.declare(unpack.name, &field, SymbolKind::Variable, false);
+                reader.statements(unpack.rest.into_iter(), &result);
+            } else if let Some(body) = node.field("body") {
                 reader.expression(body, &result);
             }
             reader.place.returns.pop();
@@ -833,18 +841,32 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     // ---- statements ----
 
     fn block(&mut self, node: Node<'t>, ty: &Ty) {
-        self.scoped(|reader| {
-            let mut statements = node.parts().peekable();
-            while let Some(statement) = statements.next() {
-                if !reader.budget.spend(1) {
-                    return;
-                }
-                match statements.peek() {
-                    None if !is_declaration(statement) => reader.expression(statement, ty),
-                    _ => reader.statement(statement),
-                }
+        // An argument `{ name }` can also be a block returning a value. Only
+        // read it as a literal if the parameter has this field.
+        if node.field_name() == Some("args")
+            && let Some(name) = record_in_braces(node)
+            && let Some(Ty::Record(record)) = self.inside(&self.known(ty))
+            && record
+                .fields
+                .binary_search_by_key(&self.name(name), |field| field.name)
+                .is_ok()
+        {
+            return self.record_of_one(name, ty);
+        }
+        self.scoped(|reader| reader.statements(node.parts(), ty));
+    }
+
+    fn statements(&mut self, parts: impl Iterator<Item = Node<'t>>, ty: &Ty) {
+        let mut statements = parts.peekable();
+        while let Some(statement) = statements.next() {
+            if !self.budget.spend(1) {
+                return;
             }
-        });
+            match statements.peek() {
+                None if !is_declaration(statement) => self.expression(statement, ty),
+                _ => self.statement(statement),
+            }
+        }
     }
 
     pub(crate) fn statement(&mut self, node: Node<'t>) {
@@ -1283,6 +1305,21 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
+    fn pattern_field(&mut self, name: Node<'t>, ty: &Ty) -> Ty {
+        let of = self.fresh();
+        let site = self.site(at(name));
+        self.apply(
+            ty,
+            Use::Field {
+                name: self.name(name),
+                ty: of.clone(),
+                site,
+                is_optional: false,
+            },
+        );
+        of
+    }
+
     fn record_pattern(&mut self, node: Node<'t>, ty: &Ty, kind: SymbolKind) {
         for part in node.parts() {
             if !self.budget.spend(1) {
@@ -1294,18 +1331,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     let Some(name) = part.part(Kind::FieldName) else {
                         continue;
                     };
-                    let of = self.fresh();
-                    let word = self.name(name);
-                    let site = self.site(at(name));
-                    self.apply(
-                        ty,
-                        Use::Field {
-                            name: word,
-                            ty: of.clone(),
-                            site,
-                            is_optional: false,
-                        },
-                    );
+                    let of = self.pattern_field(name, ty);
                     match part.parts().nth(1) {
                         Some(pattern) if pattern.k() != Kind::DefaultValue => {
                             self.pattern_part(pattern, &of, kind);
@@ -1351,17 +1377,6 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             },
         );
     }
-}
-
-/// The parser treats `{ name }` as a block even in a field's record literal.
-fn record_in_braces(body: Node<'_>) -> Option<Node<'_>> {
-    fn only(node: Node<'_>, kind: Kind) -> Option<Node<'_>> {
-        let mut parts = node.parts();
-        let first = parts.next().filter(|part| part.k() == kind)?;
-        parts.next().is_none().then_some(first)
-    }
-    let value = only(only(body, Kind::Block)?, Kind::Variable)?;
-    only(value, Kind::Identifier)
 }
 
 fn is_declaration(node: Node<'_>) -> bool {

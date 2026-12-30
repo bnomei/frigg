@@ -12,7 +12,7 @@ use crate::facts::{
     Annotation, Facts, HeaderKind, Ident, Import, Item, Root, TypeCode, TypeItem, TypeKind, Value,
     WhereCode,
 };
-use crate::lower::{Lower, cuts, is_lambda, single_name, tag_name};
+use crate::lower::{Lower, Unpack, cuts, declarations, is_lambda, single_name, tag_name};
 use crate::project::{Answer, Question, Space as ProjectSpace, TypeAnswer, ValueAnswer};
 use crate::solve::{Mark, Table};
 use crate::syntax::{Kind, NodeExt, words};
@@ -155,6 +155,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub local_types: FxHashMap<u32, LocalType>,
     pub rigids: Vec<Rigid>,
     own: FxHashMap<Key, Own<'t>>,
+    /// Recovered indented bodies keyed by the lambda that owns their locals.
+    pub unpacks: FxHashMap<usize, Unpack<'t>>,
     symbols: u32,
     pub patterns: u32,
     /// Implicit leading arguments supplied by `|>` and `->`, keyed by call node.
@@ -187,6 +189,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             local_types: FxHashMap::default(),
             rigids: Vec::new(),
             own: FxHashMap::default(),
+            unpacks: FxHashMap::default(),
             symbols: 0,
             patterns: 0,
             piped: FxHashMap::default(),
@@ -302,9 +305,12 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     /// Collect top-level and nested declarations in source order.
     fn collect(&mut self, around: Node<'t>, keys: Rc<[Key]>, steps: &mut Vec<Step<'t>>) {
         let mut before: Option<(Name, Node<'t>)> = None;
-        for node in around.parts() {
+        for (node, unpack) in declarations(around, self.text, self.budget) {
             if !self.budget.spend(1) {
                 return;
+            }
+            if let Some(unpack) = unpack {
+                self.unpacks.insert(unpack.lambda, unpack);
             }
             let annotated = before.take();
             steps.push(Step {
