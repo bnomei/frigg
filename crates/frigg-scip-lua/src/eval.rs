@@ -381,37 +381,29 @@ impl<'p> Eval<'p> {
                     _ => Vals::NOTHING,
                 }
             }
-            Expr::ParameterElement(table) => {
+            expr @ (Expr::ExpectedField { .. } | Expr::ExpectedElement(_)) => {
+                if let Some((expected, name)) = self.field_expectation(expr) {
+                    let element = matches!(expr, Expr::ExpectedElement(_));
+                    return self
+                        .nested_record(expected, name, element)
+                        .map_or(Vals::NOTHING, Vals::one);
+                }
                 // Only project one explicit list type. Ordinary element lookup also
                 // considers inferred fields and could include the literal itself.
-                let expected = self.facts.tables[table as usize].expected;
-                if matches!(
-                    self.facts.exprs.get(expected as usize),
-                    Some(Expr::Parameter { .. })
-                ) && let Some(Kind::Type(file, ty)) = self.eval(expected).single().map(Val::kind)
-                    && let Type::Values(element) =
+                if let Expr::ExpectedElement(table) = expr
+                    && let expected = self.facts.tables[table as usize].expected
+                    && matches!(
+                        self.facts.exprs.get(expected as usize),
+                        Some(Expr::Parameter { .. })
+                    )
+                    && let Some(Kind::Type(file, ty)) = self.eval(expected).single().map(Val::kind)
+                    && let Type::Array(element) | Type::Values(element) =
                         self.project.files[file as usize].facts.types[ty as usize]
                 {
                     self.type_value(file, element, 0)
                 } else {
                     Vals::NOTHING
                 }
-            }
-            Expr::ExpectedField { table, name } => {
-                // Project only the annotation. Ordinary field lookup can include
-                // assignments inferred from the very constructor being checked.
-                let expected = self.facts.tables[table as usize].expected;
-                self.nested_field(expected, name)
-                    .and_then(|(_, field)| field.typed?.single())
-                    .filter(|ty| match ty.kind() {
-                        Kind::Class(_) => true,
-                        Kind::Type(file, id) => {
-                            let facts = &self.project.files[file as usize].facts;
-                            facts.types[id as usize] == Type::Shape
-                        }
-                        _ => false,
-                    })
-                    .map_or(Vals::NOTHING, Vals::one)
             }
         }
     }
@@ -747,7 +739,7 @@ impl<'p> Eval<'p> {
                     let facts = &self.project.files[file as usize].facts;
                     match facts.types[ty as usize] {
                         // Typed map keys do not have individual declarations.
-                        Type::Values(value) => {
+                        Type::Array(value) | Type::Values(value) => {
                             Some(FoundField::Outside(self.type_value(file, value, 0)))
                         }
                         Type::Function(_) => continue,
@@ -892,7 +884,7 @@ impl<'p> Eval<'p> {
                     }
                     Kind::Type(file, ty) => {
                         let facts = &self.project.files[file as usize].facts;
-                        if let Type::Values(value) = facts.types[ty as usize] {
+                        if let Type::Array(value) | Type::Values(value) = facts.types[ty as usize] {
                             let value = self.type_value(file, value, 0);
                             found.join(value);
                             continue;
@@ -1488,7 +1480,7 @@ impl<'p> Eval<'p> {
                     return arguments.get(0);
                 }
                 Type::Parameter(name) | Type::Quoted(name) => (name, false),
-                Type::Values(inner) => match facts.types[inner as usize] {
+                Type::Array(inner) | Type::Values(inner) => match facts.types[inner as usize] {
                     Type::Parameter(name) => (name, true),
                     _ => return self.type_value(file, *ty, 0),
                 },
@@ -1513,7 +1505,7 @@ impl<'p> Eval<'p> {
                     Some(Type::Parameter(other)) if *other == name && !is_list => {
                         arguments.get(position)
                     }
-                    Some(Type::Values(inner))
+                    Some(Type::Array(inner) | Type::Values(inner))
                         if facts.types[*inner as usize] == Type::Parameter(name) =>
                     {
                         let list = arguments.get(position);
@@ -1889,7 +1881,9 @@ impl<'p> Eval<'p> {
                     _ => Vals::one(Val::EXTERNAL),
                 }
             }
-            Type::Values(_) | Type::Function(_) | Type::Shape => Vals::one(Val::typed(file, ty)),
+            Type::Array(_) | Type::Values(_) | Type::Function(_) | Type::Shape => {
+                Vals::one(Val::typed(file, ty))
+            }
             Type::OneOf(list) => {
                 let mut out = Vals::NOTHING;
                 for ty in &facts.type_lists[list.range()] {
@@ -1979,10 +1973,9 @@ impl<'p> Eval<'p> {
                 Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
                 alias => alias,
             },
-            Some(Expr::ExpectedField { .. }) => self
-                .nested_field(expected, set.name)
+            Some(expr) => self
+                .constructor_field(expected, set.name, self.field_expectation(*expr).is_some())
                 .map(|(owner, _)| Target::Field(owner, set.name)),
-            Some(_) => self.constructor_field(expected, set.name),
         };
         let mut targets = Vec::<(Val, bool)>::new();
         for table in self.escape(tables).list() {
@@ -2039,6 +2032,7 @@ impl<'p> Eval<'p> {
                 foreign: if is_foreign { value } else { Vals::NOTHING },
                 typed,
                 home_sets: u32::from(!is_foreign),
+                typed_sets: u8::from(set.ty != NONE),
                 setters: match is_foreign {
                     true => Setters::one(self.id, is_test),
                     false => Setters::default(),
@@ -2156,7 +2150,7 @@ impl<'p> Eval<'p> {
         } else {
             // Only a closed argument union can select a field by key. Require one
             // direct declaration and rule out even inherited or untyped competitors.
-            let is_argument = matches!(expr, Expr::Parameter { .. } | Expr::ParameterElement(_));
+            let is_argument = matches!(expr, Expr::Parameter { .. } | Expr::ExpectedElement(_));
             if !is_argument || expected.is_open {
                 return None;
             }
@@ -2186,43 +2180,123 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Every step through a nested literal requires one direct `@field` or shape key.
-    fn nested_field(&mut self, expected: ExprId, name: Name) -> Option<(Val, &'p Field)> {
-        let (owner, field) = self.constructor_slot(expected, name)?;
-        let file = match owner.kind() {
-            Kind::Class(class) => self.unique_class_file(class)?,
-            Kind::Type(file, _) => file,
-            _ => return None,
+    /// Both `key = { ... }` and `key = { { ... } }` project the same declaration.
+    fn field_expectation(&self, expr: Expr) -> Option<(ExprId, Name)> {
+        let field = match expr {
+            Expr::ExpectedElement(table) => {
+                let expected = self.facts.tables[table as usize].expected;
+                *self.facts.exprs.get(expected as usize)?
+            }
+            _ => expr,
         };
-        let facts = &self.project.files[field.file as usize].facts;
-        (field.file == file
-            && field.home_sets == 1
-            && facts.sets[field.set as usize].kind == SetKind::Annotated)
-            .then_some((owner, field))
+        let Expr::ExpectedField { table, name } = field else {
+            return None;
+        };
+        Some((self.facts.tables[table as usize].expected, name))
     }
 
-    /// Prefer `@field` and inline shapes. A class can also declare a typed default
-    /// on its own table, but writes through instances share the same field identity.
-    fn constructor_field(&mut self, expected: ExprId, name: Name) -> Option<Target> {
+    /// Follow the exact default literal or a closed `T`, `T[]` or `T | T[]`.
+    /// Never consult inferred elements: they can include the constructor itself.
+    fn nested_record(&mut self, expected: ExprId, name: Name, element: bool) -> Option<Val> {
+        let (_, field) = self.constructor_field(expected, name, true)?;
+        let facts = &self.project.files[field.file as usize].facts;
+        let set = facts.sets[field.set as usize];
+        if set.kind == SetKind::Key {
+            let Expr::Table(id) = facts.exprs[set.value as usize] else {
+                return None;
+            };
+            let child = Val::table(field.file, id);
+            return (!element && set.ty == NONE && field.value.single() == Some(child))
+                .then_some(child);
+        }
+        let typed = field.typed?;
+        if typed.is_open {
+            return None;
+        }
+        let mut record = None;
+        let mut item = None;
+        for &arm in typed.list() {
+            if let Kind::Type(file, ty) = arm.kind()
+                && let Type::Array(inner) =
+                    self.project.files[file as usize].facts.types[ty as usize]
+            {
+                if item.is_some() {
+                    return None;
+                }
+                item = Some(self.type_value(file, inner, 0).single()?);
+            } else if record.replace(arm).is_some() {
+                return None;
+            }
+        }
+        if record.is_some() && item.is_some() && record != item {
+            return None;
+        }
+        let owner = if element { item? } else { record? };
+        match owner.kind() {
+            Kind::Class(_) => Some(owner),
+            Kind::Type(file, ty)
+                if self.project.files[file as usize].facts.types[ty as usize] == Type::Shape =>
+            {
+                Some(owner)
+            }
+            _ => None,
+        }
+    }
+
+    /// Require a unique declaration at each step through a nested literal. Instance
+    /// writes share the class's field identity but cannot establish a default.
+    fn constructor_field(
+        &mut self,
+        expected: ExprId,
+        name: Name,
+        nested: bool,
+    ) -> Option<(Val, &'p Field)> {
         let (owner, field) = self.constructor_slot(expected, name)?;
         let facts = &self.project.files[field.file as usize].facts;
         let set = facts.sets[field.set as usize];
         if set.kind == SetKind::Annotated {
-            return Some(Target::Field(owner, name));
+            if nested {
+                let file = match owner.kind() {
+                    Kind::Class(class) => self.unique_class_file(class)?,
+                    Kind::Type(file, _) => file,
+                    _ => return None,
+                };
+                if field.file != file || field.typed_sets != 1 {
+                    return None;
+                }
+            }
+            return Some((owner, field));
         }
-        let (Kind::Class(class), Expr::Table(table)) =
-            (owner.kind(), facts.exprs[set.table as usize])
-        else {
+        if set.kind != SetKind::Key || field.home_sets != 1 || field.alias.is_some() {
+            return None;
+        }
+        let Expr::Table(table) = facts.exprs[set.table as usize] else {
             return None;
         };
-        (set.kind == SetKind::Key
-            && set.ty != NONE
-            && facts.tables[table as usize].class == class
-            && self.unique_class_file(class) == Some(field.file)
-            && field.home_sets == 1
-            && field.alias.is_none()
-            && field.typed.is_some_and(|ty| !ty.is_open))
-        .then_some(Target::Field(owner, name))
+        match owner.kind() {
+            Kind::Class(class)
+                if facts.tables[table as usize].class == class
+                    && self.unique_class_file(class) == Some(field.file) =>
+            {
+                if set.ty != NONE {
+                    return (!nested && field.typed.is_some_and(|ty| !ty.is_open))
+                        .then_some((owner, field));
+                }
+                // Only one annotated parameter class can start a default-table path.
+                // A union arm selected by key alone is not evidence of ownership.
+                if !matches!(self.facts.exprs[expected as usize], Expr::Parameter { .. })
+                    || self.eval(expected).single() != Some(owner)
+                    || !matches!(facts.exprs[set.value as usize], Expr::Table(_))
+                {
+                    return None;
+                }
+            }
+            // Only nested_record projects concrete tables, never the caller's literal.
+            Kind::Table(file, id) if file == field.file && id == table => {}
+            _ => return None,
+        };
+        (field.setters == Setters::default() && self.world.elements(owner).is_none())
+            .then_some((owner, field))
     }
 
     /// Recognizes same-name re-exports such as `{ name = name }` or `table.name = other.name`.

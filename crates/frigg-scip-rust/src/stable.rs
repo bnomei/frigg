@@ -646,6 +646,7 @@ fn surroundings(mixer: &mut Mixer, project: &Project, ids: &Ids, module: ModuleI
     let krate = project.crate_at(module);
     mixer.number(ids.module(module));
     mix_flag(mixer, project.is_spent);
+    mix_flag(mixer, krate.has_macro_imports);
     mixer.number(u64::from(krate.edition));
     mix_text(mixer, &krate.name);
     if let Some(package) = project.workspace.packages.get(krate.package) {

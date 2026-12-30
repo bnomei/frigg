@@ -238,6 +238,25 @@ macro `->`(route, at, body: untyped): untyped = discard
 }
 
 #[test]
+fn explicit_type_arguments_exclude_overloads_that_cannot_bind_them() {
+    let code = "\
+proc rank[T](x: T): int = 0
+proc rank(x: int): int = 1
+proc pick[T](x: int): int = 0
+proc pick[T](x: string): int = 1
+discard rank[int](1)
+discard rank(1)
+discard rank[int, int](1)
+discard pick[int](unknown)
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 5..).replace("app.nim/", ""),
+        "5: rank().\n6: rank(+1).\n7: ?rank\n8: ?pick"
+    );
+}
+
+#[test]
 fn bracket_calls_use_the_field_and_all_operands_and_track_overload_edits() {
     let data = "\
 type Data* = object

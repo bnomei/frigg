@@ -36,7 +36,7 @@ pub(crate) type FileId = u32;
 
 /// Bundled `std` has no repository file. Its `core` and `alloc` modules also serve as crate roots.
 pub(crate) const STD: CrateId = 0;
-const CORE: CrateId = 1;
+pub(crate) const CORE: CrateId = 1;
 const ALLOC: CrateId = 2;
 /// Repository crate IDs follow the three reserved library IDs.
 const FIRST: usize = 3;
@@ -295,6 +295,8 @@ pub(crate) struct Crate {
     pub kind: TargetKind,
     pub edition: u16,
     pub root: ModuleId,
+    /// `#[macro_use] extern crate` can shadow prelude macros throughout the crate.
+    pub has_macro_imports: bool,
     /// Stable `$crate` identity across runs.
     mark: u64,
     /// Same-package library visible to sibling targets.
@@ -1402,6 +1404,7 @@ impl Builder<'_> {
             kind: TargetKind::Lib,
             edition: 2021,
             root,
+            has_macro_imports: false,
             mark: 0,
             library: None,
             dependencies: Arc::default(),
@@ -1467,6 +1470,7 @@ impl Builder<'_> {
             kind: target.kind,
             edition: package.map_or(2021, |package| package.edition),
             root,
+            has_macro_imports: false,
             mark,
             library: None,
             dependencies: Arc::default(),
@@ -1709,6 +1713,9 @@ impl Builder<'_> {
                 }
                 ItemData::ExternCrate { name } => {
                     let krate = self.project.module(scope).krate;
+                    if is_macro_use {
+                        self.project.crates[krate as usize].has_macro_imports = true;
+                    }
                     let found = self.project.extern_crate(krate, *name);
                     Meaning::ty(found.unwrap_or(Res::External))
                 }

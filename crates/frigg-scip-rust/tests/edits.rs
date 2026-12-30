@@ -372,6 +372,39 @@ fn a_condition_counts_although_all_symbols_stay_the_same() {
 }
 
 #[test]
+fn a_macro_import_can_hide_an_implicit_write_in_another_file() {
+    let mut files = Texts::from([
+        (
+            "Cargo.toml".into(),
+            "[package]\nname = \"demo\"\nedition = \"2021\"\n[dependencies]\noutside = \"1\"\n"
+                .into(),
+        ),
+        (
+            "src/lib.rs".into(),
+            "extern crate outside; mod user;".into(),
+        ),
+        (
+            "src/user.rs".into(),
+            "struct Out; impl Out { fn write_fmt(&mut self, _: std::fmt::Arguments) {} }\n\
+            fn run(out: &mut Out) { writeln!(out); }"
+                .into(),
+        ),
+    ]);
+    let first = run(&Rust, &files, None);
+    files.insert(
+        "src/lib.rs".into(),
+        "#[macro_use] extern crate outside; mod user;".into(),
+    );
+    let next = run(&Rust, &files, Some(&first));
+    let fresh = run(&Rust, &files, None);
+    assert_ne!(
+        first.documents["src/user.rs"],
+        fresh.documents["src/user.rs"]
+    );
+    assert_eq!(next.documents, fresh.documents);
+}
+
+#[test]
 fn an_edit_leads_to_the_same_as_a_fresh_run() {
     check::edits(&Rust, FILES, 12);
 }

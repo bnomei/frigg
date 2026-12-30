@@ -273,6 +273,13 @@ impl FriggMcpServer {
                 definitions.swap(0, index);
                 definitions.truncate(1);
             }
+            // Goose can extend one namespace across files. References use the
+            // first definition's outline ID for the entire namespace.
+            let namespace = (precise_target.kind == "namespace"
+                && SymbolLanguage::Goose.matches_path(Path::new(path))
+                && graph.is_file_of_own_index(&corpus.repository_id, path))
+            .then(|| Self::corpus_symbol_of(corpus, &graph, &precise_target, definitions.first()?))
+            .flatten();
             let mut locations = Vec::with_capacity(definitions.len());
             for occurrence in definitions {
                 let mut location = NavigationLocation {
@@ -296,7 +303,9 @@ impl FriggMcpServer {
                     ),
                     follow_up_structural: Vec::new(),
                 };
-                if (nim_field
+                if let Some(namespace) = namespace {
+                    location.stable_symbol_id = Some(namespace.stable_id.to_string());
+                } else if (nim_field
                     || Self::is_own_goose_function(
                         &graph,
                         &corpus.repository_id,
@@ -1842,6 +1851,23 @@ impl FriggMcpServer {
         {
             return Vec::new();
         }
+        // A Goose module outline is a written namespace. The implicit file module
+        // can have the same name and start at the same column as the keyword.
+        if target_symbol.language == SymbolLanguage::Goose
+            && target_symbol.kind == SymbolKind::Module
+            && graph.is_file_of_own_index(repository_id, &file)
+        {
+            return graph
+                .precise_definitions_in_line(repository_id, &file, target_symbol.line)
+                .filter(|entry| {
+                    Self::source_span_contains_precise_range(&target_symbol.span, &entry.range)
+                })
+                .filter_map(|entry| graph.precise_symbol(repository_id, &entry.symbol))
+                .filter(|symbol| {
+                    symbol.kind == "namespace" && symbol.display_name == target_symbol.name
+                })
+                .collect();
+        }
         // A contextually typed object method can reference the interface member
         // at its name, without declaring a second symbol for the implementation.
         if target_symbol.language == SymbolLanguage::TypeScript
@@ -2501,6 +2527,14 @@ impl CallSources {
         }
         // Implicit calls use punctuation so the adjacent type or callable value keeps its link.
         let implicit_call = match language {
+            Some(SymbolLanguage::Rust) => {
+                source.text_at(range) == Some("!")
+                    && target.is_some_and(|method| {
+                        method.symbol == occurrence.symbol
+                            && method.kind == "method"
+                            && method.display_name == "write_fmt"
+                    })
+            }
             Some(SymbolLanguage::Roc) => {
                 matches!(
                     source.text_at(range),
@@ -2755,7 +2789,7 @@ fn go_instantiated_callee(call: frigg_syntax::Node<'_>) -> Option<PreciseRange> 
     Some(call_name_range(name))
 }
 
-/// Match the callee in `f x`, `alias.f x`, `x.f` or an operator expression.
+/// Match the callee in `f x`, `alias.f[T](x)`, `x.f` or an operator expression.
 fn nim_callee(
     node: frigg_syntax::Node<'_>,
     source: &str,
@@ -2766,15 +2800,30 @@ fn nim_callee(
     if matches!(node.kind(), "infix_expression" | "prefix_expression") && !node.has_error() {
         return node.child_by_field_name("operator").map(call_name_range);
     }
+    if node.kind() == "dot_generic_call" && !node.has_error() {
+        return node.child_by_field_name("function").map(call_name_range);
+    }
     if node.kind() == "call" && !node.has_error() {
         let function = node.child_by_field_name("function")?;
         let arguments = node
             .named_children()
             .find(|part| part.kind() == "argument_list")?;
-        // The grammar also parses subtraction (`n-1`) as a call, without a gap.
-        if arguments.start_byte() == function.end_byte() {
+        // Ordinary `f(x)` takes the fast path. Do not mistake `n-1` or
+        // `f[T]-1` for a call just because the grammar supplies arguments.
+        let bracketed = function.kind() == "bracket_expression"
+            && function.child_by_field_name("right").is_some();
+        if arguments.start_byte() == function.end_byte()
+            && (!bracketed || source.get(arguments.byte_range())?.starts_with('-'))
+        {
             return None;
         }
+        // Peel only the invoked bracket, never a result index or a bare `f[T]`.
+        // The resolved target kind excludes containers such as `handlers[i]()`.
+        let function = if bracketed {
+            function.child_by_field_name("left")?
+        } else {
+            function
+        };
         let name = match function.kind() {
             "dot_expression" => function.child_by_field_name("right")?,
             _ => function,

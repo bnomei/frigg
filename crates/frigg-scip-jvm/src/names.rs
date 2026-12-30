@@ -11,7 +11,7 @@ use frigg_scip::{Key, Name};
 
 use crate::ast::MAX_PATH;
 use crate::ast::{Call, ClassKind, Flags, Ident, Language, MemberKind, Owner, Primitive};
-use crate::calls::{Calling, Choice, What};
+use crate::calls::{Calling, Choice, Passed, What};
 use crate::code::{Coder, Doubt, Level, Local, On, Shape, Stable, Step, Value};
 use crate::project::{Answer, MemberInfo, Proto, Question};
 use crate::types::{Args, Likely, Null, Path, Ty};
@@ -1413,21 +1413,56 @@ impl<'p> Coder<'_, '_, 'p> {
                 Ty::Unknown
             }
             Choice::One(found) => {
-                // An external base can leave unqualified calls open. For `by lazy { … }`,
-                // retain the selected stdlib signature if no project declaration or parse
-                // gap can supply `lazy`. Delegate operators still resolve independently.
+                // Fragment's bundled signature leaves some interfaces unmodeled. Don't
+                // extend this trust to a project class inheriting an unknown library API.
+                let known_bases = |level: &Level| {
+                    let Ty::Class(class, _) = level.ty else {
+                        return false;
+                    };
+                    let above = self.view.above(class);
+                    !above.is_open
+                        || above.classes.iter().all(|(key, _)| {
+                            let Some((info, Some(types))) = self.view.header(*key) else {
+                                return false;
+                            };
+                            info.is_std
+                                || self.view.spend(types.supers.len())
+                                    && types.supers.iter().all(|ty| matches!(ty, Ty::Class(..)))
+                        })
+                };
+                // Keep the selected stdlib signature for a lazy delegate or a single
+                // project value. A competing declaration or parse gap blocks both.
+                let keeps_type = |arg: &Passed| {
+                    let info = found.info;
+                    let kotlin = Name::of("kotlin");
+                    if calling.has_trailing {
+                        return info.name == Name::of("lazy")
+                            && info.package.as_ref() == [kotlin]
+                            && matches!(self.place.owner, Owner::Member(index)
+                                if self.view.facts.members[index.at()].flags.has(Flags::DELEGATED));
+                    }
+                    let check =
+                        info.name == Name::of("checkNotNull") && info.package.as_ref() == [kotlin];
+                    let list = info.name == Name::of("listOf")
+                        && info.package.as_ref() == [kotlin, Name::of("collections")];
+                    let imports = &self.view.facts.imports;
+                    (check || list)
+                        && !calling.has_receiver
+                        && calling.types.is_empty()
+                        && arg.name.is_none()
+                        && !arg.is_spread
+                        && matches!(&arg.what, What::Value(value)
+                            if self.view.declared_class(&value.ty).is_some() && value.ty.is_complete())
+                        && self.view.spend(imports.len())
+                        && !imports.iter().any(|import| import.is_star)
+                        && self.levels.iter().all(known_bases)
+                };
                 if self.doubt == Doubt::Library
                     && !found.is_doubtful
                     && found.info.is_std
                     && found.info.is_top
-                    && found.info.name == Name::of("lazy")
-                    && found.info.package.as_ref() == [Name::of("kotlin")]
-                    && calling.has_trailing
-                    && calling.count() == 1
-                    && let Owner::Member(index) = self.place.owner
-                    && self.view.facts.members[index.at()]
-                        .flags
-                        .has(Flags::DELEGATED)
+                    && let [only] = &*calling.passed
+                    && keeps_type(only)
                     && self.local(calling.name.name).is_none()
                     && !self.view.declares(calling.name.name)
                 {
@@ -1776,6 +1811,53 @@ impl<'p> Coder<'_, '_, 'p> {
             }
             self.trust(tier);
             if let Some(ty) = self.try_call(found, None, calling, More::Nothing) {
+                // Without argument names, require an exact fixed-arity match on
+                // immutable values captured from the immediately enclosing lambda.
+                let captured = |arg: &Passed| {
+                    let What::Value(value) = &arg.what else {
+                        return false;
+                    };
+                    let Some([Step::Local(number)]) = value.stable.as_deref() else {
+                        return false;
+                    };
+                    arg.name.is_none()
+                        && value.null != Null::Can
+                        && value.ty.is_complete()
+                        && matches!(self.locals.get(*number as usize),
+                            Some(Local::Variable { level, is_fixed: true, .. })
+                            if *level + 1 == self.levels.len())
+                };
+                // A library receiver can hide even the sole applicable package function.
+                // Keep the call open and its result untyped.
+                if self.doubt == Doubt::Library
+                    && !self.is_operator
+                    && let Some(level) = self.levels.last()
+                    && level.is_possible
+                    && level.proto.is_none()
+                    && matches!(&meaning, Meaning::Outside(path) if path.len() == 1)
+                    && tiers.len() == 1
+                    && !tier.is_import
+                    && let [only] = tier.found.as_slice()
+                    && only.info.is_top
+                    && !only.info.is_std
+                    && !only.is_far
+                    && !only.is_doubtful
+                    && only.info.package == self.view.keys.package
+                    && !calling.passed.is_empty()
+                    && (calling.passed.iter().all(|arg| arg.name.is_some())
+                        || calling.count() > 1
+                            && calling.count() == only.info.values.len()
+                            && matches!(self.levels.as_slice(), [.., outer, _]
+                                if outer.is_possible && outer.proto.is_none())
+                            && self.view.spend(calling.steps())
+                            && !only.info.values.iter().any(|param| param.is_vararg)
+                            && calling.passed.iter().all(captured)
+                            && self.is_exact(only, calling))
+                    && self.local(name.name).is_none()
+                    && !self.is_shared(name.name, only.key)
+                {
+                    self.sink.candidate(name.span, only.key);
+                }
                 return ty;
             }
             let mut values = tier.found.iter();

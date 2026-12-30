@@ -179,13 +179,11 @@ impl FriggMcpServer {
         &self,
         root: &Path,
         canonical_path: &Path,
-    ) -> Option<ResultHandleSourceRevision> {
-        let bytes = self
-            .read_file_content_bytes_bounded(root, canonical_path)
-            .ok()?;
-        memchr::memchr(0, &bytes)
+    ) -> Result<Option<ResultHandleSourceRevision>, ErrorData> {
+        let bytes = self.read_file_content_bytes_bounded(root, canonical_path)?;
+        Ok(memchr::memchr(0, &bytes)
             .is_none()
-            .then(|| ResultHandleSourceRevision::of(&bytes))
+            .then(|| ResultHandleSourceRevision::of(&bytes)))
     }
 
     pub(super) fn runtime_cache_contract_summary(&self, families: &[RuntimeCacheFamily]) -> Value {

@@ -206,8 +206,8 @@ pub(crate) mod flags {
     pub(crate) const UNTYPED: u32 = 1 << 9;
     /// Statically known name.
     pub(crate) const NAMED: u32 = 1 << 10;
-    /// `{ a }`, which means `{ a: a }`.
-    pub(crate) const SHORTHAND: u32 = 1 << 11;
+    /// Static data property initialized directly by a name: `{ a }` or `{ a: b }`.
+    pub(crate) const BINDING_PROPERTY: u32 = 1 << 11;
     /// Computed name without a known key.
     pub(crate) const COMPUTED: u32 = 1 << 12;
     /// In a `.d.ts` file or behind `declare`, where everything in a namespace is exported.
@@ -233,20 +233,21 @@ pub(crate) mod flags {
     pub(crate) const PRIVATE: u32 = 1 << 23;
     /// A function that can end without returning a value.
     pub(crate) const ENDS: u32 = 1 << 24;
-    /// Fresh object literal returned directly, not through an assignment or alias.
+    /// Fresh returned literal, or local call result used only in its returned property.
     pub(crate) const RETURNED: u32 = 1 << 25;
-    /// A local const arrow exposed through a returned shorthand property.
-    pub(crate) const SHORTHAND_ARROW: u32 = 1 << 26;
+    /// A const arrow or receiver-independent function declaration in a returned property.
+    pub(crate) const RETURNED_FUNCTION: u32 = 1 << 26;
     /// Local `const x = make()` or `const { x } = make()` with a direct call initializer.
     pub(crate) const CALL_RESULT: u32 = 1 << 27;
-    /// A returned shorthand wrapping an arrow. The wrapper still needs resolution.
-    pub(crate) const SHORTHAND_CALLBACK: u32 = 1 << 28;
-    /// A returned shorthand picked directly from another call, without a default.
-    pub(crate) const SHORTHAND_PICK: u32 = 1 << 29;
+    /// A returned binding wrapping an arrow. The wrapper still needs resolution.
+    pub(crate) const RETURNED_WRAPPER: u32 = 1 << 28;
+    /// A returned binding picked directly from another call, without a default.
+    pub(crate) const RETURNED_PICK: u32 = 1 << 29;
     /// A single literal result needs its value provenance despite a return annotation.
     pub(crate) const RETURNS_CALLBACK: u32 = 1 << 30;
-    pub(crate) const CALLBACK_CANDIDATE: u32 =
-        SHORTHAND_ARROW | SHORTHAND_CALLBACK | SHORTHAND_PICK;
+    /// Depends on a dynamic receiver or a writable script-global binding.
+    pub(crate) const DYNAMIC_FUNCTION: u32 = 1 << 31;
+    pub(crate) const CALLBACK_CANDIDATE: u32 = RETURNED_FUNCTION | RETURNED_WRAPPER | RETURNED_PICK;
 }
 
 stored! {
@@ -610,6 +611,23 @@ impl Decl {
     pub(crate) fn has(&self, flag: u32) -> bool {
         self.flags & flag != 0
     }
+
+    /// A single implementation, not a signature, overload group or function expression.
+    pub(crate) fn is_stable_function(&self) -> bool {
+        self.kind == DeclKind::Function
+            && self.has(flags::NAMED)
+            && self.has(flags::HAS_BODY)
+            && self.first == NONE
+            && self.next == NONE
+            && !self.has(
+                flags::EXPRESSION
+                    | flags::AMBIENT
+                    | flags::GENERATOR
+                    | flags::BROKEN
+                    | flags::REASSIGNED
+                    | flags::DYNAMIC_FUNCTION,
+            )
+    }
 }
 
 impl Default for Unit {
@@ -689,7 +707,7 @@ pub(crate) enum Mention {
     Declaration(u32),
     /// [`Expr::Name`], [`Expr::Member`] or [`Expr::Picked`].
     Value(u32),
-    /// A bare receiver used only to read a property.
+    /// A receiver used only to read a property or invoke a member.
     Receiver(u32),
     /// The name in a direct `name()` or `receiver.name()` invocation.
     Callee(u32),

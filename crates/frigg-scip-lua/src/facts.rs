@@ -61,8 +61,8 @@ stored! {
         Typed(TypeId),
         /// Expected type for a table argument. Position includes implicit `self`.
         Parameter { callee: ExprId, position: u32 },
-        /// Expected element type if the enclosing constructor is a list argument.
-        ParameterElement(TableId),
+        /// Expected element type of a list argument or a nested array field.
+        ExpectedElement(TableId),
         /// Type declared for this key on the enclosing constructor's expected type.
         ExpectedField { table: TableId, name: Name },
     }
@@ -174,7 +174,9 @@ stored! {
         Named { name: Name, arguments: List },
         /// A type parameter of the function.
         Parameter(Name),
-        /// A list or a table with values of this type.
+        /// A homogeneous array written `T[]`, distinct from a map or tuple.
+        Array(TypeId),
+        /// A map or tuple with values of this type.
         Values(TypeId),
         /// Union alternatives in [`Facts::type_lists`].
         OneOf(List),
@@ -396,7 +398,7 @@ impl Facts {
                 Expr::Either { one, other } => one < id && other < id,
                 Expr::Typed(id) => ty(id),
                 Expr::Parameter { callee, .. } => callee < id,
-                Expr::ParameterElement(table) => is_in(table, self.tables.len()),
+                Expr::ExpectedElement(table) => is_in(table, self.tables.len()),
                 Expr::ExpectedField { table, name } => {
                     is_in(table, self.tables.len()) && real_name(name)
                 }
@@ -436,7 +438,7 @@ impl Facts {
                     name: text,
                     arguments,
                 } => real_name(text) && types(arguments),
-                Type::Values(id) => ty(id),
+                Type::Array(id) | Type::Values(id) => ty(id),
                 Type::OneOf(parts) | Type::Function(parts) => types(parts),
                 Type::Parameter(text) | Type::Quoted(text) => real_name(text),
             })

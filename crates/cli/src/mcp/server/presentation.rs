@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::domain::model::TextMatch;
-use crate::mcp::server_cache::ContinuationBinding;
+use crate::mcp::server_cache::{ContinuationBinding, ResultHandleSourceSnapshot};
 use crate::mcp::types::{
     DocumentSymbolItem, FindReferencesParams, GoToDefinitionParams, HybridPivotMatchSource,
     ImpactBundleParams, NextActionDependency, NextActionDependencyMode, NextActionId,
@@ -17,12 +17,13 @@ use std::hash::{Hash, Hasher};
 
 /// How much of one line a search row shows. A minified line can be megabytes long.
 pub(super) const MAX_ROW_LINE_BYTES: usize = 500;
+const BINARY_EXCERPT: &str = "[Binary match: excerpt omitted]";
 
 /// Suppress binary excerpts and clip long lines around the match at UTF-8 boundaries.
 pub(super) fn shorten_lines(excerpt: &str, lines_before: usize, column: usize) -> Option<String> {
     const BYTES_BEFORE_MATCH: usize = 100;
     if excerpt.contains('\0') {
-        return Some("[Binary match: excerpt omitted]".to_owned());
+        return Some(BINARY_EXCERPT.to_owned());
     }
     if excerpt.len() <= MAX_ROW_LINE_BYTES
         || excerpt
@@ -429,12 +430,11 @@ impl FriggMcpServer {
         }
     }
 
-    /// Binds each distinct file once. Rows without a verified source stay visible but receive
-    /// no match id.
+    /// Read each file once. A `None` entry means binary; unreadable files have no entry.
     fn bind_result_handle_source_snapshots(
         &self,
         pending: impl IntoIterator<Item = (String, String)>,
-    ) -> BTreeMap<(String, String), Arc<crate::mcp::server_cache::ResultHandleSourceSnapshot>> {
+    ) -> BTreeMap<(String, String), Option<Arc<ResultHandleSourceSnapshot>>> {
         let mut files = BTreeMap::<String, BTreeSet<String>>::new();
         for (repository_id, path) in pending {
             files.entry(repository_id).or_default().insert(path);
@@ -452,12 +452,15 @@ impl FriggMcpServer {
                 if file.repository_id != repository_id {
                     return None;
                 }
-                let snapshot = crate::mcp::server_cache::ResultHandleSourceSnapshot {
-                    repository_id: file.repository_id,
-                    path: path.clone(),
-                    revision: self.text_proof_revision(&file.root, &file.path)?,
-                };
-                Some(((repository_id.clone(), path), Arc::new(snapshot)))
+                let revision = self.text_proof_revision(&file.root, &file.path).ok()?;
+                let snapshot = revision.map(|revision| {
+                    Arc::new(ResultHandleSourceSnapshot {
+                        repository_id: file.repository_id,
+                        path: path.clone(),
+                        revision,
+                    })
+                });
+                Some(((repository_id.clone(), path), snapshot))
             };
             snapshots.par_extend(paths.into_par_iter().with_min_len(8).filter_map(of_file));
         }
@@ -498,6 +501,7 @@ impl FriggMcpServer {
         tool_name: &'static str,
         matches: &mut [T],
         source: impl Fn(&T) -> (String, String, usize, Option<usize>, Option<String>),
+        omit_binary: impl Fn(&mut T),
         assign_match_id: impl Fn(&mut T, Option<String>, Option<crate::mcp::types::TargetRef>),
     ) -> Option<String> {
         let snapshots = self.bind_result_handle_source_snapshots(matches.iter().map(|found| {
@@ -505,11 +509,15 @@ impl FriggMcpServer {
             (repository_id, path)
         }));
         let anchors = matches
-            .iter()
+            .iter_mut()
             .map(|found| {
                 let (repository_id, path, line, column, stable_symbol_id) = source(found);
+                let Some(snapshot) = snapshots.get(&(repository_id, path))? else {
+                    omit_binary(found);
+                    return None;
+                };
                 Some(crate::mcp::server_cache::ResultHandleMatchAnchor {
-                    source: snapshots.get(&(repository_id, path)).cloned()?,
+                    source: Arc::clone(snapshot),
                     line,
                     column,
                     stable_symbol_id,
@@ -543,6 +551,7 @@ impl FriggMcpServer {
                     None,
                 )
             },
+            |found| found.excerpt = BINARY_EXCERPT.into(),
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -567,6 +576,7 @@ impl FriggMcpServer {
                     found.stable_symbol_id.clone(),
                 )
             },
+            |_| {},
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -591,6 +601,7 @@ impl FriggMcpServer {
                     found.stable_symbol_id.clone(),
                 )
             },
+            |found| found.excerpt = Some(BINARY_EXCERPT.into()),
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -615,6 +626,7 @@ impl FriggMcpServer {
                     None,
                 )
             },
+            |found| found.excerpt = BINARY_EXCERPT.into(),
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -639,6 +651,7 @@ impl FriggMcpServer {
                     found.stable_symbol_id.clone(),
                 )
             },
+            |_| {},
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -663,6 +676,7 @@ impl FriggMcpServer {
                     found.stable_symbol_id.clone(),
                 )
             },
+            |_| {},
             |found, match_id, target| {
                 found.match_id = match_id;
                 // PHP source strings support read_match, but have no executable symbol target.
@@ -691,6 +705,7 @@ impl FriggMcpServer {
                     found.stable_symbol_id.clone(),
                 )
             },
+            |_| {},
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -722,6 +737,7 @@ impl FriggMcpServer {
                     stable_symbol_id,
                 )
             },
+            |_| {},
             |found, match_id, target| {
                 found.match_id = match_id;
                 found.target_ref = target;
@@ -771,7 +787,7 @@ impl FriggMcpServer {
             .map(|symbol| {
                 let source = (symbol.repository_id.clone(), symbol.path.clone());
                 Some(crate::mcp::server_cache::ResultHandleMatchAnchor {
-                    source: snapshots.get(&source).cloned()?,
+                    source: snapshots.get(&source)?.clone()?,
                     line: symbol.line,
                     column: Some(symbol.column),
                     stable_symbol_id: symbol.stable_symbol_id.clone(),

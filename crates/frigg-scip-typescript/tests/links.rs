@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use frigg_scip::check::{self, Run, Texts};
-use frigg_scip::{OPEN_PREFIX, OUTSIDE_PREFIX};
+use frigg_scip::{Guess, Language, OPEN_PREFIX, OUTSIDE_PREFIX};
 use frigg_scip_typescript::TypeScript;
 
 fn texts(files: &[(&str, &str)]) -> Texts {
@@ -622,6 +622,230 @@ export function run() {
 }
 
 #[test]
+fn named_callbacks_follow_fresh_receivers_but_not_escapes_or_namesakes() {
+    links(&[
+        (
+            "save.ts",
+            "\
+declare function debounce(f: () => void): void;
+export function createSaveMechanism() {
+  async function saveSnippet() {} // saveSnippet = local 1
+  debounce(saveSnippet); // saveSnippet = local 1
+  async function saveFavorite() {} // saveFavorite = createSaveMechanism().saveFavorite().
+  function scheduleSaveSnippet() {} // scheduleSaveSnippet = createSaveMechanism().scheduleSaveSnippet().
+  return {
+    saveSnippet: scheduleSaveSnippet, // saveSnippet = createSaveMechanism().saveSnippet., scheduleSaveSnippet = createSaveMechanism().scheduleSaveSnippet().
+    saveFavorite, // saveFavorite = createSaveMechanism().saveFavorite. & createSaveMechanism().saveFavorite().
+  };
+}
+type Actions = { run: () => void };
+export function typed(): Actions { function run() {} return { run }; }
+export const other = () => { function saveFavorite() {} return { saveFavorite }; };
+",
+        ),
+        (
+            "coordinator.tsx",
+            "\
+import { createSaveMechanism as make, typed, other } from './save';
+function pick() {
+  const { saveFavorite: save, saveSnippet: send } = make();
+  save(); // save = local 0 & createSaveMechanism().saveFavorite. & createSaveMechanism().saveFavorite().
+  send(); // send = local 1 & createSaveMechanism().saveSnippet. & createSaveMechanism().scheduleSaveSnippet().
+}
+declare function pass(value: unknown): void;
+function setup() { const mechanism = make(); return { mechanism }; }
+function shared() { const mechanism = make(); pass(mechanism); return { mechanism }; }
+export function coordinator() {
+  const m = make();
+  const read = m.saveSnippet; // saveSnippet = createSaveMechanism().saveSnippet.
+  m.saveSnippet(); // saveSnippet = createSaveMechanism().saveSnippet. & createSaveMechanism().scheduleSaveSnippet().
+  m.saveFavorite(); // saveFavorite = createSaveMechanism().saveFavorite. & createSaveMechanism().saveFavorite().
+  const t = setup();
+  t.mechanism.saveSnippet(); // saveSnippet = createSaveMechanism().saveSnippet. & createSaveMechanism().scheduleSaveSnippet().
+  t.mechanism.saveFavorite(); // saveFavorite = createSaveMechanism().saveFavorite. & createSaveMechanism().saveFavorite().
+  const a = typed();
+  a.run(); // run = Actions#run. & typed().run().
+  const different = other();
+  different.saveFavorite(); // saveFavorite = other.saveFavorite. & other.saveFavorite().
+  const leaked = shared();
+  leaked.mechanism.saveFavorite(); // saveFavorite = createSaveMechanism().saveFavorite. & ?
+  leaked.mechanism.saveSnippet(); // saveSnippet = createSaveMechanism().saveSnippet. & ?
+  const changed = setup();
+  changed.mechanism.saveFavorite = () => {};
+  changed.mechanism.saveFavorite(); // saveFavorite = createSaveMechanism().saveFavorite. & ?
+  const replaced = make();
+  replaced.saveSnippet = () => {};
+  replaced.saveSnippet(); // saveSnippet = createSaveMechanism().saveSnippet. & ?
+  const escaped = setup();
+  pass(escaped);
+  escaped.mechanism.saveFavorite(); // saveFavorite = createSaveMechanism().saveFavorite. & ?
+  const mechanism = make();
+  pass({ mechanism });
+  return { saveFavorite: () => {
+    mechanism.saveFavorite(); // saveFavorite = createSaveMechanism().saveFavorite. & ?
+  } };
+}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn renamed_callback_hints_open_only_the_target_spelling_at_the_written_call() {
+    let files = texts(&[
+        (
+            "save.ts",
+            "\
+export function make() { function scheduleSaveSnippet() {} return { saveSnippet: scheduleSaveSnippet }; }
+export function other() { function scheduleSaveSnippet() {} return { saveSnippet: scheduleSaveSnippet }; }
+export type SaveMechanism = ReturnType<typeof make>;
+",
+        ),
+        (
+            "scheduler.ts",
+            "\
+import { make, type SaveMechanism } from './save';
+export function flush(m: Pick<SaveMechanism, 'saveSnippet'>) {
+  void m.saveSnippet;
+  m.saveSnippet();
+  const fresh = make();
+  fresh.saveSnippet();
+}
+",
+        ),
+    ]);
+    let run = check::run(&TypeScript, &files, None);
+    assert_eq!(run.summary.unfinished, 0);
+    let target = run.documents["save.ts"]
+        .symbols
+        .iter()
+        .find(|s| s.ends_with("/make().scheduleSaveSnippet()."))
+        .expect("the returned function has its own key");
+    let marker = frigg_scip::open_candidate_symbol(TypeScript::NAME, target);
+    let open = frigg_scip::open_symbol(&TypeScript, "scheduleSaveSnippet");
+    let doc = &run.documents["scheduler.ts"];
+    let hints = doc.occurrences.iter().filter_map(|o| {
+        let s = &doc.symbols[o.symbol as usize];
+        let p = o.place;
+        s.starts_with(OPEN_PREFIX)
+            .then_some((p.start_line, p.start_column, p.end_column, s))
+    });
+    assert_eq!(
+        hints.collect::<Vec<_>>(),
+        [(3, 4, 4, &marker), (3, 4, 15, &open)]
+    );
+    assert_eq!(
+        said(&run, "scheduler.ts", 3, 4),
+        BTreeSet::from(["make().saveSnippet.".into(), "?".into()])
+    );
+    let guess = Guess {
+        symbol: target,
+        name: "scheduleSaveSnippet",
+        before: "  m.",
+        written: "saveSnippet",
+        after: "();",
+    };
+    assert!(TypeScript.can_guess(&guess));
+    assert!(!TypeScript.can_guess(&Guess {
+        after: ";",
+        ..guess
+    }));
+}
+
+#[test]
+fn renamed_callbacks_require_stable_local_bindings_and_static_keys() {
+    links(&[(
+        "actions.ts",
+        "\
+type Actions = { save: () => void };
+export function typed(): Actions { function schedule() {} return { 'save': schedule }; }
+export function shadowed() {
+  function schedule() {} // schedule = local 0
+  {
+    function schedule() {} // schedule = shadowed().schedule().
+    return { save: schedule }; // schedule = shadowed().schedule().
+  }
+}
+export function changed() { schedule = () => {}; function schedule() {} return { save: schedule }; }
+export function dynamic() { function schedule() { this.save = () => {}; } return { save: schedule }; }
+export function computed(key: string) { function schedule() {} return { save: schedule, [key]: () => {} }; }
+export function parent() {
+  function schedule() {}
+  function nested() { return { save: schedule }; } // save = local 5, schedule = parent().schedule().
+  const inner = nested();
+  inner.save(); // save = local 5
+  return { save: schedule };
+}
+export function exercise() {
+  const a = typed();
+  a.save(); // save = Actions#save. & typed().schedule().
+  const b = shadowed();
+  b.save(); // save = shadowed().save. & shadowed().schedule().
+  const c = changed();
+  c.save(); // save = changed().save. & ?
+  const d = dynamic();
+  d.save(); // save = dynamic().save. & ?
+  const e = computed('save');
+  e.save(); // save = computed().save. & ?
+}
+",
+    )]);
+}
+
+#[test]
+fn named_callbacks_require_a_single_stable_implementation_and_owner() {
+    links(&[(
+        "actions.ts",
+        "\
+type Actions = { run: () => void };
+export function unsafe() {
+  function run() {}
+  function reset() { const write = () => { this.run = () => {}; }; write(); }
+  return { run, reset };
+}
+export function changed() { run = () => {}; function run() {} return { run }; }
+export function replaced() { function run() {} return { run }; }
+replaced = () => ({ run() {} });
+export function overload(): Actions;
+export function overload(): Actions { function run() {} return { run }; }
+export function signatures() { function run(): void; function run() {} return { run }; }
+export function alternate(b: boolean): Actions {
+  function run() {}
+  if (b) return { run };
+  return { run: () => {} };
+}
+export function explicit() { function run(this: Actions) {} return { run }; }
+export function parent() {
+  function run() {}
+  function nested(): Actions { return { run }; }
+  const captured = nested();
+  captured.run(); // run = Actions#run.
+  return { run };
+}
+export function exercise() {
+  const a = unsafe();
+  a.reset();
+  a.run(); // run = unsafe().run. & ?
+  const b = changed();
+  b.run(); // run = changed().run. & ?
+  const c = replaced();
+  c.run(); // run = replaced().run. & ?
+  const d = overload();
+  d.run(); // run = Actions#run.
+  const e = signatures();
+  e.run(); // run = signatures().run. & ?
+  const f = alternate(true);
+  f.run(); // run = Actions#run.
+  const g = explicit();
+  g.run(); // run = explicit().run. & ?
+  const h = parent();
+  h.run(); // run = parent().run. & parent().run().
+}
+",
+    )]);
+}
+
+#[test]
 fn typed_wrappers_forward_calls_to_their_own_pick_and_the_shared_callback() {
     links(&[
         (
@@ -642,6 +866,10 @@ type Sql = { exportSql: () => Promise<void> };
 export const sql = (): Sql => {
   const { run: exportSql } = actions('sql'); // run = Result#run., exportSql = sql.exportSql().
   return { exportSql }; // exportSql = Sql#exportSql. & sql.exportSql().
+};
+export const renamed = (): Sql => {
+  const { run } = actions('sql');
+  return { exportSql: run }; // exportSql = Sql#exportSql., run = renamed.run().
 };
 declare function unrelated(): Result;
 export const other = (): Sql => {
@@ -674,7 +902,7 @@ export function editor() {
         (
             "menu.tsx",
             "\
-import { csv, sql } from './hooks';
+import { csv, sql, renamed } from './hooks';
 export function menu() {
   const { exportCsv, busy } = csv();
   const { exportSql } = sql();
@@ -682,6 +910,8 @@ export function menu() {
   exportSql(); // exportSql = local 2 & Sql#exportSql. & sql.exportSql(). & Result#run. & actions.run().
   const direct = csv();
   direct.exportCsv(); // exportCsv = Csv#exportCsv. & csv.exportCsv(). & Result#run. & actions.run().
+  const alternate = renamed();
+  alternate.exportSql(); // exportSql = Sql#exportSql. & renamed.run(). & Result#run. & actions.run().
 }
 ",
         ),

@@ -53,7 +53,7 @@ const LIBRARY: &[(&str, &str)] = &[
 
 impl Language for TypeScript {
     const NAME: &'static str = "typescript";
-    const VERSION: u64 = 9;
+    const VERSION: u64 = 11;
 
     type Facts = Facts;
     type Project = Project;
@@ -72,6 +72,12 @@ impl Language for TypeScript {
 
     fn library(&self) -> &[(&str, &str)] {
         LIBRARY
+    }
+
+    /// The graph requires a target-specific marker. A returned property may spell
+    /// the callback differently, but a read of the property is still not a call.
+    fn can_guess(&self, guess: &frigg_scip::Guess<'_>) -> bool {
+        !guess.written.is_empty() && guess.after.trim_start().starts_with('(')
     }
 
     /// Outside links exclude uncertain values such as the result of `json()`, which stay open.

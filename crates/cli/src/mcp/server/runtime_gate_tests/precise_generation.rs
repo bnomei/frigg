@@ -3774,7 +3774,11 @@ fn goose_file_module_is_not_the_namespace_on_its_first_line() {
             "main.goose",
             "import util from \"./lib\";\nfn main() { util::run(); }\n",
         ),
-        ("lib/util.goose", "namespace util;\nfn run() {}\n"),
+        (
+            "lib/util.goose",
+            "namespace util;\nimport .util_ext;\nfn run() {}\n",
+        ),
+        ("lib/util_ext.goose", "namespace util;\nfn other() {}\n"),
     ];
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -3801,6 +3805,38 @@ fn goose_file_module_is_not_the_namespace_on_its_first_line() {
         assert_eq!(copied[0].column, 1);
         assert!(first[0].stable_symbol_id.is_some());
         assert_eq!(copied[0].stable_symbol_id, first[0].stable_symbol_id);
+        let ns = definition(GoToDefinitionParams {
+            path: Some("main.goose".into()),
+            line: Some(2),
+            column: Some(13),
+            ..Default::default()
+        });
+        assert_eq!(ns.len(), 2);
+        let id = ns[0].stable_symbol_id.as_ref().expect("shared namespace");
+        assert_ne!(Some(id), first[0].stable_symbol_id.as_ref());
+        for row in ns.iter() {
+            let follow = definition(GoToDefinitionParams {
+                target: row.target_ref.clone(),
+                ..Default::default()
+            });
+            assert_eq!(follow.len(), 2);
+            assert!(
+                follow
+                    .iter()
+                    .all(|m| m.stable_symbol_id.as_ref() == Some(id))
+            );
+            let refs = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    target: row.target_ref.clone(),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("namespace use, not the import")
+                .0
+                .matches;
+            assert_eq!(refs.len(), 1);
+            assert_eq!((refs[0].path.as_str(), refs[0].line), ("main.goose", 2));
+        }
     });
 }
 
@@ -4163,7 +4199,10 @@ fn blade_literal_hits_do_not_identify_the_view_or_a_namesake() {
             r#"    @if ((core()->getConfigData('general.general.breadcrumbs.shop')))
             <x-shop::breadcrumbs />
     @endif
-    {{ $settings["breadcrumbs"] }}"#,
+    {{ $settings["breadcrumbs"] }}
+    @foreach ($items as $item)
+        @lang($item['breadcrumbs'])
+    @endforeach"#,
         ),
     ];
     with_indexed_files(&files, |server| {
@@ -4177,13 +4216,21 @@ fn blade_literal_hits_do_not_identify_the_view_or_a_namesake() {
             .expect("search the product view")
             .0
             .matches;
-        assert_eq!(hits.len(), 3);
+        assert_eq!(hits.len(), 4);
         let definition = |params| {
             runtime
                 .block_on(server.go_to_definition(Parameters(params)))
                 .expect("resolve the selected occurrence")
                 .0
         };
+        let binding = definition(GoToDefinitionParams {
+            path: Some(view.into()),
+            line: Some(6),
+            column: Some(16),
+            ..Default::default()
+        });
+        assert_eq!(binding.matches.len(), 1);
+        assert_eq!(binding.matches[0].line, 5);
         for hit in hits {
             let follow = GoToDefinitionParams {
                 target: Some(hit.target_ref.expect("issued text target")),
@@ -4528,6 +4575,25 @@ fn finish(first: Handle, second: Option<Handle>) {
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hit = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: " parent_fd.len()".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("match with leading whitespace")
+            .0
+            .matches
+            .remove(0);
+        let local = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                target: hit.target_ref,
+                ..Default::default()
+            })))
+            .expect("binding, not enclosing function")
+            .0;
+        assert_eq!(local.matches[0].line, 10);
         let search = crate::mcp::types::SearchTextParams {
             query: "parent_fd".to_owned(),
             ..Default::default()
@@ -4628,7 +4694,7 @@ fn blood_catch_navigation_separates_shorthand_literal_and_interpolation() {
 struct Error { codigo: i32 }
 fn atiende() -> str {
     try { fail Error { codigo: 1 } } catch {
-        Error { codigo } => "{\"codigo\":$codigo,\"atiende\":true}"
+        Error { codigo } => "{\"codigo\":$codigo,\"atiende\":true,\"ms\":\"${codigo}ms\"}"
     }
 }
 "#;
@@ -4687,6 +4753,26 @@ fn atiende() -> str {
         assert!(key.matches.is_empty());
         let colon = definition(cursor(column_of(source, 5, ":$codigo")));
         assert_eq!(colon.matches[0].symbol, "atiende");
+        for query in ["$codigo", "${codigo}ms"] {
+            let interpolation = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: query.into(),
+                    ..Default::default()
+                })))
+                .expect("search including interpolation marker")
+                .0
+                .matches
+                .remove(0);
+            assert_eq!(interpolation.column, column_of(source, 5, query));
+            let binding = definition(GoToDefinitionParams {
+                target: interpolation.target_ref,
+                ..Default::default()
+            });
+            assert_eq!(
+                (binding.matches[0].line, binding.matches[0].column),
+                (5, 17)
+            );
+        }
     });
 }
 
@@ -5002,6 +5088,53 @@ fn comment() { /* p.primary */ }
                 .expect("JSON");
             assert_eq!(proof["line"], hit.line);
             assert_eq!(proof["column"], hit.column);
+        }
+    });
+}
+
+#[test]
+fn rust_write_macros_are_calls_even_without_parentheses() {
+    let source = r#"struct Out;
+impl Out {
+    fn write_fmt(&mut self, _: std::fmt::Arguments<'_>) {}
+}
+fn render(out: &mut Out, other: &mut String) {
+    writeln![out];
+    write! { out, "ok" };
+    write!(other, "ignored");
+}
+"#;
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("src/lib.rs".into()),
+                line: Some(3),
+                column: Some(column_of(source, 3, "write_fmt")),
+                ..Default::default()
+            })))
+            .expect("write_fmt callers")
+            .0;
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("src/lib.rs".into()),
+                line: Some(5),
+                column: Some(column_of(source, 5, "render")),
+                ..Default::default()
+            })))
+            .expect("render calls")
+            .0;
+        for calls in [&incoming.matches, &outgoing.matches] {
+            let sites = calls
+                .iter()
+                .filter(|call| call.source_symbol == "render" && call.target_symbol == "write_fmt")
+                .map(|call| (call.call_line, call.call_column))
+                .collect::<Vec<_>>();
+            assert_eq!(sites, [(Some(6), Some(12)), (Some(7), Some(10))]);
         }
     });
 }
@@ -6100,6 +6233,46 @@ function changed(flag: boolean) {
 }
 
 #[test]
+fn typescript_factory_callers_separate_known_and_escaped_receivers() {
+    let factory = "export function make() {
+  function save() {}
+  return { save };
+}";
+    let calls = "import { make } from './factory';
+declare function share(o: unknown): void;
+export function run(other: any) {
+  const own = make();
+  own.save();
+  const shared = make();
+  share(shared);
+  shared.save();
+  other.save();
+}";
+    with_indexed_files(&[("factory.ts", factory), ("main.ts", calls)], |server| {
+        let answer = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("factory.ts".into()),
+                line: Some(2),
+                column: Some(column_of(factory, 2, "save")),
+                ..Default::default()
+            })))
+            .expect("named callback callers")
+            .0;
+        assert!(!answer.completeness.complete);
+        let sites = answer
+            .matches
+            .iter()
+            .map(|row| (row.call_line, row.precision.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sites,
+            [(Some(5), Some("precise")), (Some(8), Some("heuristic"))]
+        );
+    });
+}
+
+#[test]
 fn typescript_method_and_destructured_binding_keep_distinct_callers() {
     let source = concat!(
         "interface Registry { mount(): void; }\n",
@@ -6567,6 +6740,75 @@ proc run(node: lib.Node, box: Box): lib.Node =
                     .collect::<Vec<_>>()
             );
         }
+    });
+}
+
+#[test]
+fn nim_generic_calls_keep_the_selected_routine_separate_from_result_indexing() {
+    let ops = "proc split*[T](n: int, keep = true): seq[T] = discard
+type Chunk* = object
+proc fetch*[T](x: T): Chunk = discard
+proc fetch*(x: int): Chunk = discard
+proc `[]`*(c: Chunk, i: int): int = i
+";
+    let app = "import ops
+proc read[T](n: int, handlers: seq[proc (x: int)]) =
+  let callback = split[int]
+  let qualified = ops.split[int]
+  handlers[0](n)
+  discard split[T](n, false)[0]
+  discard ops.split[seq[int]](n)
+  discard n.split[:int]()
+  discard fetch[int](n)[0]
+";
+    with_indexed_files(&[("app.nim", app), ("ops.nim", ops)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("ops.nim".into()),
+                line: Some(1),
+                column: Some(6),
+                ..Default::default()
+            })))
+            .expect("callers of split")
+            .0;
+        assert_eq!(incoming.mode, NavigationMode::Precise);
+        let callers = incoming
+            .matches
+            .iter()
+            .map(|call| (call.line, call.call_line));
+        assert_eq!(
+            callers.collect::<Vec<_>>(),
+            [(2, Some(6)), (2, Some(7)), (2, Some(8))]
+        );
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("app.nim".into()),
+                line: Some(2),
+                column: Some(6),
+                ..Default::default()
+            })))
+            .expect("calls in read")
+            .0;
+        assert_eq!(outgoing.mode, NavigationMode::Precise);
+        let calls = outgoing.matches.iter().map(|call| {
+            (
+                call.target_symbol.as_str(),
+                call.line,
+                call.call_line,
+                call.call_column,
+            )
+        });
+        assert_eq!(
+            calls.collect::<Vec<_>>(),
+            [
+                ("split", 1, Some(6), Some(11)),
+                ("split", 1, Some(7), Some(15)),
+                ("split", 1, Some(8), Some(13)),
+                ("fetch", 3, Some(9), Some(11)),
+                ("[]", 5, Some(9), Some(24)),
+            ]
+        );
     });
 }
 

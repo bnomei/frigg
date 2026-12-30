@@ -44,6 +44,8 @@ pub(crate) struct Field {
     /// Explicit annotations override inferred assignments.
     pub typed: Option<Vals>,
     pub home_sets: u32,
+    /// Instance writes share the class's field but do not redeclare its type.
+    pub typed_sets: u8,
     /// Other files writing to this field, split by test status.
     pub setters: Setters,
     /// An inferred owner cannot establish field identity across files.
@@ -91,6 +93,7 @@ impl Field {
         self.foreign.join(earlier.foreign);
         self.join_typed(earlier);
         self.home_sets = self.home_sets.max(earlier.home_sets);
+        self.typed_sets = self.typed_sets.max(earlier.typed_sets);
         self.setters.join(&earlier.setters);
         self.is_function &= earlier.is_function;
         self.takes_self &= earlier.takes_self;
@@ -113,6 +116,7 @@ impl Join for Field {
             _ => None,
         };
         self.home_sets = self.home_sets.saturating_add(later.home_sets);
+        self.typed_sets = self.typed_sets.saturating_add(later.typed_sets);
         self.setters.join(&later.setters);
         self.is_function |= later.is_function;
         self.takes_self |= later.takes_self;

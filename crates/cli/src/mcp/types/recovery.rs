@@ -1340,7 +1340,22 @@ impl RecoveryFields {
         let tokens = hybrid_pivot_candidate_tokens(query, matches);
         let mut suggested_next = Vec::new();
 
-        if let Some(primary) = tokens.iter().find(|token| is_shaped_code_identifier(token)) {
+        // A quoted key can look like a constant without naming a declaration.
+        let symbol_candidate = |token: &&String| {
+            is_shaped_code_identifier(token)
+                && (query == *token
+                    || matches.iter().take(HYBRID_PIVOT_TOP_MATCHES).any(|row| {
+                        row.excerpt.match_indices(token.as_str()).any(|(start, _)| {
+                            let before = row.excerpt[..start].chars().next_back();
+                            let after = row.excerpt[start + token.len()..].chars().next();
+                            let adjacent = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                            !before.is_some_and(adjacent)
+                                && !after.is_some_and(adjacent)
+                                && !(before == after && matches!(before, Some('\'' | '"' | '`')))
+                        })
+                    }))
+        };
+        if let Some(primary) = tokens.iter().find(symbol_candidate) {
             suggested_next.push(
                 legacy_suggestion("search_symbol")
                     .with_query(primary.clone())
@@ -2609,6 +2624,26 @@ mod tests {
                 .iter()
                 .any(|next| next.tool == "search_symbol")
         );
+    }
+
+    #[test]
+    fn hybrid_quoted_keys_are_text_evidence_not_declarations() {
+        let matches = [
+            HybridPivotMatchSource {
+                path: "config_test.go",
+                excerpt: r#"t.Setenv("PROJECT_CONFIG", path)"#,
+                prefers_exact: true,
+            },
+            HybridPivotMatchSource {
+                path: "tree.go",
+                excerpt: "files []FileInfo",
+                prefers_exact: false,
+            },
+        ];
+        let recovery =
+            RecoveryFields::hybrid_discovery_exact_pivot("show file permissions", None, &matches);
+        assert!(recovery.next_actions.iter().any(|action| matches!(&action.target, NextActionTarget::SearchSymbol(p) if p.query == "FileInfo")));
+        assert!(recovery.next_actions.iter().any(|action| matches!(&action.target, NextActionTarget::SearchText(p) if p.query == "PROJECT_CONFIG")));
     }
 
     #[test]

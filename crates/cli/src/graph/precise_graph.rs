@@ -535,11 +535,12 @@ impl SymbolGraph {
         if open.is_empty() {
             return Vec::new();
         }
-        let marker = (resolver.name() == "jvm"
+        let marker = (matches!(resolver.name(), "jvm" | "typescript")
             && matches!(target.kind.as_str(), "function" | "method"))
         .then(|| frigg_scip::open_candidate_symbol(resolver.name(), &target.symbol));
         let marker = marker.and_then(|marker| precise.symbols.find(&marker));
-        let unique = !same_names.any(has_same_name);
+        // TypeScript needs an explicit callback hint even for a unique name.
+        let unique = resolver.name() != "typescript" && !same_names.any(has_same_name);
         if !unique && marker.is_none() {
             return Vec::new();
         }

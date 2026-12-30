@@ -40,6 +40,8 @@ stored! {
         /// A file's own symbol table.
         File(Name),
         Unit(UnitId),
+        /// Declaration spelling for a callback invoked under another property name.
+        CallbackName(Key),
         /// Declarations merged with this one under the caller's configuration.
         Merged { id: DeclId, config: Name },
         /// Name resolution in the module's lexical scope.
@@ -69,6 +71,7 @@ written! {
     pub enum Answer<'p> {
         File(Rc<FileAnswer<'p>>),
         Unit(&'p UnitInfo),
+        CallbackName(&'p str),
         Entity(Entity),
         Yes,
         Known {
@@ -208,6 +211,7 @@ pub struct Project {
     units: Vec<UnitInfo>,
     unit_ids: Vec<UnitId>,
     units_by_id: FxHashMap<UnitId, u32>,
+    callback_names: FxHashMap<Key, Box<str>>,
     /// Exclusive end of the bundled library's module range.
     library_end: u32,
     /// Declarations in the library that are visible everywhere.
@@ -291,6 +295,7 @@ impl Project {
                 units: Vec::new(),
                 unit_ids: Vec::new(),
                 units_by_id: FxHashMap::default(),
+                callback_names: FxHashMap::default(),
                 library_end: 0,
                 library: FxHashMap::default(),
                 library_blocks: FxHashMap::default(),
@@ -495,6 +500,7 @@ impl Builder<'_> {
                     number: number as u32,
                     unit: &unit,
                     texts: &facts.texts,
+                    callback_names: &mut self.project.callback_names,
                     groups: &mut groups,
                     keys: &mut keys,
                 };
@@ -1151,6 +1157,7 @@ struct KeyMaker<'m> {
     number: u32,
     unit: &'m Unit,
     texts: &'m [Box<str>],
+    callback_names: &'m mut FxHashMap<Key, Box<str>>,
     groups: &'m mut FxHashMap<Group, Key>,
     keys: &'m mut [Option<Key>],
 }
@@ -1186,9 +1193,10 @@ impl KeyMaker<'_> {
         let text = self.texts.get(index).map_or("", |text| text);
         let (name, text) = name_or_default(decl, text);
         // A block-scoped const cannot merge with a sibling block's namesake.
-        // Use a method descriptor so the shorthand property's term key is unchanged.
+        // Use a method descriptor so the returned property's term key is unchanged.
         if decl.has(flags::CALLBACK_CANDIDATE) {
             let key = self.symbols.add(around, Suffix::Method, &text);
+            self.callback_names.insert(key, text);
             self.keys[index] = Some(key);
             return Some(key);
         }
@@ -1248,6 +1256,9 @@ impl Project {
             Question::Unit(id) => {
                 let unit = *self.units_by_id.get(&id)?;
                 return Some(Answer::Unit(&self.units[unit as usize]));
+            }
+            Question::CallbackName(key) => {
+                return Some(Answer::CallbackName(self.callback_names.get(&key)?));
             }
             Question::Declared(name) => return self.is_declared(name).then_some(Answer::Yes),
             Question::Known(name) => {

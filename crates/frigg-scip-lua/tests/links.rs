@@ -724,6 +724,92 @@ many { { child = { nested = { flag = true } } } }
 }
 
 #[test]
+fn nested_record_or_list_keys_follow_the_input_field_not_the_result() {
+    let common = "\
+---@class BuildInstruction
+---@field env? table<string, string>
+---@class SpawnArgs
+---@field env? table<string, string>
+---@param opts SpawnArgs
+local function spawn(opts) end
+---@param build BuildInstruction
+local function run(build)
+    spawn { env = build.env }
+end
+";
+    let generic = "\
+---@class DownloadSource
+---@class BuildSource
+---@field build BuildInstruction | BuildInstruction[]
+---@param source DownloadSource | BuildSource
+local function parse(source) end
+---@param build BuildInstruction
+local function normalize(build)
+    build.env = {}
+end
+return { parse = parse }
+";
+    let spec = "\
+local generic = require 'generic'
+assert.same(Result.success { build = { env = {} } }, generic.parse {
+    build = { env = {} },
+})
+generic.parse { build = {
+    { env = {} },
+    { env = {} },
+} }
+generic.parse { build = { wrap { env = {} } } }
+generic.parse { build = { [key] = { env = {} } } }
+";
+    let path = "tests/build_spec.lua";
+    let files = |generic: &str| {
+        texts(&[
+            ("common.lua", common),
+            ("generic.lua", generic),
+            (path, spec),
+        ])
+    };
+    let before = run(&Lua, &files(generic), None);
+    assert_eq!(before.summary.unfinished, 0);
+    let read = ("common.lua", 9, 25);
+    let write = ("generic.lua", 8, 11);
+    let all = [read, write, (path, 3, 15), (path, 6, 7), (path, 7, 7)];
+    assert_eq!(field_references(&before, "common.lua", 2), all);
+    assert_eq!(
+        field_references(&before, "common.lua", 4),
+        [("common.lua", 9, 13)]
+    );
+    // Re-evaluate the same caller when only the nested field annotation changes.
+    let no_inputs = &[read, write][..];
+    for (ty, expected) in [
+        ("BuildInstruction[] | BuildInstruction", &all[..]),
+        (
+            "BuildInstruction[]",
+            &[read, write, (path, 6, 7), (path, 7, 7)],
+        ),
+        ("BuildInstruction", &[read, write, (path, 3, 15)]),
+        ("BuildInstruction | SpawnArgs[]", no_inputs),
+        ("BuildInstruction | BuildInstruction[] | unknown", no_inputs),
+        (
+            "BuildInstruction | table<string, BuildInstruction>",
+            no_inputs,
+        ),
+        ("(BuildInstruction | SpawnArgs)[]", no_inputs),
+    ] {
+        let edited = files(&generic.replace("BuildInstruction | BuildInstruction[]", ty));
+        let after = run(&Lua, &edited, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        assert_eq!(field_references(&after, "common.lua", 2), expected, "{ty}");
+        assert_eq!(
+            field_references(&after, "common.lua", 4),
+            [("common.lua", 9, 13)],
+            "{ty}"
+        );
+        assert_eq!(after.documents, run(&Lua, &edited, None).documents);
+    }
+}
+
+#[test]
 fn union_argument_keys_need_one_declared_field_and_no_unknown_arms() {
     let sources = "\
 ---@class Source
@@ -1016,6 +1102,119 @@ local env = { PATH = 'other' }
     assert!(names(&run, "app.lua").ends_with(
         "7: app.lua/M#set_env(). app.lua/@type#PATH. settings.lua/return#current. @class/Settings#PATH."
     ));
+}
+
+#[test]
+fn nested_arguments_follow_the_class_default_table_not_the_key_name() {
+    let settings = "\
+---@class Settings
+local defaults = {
+    pip = {
+        install_args = {},
+        upgrade_pip = false,
+    },
+    npm = {
+        install_args = {},
+    },
+}
+local M = { current = defaults }
+---@param opts Settings
+function M.set(opts) end
+return M
+";
+    let parser = "\
+local settings = require 'settings'
+---@class ParsedSource
+local parsed = {
+    pip = {
+        extra_args = settings.current.pip.install_args,
+    },
+}
+---@param source ParsedSource
+local function install(source) end
+return { install = install }
+";
+    let spec = "\
+local settings = require 'settings'
+settings.set { pip = { install_args = { '--proxy' }, upgrade_pip = true } }
+settings.set { ['pip'] = ({ install_args = {} }) }
+settings.set { npm = { install_args = {} } }
+require('parser').install { pip = { extra_args = {} } }
+check { pip = { install_args = {} } }
+local unrelated = { pip = { install_args = {} } }
+settings.set { pip = wrap { install_args = {} } }
+settings.set { pip = { { install_args = {} } } }
+---@class Other
+---@param opts Settings | Other
+local function either(opts) end
+either { pip = { install_args = {} } }
+";
+    let path = "tests/pypi_spec.lua";
+    let run = resolve(&[
+        ("settings.lua", settings),
+        ("parser.lua", parser),
+        (path, spec),
+    ]);
+    assert_eq!(
+        field_references(&run, "settings.lua", 4),
+        [("parser.lua", 5, 43), (path, 2, 24), (path, 3, 29)]
+    );
+    assert_eq!(field_references(&run, "settings.lua", 5), [(path, 2, 54)]);
+    assert_eq!(field_references(&run, "settings.lua", 8), [(path, 4, 24)]);
+    assert_eq!(field_references(&run, "parser.lua", 4), [(path, 5, 29)]);
+    assert_eq!(field_references(&run, "parser.lua", 5), [(path, 5, 37)]);
+}
+
+#[test]
+fn nested_defaults_need_a_unique_literal_key_at_every_step() {
+    let main = "\
+---@param opts Options
+local function setup(opts) end
+setup { ui = { icons = { active = 'yes' } } }
+";
+    let defaults = "---@class Options\nlocal defaults = { ui = { icons = { active = 'x' } } }";
+    let files = |defaults: &str, other: &str| {
+        texts(&[
+            ("defaults.lua", defaults),
+            ("other.lua", other),
+            ("main.lua", main),
+        ])
+    };
+    let before = run(&Lua, &files(defaults, ""), None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert!(names(&before, "main.lua").ends_with(
+        "3: @class/Options#ui. defaults.lua/defaults#ui#icons. defaults.lua/defaults#ui#icons#active."
+    ));
+    // A change to the default alone must detach the unchanged argument.
+    for (edited, other) in [
+        (defaults.replace("ui =", "ui = {}, ui ="), ""),
+        (defaults.replace("icons =", "icons = {}, icons ="), ""),
+        (defaults.replace("active =", "active = nil, active ="), ""),
+        (format!("{defaults}\ndefaults.ui.icons = {{}}"), ""),
+        (defaults.replace("ui =", "[key] = {}, ui ="), ""),
+        (defaults.replace("icons =", "icons = wrap"), ""),
+        (
+            "local other = { active = 'x' }\n---@class Options\nlocal defaults = { ui = { icons = other } }".to_owned(),
+            "",
+        ),
+        (
+            defaults.to_owned(),
+            "---@param o Options\nlocal function edit(o) o.ui.icons.active = 'no' end",
+        ),
+        (defaults.replace("---@class Options", ""), ""),
+        (defaults.to_owned(), "---@class Options\nlocal other = {}"),
+        (defaults.to_owned(), "---@alias Options string"),
+    ] {
+        let files = files(&edited, other);
+        let after = run(&Lua, &files, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        let document = &after.documents["main.lua"];
+        assert!(
+            document.declarations.iter().any(|d| d.name == "active"),
+            "{edited}\n{other}\n{document}"
+        );
+        assert_eq!(after.documents, run(&Lua, &files, None).documents);
+    }
 }
 
 #[test]

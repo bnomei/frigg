@@ -906,7 +906,8 @@ impl<'a> Lower<'a> {
                     && let Expr::Local(local) = self.facts.exprs[table as usize]
                 {
                     let array = self.facts.locals[local as usize].ty;
-                    if let Some(&Type::Values(element)) = self.facts.types.get(array as usize)
+                    if let Some(&(Type::Array(element) | Type::Values(element))) =
+                        self.facts.types.get(array as usize)
                         && matches!(
                             self.facts.types[element as usize],
                             Type::Named { .. } | Type::Shape
@@ -1363,7 +1364,7 @@ impl<'a> Lower<'a> {
                 && !self.facts.tables[child as usize].is_empty
             {
                 let expected =
-                    element.get_or_insert_with(|| self.add_expr(Expr::ParameterElement(id)));
+                    element.get_or_insert_with(|| self.add_expr(Expr::ExpectedElement(id)));
                 self.facts.tables[child as usize].expected = *expected;
             }
             let is_call = matches!(self.facts.exprs[value as usize], Expr::Call(_));

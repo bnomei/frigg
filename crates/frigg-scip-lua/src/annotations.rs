@@ -502,7 +502,7 @@ impl Reader<'_, '_> {
             let rest = self.rest();
             if rest.starts_with("[]") {
                 self.at += 2;
-                ty = self.lower.add_type(Type::Values(ty), Span::default());
+                ty = self.lower.add_type(Type::Array(ty), Span::default());
             } else if rest.starts_with('?') {
                 self.at += 1;
             } else {

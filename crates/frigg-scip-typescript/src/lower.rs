@@ -39,6 +39,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         imported: FxHashMap::default(),
         functions: FxHashSet::default(),
         given: Vec::new(),
+        module_writes: FxHashSet::default(),
         constants: FxHashMap::default(),
         module: 0,
         unit: Unit::default(),
@@ -84,6 +85,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     let declared = sorted(&lowerer.declared);
     let lost = sorted(&lowerer.hidden);
     let mut modules = lowerer.modules;
+    let is_module = modules[0].names.kind == ModuleKind::Module;
     // A gap may contain another declaration that merges with a visible one.
     let units = modules.iter_mut().flat_map(|module| &mut module.units);
     for decl in units.flat_map(|unit| &mut unit.decls) {
@@ -93,6 +95,16 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         );
         if can_go_on && lowerer.hidden.contains(&decl.name) {
             decl.flags |= flags::BROKEN;
+        }
+        // A module function is writable from any unit. Script globals and
+        // namespace members can also be replaced outside this file.
+        if decl.kind == DeclKind::Function && !decl.has(flags::LOCAL | flags::EXPRESSION) {
+            if !is_module || decl.parent != NONE {
+                decl.flags |= flags::DYNAMIC_FUNCTION;
+            }
+            if lowerer.module_writes.contains(&decl.name) || lowerer.hidden.contains(&decl.name) {
+                decl.flags |= flags::REASSIGNED;
+            }
         }
     }
     read_pragmas(text, &mut modules[0].names);
@@ -295,6 +307,7 @@ struct Lowerer<'a> {
     /// Match function names with assignments such as `Menu.Item = Item` in `given`.
     functions: FxHashSet<Name>,
     given: Vec<(Name, Name)>,
+    module_writes: FxHashSet<Name>,
     /// Name mask per constant initializer, used for aliased conditions.
     constants: FxHashMap<Name, u64>,
     module: u32,
@@ -517,6 +530,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn finish_unit(&mut self) {
+        let mut uses = FxHashMap::<u32, usize>::default();
         for (what, scope, meaning) in std::mem::take(&mut self.pending) {
             let name = match what {
                 Pending::Expr(number) => match &self.unit.exprs[number as usize] {
@@ -549,6 +563,9 @@ impl<'a> Lowerer<'a> {
             };
             match what {
                 Pending::Expr(number) => {
+                    if self.unit.decls[local as usize].has(flags::CALL_RESULT) {
+                        *uses.entry(local).or_default() += 1;
+                    }
                     if let Expr::Name { binding, .. } = &mut self.unit.exprs[number as usize] {
                         *binding = found;
                     }
@@ -560,6 +577,21 @@ impl<'a> Lowerer<'a> {
                 }
                 Pending::Mention(number) => {
                     self.mentions[number as usize].what = Mention::Binding(found);
+                }
+            }
+        }
+        // A write can precede a hoisted function declaration. Only now do we
+        // know whether it targets a local function or a module binding.
+        for flow in &self.unit.flows {
+            if let Fact::Assigned { target, .. } = flow.fact
+                && let Expr::Name { binding, .. } = self.unit.exprs[target as usize]
+            {
+                if binding.local == NONE {
+                    self.module_writes.insert(binding.name);
+                } else if let decl = &mut self.unit.decls[binding.local as usize]
+                    && decl.kind == DeclKind::Function
+                {
+                    decl.flags |= flags::REASSIGNED;
                 }
             }
         }
@@ -582,14 +614,19 @@ impl<'a> Lowerer<'a> {
         // after binding so a shadowed or conflicting name cannot supply the target.
         for index in 1..self.unit.decls.len() {
             let property = &self.unit.decls[index];
-            if property.has(flags::SHORTHAND)
+            if property.has(flags::BINDING_PROPERTY)
                 && self.unit.decls[property.parent as usize].has(flags::RETURNED)
                 && let Expr::Name { binding, .. } = self.unit.exprs[property.value as usize]
                 && let Some(local) = some(binding.local)
                 && let value = &self.unit.decls[local as usize]
-                && value.kind == DeclKind::Variable
-                && value.has(flags::CONST)
-                && !value.has(flags::REASSIGNED)
+                && let factory = self.unit.decls[property.parent as usize].parent
+                && value.parent == factory
+                && (value.is_stable_function()
+                    || (value.kind == DeclKind::Variable
+                        && value.has(flags::CONST)
+                        && !value.has(flags::REASSIGNED)
+                        && value.first == NONE
+                        && value.next == NONE))
             {
                 let (candidate, flag) = if value.has(flags::CALL_RESULT)
                     && let Expr::Call {
@@ -599,13 +636,13 @@ impl<'a> Lowerer<'a> {
                     && binding.local == NONE
                     && let [first, _] = arguments[..]
                 {
-                    (first, flags::SHORTHAND_CALLBACK)
+                    (first, flags::RETURNED_WRAPPER)
                 } else {
-                    (value.value, flags::SHORTHAND_ARROW)
+                    (value.value, flags::RETURNED_FUNCTION)
                 };
-                let factory = self.unit.decls[property.parent as usize].parent;
-                if let Expr::Declared(function) = self.unit.exprs[candidate as usize]
-                    && self.unit.decls[function as usize].has(flags::ARROW)
+                if value.kind == DeclKind::Function
+                    || matches!(self.unit.exprs[candidate as usize], Expr::Declared(function)
+                        if self.unit.decls[function as usize].has(flags::ARROW))
                 {
                     self.decl(local).flags |= flag;
                 } else if value.has(flags::CALL_RESULT)
@@ -616,14 +653,20 @@ impl<'a> Lowerer<'a> {
                     } = self.unit.exprs[value.value as usize]
                     && matches!(self.unit.exprs[source as usize], Expr::Call { .. })
                 {
-                    self.decl(local).flags |= flags::SHORTHAND_PICK;
+                    self.decl(local).flags |= flags::RETURNED_PICK;
+                } else if uses.get(&local) == Some(&1)
+                    && matches!(self.unit.exprs[value.value as usize], Expr::Call { .. })
+                {
+                    // `const inner = make(); return { inner }` has no other alias.
+                    self.decl(local).flags |= flags::RETURNED;
                 } else {
                     continue;
                 }
                 let owner = &self.unit.decls[factory as usize];
                 if owner.ty != NONE
                     && owner.results.len() == 1
-                    && self.unit.decls[owner.parent as usize].has(flags::CONST)
+                    && (owner.is_stable_function()
+                        || self.unit.decls[owner.parent as usize].has(flags::CONST))
                     && !owner.has(flags::BROKEN | flags::ENDS | flags::ASYNC | flags::GENERATOR)
                 {
                     self.decl(factory).flags |= flags::RETURNS_CALLBACK;
@@ -2691,6 +2734,9 @@ impl<'a> Lowerer<'a> {
         }
         let name = pattern.filter(|pattern| matches!(self.k(*pattern), Kind::Identifier));
         let is_this = pattern.is_some_and(|pattern| self.k(pattern) == Kind::This);
+        if is_this {
+            self.decl(self.walk.parent).flags |= flags::DYNAMIC_FUNCTION;
+        }
         if is_property && name.is_some() {
             flags |= flags::PARAMETER_PROPERTY;
             if access.is_some_and(|access| self.text(access) != "public") {
@@ -3540,10 +3586,17 @@ impl<'a> Lowerer<'a> {
                 }
                 Expr::Unknown
             }
-            Kind::This => Expr::This {
-                owner: self.walk.this,
-                flow: self.walk.flow,
-            },
+            Kind::This => {
+                // An arrow nested in a declaration captures that declaration's receiver.
+                let owner = self.walk.this;
+                if self.unit.decls[owner as usize].kind == DeclKind::Function {
+                    self.decl(owner).flags |= flags::DYNAMIC_FUNCTION;
+                }
+                Expr::This {
+                    owner,
+                    flow: self.walk.flow,
+                }
+            }
             Kind::Super => Expr::Super(self.walk.this),
             Kind::StringLiteral => match self.string(node) {
                 Some((text, _)) => Expr::Text(Name::of(text)),
@@ -3861,6 +3914,16 @@ impl<'a> Lowerer<'a> {
         });
         let mention = if call {
             Mention::Callee(number)
+        } else if parent == Some(Kind::Member)
+            && node.parent().is_some_and(|member| {
+                member.field_name() == Some("function")
+                    && member
+                        .parent()
+                        .is_some_and(|part| self.k(part) == Kind::Call)
+            })
+        {
+            // `r.inner.run()` uses `r.inner` only as a receiver.
+            Mention::Receiver(number)
         } else {
             Mention::Value(number)
         };
@@ -4134,7 +4197,7 @@ impl<'a> Lowerer<'a> {
                 }
                 Kind::ShorthandProperty => {
                     let name = self.text(part);
-                    let member = self.add_decl(DeclKind::Property, name, flags::SHORTHAND);
+                    let member = self.add_decl(DeclKind::Property, name, flags::BINDING_PROPERTY);
                     members.push(member);
                     self.declared.insert(Name::of(name));
                     let value = self.name(name);
@@ -4189,7 +4252,18 @@ impl<'a> Lowerer<'a> {
     ) {
         self.computed_name(key);
         let name = self.property_name(key);
-        let flags = if name.is_none() { flags::COMPUTED } else { 0 };
+        let flags = match name {
+            None => flags::COMPUTED,
+            // `__proto__: value` sets the prototype instead of defining an own property.
+            Some("__proto__" | "") => 0,
+            Some(_)
+                if self.k(key) != Kind::ComputedName
+                    && value.is_some_and(|value| self.k(value) == Kind::Identifier) =>
+            {
+                flags::BINDING_PROPERTY
+            }
+            Some(_) => 0,
+        };
         let text = name.unwrap_or("");
         let member = self.add_decl(DeclKind::Property, text, flags);
         members.push(member);

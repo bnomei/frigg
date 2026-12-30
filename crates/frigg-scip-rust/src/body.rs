@@ -2163,7 +2163,7 @@ impl<'b, 'p> Body<'b, 'p> {
         Some((arguments, ast, path))
     }
 
-    pub(crate) fn find_macro(&mut self, ast: &Ast, path: PathId) -> Option<DefId> {
+    pub(crate) fn find_macro(&mut self, ast: &Ast, path: PathId) -> Option<Res> {
         let found = self
             .view
             .find_macro(self.scope, ast, path, self.macro_place);
@@ -2181,10 +2181,7 @@ impl<'b, 'p> Body<'b, 'p> {
             };
             self.out.add(only.span, target);
         }
-        match found {
-            Some(Res::Def(def)) => Some(def),
-            _ => None,
-        }
+        found
     }
 
     fn macro_call(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
@@ -2208,7 +2205,7 @@ impl<'b, 'p> Body<'b, 'p> {
             return Ty::Unknown;
         }
         // Expanding both `cfg` branches of recursive `select!` can double work per level.
-        if let Some(def) = found.filter(|_| !self.is_left_out) {
+        if let Some(Res::Def(def)) = found.filter(|_| !self.is_left_out) {
             let mut snippet = None;
             self.view.expand_macro(def, tokens, |tokens| {
                 snippet = Some(write_tokens(&tokens, "fn f() { ", "}"));
@@ -2254,6 +2251,31 @@ impl<'b, 'p> Body<'b, 'p> {
                 self.variables.push(variable);
             }
             return ty.unwrap_or(Ty::Unknown);
+        }
+        // `write!` and `writeln!` call `dst.write_fmt(...)`. Keep the macro name
+        // and destination navigable by placing the implicit call on the source `!`.
+        if matches!(name.as_str(), "write" | "writeln")
+            && self.view.is_std_macro_path(self.scope, &ast, path, found)
+            && let Some(bang) = node.children().find(|child| child.kind() == "!")
+        {
+            self.captures(&name, tokens);
+            let arguments = self.macro_arguments(tokens);
+            let span = s.origin.span(bang.place());
+            if !span.is_none()
+                && (name == "writeln" || arguments.len() > 1)
+                && let Some(receiver) = arguments.first()
+                && let Ty::Adt(def, _) = self.without_refs(receiver)
+                && !self.view.is_std(def)
+            {
+                let method = self.names.intern("write_fmt");
+                if let Lookup::Found(found) = self.infer.find_method(receiver, method, self.scope)
+                    && let Some(target) = found.target
+                    && !self.view.is_std(target)
+                {
+                    self.out.add(span, Target::Def(target));
+                }
+            }
+            return self.macro_type(&name);
         }
         self.known_macro(&name, tokens, expected)
     }
@@ -2635,7 +2657,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let Some((arguments, ast, path)) = self.macro_snippet(s, node) else {
             return;
         };
-        let Some(def) = self.find_macro(&ast, path) else {
+        let Some(Res::Def(def)) = self.find_macro(&ast, path) else {
             return;
         };
         if self.expansions >= MAX_EXPANSIONS {

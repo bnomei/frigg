@@ -358,9 +358,8 @@ impl FriggMcpServer {
             }
         }
 
-        // An absent or dynamic translation is not a reference to its containing view.
-        if location_hint
-            .is_some_and(|hint| hint.helper_kind == Some(NavigationPhpHelperKind::Translation))
+        // A missing translation is not a reference to its containing view.
+        if helper.is_some_and(|hint| hint.helper_kind == Some(NavigationPhpHelperKind::Translation))
         {
             return Ok((None, None));
         }
@@ -372,8 +371,15 @@ impl FriggMcpServer {
         let found = precise_graph.clone().and_then(|precise_graph| {
             let path = Self::canonicalize_navigation_path(&corpus.root, path);
             let precise_graph = Self::precise_graph_for_file(precise_graph, &path);
-            let targets =
+            let mut targets =
                 Self::precise_symbols_at(&precise_graph.graph, corpus, &path, line, column);
+            // A dynamic key such as @lang($item['title']) may still contain
+            // an indexed variable. Never resolve the key by spelling alone.
+            if location_hint
+                .is_some_and(|hint| hint.helper_kind == Some(NavigationPhpHelperKind::Translation))
+            {
+                targets.retain(|target| crate::graph::is_local_symbol(&target.symbol));
+            }
             choices = Self::shared_reference_choices(corpus, &precise_graph.graph, &targets);
             if choices.is_some() {
                 return None;
@@ -426,10 +432,17 @@ impl FriggMcpServer {
             });
             return Ok((precise_graph, answer));
         };
-        let selected_id = match response.matches.as_slice() {
-            [only] => only.stable_symbol_id.as_ref().unwrap_or(&precise_symbol),
-            _ => &precise_symbol,
-        };
+        let selected_id = response
+            .matches
+            .first()
+            .and_then(|first| first.stable_symbol_id.as_ref())
+            .filter(|id| {
+                response
+                    .matches
+                    .iter()
+                    .all(|row| row.stable_symbol_id.as_ref() == Some(*id))
+            })
+            .unwrap_or(&precise_symbol);
         response.target_selection = Some(Self::navigation_target_selection_summary_for_direct(
             location_hint.map_or(precise_symbol.as_str(), |hint| hint.symbol_query.as_str()),
             Some(selected_id.clone()),

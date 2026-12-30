@@ -31,6 +31,7 @@ through `Activity` to `Context`, including `Activity.onCreate`.
 through `FragmentActivity` to `ComponentActivity`.
 `android/app.java` identifies [`ActivityManager.RunningTaskInfo`](https://developer.android.com/reference/android/app/ActivityManager.RunningTaskInfo) in overloaded callbacks.
 `android/content.java` describes the two Android `Context.getString` overloads used for resources.
+`android/net.java` gives [`Uri.parse`](https://developer.android.com/reference/android/net/Uri#parse(java.lang.String)) its `Uri` result type.
 `android/os.java` describes the public API of
 [`FileObserver`](https://developer.android.com/reference/android/os/FileObserver) and identifies
 [`Binder`](https://developer.android.com/reference/android/os/Binder), `IBinder` and `IInterface`
@@ -39,10 +40,18 @@ so Kotlin calls to `Stub.asInterface` can link to the project's Java methods.
 [`View.OnClickListener`](https://developer.android.com/reference/android/view/View.OnClickListener)
 so anonymous handlers can capture enclosing fields and locals. The unmodeled `AccessibilityEventSource`
 keeps lookup through `View` itself open.
+`android/widget.java` connects
+[`LinearLayout`](https://developer.android.com/reference/android/widget/LinearLayout) to `View` through
+[`ViewGroup`](https://developer.android.com/reference/android/view/ViewGroup) so Kotlin subclasses can
+refer to `OnClickListener` without an import. `ViewGroup.addView(View)` keeps calls on these layouts
+from being mistaken for calls to a project's `addView` overload.
 `androidx/lifecycle.kt` describes the public and protected methods of
 [`ViewModel`](https://developer.android.com/reference/kotlin/androidx/lifecycle/ViewModel).
 `androidx/compose/runtime.kt` describes Compose
 [`State` and its `getValue` extension](https://developer.android.com/reference/kotlin/androidx/compose/runtime/State).
+Together with `androidx/compose/ui/platform.kt` it gives `LocalContext.current` the type `Context`.
+`androidx/compose/material3.kt` and `androidx/compose/ui/graphics.kt` follow
+`MaterialTheme.colorScheme.background` through `Color.toArgb()` to `Int`.
 `androidx/lifecycle/compose.kt` describes the `StateFlow` overload of
 [`collectAsStateWithLifecycle`](https://developer.android.com/reference/kotlin/androidx/lifecycle/compose/collectAsStateWithLifecycle.composable)
 that takes an optional `LifecycleOwner`.

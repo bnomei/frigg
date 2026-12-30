@@ -1075,6 +1075,10 @@ async fn search_text_keeps_archive_counts_and_offers_a_reopenable_source_search(
     assert_eq!(result.total_matches, 3);
     assert_eq!(result.matches.len(), 2);
     assert!(result.result_handle.is_none());
+    // The NUL is in the header, outside both matched lines.
+    assert!(result.matches.iter().all(|row| {
+        row.excerpt.as_ref() == "[Binary match: excerpt omitted]" && row.match_id.is_none()
+    }));
     assert!(result.recovery.correction_hint.is_some());
     let NextActionTarget::SearchText(retry) = &result.recovery.next_actions[0].target else {
         panic!("expected a filtered retry");
@@ -1086,6 +1090,7 @@ async fn search_text_keeps_archive_counts_and_offers_a_reopenable_source_search(
         .0;
     assert_eq!(source.total_matches, 1);
     assert_eq!(source.matches[0].path, ".data/settings.yml");
+    assert_eq!(source.matches[0].excerpt.as_ref(), "mode: old");
     assert!(source.result_handle.is_some() && source.matches[0].match_id.is_some());
     assert!(source.recovery.correction_hint.is_none());
     let filtered = server

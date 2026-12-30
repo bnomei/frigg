@@ -241,6 +241,92 @@ fn a_macro_counts_from_its_declaration_on() {
 }
 
 #[test]
+fn writes_link_the_bang_without_taking_the_macro_or_its_arguments() {
+    let found = symbols(&[(
+        "src/lib.rs",
+        r#"
+        enum Output<'a> { Fmt(&'a mut dyn std::fmt::Write) }
+        impl Output<'_> {
+            fn write_fmt(&mut self, _: std::fmt::Arguments<'_>) -> std::fmt::Result { Ok(()) }
+        }
+        fn print(handle: &mut Output, line: &str) -> std::fmt::Result {
+            <<handle>>.<<write_fmt>>(format_args!("{}", <<line>>))?;
+            <<write>><<!>>(<<handle>>, "{<<line>>}")?;
+            match handle {
+                Output::Fmt(handle) => write<<!>>(<<handle>>, "{}", line)?,
+            }
+            <<writeln>> /* newline */ <<!>>[<<handle>>]
+        }
+        "#,
+    )]);
+    let method = "frigg rust demo . lib/impl#[Output]write_fmt().";
+    let (handle, line, inner) = (&found[0], &found[2], &found[8]);
+    assert_eq!(found[1], method);
+    assert!(handle.starts_with("local ") && line.starts_with("local "));
+    assert!(inner.starts_with("local ") && inner != handle);
+    let write = ["frigg outside rust . write.", method, handle, line];
+    let writeln = ["frigg outside rust . writeln.", method, handle];
+    assert_eq!(found[3..7], write);
+    assert_eq!(found[7], "nothing");
+    assert_eq!(found[9..], writeln);
+}
+
+#[test]
+fn writes_need_one_project_method_on_the_destination() {
+    let found = links(&[(
+        "src/lib.rs",
+        r#"
+        struct A; struct B;
+        impl A { fn write_fmt(&mut self, _: std::fmt::Arguments) {} }
+        impl B { fn write_fmt(&mut self, _: std::fmt::Arguments) {} }
+        struct Both;
+        trait First { fn write_fmt(&mut self, _: std::fmt::Arguments) {} }
+        trait Second { fn write_fmt(&mut self, _: std::fmt::Arguments) {} }
+        impl First for Both {}
+        impl Second for Both {}
+        fn print(mut a: A, b: &mut B, mut both: Both, s: &mut String, x: outside::Writer) {
+            std::write<<!>>(&mut a, "{:?}", b);
+            ::core::writeln<<!>>{b, "ok"};
+            write<<!>>(both, "ambiguous");
+            writeln<<!>>(s, "{:?}", a);
+            write<<!>>(x, "outside");
+            writeln<<!>>(unknown());
+        }
+        "#,
+    )]);
+    assert_eq!(
+        found,
+        [
+            "lib/impl#[A]write_fmt().",
+            "lib/impl#[B]write_fmt().",
+            "nothing",
+            "nothing",
+            "nothing",
+            "nothing",
+        ]
+    );
+}
+
+#[test]
+fn a_custom_write_macro_does_not_imply_a_method_call() {
+    let found = links_of(
+        r#"
+        impl A { fn write_fmt(&mut self, _: std::fmt::Arguments) {} }
+        macro_rules! write { ($x:expr, $s:literal) => { $x.m() }; }
+        fn print(a: &mut A) {
+            <<write>><<!>>(a, "local");
+            outside::write<<!>>(a, "qualified");
+            { use outside::writeln; writeln<<!>>(a); }
+            { use outside::*; writeln<<!>>(a); }
+            { use outside as std; std::write<<!>>(a, "shadowed"); }
+        }
+        "#,
+    );
+    assert_eq!(found[0], "lib/write!");
+    assert_eq!(found[1..], ["nothing"; 5]);
+}
+
+#[test]
 fn a_macro_item_is_found_by_its_path() {
     let found = links_of(
         "fn early() { <<pick>>!(A); inner::<<make>>!(B); }\n\

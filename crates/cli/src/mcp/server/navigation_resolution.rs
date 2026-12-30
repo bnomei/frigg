@@ -332,7 +332,7 @@ impl FriggMcpServer {
         Self::resolved_target_by_precise_id(corpus, &field, index)
     }
 
-    /// A search can start on `new` or the receiver separator. Adjust only the lookup,
+    /// A search can start on a match arm, interpolation, `new` or a separator. Adjust only the lookup,
     /// keeping the original match coordinates for `read_match`.
     pub(super) fn member_name_at(
         text: &str,
@@ -343,7 +343,18 @@ impl FriggMcpServer {
         let jvm = matches!(language, SymbolLanguage::Java | SymbolLanguage::Kotlin);
         let start = |c: char| c.is_alphabetic() || c == '_' || (jvm && c == '$');
         let identifier = |c: char| start(c) || c.is_numeric();
-        let name = if !jvm {
+        let name = if language == SymbolLanguage::Blood
+            && (after.starts_with(char::is_whitespace)
+                || after.starts_with("=>")
+                || after.starts_with('$'))
+        {
+            let rest = after.trim_start();
+            let rest = rest.strip_prefix("=>").unwrap_or(rest).trim_start();
+            match rest.strip_prefix('$') {
+                Some(body) => body.strip_prefix('{').map_or(body, str::trim_start),
+                None => rest,
+            }
+        } else if !jvm {
             if before.ends_with('.') {
                 return None;
             }

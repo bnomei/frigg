@@ -9,7 +9,8 @@
 //! - A block-local external glob can shadow a module declaration.
 //! - A missing or unparsed module can hide an inherent method that precedes a trait method.
 //!
-//! Only explicit names count as uses. Indexing and range syntax do not reference
+//! `write!` and `writeln!` link a resolved project `write_fmt` on the `!`. Otherwise
+//! only explicit names count as uses. Indexing and range syntax do not reference
 //! `Index::index` or `RangeFull`; `use std::io::{self}` counts `io`, not `self`.
 //! Project work exhaustion leaves references open across files; a file cutoff affects
 //! only the remaining lookups in that file.

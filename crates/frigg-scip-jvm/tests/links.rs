@@ -303,6 +303,45 @@ class Item {}";
 }
 
 #[test]
+fn kotlin_inherits_the_click_listener_type_through_linear_layout() {
+    let java = "package widgets;
+import android.content.Context;
+import android.view.View.OnClickListener;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+public class Header extends LinearLayout {
+  public Header(Context context) { super(context); }
+  public void setTitle§title(String title) {}
+  public void setOnFlagListener§flag(OnClickListener listener) {}
+  public void attach§attach(ViewGroup parent) { parent.addView§-(this); }
+}
+class Screen {
+  void addView(Header header, int index) {}
+  int VERTICAL;
+  LinearLayout row(Context context) {
+    return new LinearLayout(context) { int direction() { return VERTICAL§?; } };
+  }
+}";
+    let kotlin = "package app
+import android.content.Context
+import android.widget.LinearLayout
+import widgets.Header
+class Panel(context: Context) : LinearLayout(context) {
+  lateinit var header§header: Header
+  fun bind(title: String, listener§listener: OnClickListener?) {
+    header§header.setTitle§title(title)
+    header§header.setOnFlagListener§flag(listener§listener)
+    header§header.attach§attach(this)
+  }
+}
+class Other(context: Context) : LinearLayout(context) {
+  interface OnClickListener§own
+  fun bind(listener: OnClickListener§own) {}
+}";
+    check(&[("widgets/Header.java", java), ("app/Panel.kt", kotlin)]);
+}
+
+#[test]
 fn what_can_mean_several_things_is_open() {
     check(&[
         (
@@ -1649,6 +1688,33 @@ class Use {
 }
 
 #[test]
+fn a_checked_element_in_a_fragment_selects_the_list_overload() {
+    let kotlin = "package p
+import androidx.fragment.app.Fragment
+import outside.unknown
+class Item(val folder§folder: Int)
+class Store {
+  fun update§ids(a: Int, ids: List<Int>, flag: Int, state: Boolean) {}
+  fun update§items(a: Int, f: Int, items: List<Item>, flag: Int, state: Boolean) {}
+  fun update§uid(a: Int, f: Int, uid: String?, flag: Int, state: Boolean) {}
+}
+class Screen : Fragment() {
+  private var item§field: Item? = null
+  fun change(store: Store, ids: List<Int>, uid: String?) {
+    val item§local = checkNotNull§-(this.item§field)
+    store.update§items(1, item§local.folder§folder, listOf§-(item§local), 2, true)
+    store.update§ids(1, ids, 2, true)
+    store.update§uid(1, 3, uid, 2, true)
+    store.update§?(1, 3, listOf(unknown()), 2, true)
+  }
+}
+class Other : outside.Base() {
+  fun change(store: Store, item: Item) = store.update§?(1, 3, listOf(item), 2, true)
+}";
+    check(&[("src/p/Screen.kt", kotlin)]);
+}
+
+#[test]
 fn null_needs_a_parameter_that_takes_it() {
     let text = "package p
 class Out { class Nest }
@@ -2081,6 +2147,140 @@ class MailTo {
         .filter(|(_, s)| s.starts_with("frigg open jvm guess "));
     assert_eq!(hints.collect::<Vec<_>>(), [(start, &hint)]);
     assert_eq!(sites.filter(|(place, _)| *place == at).count(), 1);
+}
+
+#[test]
+fn a_library_receiver_can_hide_a_package_function_with_matching_named_arguments() {
+    let cards = "package ui
+class Result { fun consume() {} }
+fun Card§card(item: String, onClick: () -> Unit) = Result()
+fun Rival(item: String) {}
+fun Rival(item: Int) {}
+fun Shared(item: String) {}
+class ScopeWithMember { fun Shared(item: String) {} }";
+    let feed = r#"package ui
+import lib.Scope
+import lib.items
+/** See [Card§_]. */
+fun Scope.feed() {
+  items(key = { it.id }) { item ->
+    Card§?(item = item, onClick = {}).consume§?()
+    "Card§_(item = item, onClick = {})"
+    Card(item = item)
+    Card(wrong = item, onClick = {})
+    Card(item = 1, onClick = {})
+    Card(item, {})
+    item.Card(item = item, onClick = {})
+    Rival§?(item = item)
+    Shared§?(item = item)
+  }
+}
+fun Scope.list() = items(itemContent = { item ->
+  Card§?(onClick = {}, item = item)
+})
+fun Scope.shadow() = items(itemContent = { item ->
+  fun Card§local(item: String, onClick: () -> Unit) {}
+  Card§local(item = "local", onClick = {})
+})
+fun preview() = Card§card(item = "", onClick = {})"#;
+    let files = [("Cards.kt", cards), ("Feed.kt", feed)];
+    check(&files);
+
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let cards = &run.documents["Cards.kt"];
+    let target = cards
+        .declarations
+        .iter()
+        .find(|d| d.name == "Card")
+        .expect("package function");
+    let symbol = &cards.symbols[target.symbol as usize];
+    let hint = frigg_scip::open_candidate_symbol(Jvm::NAME, symbol);
+    let doc = &run.documents["Feed.kt"];
+    let sites = doc
+        .occurrences
+        .iter()
+        .map(|o| (o.place, &doc.symbols[o.symbol as usize]));
+    let hints = sites
+        .clone()
+        .filter(|(_, s)| s.starts_with("frigg open jvm guess "));
+    let hints = hints.map(|(p, s)| {
+        assert_eq!(p.start_column, p.end_column);
+        (p.start_line + 1, p.start_column + 1, s)
+    });
+    assert_eq!(hints.collect::<Vec<_>>(), [(7, 5, &hint), (19, 3, &hint)]);
+    assert_eq!(sites.filter(|(_, s)| *s == symbol).count(), 1);
+}
+
+#[test]
+fn only_exact_captures_hint_at_a_positional_package_call_in_a_callback() {
+    let helpers = "package ui
+import android.content.Context
+import android.net.Uri
+class Result { fun consume() {} }
+fun Card(item: String, onClick: () -> Unit) {}
+fun openTab(context: Context, uri: Uri, color: Int) = Result()
+fun flexible(context: Context, vararg urls: Uri) {}
+fun rival(context: Context, uri: Uri, color: Int) {}
+fun rival(context: Context, uri: Uri, color: String) {}
+fun shared(context: Context, uri: Uri, color: Int) {}
+class Other { fun shared(context: Context, uri: Uri, color: Int) {} }";
+    let list = r#"package ui
+import android.net.Uri
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import lib.Scope
+import lib.items
+fun Scope.list() = items(itemContent = { item ->
+  val context = LocalContext.current
+  val url = Uri.parse(item.url)
+  val background = MaterialTheme.colorScheme.background.toArgb()
+  val wrong = "red"
+  val unknown = item.color
+  var mutable = 0
+  openTab(context, url, background)
+  Card§?(item = item, onClick = {
+    openTab§?(context, url, background).consume§?()
+    openTab(context, url)
+    openTab(context, wrong, background)
+    openTab(context, url, unknown)
+    openTab(context, url, mutable)
+    openTab(context, Uri.parse(item.url), background)
+    openTab(context, url, color = background)
+    item.openTab(context, url, background)
+    flexible(context, url)
+    rival(context, url, background)
+    shared(context, url, background)
+  })
+})"#;
+    let files = [("Helpers.kt", helpers), ("List.kt", list)];
+    check(&files);
+
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let helpers = &run.documents["Helpers.kt"];
+    let hint = |name: &str| {
+        let target = helpers
+            .declarations
+            .iter()
+            .find(|d| d.name == name)
+            .expect("package function");
+        frigg_scip::open_candidate_symbol(Jvm::NAME, &helpers.symbols[target.symbol as usize])
+    };
+    let doc = &run.documents["List.kt"];
+    let hints = doc.occurrences.iter().filter_map(|o| {
+        let symbol = &doc.symbols[o.symbol as usize];
+        symbol.starts_with("frigg open jvm guess ").then(|| {
+            let p = o.place;
+            assert_eq!(p.start_column, p.end_column);
+            (p.start_line + 1, p.start_column + 1, symbol)
+        })
+    });
+    assert_eq!(
+        hints.collect::<Vec<_>>(),
+        [(16, 3, &hint("Card")), (17, 5, &hint("openTab"))]
+    );
 }
 
 #[test]

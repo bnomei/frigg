@@ -1081,6 +1081,11 @@ impl<'p> Engine<'_, 'p> {
         if !self.budget().spend(cost(routine, arguments)) {
             return None;
         }
+        // `f[T](x)` cannot select a non-generic overload of `f`. Do not
+        // silently drop excess type arguments when binding the parameters.
+        if explicit.len() > routine.constraints.len() {
+            return None;
+        }
         let places = places(routine, arguments)?;
         let mut call = Call {
             constraints: &routine.constraints,

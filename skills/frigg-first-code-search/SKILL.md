@@ -89,7 +89,9 @@ For structural questions inspect a representative file at a line **and** column 
 
 ## Read evidence and interpret empty results
 
-Use `read_match` only with a `result_handle` and a row’s `match_id` from the same result. Hits without an ID count toward the total but lack a verified text snapshot. If archives crowd out source hits, use the suggested filtered search. On expiry or a changed snapshot, rerun the search for a fresh pair. For a known path, read the relevant lines directly. Use citation or JSON presentation for exact paths and ranges.
+Use `read_match` only with a `result_handle` and a row’s `match_id` from the same result. Hits without an ID count toward the total but lack a verified text snapshot. If archives crowd out source hits, use the suggested filtered search. On expiry or a changed snapshot, rerun the search for a fresh pair.
+
+In Amp, print the default `read_file` or `read_match` result directly as text. Request `presentation_mode="json"` before accessing `.content`, the path or the line range. Use `presentation_mode="citation"` for numbered lines.
 
 Before claiming absence or reporting a total:
 

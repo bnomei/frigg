@@ -13,8 +13,8 @@ use crate::ast::{
 };
 use crate::cfg::Removal;
 use crate::project::{
-    Code, Crate, Def, DefId, Head, ImplHeader, Lang, Meaning, ModuleId, Primitive, Project, Res,
-    STD, Space,
+    CORE, Code, Crate, Def, DefId, Head, ImplHeader, Lang, Meaning, ModuleId, Primitive, Project,
+    Res, STD, Space,
 };
 use crate::stable::Question;
 use crate::tokens::{Snippet, Token};
@@ -877,6 +877,44 @@ impl<'p> View<'p> {
             self.ask_def(def);
         }
         found
+    }
+
+    /// Bundled signatures omit macros. Accept an unshadowed prelude name or
+    /// a qualified name rooted at the actual `std` or `core` crate.
+    pub(crate) fn is_std_macro_path(
+        &self,
+        from: ModuleId,
+        ast: &Ast,
+        path: PathId,
+        found: Option<Res>,
+    ) -> bool {
+        if ast.single_name(path).is_some() {
+            if found.is_some() || self.crate_at(from).has_macro_imports {
+                return false;
+            }
+            let mut scope = Some(from);
+            while let Some(at) = scope {
+                self.ask(Question::Module(at));
+                let module = self.project.module(at);
+                if module.has_foreign_glob {
+                    return false;
+                }
+                scope = module.parent.filter(|_| module.is_block);
+            }
+            return !self.made.borrow().iter().any(|made| made.name.is_none());
+        }
+        if ast.segments(path).len() != 2 || matches!(found, Some(Res::Def(_) | Res::Unknown)) {
+            return false;
+        }
+        let mut root = None;
+        self.resolve_path(from, ast, path, |index, meaning| {
+            if index == 0 {
+                root = meaning.get(Space::Types);
+            }
+        });
+        [STD, CORE]
+            .into_iter()
+            .any(|krate| root == Some(Res::Module(self.project.crates[krate as usize].root)))
     }
 
     pub(crate) fn expand_macro<'a>(
