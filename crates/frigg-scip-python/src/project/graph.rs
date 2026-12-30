@@ -9,6 +9,28 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    /// Group edges by source in linear time, retaining input order within each node.
+    pub(super) fn grouped(nodes: usize, pairs: impl Iterator<Item = (u32, u32)> + Clone) -> Self {
+        let mut ends = vec![0; nodes];
+        for (node, _) in pairs.clone() {
+            ends[node as usize] += 1;
+        }
+        // Start each cursor at its first edge. Filling advances it to the exclusive end.
+        let mut total = 0;
+        for count in &mut ends {
+            let start = total;
+            total += *count;
+            *count = start;
+        }
+        let mut edges = vec![0; total as usize];
+        for (node, other) in pairs {
+            let next = &mut ends[node as usize];
+            edges[*next as usize] = other;
+            *next += 1;
+        }
+        Self { edges, ends }
+    }
+
     pub(super) fn end_node(&mut self) {
         self.ends.push(self.edges.len() as u32);
     }

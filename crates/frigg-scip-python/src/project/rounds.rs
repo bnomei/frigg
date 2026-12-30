@@ -51,9 +51,9 @@ struct Rounds<'a> {
     values: Values,
     outputs: Vec<Output>,
     /// Slot-to-writer mapping fixed by the first round.
-    writers: Vec<(u32, u32)>,
-    /// Sorted initial readers plus dependencies discovered in later rounds.
-    readers: Vec<(u32, u32)>,
+    writers: Graph,
+    /// Initial readers of slots and classes plus dependencies discovered in later rounds.
+    readers: Graph,
     new_readers: FxHashMap<u32, Vec<u32>>,
     changes: Vec<u8>,
     /// Cumulative work and per-file limits.
@@ -84,8 +84,8 @@ impl<'a> Rounds<'a> {
                 classes: vec![ClassInfo::default(); project.class_scopes.len()],
                 cut: FxHashSet::default(),
             },
-            writers: Vec::new(),
-            readers: Vec::new(),
+            writers: Graph::default(),
+            readers: Graph::default(),
             new_readers: FxHashMap::default(),
             changes: vec![0; slots as usize],
             spent: vec![0; project.files.len()],
@@ -103,15 +103,17 @@ impl<'a> Rounds<'a> {
             .settle_classes(&mut self.values, classes, budget);
         let all = (0..self.units.len()).collect::<Vec<_>>();
         let slots = self.round(&all, budget)?;
-        for (number, output) in (0..).zip(&self.outputs) {
-            let writes = output.writes.iter().map(|write| (write.slot, number));
-            self.writers.extend(writes);
-            let reads = output.reads.iter().map(|slot| (*slot, number));
-            self.readers.extend(reads);
-        }
-        self.writers.par_sort_unstable();
-        self.writers.dedup();
-        self.readers.par_sort_unstable();
+        // Each output has distinct writes and reads. Preserve ascending unit order
+        // when transposing them, since joins must visit writers in that order.
+        let outputs = (0..).zip(&self.outputs);
+        let writes = outputs
+            .clone()
+            .flat_map(|(unit, output)| output.writes.iter().map(move |write| (write.slot, unit)));
+        self.writers = Graph::grouped(self.first.len(), writes);
+        let node = |read| self.read_node(read);
+        let reads = outputs
+            .flat_map(|(unit, output)| output.reads.iter().map(move |read| (node(*read), unit)));
+        self.readers = Graph::grouped(self.first.len() + self.values.classes.len(), reads);
         let waiting = self.update(slots, budget)?;
         self.settle(waiting, |_| 0, budget)
     }
@@ -167,7 +169,7 @@ impl<'a> Rounds<'a> {
 
     /// Evaluate against one immutable snapshot and collect slots with changed writes.
     fn round(&mut self, waiting: &[usize], budget: &Budget) -> Option<Vec<u32>> {
-        let is_first = self.writers.is_empty();
+        let is_first = self.writers.edges.is_empty();
         let mut slots = Vec::new();
         for waiting in waiting.chunks(UNITS_AT_ONCE) {
             let lengths = waiting.iter().map(|unit| self.units[*unit].length as usize);
@@ -221,7 +223,7 @@ impl<'a> Rounds<'a> {
         slots.dedup();
         let mut steps = 0;
         for slot in &slots {
-            let count = 4 * self.writers_of(*slot).len();
+            let count = 4 * self.writers.edges_of(*slot).len();
             let file = self
                 .project
                 .module_of_scope(self.project.scope_of_slot(*slot));
@@ -260,20 +262,20 @@ impl<'a> Rounds<'a> {
         );
         let mut waiting = Vec::new();
         for slot in &changed {
-            let first = self.readers.partition_point(|(other, _)| other < slot);
-            let known = self.readers[first..].iter();
-            let known = known.take_while(|(other, _)| other == slot);
+            let known = self.readers.edges_of(self.read_node(*slot));
             let new = self.new_readers.get(slot).into_iter().flatten();
-            waiting.extend(known.map(|(_, unit)| *unit as usize));
-            waiting.extend(new.map(|unit| *unit as usize));
+            waiting.extend(known.iter().chain(new).map(|unit| *unit as usize));
         }
         budget.spend(waiting.len()).then_some(waiting)
     }
 
-    fn writers_of(&self, slot: u32) -> &[(u32, u32)] {
-        let first = self.writers.partition_point(|(other, _)| *other < slot);
-        let own = &self.writers[first..];
-        &own[..own.partition_point(|(other, _)| *other == slot)]
+    /// Class reads count down from u32::MAX. Pack them directly after the slots.
+    fn read_node(&self, read: u32) -> u32 {
+        let class = self.project.class_reading(0) - read;
+        match (class as usize) < self.values.classes.len() {
+            true => self.first.len() as u32 + class,
+            false => read,
+        }
     }
 
     fn joined(&self, slot: u32) -> Binding {
@@ -285,7 +287,7 @@ impl<'a> Rounds<'a> {
         {
             return Binding::UNKNOWN;
         }
-        let writes = self.writers_of(slot).iter().filter_map(|(_, unit)| {
+        let writes = self.writers.edges_of(slot).iter().filter_map(|unit| {
             let writes = &self.outputs[*unit as usize].writes;
             let place = writes.binary_search_by_key(&slot, |write| write.slot);
             writes.get(place.ok()?)
@@ -319,9 +321,8 @@ impl<'a> Rounds<'a> {
         let classes = self.values.classes.len();
         // Node ranges: slots, classes, units. Edges point to dependencies.
         let mut graph = Graph::default();
-        let mut writers = self.writers.iter().peekable();
         for slot in 0..slots as u32 {
-            while let Some((_, unit)) = writers.next_if(|(other, _)| *other == slot) {
+            for unit in self.writers.edges_of(slot) {
                 graph.edges.push((slots + classes) as u32 + unit);
             }
             graph.end_node();
@@ -340,14 +341,9 @@ impl<'a> Rounds<'a> {
             graph.end_node();
         }
         for output in &self.outputs {
-            graph.edges.extend(output.reads.iter().map(|read| {
-                // Class reads use descending indices to avoid collisions with slot reads.
-                let class = project.class_reading(0) - read;
-                match (class as usize) < classes {
-                    true => slots as u32 + class,
-                    false => *read,
-                }
-            }));
+            graph
+                .edges
+                .extend(output.reads.iter().map(|read| self.read_node(*read)));
             graph.end_node();
         }
         let is_left = budget.spend(graph.size());
