@@ -97,6 +97,7 @@ pub struct Tree {
     pub(crate) nodes: Box<[Record]>,
     lines: LineStarts,
     pub(crate) parser_gave_up: bool,
+    has_lent_fields: bool,
 }
 
 impl fmt::Debug for Tree {
@@ -290,39 +291,43 @@ impl<'tree> Node<'tree> {
     /// aliased hidden rule. An `ERROR` node exposes no fields through this lookup.
     #[must_use]
     pub fn child_by_field_name(&self, name: &str) -> Option<Self> {
-        let field = self.field_id_for_name(name);
-        if field == 0 {
-            return None;
-        }
-        self.child_by_field_id(field)
+        self.child_by_field(|node| node.field_name() == Some(name))
     }
 
     pub(crate) fn child_by_field_id(&self, field: FieldId) -> Option<Self> {
-        let is_listed =
-            |node: &Self| node.info().field() == field && !node.info().has(Info::FIELD_IS_UNLISTED);
-        // A child lends its own fields, and not those that only its children lend to it.
-        let is_lent = |node: &Self| is_listed(node) && node.info().has(Info::FIELD_IS_LENT);
-        let lends = |node: &Self| node.children().any(|child| is_lent(&child));
+        self.child_by_field(|node| node.field_id() == field)
+    }
+
+    fn child_by_field(&self, matches: impl Fn(Self) -> bool) -> Option<Self> {
+        let listed = |node: &Self| !node.info().has(Info::FIELD_IS_UNLISTED) && matches(*node);
+        if !self.tree.has_lent_fields {
+            return self.children().find(listed);
+        }
         let mut parent = *self;
-        loop {
-            let found = parent.children().find(|c| is_listed(c) || lends(c))?;
-            if is_listed(&found) {
-                return Some(found);
+        // A child lends its own fields, and not those that only its children lend to it.
+        'search: loop {
+            for child in parent.children() {
+                if listed(&child) {
+                    return Some(child);
+                }
+                if child
+                    .children()
+                    .any(|node| node.info().has(Info::FIELD_IS_LENT) && listed(&node))
+                {
+                    parent = child;
+                    continue 'search;
+                }
             }
-            parent = found;
+            return None;
         }
     }
 
     /// Filters direct children by [`Node::field_name`]. Hidden rules can make
     /// the first result differ from [`Node::child_by_field_name`].
     pub fn children_by_field_name(&self, name: &str) -> impl Iterator<Item = Self> + use<'tree> {
-        let field = self.field_id_for_name(name);
+        let field = field_id_for_name(self.tree.language.tables, name.as_bytes());
         self.children()
             .filter(move |child| field != 0 && child.field_id() == field)
-    }
-
-    fn field_id_for_name(&self, name: &str) -> FieldId {
-        field_id_for_name(self.tree.language.tables, name.as_bytes())
     }
 
     pub(crate) fn next_sibling(&self) -> Option<Self> {
@@ -510,6 +515,7 @@ impl Builder {
         lines: LineStarts,
     ) -> Tree {
         let count = arena.totals(root).node_count as usize;
+        let mut has_lent_fields = false;
         let mut nodes: Vec<Record> = Vec::with_capacity(count);
         nodes.push(self.record(arena, root, arena.symbol(root), (0, 0), 0));
         self.frames.push(Frame {
@@ -566,6 +572,7 @@ impl Builder {
                             field |= Info::FIELD_IS_UNLISTED;
                         }
                         if lent & 1 << own != 0 {
+                            has_lent_fields = true;
                             field |= Info::FIELD_IS_LENT;
                         }
                         inherited = inherited & !FIELD_MASK | field;
@@ -601,6 +608,7 @@ impl Builder {
             nodes: nodes.into_boxed_slice(),
             lines,
             parser_gave_up: false,
+            has_lent_fields,
         }
     }
 
