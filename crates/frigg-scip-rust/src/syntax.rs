@@ -343,7 +343,13 @@ fn find_deep(tree: &Tree) -> Vec<Node<'_>> {
             None => {
                 around.pop();
             }
-            Some(node) if around.len() < MAX_DEPTH => around.push(node.children()),
+            Some(node) if around.len() < MAX_DEPTH => {
+                // The subtree count includes this node. Even a chain needs one more
+                // node per remaining level to reach the cutoff.
+                if node.descendants().len() > MAX_DEPTH - around.len() {
+                    around.push(node.children());
+                }
+            }
             // Exclude the two-byte placeholders even though they have children.
             Some(node) if node.children().next().is_some() && node.byte_range().len() > 2 => {
                 deep.push(node);
