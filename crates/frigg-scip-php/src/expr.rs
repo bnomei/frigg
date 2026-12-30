@@ -6,7 +6,7 @@ use frigg_scip::Name;
 use frigg_syntax::Node;
 use smallvec::SmallVec;
 
-use crate::body::Body;
+use crate::body::{Body, Rebindings};
 use crate::call::{Argument, Callee, add_own};
 use crate::facts::{Declares, Space};
 use crate::flow::{ANY_PROPERTY, Flow};
@@ -351,7 +351,7 @@ impl<'v> Body<'v, '_, '_> {
                 let ty = right.map_or(Ty::Unknown, |right| self.expr(right));
                 if let (Some(left), Some(right)) = (node.field("left"), right) {
                     self.refer([(left, false), (right, false)]);
-                    self.assign_place(left, ty.clone(), true);
+                    self.assign_place(left, ty.clone(), true, None);
                 }
                 ty
             }
@@ -473,14 +473,23 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     pub(crate) fn assign(&mut self, node: Node<'_>, ty: Ty) {
-        self.assign_place(node, ty, false);
+        self.assign_place(node, ty, false, None);
     }
 
     /// Rebinding a reference must not propagate the new value to its former aliases.
-    fn assign_place(&mut self, node: Node<'_>, ty: Ty, is_reference: bool) {
+    pub(crate) fn assign_place(
+        &mut self,
+        node: Node<'_>,
+        ty: Ty,
+        is_reference: bool,
+        previous: Option<&mut Rebindings>,
+    ) {
         match node.k() {
             Kind::VariableName => {
                 if let Some(name) = variable(node, self.source) {
+                    if let Some(previous) = previous {
+                        self.rebind(name, previous);
+                    }
                     let ty = self.write(node, name, ty);
                     if !is_reference {
                         self.change_others(name, &ty);
@@ -491,7 +500,8 @@ impl<'v> Body<'v, '_, '_> {
                 if let Some(inner) = node.parts().into_iter().next() {
                     let is_reference = is_reference || node.k() == Kind::ByRef;
                     let budget = self.view.budget;
-                    let assigned = budget.deeper(|| self.assign_place(inner, ty, is_reference));
+                    let assigned =
+                        budget.deeper(|| self.assign_place(inner, ty, is_reference, previous));
                     if assigned.is_none() {
                         self.skip(inner);
                     }
@@ -499,7 +509,7 @@ impl<'v> Body<'v, '_, '_> {
             }
             Kind::ListLiteral | Kind::ArrayCreation => {
                 self.frame.hints.clear();
-                self.assign_list(node, &ty);
+                self.assign_list(node, &ty, previous);
             }
             Kind::Subscript => {
                 self.frame.hints.clear();
@@ -556,7 +566,7 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    fn assign_list(&mut self, node: Node<'_>, ty: &Ty) {
+    fn assign_list(&mut self, node: Node<'_>, ty: &Ty, mut previous: Option<&mut Rebindings>) {
         let is_list = node.k() == Kind::ListLiteral;
         let mut position = 0;
         let mut key = None::<Node<'_>>;
@@ -593,7 +603,7 @@ impl<'v> Body<'v, '_, '_> {
             if self
                 .view
                 .budget
-                .deeper(|| self.assign(value, element))
+                .deeper(|| self.assign_place(value, element, false, previous.as_deref_mut()))
                 .is_none()
             {
                 self.skip(value);
@@ -1074,7 +1084,7 @@ impl<'v> Body<'v, '_, '_> {
             return self.expr(place);
         }
         self.lose(place);
-        self.assign_place(place, Ty::Unknown, true);
+        self.assign_place(place, Ty::Unknown, true, None);
         Ty::Unknown
     }
 

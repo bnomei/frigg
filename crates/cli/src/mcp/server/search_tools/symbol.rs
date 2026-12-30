@@ -1,9 +1,12 @@
 //! `search_symbol` ranks full names, prefixes, and substring matches across repository corpora.
 
 use super::*;
+use crate::indexer::SymbolKind;
+use crate::languages::blood_native_alias;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{
-    ResultCompleteness, ResultIncompleteReason, ResultTruncationReason, ResultUnit,
+    NextActionRole, NextActionTarget, ResultCompleteness, ResultIncompleteReason,
+    ResultTruncationReason, ResultUnit, SearchPatternType, canonical_next_action,
 };
 use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
@@ -130,7 +133,7 @@ impl FriggMcpServer {
                         }
                     }
                     let total_symbols = ranked_matches.len();
-                    let recovery = if total_symbols == 0 && files.has_candidates() {
+                    let mut recovery = if total_symbols == 0 && files.has_candidates() {
                         if path_class_filter == SearchSymbolPathClass::Runtime
                             && path_regex.is_none()
                         {
@@ -147,6 +150,42 @@ impl FriggMcpServer {
                     } else {
                         RecoveryFields::default()
                     };
+                    let mut page = ranked_matches.iter().skip(resume_offset).take(limit);
+                    // Read at most one service file, and only for an exact name on this page.
+                    let leaf = query.rsplit('.').next().unwrap_or_default();
+                    if let Some((corpus, service, method)) = page.find_map(|row| {
+                        let method = row.symbol();
+                        if method.language != SymbolLanguage::Blood
+                            || method.kind != SymbolKind::Method
+                            || method.name != leaf
+                        {
+                            return None;
+                        }
+                        let corpus = row.corpus;
+                        let service = &corpus.symbols
+                            [corpus.container_symbol_index_by_index[row.symbol_index]?];
+                        (service.kind == SymbolKind::Interface).then_some((corpus, service, method))
+                    }) && let Some(source) = corpus.source_within_root(&method.path)
+                        && let Some(alias) = blood_native_alias(&source, service, method)
+                    {
+                        recovery.next_actions.push(canonical_next_action(
+                            "blood-native-alias",
+                            NextActionRole::VerifyExact,
+                            0,
+                            NextActionTarget::SearchText(SearchTextParams {
+                                query: alias.to_owned(),
+                                repository_id: Some(corpus.repository_id.clone()),
+                                pattern_type: Some(SearchPatternType::Literal),
+                                word: Some(true),
+                                case_sensitive: Some(true),
+                                ..Default::default()
+                            }),
+                            format!(
+                                "search this repository for the native name declared by {}.{}",
+                                service.name, method.name
+                            ),
+                        ));
+                    }
                     let matches = ranked_matches
                         .into_iter()
                         .skip(resume_offset)

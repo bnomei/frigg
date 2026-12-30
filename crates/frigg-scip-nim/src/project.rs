@@ -319,7 +319,6 @@ fn is_same(earlier: &Item, later: &Item) -> bool {
         (What::Type(one), What::Type(other)) => {
             earlier.excludes(later) && earlier.generics == later.generics && one == other
         }
-        (What::Variable { .. }, What::Variable { .. }) => earlier.excludes(later),
         _ => false,
     }
 }
@@ -372,11 +371,13 @@ fn keys(facts: &Facts, module: Key, symbols: &mut Symbols, budget: &Budget) -> V
             Some((_, key)) => *key,
             None => symbols.add(module, suffix(&item.what), &item.name.text),
         };
-        let is_open = match &item.what {
-            What::Routine(routine) => !routine.has_body,
-            _ => false,
+        let can_share = match &item.what {
+            What::Routine(routine) => !routine.has_body || !item.branches.is_empty(),
+            What::Type(_) => !item.branches.is_empty(),
+            // Even identical lowered types can hide different initializers.
+            What::Variable { .. } => false,
         };
-        if is_open || !item.branches.is_empty() {
+        if can_share {
             known.push((item, own));
         }
         // Several field names can refer to the same tuple.

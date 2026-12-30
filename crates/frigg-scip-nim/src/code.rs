@@ -7,7 +7,7 @@ use std::sync::Arc;
 use frigg_scip::{Name, SymbolKind};
 use frigg_syntax::Node;
 
-use crate::engine::{Again, Binding, DeclRef, Defined, Engine, Frame, Mention};
+use crate::engine::{Again, Binding, DeclRef, Defined, Engine, Frame, Guard, Mention};
 use crate::facts::{Body, Branch, Facts, Generic, Item, RoutineKind, What, name_of};
 use crate::lower::{Lower, PRAGMAS, count_of_all, has_pragma, list, plain_path, routine_kind};
 use crate::project::{Answer, Question, address};
@@ -253,6 +253,11 @@ impl<'a, 'p> Engine<'a, 'p> {
                 {
                     self.infer(decl.id, ty);
                 }
+                if !self.branches.is_empty() {
+                    self.read_items.insert(decl.id);
+                } else if section == Kind::Const && self.macros == 0 {
+                    self.constants.insert(decl.id);
+                }
                 self.found_items.push(decl);
                 self.bind_decl(DeclRef::Project(decl));
                 continue;
@@ -330,7 +335,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         {
             match self.item(name) {
                 Some((_, decl)) => {
-                    self.read_types.insert(decl.id);
+                    self.read_items.insert(decl.id);
                     self.found_items.push(decl);
                     self.bind_decl(DeclRef::Project(decl));
                 }
@@ -694,14 +699,24 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Only the built-in `defined(symbol)` tests the same flag across scopes.
-    fn defined_symbol(&mut self, when: Node<'_>) -> Option<Name> {
+    /// Repeated syntax alone is not proof: a name may be shadowed or call a template.
+    fn guard(&mut self, when: Node<'_>) -> Option<Guard> {
         if !self.branches.is_empty() || self.again != Again::Never || self.macros != 0 {
             return None;
         }
-        let condition = when
-            .field("condition")
-            .filter(|part| part.k() == Kind::Call)?;
+        let condition = when.field("condition")?;
+        if condition.k() == Kind::Identifier {
+            let found = self.candidates(self.name_in(condition), false);
+            return match found.all.as_slice() {
+                [(1, decl)] if found.maybe.is_empty() && self.constants.contains(&decl.id) => {
+                    Some(Guard::Constant(decl.id))
+                }
+                _ => None,
+            };
+        }
+        if condition.k() != Kind::Call {
+            return None;
+        }
         let function = condition.field("function")?;
         if function.k() != Kind::Identifier || function.text(self.text) != "defined" {
             return None;
@@ -714,7 +729,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         let found = self.candidates(Name::of("defined"), true);
         match found.all.as_slice() {
             [(_, decl)] if decl.is_library && !found.is_open && !found.is_behind => {
-                Some(self.name_in(symbol))
+                Some(Guard::Defined(self.name_in(symbol)))
             }
             _ => None,
         }
@@ -728,8 +743,8 @@ impl<'a, 'p> Engine<'a, 'p> {
         };
         self.whens += 1;
         let around = self.branches.clone();
-        if let Some(symbol) = self.defined_symbol(node) {
-            self.guards.insert(when, symbol);
+        if let Some(guard) = self.guard(node) {
+            self.guards.insert(when, guard);
         }
         let mut found = Ty::Unknown;
         let (mut alternative, count) = (0, count_of_all(node));

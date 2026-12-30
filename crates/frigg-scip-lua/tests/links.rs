@@ -475,12 +475,19 @@ end
 7: @class/LuaParser.Ast#version. ?jit"
     );
     // Starting at the field declaration must find both the read and the argument key.
-    let document = &run.documents["parser/init.lua"];
+    assert_eq!(
+        field_references(&run, "parser/init.lua", 6),
+        [("main.lua", 5, 9), ("parser/init.lua", 12, 15)]
+    );
+}
+
+fn field_references<'a>(run: &'a Run, path: &str, line: u32) -> Vec<(&'a str, u32, u32)> {
+    let document = &run.documents[path];
     let field = document
         .occurrences
         .iter()
-        .find(|o| o.is_definition && o.place.start_line + 1 == 6)
-        .expect("jit field");
+        .find(|o| o.is_definition && o.place.start_line + 1 == line)
+        .expect("field definition");
     let symbol = &document.symbols[field.symbol as usize];
     let mut references = Vec::new();
     for (path, document) in &run.documents {
@@ -494,10 +501,405 @@ end
             }
         }
     }
-    assert_eq!(
-        references,
-        [("main.lua", 5, 9), ("parser/init.lua", 12, 15)]
+    references
+}
+
+#[test]
+fn string_index_calls_use_the_declared_input_unless_a_named_field_wins() {
+    let args = "\
+---@class SpawnArgs
+---@field with_paths string[]?
+---@class OtherArgs
+---@field with_paths string[]
+---@class Result
+---@field title string
+
+---@param opts SpawnArgs
+local function spawn(opts)
+  if opts.with_paths then print(opts.with_paths) end
+end
+";
+    let commands = "\
+---@class Commands
+---@field strict_mode boolean
+---@field [string] async fun(opts: SpawnArgs): Result
+---@field specific fun(opts: OtherArgs): Result
+local Commands = {}
+function Commands.existing(opts) end
+";
+    let main = "\
+---@class Context
+---@field spawn Commands
+local Context = {}
+function Context:run()
+  pcall(function()
+    self.spawn.python { '-c', with_paths = {}, title = 'local' }
+    if self.spawn.strict_mode then return end
+  end)
+  self.spawn['lua']({ with_paths = {} })
+  self.spawn.specific { with_paths = {} }
+  self.spawn.strict_mode { with_paths = {} }
+  self.spawn.existing { with_paths = {} }
+  self.spawn:python { with_paths = {} }
+  self.spawn.python(nil, { with_paths = {} })
+  vim.notify('hello', nil, { title = 'other', with_paths = {} })
+  self.spawn[1] { with_paths = {} }
+  self.spawn[key] { with_paths = {} }
+end
+";
+    let run = resolve(&[
+        ("args.lua", args),
+        ("commands.lua", commands),
+        ("main.lua", main),
+    ]);
+    let links = names(&run, "main.lua");
+    assert!(
+        links.contains("6: @class/Context#spawn. @class/SpawnArgs#with_paths."),
+        "{links}"
     );
+    assert_eq!(
+        field_references(&run, "args.lua", 2),
+        [
+            ("args.lua", 10, 11),
+            ("args.lua", 10, 38),
+            ("main.lua", 6, 31),
+            ("main.lua", 9, 23),
+        ]
+    );
+    assert_eq!(
+        field_references(&run, "args.lua", 4),
+        [("main.lua", 10, 25)]
+    );
+    assert_eq!(
+        field_references(&run, "commands.lua", 2),
+        [("main.lua", 7, 19), ("main.lua", 11, 14)]
+    );
+    assert!(field_references(&run, "args.lua", 6).is_empty());
+    let own = |name| {
+        run.documents["main.lua"]
+            .declarations
+            .iter()
+            .filter(|d| d.name == name)
+            .count()
+    };
+    assert_eq!(own("title"), 2);
+    assert_eq!(own("with_paths"), 7);
+}
+
+#[test]
+fn an_index_signature_must_be_unambiguous_and_accept_string_keys() {
+    let main = "\
+---@class Args
+---@field flag boolean
+---@class Other
+---@field flag boolean
+---@type Commands
+local commands
+commands.run { flag = true }
+";
+    for fields in [
+        "---@field [integer] fun(opts: Args)",
+        "---@field ['other'] fun(opts: Args)",
+        "---@field [string] fun(opts: Args|Other)",
+        "---@field [string] fun(opts: Args|unknown)",
+        "---@field [string] fun(opts: Args)\n---@class Args",
+        "---@field [string] fun(opts: Args)\nlocal Commands = {}\nCommands[key] = function() end",
+        "---@field [string] fun(opts: Args)\n---@field [string] fun(opts: Other)",
+        "---@field [string] fun(opts: Args)\n---@field [string] boolean",
+        "---@field [string] fun(opts: Args)\n---@field run boolean",
+        "---@field [string] fun(opts: Args)\n---@field run fun(opts: Other)\n---@field run boolean",
+    ] {
+        let commands = format!("---@class Commands\n{fields}\n");
+        let run = resolve(&[("commands.lua", &commands), ("main.lua", main)]);
+        let doc = &run.documents["main.lua"];
+        assert_eq!(
+            doc.declarations.iter().filter(|d| d.name == "flag").count(),
+            3,
+            "{fields}: {doc}"
+        );
+    }
+}
+
+#[test]
+fn nested_literal_keys_follow_only_declared_field_types() {
+    let types = "\
+---@class Source
+---@field version_overrides? string[]
+---@class Spec
+---@field source Source
+---@class Other
+---@field version_overrides string[]
+";
+    let compiler = "\
+local M = {}
+---@param spec Spec
+function M.parse(spec)
+    local source = spec.source
+    print(source.version_overrides)
+    return dissoc('version_overrides', source)
+end
+return M
+";
+    let spec = "\
+local compiler = require 'compiler'
+compiler.parse { source = { version_overrides = {} } }
+compiler.parse { ['source'] = ({ version_overrides = {} }) }
+compiler.parse { unrelated = { version_overrides = {} } }
+compiler.parse { [key] = { version_overrides = {} } }
+compiler.parse { source = wrap { version_overrides = {} } }
+check { source = { version_overrides = {} } }
+compiler.parse {
+    ---@type Other
+    source = { version_overrides = {} },
+}
+";
+    let path = "tests/release_spec.lua";
+    let files = |types: &str| {
+        texts(&[
+            ("types.lua", types),
+            ("compiler.lua", compiler),
+            (path, spec),
+        ])
+    };
+    let before = run(&Lua, &files(types), None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert_eq!(
+        field_references(&before, "types.lua", 2),
+        [("compiler.lua", 5, 18), (path, 2, 29), (path, 3, 34)]
+    );
+    assert_eq!(field_references(&before, "types.lua", 6), [(path, 10, 16)]);
+    // Changing only the declaration must detach both unchanged nested keys.
+    for ty in ["Source | Other", "Source | unknown", "unknown"] {
+        let edited = files(&types.replace("source Source", &format!("source {ty}")));
+        let after = run(&Lua, &edited, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        assert!(field_references(&after, "types.lua", 2).is_empty(), "{ty}");
+        assert_eq!(field_references(&after, "types.lua", 6), [(path, 10, 16)]);
+        assert_eq!(after.documents, run(&Lua, &edited, None).documents);
+    }
+}
+
+#[test]
+fn nested_keys_require_a_unique_annotation_at_each_step() {
+    let main = "\
+---@class Leaf
+---@field flag boolean
+---@type Leaf
+local value = {}
+---@class Root
+---@field child { nested: Leaf }
+---@field duplicate Leaf
+---@field duplicate Leaf
+local defaults = {
+    inferred = value,
+    ---@type Leaf
+    typed = {},
+}
+---@class Other
+---@field duplicate Leaf
+---@param opts Root | Other
+local function setup(opts) end
+setup { child = { nested = { flag = true } } }
+setup { duplicate = { flag = true } }
+---@type Root
+local opts = {
+    child = { nested = { flag = true } },
+    duplicate = { flag = true },
+    inferred = { flag = true },
+    typed = { flag = true },
+}
+---@param rows Root[]
+local function many(rows) end
+many { { child = { nested = { flag = true } } } }
+";
+    let run = resolve(&[("main.lua", main)]);
+    assert_eq!(
+        field_references(&run, "main.lua", 2),
+        [
+            ("main.lua", 18, 30),
+            ("main.lua", 22, 26),
+            ("main.lua", 29, 31),
+        ]
+    );
+}
+
+#[test]
+fn union_argument_keys_need_one_declared_field_and_no_unknown_arms() {
+    let sources = "\
+---@class Source
+---@class Asset
+---@class Release : Source
+---@field asset Asset | Asset[]
+---@field shared string
+---@class Build : Source
+---@field build string
+---@field shared string
+
+---@class ParsedRelease
+local parsed = {
+    asset = {}
+}
+---@class ParsedBuild
+local built = { build = true }
+";
+    let github = "\
+local M = {}
+---@param source Release | Build
+function M.parse(source)
+    if source.asset then return true end
+end
+---@param source ParsedRelease | ParsedBuild
+function M.install(source)
+    if source.asset then return true end
+end
+---@param source Release | Build | unknown
+function M.open(source) end
+---@param source Release | Missing
+function M.external(source) end
+---@param source Release | ParsedRelease
+function M.mixed(source) end
+return M
+";
+    let spec = "\
+local github = require 'github'
+check(success { asset = {} }, github.parse({
+    asset = {},
+    shared = 'one',
+}))
+check(success { asset = {} }, github.parse({
+    asset = { {} },
+}))
+github.parse { build = 'local' }
+github.open { asset = {} }
+github.external { asset = {} }
+github.mixed { asset = {} }
+github.install { asset = {} }
+";
+    let run = resolve(&[
+        ("sources.lua", sources),
+        ("github/init.lua", github),
+        ("tests/release_spec.lua", spec),
+    ]);
+    assert_eq!(
+        field_references(&run, "sources.lua", 4),
+        [
+            ("github/init.lua", 4, 15),
+            ("tests/release_spec.lua", 3, 5),
+            ("tests/release_spec.lua", 7, 5),
+        ]
+    );
+    assert_eq!(
+        field_references(&run, "sources.lua", 7),
+        [("tests/release_spec.lua", 9, 16)]
+    );
+    assert_eq!(
+        field_references(&run, "sources.lua", 12),
+        [("github/init.lua", 8, 15)]
+    );
+    // The expected outputs, ambiguous key and last four calls keep their own keys.
+    let keys = &run.documents["tests/release_spec.lua"].declarations;
+    assert_eq!(keys.iter().filter(|d| d.name == "asset").count(), 6);
+    assert_eq!(keys.iter().filter(|d| d.name == "shared").count(), 1);
+}
+
+#[test]
+fn list_argument_keys_refer_to_the_element_fields_across_files() {
+    let common = "\
+local M = {}
+---@class DownloadItem
+---@field download_url string
+---@field out_file string
+
+---@param ctx table
+---@param downloads DownloadItem[]
+function M.download_files(ctx, downloads)
+    for _, item in ipairs(downloads) do
+        print(item.out_file, item.download_url)
+    end
+end
+return M
+";
+    let spec = "\
+local common = require 'common'
+local other = { out_file = 'x', download_url = 'X' }
+assert.same({ { out_file = 'x', download_url = 'X' } }, result)
+common.download_files(ctx, {
+    { out_file = 'a', download_url = 'A' },
+    { out_file = 'b', download_url = 'B' },
+})
+common.download_files(ctx, {
+    { out_file = 'c', download_url = 'C' },
+    { out_file = 'd', download_url = 'D' },
+    { out_file = 'e', download_url = 'E' },
+})
+";
+    let path = "tests/common_spec.lua";
+    let run = resolve(&[("common.lua", common), (path, spec)]);
+    // Removing only the parameter annotation must invalidate the unchanged caller.
+    let untyped = common.replace("---@param downloads DownloadItem[]\n", "");
+    let edited = texts(&[("common.lua", &untyped), (path, spec)]);
+    let next = check::run(&Lua, &edited, Some(&run));
+    assert_eq!(next.summary.unfinished, 0);
+    for (name, line, read, key) in [("out_file", 4, 20, 7), ("download_url", 3, 35, 23)] {
+        assert_eq!(
+            field_references(&run, "common.lua", line),
+            [
+                ("common.lua", 10, read),
+                (path, 5, key),
+                (path, 6, key),
+                (path, 9, key),
+                (path, 10, key),
+                (path, 11, key),
+            ]
+        );
+        let own = |run: &Run| {
+            run.documents[path]
+                .declarations
+                .iter()
+                .filter(|d| d.name == name)
+                .count()
+        };
+        assert_eq!(own(&run), 2);
+        assert_eq!(own(&next), 7);
+    }
+}
+
+#[test]
+fn only_direct_list_literals_with_an_unambiguous_element_field_link() {
+    let main = "\
+---@class Item
+---@field label string
+---@class Other
+---@field label string
+
+local M = {}
+---@param rows Item[]
+function M:send(rows) end
+---@param rows Item[] | Other[]
+local function either(rows) end
+---@param rows (Item | Other)[]
+local function mixed(rows) end
+---@param rows (Item | unknown)[]
+local function open(rows) end
+local row = { label = 'local' }
+M:send {
+    { label = 'direct' },
+    row,
+    named = { label = 'named' },
+    [index] = { label = 'computed' },
+    wrap({ label = 'wrapped' }),
+    { { label = 'nested' } },
+}
+M:send(nil, { { label = 'wrong position' } })
+either { { label = 'either' } }
+mixed { { label = 'shared' } }
+open { { label = 'unknown' } }
+";
+    let run = resolve(&[("main.lua", main)]);
+    assert_eq!(field_references(&run, "main.lua", 2), [("main.lua", 17, 7)]);
+    assert!(field_references(&run, "main.lua", 4).is_empty());
+    let keys = &run.documents["main.lua"].declarations;
+    assert_eq!(keys.iter().filter(|d| d.name == "label").count(), 11);
 }
 
 #[test]
@@ -738,6 +1140,172 @@ print(product.flag)
     let flags = document.declarations.iter().filter(|d| d.name == "flag");
     assert_eq!(flags.count(), 10, "{names}");
     assert!(names.ends_with("32: ?flag"), "{names}");
+}
+
+#[test]
+fn typed_module_functions_implement_their_fields_without_sharing_a_definition() {
+    let types = "\
+---@class NpmProvider
+---@field get_all_versions? async fun(pkg: string): Result
+---@class PyPiProvider
+---@field get_all_versions? async fun(pkg: string): Result
+---@class Provider
+---@field npm? NpmProvider
+---@field pypi? PyPiProvider
+";
+    let mut files = texts(&[
+        ("types.lua", types),
+        (
+            "client.lua",
+            "---@type NpmProvider\nreturn { get_all_versions = function(pkg) end }",
+        ),
+        (
+            "pypi.lua",
+            "local function get_all_versions(pkg) end\n---@type PyPiProvider\nreturn { get_all_versions = get_all_versions }",
+        ),
+        (
+            "registry.lua",
+            "\
+---@type Provider
+return {
+    npm = { get_all_versions = function(pkg) end },
+    pypi = { get_all_versions = function(pkg) end },
+}",
+        ),
+        (
+            "other.lua",
+            "return { get_all_versions = function(pkg) end }",
+        ),
+        (
+            "main.lua",
+            "require('client').get_all_versions()\nrequire('registry').npm.get_all_versions()",
+        ),
+    ]);
+    let before = run(&Lua, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    let method = |snapshot: &Run, path: &str, index: usize| {
+        let doc = &snapshot.documents[path];
+        let mut methods = doc
+            .declarations
+            .iter()
+            .filter(|d| d.name == "get_all_versions");
+        let method = methods.nth(index).expect("function definition");
+        let symbol = |id: u32| doc.symbols[id as usize].clone();
+        let targets = method
+            .implements
+            .iter()
+            .copied()
+            .map(symbol)
+            .collect::<Vec<_>>();
+        (symbol(method.symbol), targets)
+    };
+    let npm = method(&before, "types.lua", 0).0;
+    let pypi = method(&before, "types.lua", 1).0;
+    let client = method(&before, "client.lua", 0);
+    let registry = method(&before, "registry.lua", 0);
+    assert_ne!(npm, pypi);
+    assert_eq!(client.1, registry.1);
+    assert_eq!(registry.1, [npm]);
+    let exported = method(&before, "pypi.lua", 0);
+    let local = method(&before, "pypi.lua", 1);
+    assert_ne!(exported.0, local.0);
+    assert!(local.1.is_empty());
+    assert_eq!(exported.1, method(&before, "registry.lua", 1).1);
+    assert_eq!(exported.1, [pypi]);
+    assert!(method(&before, "other.lua", 0).1.is_empty());
+    assert_ne!(client.0, registry.0);
+    let main = &before.documents["main.lua"];
+    for (line, target) in [(0, client.0), (1, registry.0)] {
+        let call = main
+            .occurrences
+            .iter()
+            .rev()
+            .find(|o| o.place.start_line == line)
+            .expect("call");
+        assert_eq!(main.symbols[call.symbol as usize], target);
+    }
+
+    // Only the contract changed. Its ambiguous field no longer constrains the nested table.
+    files.insert(
+        "types.lua".into(),
+        types.replace("npm? NpmProvider", "npm? NpmProvider|PyPiProvider"),
+    );
+    let edited = run(&Lua, &files, Some(&before));
+    assert!(method(&edited, "registry.lua", 0).1.is_empty());
+    assert_eq!(edited.documents, run(&Lua, &files, None).documents);
+}
+
+#[test]
+fn a_return_annotation_links_callback_keys_independently_of_the_typed_list() {
+    let common = "\
+---@class DownloadItem
+---@field download_url string
+---@field out_file string
+";
+    let download = "\
+---@type DownloadItem[]
+local downloads = map(function(pair)
+    ---@type DownloadItem
+    return {
+        out_file = pair[1],
+        download_url = pair[2],
+    }
+end, pairs)
+local item = downloads[1]
+print(item.out_file, item.download_url)
+";
+    let path = "download.lua";
+    let before = resolve(&[("common.lua", common), (path, download)]);
+    let untyped = download.replace("---@type DownloadItem\n", "\n");
+    let files = texts(&[("common.lua", common), (path, &untyped)]);
+    let after = run(&Lua, &files, Some(&before));
+    assert_eq!(after.summary.unfinished, 0);
+    for (field, key, read) in [(3, 5, 12), (2, 6, 27)] {
+        assert_eq!(
+            field_references(&before, "common.lua", field),
+            [(path, key, 9), (path, 10, read)]
+        );
+        assert_eq!(
+            field_references(&after, "common.lua", field),
+            [(path, 10, read)]
+        );
+    }
+}
+
+#[test]
+fn a_statement_type_only_constrains_the_matching_return_literal() {
+    let text = "\
+---@class First
+---@field name string
+---@class Second
+---@field name string
+
+---@return First|Second, Second
+local function pair(flag)
+    if flag then
+        ---@type First
+        return { name = 'a' }, { name = 'b' }
+    end
+    return { name = 'c' }, { name = 'd' }
+end
+local function other(flag)
+    if flag then
+        ---@type First|Second
+        return { name = 'ambiguous' }
+    end
+    ---@type First
+    return wrap({ name = 'wrapped' }), { name = 'extra' }
+end
+";
+    let run = resolve(&[("main.lua", text)]);
+    assert_eq!(
+        field_references(&run, "main.lua", 2),
+        [("main.lua", 10, 18)]
+    );
+    assert_eq!(
+        field_references(&run, "main.lua", 4),
+        [("main.lua", 10, 34), ("main.lua", 12, 30)]
+    );
 }
 
 #[test]

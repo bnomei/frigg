@@ -557,6 +557,69 @@ fn a_name_is_what_was_assigned_on_the_way_to_it() {
 }
 
 #[test]
+fn a_factory_choice_is_not_a_reference_to_each_implementation() {
+    check(
+        &[
+            (
+                "provider.py",
+                "class Provider:\n\
+                 \x20   def upload(self): pass\n\
+                 \x20   def shared(self): pass\n\
+                 class Local(Provider):\n\
+                 \x20   @staticmethod\n\
+                 \x20   def upload(): pass\n\
+                 class Remote(Provider):\n\
+                 \x20   def upload(self): Local.<<upload>>()\n\
+                 class Cloud(Provider):\n\
+                 \x20   def upload(self): pass\n\
+                 class Archive(Provider):\n\
+                 \x20   def upload(self): pass\n\
+                 def choose(kind: str):\n\
+                 \x20   if kind == 'local': store = Local()\n\
+                 \x20   elif kind == 'remote': store = Remote()\n\
+                 \x20   elif kind == 'cloud': store = Cloud()\n\
+                 \x20   elif kind == 'archive': store = Archive()\n\
+                 \x20   else: raise ValueError(kind)\n\
+                 \x20   return store\n\
+                 store = choose(setting)\n",
+            ),
+            (
+                "use.py",
+                "from provider import store, Local\n\
+                 def send():\n\
+                 \x20   submit(<<store>>.<<upload>>)\n\
+                 \x20   store.<<upload>>()\n\
+                 \x20   store.<<shared>>()\n\
+                 \x20   selected = store\n\
+                 \x20   if isinstance(selected, Local): selected.<<upload>>()\n\
+                 \x20   else: selected.<<upload>>()\n",
+            ),
+        ],
+        &[
+            "provider.py/Local#upload().",
+            "provider.py/store.",
+            "?",
+            "?",
+            "provider.py/Provider#shared().",
+            "provider.py/Local#upload().",
+            "?",
+        ],
+    );
+    check_each(&[(
+        "def choose(flag):\n\
+         \x20   if flag: x = A()\n\
+         \x20   else: x = B()\n\
+         \x20   return x\n\
+         def sequential():\n\
+         \x20   x = A(); x.<<run>>()\n\
+         \x20   x = B(); x.<<run>>()\n\
+         \x20   return x\n\
+         choose(flag).<<run>>(); sequential().<<run>>()\n",
+        "A#run(). | B#run(). | ? | B#run().",
+    )]);
+}
+
+#[test]
 fn scopes_follow_the_rules_of_the_language() {
     check(
         &[(
@@ -1870,6 +1933,43 @@ fn a_module_can_have_something_else_under_a_name() {
             "?",
             "patched.py/g().",
         ],
+    );
+}
+
+#[test]
+fn a_restored_test_patch_does_not_replace_a_module_function() {
+    let service = "async def save(): pass\n\
+                   async def safely():\n    await <<save>>()\n";
+    let test = "from service import <<save>>, safely\n\
+                async def test_save(): await <<save>>()\n\
+                async def test_failure():\n\
+                \x20   import service as mod\n\
+                \x20   async def fail(): raise ValueError\n\
+                \x20   saved = mod.save\n\
+                \x20   mod.save = fail\n\
+                \x20   try:\n        await safely()\n\
+                \x20   finally:\n        mod.save = saved\n";
+    check(
+        &[("service.py", service), ("tests/unit/test_save.py", test)],
+        &["service.py/save()."; 3],
+    );
+    // Neither a test path alone nor an unproven restore makes a write safe.
+    for (path, writer) in [
+        ("worker.py", test.to_owned()),
+        ("test_save.py", test.replace("test_failure", "install")),
+        ("test_save.py", test.replace("= saved", "= fail")),
+        (
+            "test_save.py",
+            test.replace("await safely()", "saved = fail"),
+        ),
+    ] {
+        check(&[("service.py", service), (path, &writer)], &["?"; 3]);
+    }
+    // A call through the temporarily changed module must not link to the original.
+    let active = test.replace("await safely()", "await mod.<<save>>()");
+    check(
+        &[("service.py", service), ("test_save.py", &active)],
+        &["?"; 4],
     );
 }
 

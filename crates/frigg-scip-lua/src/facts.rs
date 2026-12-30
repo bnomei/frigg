@@ -61,6 +61,10 @@ stored! {
         Typed(TypeId),
         /// Expected type for a table argument. Position includes implicit `self`.
         Parameter { callee: ExprId, position: u32 },
+        /// Expected element type if the enclosing constructor is a list argument.
+        ParameterElement(TableId),
+        /// Type declared for this key on the enclosing constructor's expected type.
+        ExpectedField { table: TableId, name: Name },
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,10 +235,15 @@ stored! {
         /// Function zero represents the entire file.
         pub(crate) functions: Vec<Function>,
         pub(crate) returns: Vec<Returned>,
+        /// Module table literals paired with the `@type` on their return statement.
+        pub(crate) contracts: Vec<(ExprId, TypeId)>,
         pub(crate) tables: Vec<Table>,
         pub(crate) sets: Vec<Set>,
         pub(crate) types: Vec<Type>,
         pub(crate) type_lists: Vec<u32>,
+        /// Class ID, field name (`NONE` for an index signature), and positional
+        /// input types in `type_lists`. An incompatible index has no inputs.
+        pub(crate) field_parameters: Vec<(u32, Name, List)>,
         pub(crate) classes: Vec<Class>,
         pub(crate) aliases: Vec<Alias>,
         pub(crate) entities: Vec<Entity>,
@@ -341,6 +350,7 @@ impl Facts {
             _ => None,
         });
         let parents = self.classes.iter().map(|class| class.parents);
+        let parameters = self.field_parameters.iter().map(|&(_, _, list)| list);
         self.exprs
             .starts_with(&[Expr::Unknown, Expr::Plain, Expr::Globals])
             && self.types.first() == Some(&Type::Any)
@@ -354,7 +364,13 @@ impl Facts {
                 &mut self.functions.iter().map(|function| function.returns),
                 self.returns.len(),
             )
-            && total(&mut type_parts.chain(parents), self.type_lists.len())
+            && total(
+                &mut type_parts.chain(parents).chain(parameters),
+                self.type_lists.len(),
+            )
+            && self.field_parameters.iter().all(|&(class, field, inputs)| {
+                is_in(class, self.classes.len()) && name(field) && types(inputs)
+            })
             && self.type_lists.iter().all(|id| ty(*id))
             && (0..).zip(&self.exprs).all(|(id, one)| match *one {
                 Expr::Unknown | Expr::Plain | Expr::Globals => id < 3,
@@ -380,6 +396,10 @@ impl Facts {
                 Expr::Either { one, other } => one < id && other < id,
                 Expr::Typed(id) => ty(id),
                 Expr::Parameter { callee, .. } => callee < id,
+                Expr::ParameterElement(table) => is_in(table, self.tables.len()),
+                Expr::ExpectedField { table, name } => {
+                    is_in(table, self.tables.len()) && real_name(name)
+                }
             })
             && self.locals.iter().all(|local| {
                 real_name(local.name)
@@ -399,6 +419,9 @@ impl Facts {
                     && types(function.types)
             })
             && self.returns.iter().all(|returned| expr(returned.value))
+            && self.contracts.iter().all(|&(table, contract)| {
+                matches!(self.exprs.get(table as usize), Some(Expr::Table(_))) && ty(contract)
+            })
             && self.tables.iter().all(|table| {
                 entity(table.entity)
                     && name(table.class)

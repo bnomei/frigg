@@ -6,7 +6,7 @@
 use frigg_scip::{Budget, Source};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::facts::{Facts, ImportedFrom, ItemKind};
+use crate::facts::{Facts, Import, ImportedFrom, ItemKind};
 
 /// Bundled library files occupy the first IDs.
 pub type FileNumber = u32;
@@ -47,6 +47,14 @@ pub struct Programs {
     pub imports: Vec<Vec<Imported>>,
     /// Standard library file IDs, including a local copy if present.
     library: Vec<FileNumber>,
+}
+
+#[derive(Clone, Default)]
+struct Visits {
+    /// Even an incompatible program can reach the file. Zero before the first visit.
+    last: u32,
+    /// Only programs satisfying the file's requirements contribute to lookup.
+    programs: Vec<u32>,
 }
 
 /// Sources of uncertainty shared by files with identical program membership.
@@ -98,7 +106,8 @@ struct Finder<'a> {
     budget: &'a Budget,
     surroundings: Vec<Surroundings>,
     numbers: FxHashMap<Surroundings, u32>,
-    edges: FxHashMap<(FileNumber, u32), Vec<Edge>>,
+    /// `None` if the root does not satisfy a requirement of this file.
+    edges: FxHashMap<(FileNumber, u32), Option<Vec<Edge>>>,
 }
 
 /// The directory of a path, empty or with a `/` at its end.
@@ -106,8 +115,11 @@ fn directory(path: &str) -> &str {
     path.rfind('/').map_or("", |end| &path[..=end])
 }
 
-/// `relative`, seen from a directory. `None` if that is outside of the repository.
+/// A package source relative to its importer. `None` for external sources.
 fn joined(directory: &str, relative: &str) -> Option<String> {
+    if !relative.starts_with(['.', '/']) {
+        return None;
+    }
     let mut parts = directory
         .split('/')
         .filter(|part| !part.is_empty())
@@ -188,9 +200,7 @@ impl<'a> Finder<'a> {
         let mut packages = Vec::new();
         for import in imports {
             if let ImportedFrom::Source(source) = &import.from {
-                let is_path = source.starts_with(['.', '/']);
-                let from = is_path.then(|| joined(own, source)).flatten();
-                packages.push(((*import.path).to_owned(), from));
+                packages.push(((*import.path).to_owned(), joined(own, source)));
             }
         }
         packages.sort();
@@ -274,20 +284,21 @@ impl<'a> Finder<'a> {
         files.skip(self.library_files).filter(is_in_it).collect()
     }
 
-    fn edges(&mut self, file: FileNumber, from: u32) -> &[Edge] {
+    fn edges(&mut self, file: FileNumber, from: u32) -> Option<&[Edge]> {
         if !self.edges.contains_key(&(file, from)) {
             let imports = self.facts(file).map_or(&[][..], |facts| &facts.imports);
             let edges = imports
                 .iter()
-                .map(|import| self.edge(file, from, &import.path, &import.from));
-            let edges = edges.collect::<Vec<_>>();
+                .map(|import| self.edge(file, from, import))
+                .collect();
             self.edges.insert((file, from), edges);
         }
-        &self.edges[&(file, from)]
+        self.edges[&(file, from)].as_deref()
     }
 
-    fn edge(&mut self, file: FileNumber, from: u32, path: &str, kind: &ImportedFrom) -> Edge {
-        let edge = |to| Edge::One(to, from);
+    fn edge(&mut self, file: FileNumber, from: u32, import: &Import) -> Option<Edge> {
+        let (path, kind) = (&*import.path, &import.from);
+        let edge = |to| Some(Edge::One(to, from));
         let path_bytes = path.len() + self.sources[file as usize].path.len();
         let packages = self.surroundings[from as usize].packages.len();
         if !self.budget.spend(path_bytes / 16 + packages + 4) {
@@ -312,16 +323,23 @@ impl<'a> Finder<'a> {
                             .elsewhere(path)
                             .into_iter()
                             .map(|(file, _)| (file, from));
-                        Edge::one_of(found.collect(), surroundings.is_program, from)
+                        Some(Edge::one_of(found.collect(), surroundings.is_program, from))
                     }
                 };
             }
-            (_, Some((_, directory))) => directory.clone(),
-            // Package declarations are required only at the root of a complete program.
-            (ImportedFrom::Source(source), None) => {
-                let is_path = source.starts_with(['.', '/']);
-                is_path.then(|| joined(importer, source)).flatten()
+            (ImportedFrom::Source(source), declared) => {
+                // A sourced import outside the root is a requirement, relative to this file.
+                if !self.budget.spend(source.len() / 16) {
+                    return edge(Imported::Unclear);
+                }
+                let required = joined(importer, source);
+                match declared {
+                    Some((_, directory)) if *directory != required => return None,
+                    None if surroundings.is_program && required.is_some() => return None,
+                    _ => required,
+                }
             }
+            (ImportedFrom::Program, Some((_, directory))) => directory.clone(),
             (ImportedFrom::Program, None) => {
                 if let Some(found) = self.file(&surroundings.directory, path) {
                     return edge(Imported::File(found));
@@ -341,7 +359,8 @@ impl<'a> Finder<'a> {
                     })
                 };
                 if let Some(library) = library {
-                    return Edge::One(Imported::File(library), within(&library_directory));
+                    let from = within(&library_directory);
+                    return Some(Edge::One(Imported::File(library), from));
                 }
                 if KNOWN_PACKAGES.contains(&package) {
                     return edge(Imported::Outside);
@@ -349,7 +368,7 @@ impl<'a> Finder<'a> {
                 let found = elsewhere
                     .into_iter()
                     .map(|(file, around)| (file, within(around)));
-                return Edge::one_of(found.collect(), surroundings.is_program, from);
+                return Some(Edge::one_of(found.collect(), surroundings.is_program, from));
             }
         };
         let Some(directory) = package_directory else {
@@ -370,7 +389,7 @@ impl<'a> Finder<'a> {
             directory,
             ..surroundings
         });
-        Edge::One(to, from_directory)
+        Some(Edge::One(to, from_directory))
     }
 
     fn has_files(&self, directory: &str) -> bool {
@@ -443,9 +462,11 @@ impl Programs {
             library: finder.library(),
         };
         let mut unknown = vec![Unknown::default()];
-        let mut by_file = vec![Vec::new(); sources.len()];
-        by_file[..library_files].fill(vec![LIBRARY]);
-        let mut add = |finder: &mut Finder<'_>, by_file: &mut [Vec<u32>], root, is_program| {
+        let mut by_file = vec![Visits::default(); sources.len()];
+        for file in &mut by_file[..library_files] {
+            file.programs.push(LIBRARY);
+        }
+        let mut add = |finder: &mut Finder<'_>, by_file: &mut [Visits], root, is_program| {
             let start = finder.start(root, is_program);
             // Resolve alternatives as separate programs so only shared targets survive.
             let (mut way, mut ways) = (0, 1);
@@ -473,12 +494,12 @@ impl Programs {
         // Files unreachable from `main` may be fragments of an external program.
         let alone = project
             .clone()
-            .filter(|file| by_file[*file as usize].is_empty());
+            .filter(|file| by_file[*file as usize].last == 0);
         let alone = alone.collect::<Vec<_>>();
         let mut imported = FxHashSet::default();
         for file in &alone {
             let from = finder.start(*file, false);
-            let edges = finder.edges(*file, from).iter();
+            let edges = finder.edges(*file, from).unwrap_or_default().iter();
             imported.extend(edges.filter_map(|edge| match edge.choose(0).0 {
                 Imported::File(to) => (to != *file).then_some(to),
                 _ => None,
@@ -486,13 +507,13 @@ impl Programs {
         }
         for is_first in [true, false] {
             for file in &alone {
-                let is_free = by_file[*file as usize].is_empty();
+                let is_free = by_file[*file as usize].last == 0;
                 if is_free && !(is_first && imported.contains(file)) && !budget.is_spent() {
                     add(&mut finder, &mut by_file, *file, false);
                 }
             }
         }
-        programs.keep_sets(by_file, &unknown);
+        programs.keep_sets(by_file, unknown);
         programs
     }
 
@@ -500,7 +521,7 @@ impl Programs {
     fn follow(
         &mut self,
         finder: &mut Finder<'_>,
-        by_file: &mut [Vec<u32>],
+        by_file: &mut [Visits],
         root: (FileNumber, u32),
         way: usize,
     ) -> (Unknown, usize) {
@@ -508,7 +529,7 @@ impl Programs {
         let mut ways = 1;
         let mut unknown = Unknown::default();
         let mut pending = vec![root];
-        by_file[root.0 as usize].push(program);
+        by_file[root.0 as usize].last = program;
         while let Some((file, from)) = pending.pop() {
             // Charge both the per-file membership and its copy in the interned set.
             if !finder.budget.spend(2) {
@@ -518,8 +539,12 @@ impl Programs {
             unknown.inside |= facts.is_none_or(|facts| facts.can_have_imports);
             unknown.is_damaged |=
                 facts.is_none_or(|facts| facts.can_have_members || !facts.damaged.is_empty());
+            let Some(edges) = finder.edges(file, from) else {
+                unknown.inside = true;
+                continue;
+            };
+            by_file[file as usize].programs.push(program);
             let imports = &mut self.imports[file as usize];
-            let edges = finder.edges(file, from);
             if imports.is_empty() {
                 imports.extend(edges.iter().map(|edge| edge.choose(way).0));
             }
@@ -531,9 +556,9 @@ impl Programs {
                 }
                 match to {
                     Imported::File(to) => {
-                        let programs = &mut by_file[to as usize];
-                        if programs.last() != Some(&program) {
-                            programs.push(program);
+                        let visits = &mut by_file[to as usize];
+                        if visits.last != program {
+                            visits.last = program;
                             pending.push((to, from_directory));
                         }
                     }
@@ -542,15 +567,27 @@ impl Programs {
                     Imported::Unclear => unknown.inside = true,
                 }
             }
-            let count = finder.edges[&(file, from)].len();
+            let count = edges.len();
             _ = finder.budget.spend(count);
         }
         (unknown, ways)
     }
 
-    fn keep_sets(&mut self, by_file: Vec<Vec<u32>>, unknown: &[Unknown]) {
+    fn keep_sets(&mut self, by_file: Vec<Visits>, mut unknown: Vec<Unknown>) {
         let mut numbers = FxHashMap::default();
-        for programs in by_file {
+        for (file, visits) in by_file.into_iter().enumerate() {
+            let mut programs = visits.programs;
+            // Isolate a file reached only by incompatible roots. Treating it as a new
+            // entry point would let it satisfy its own requirements.
+            if programs.is_empty() && visits.last != 0 {
+                programs.push(self.roots.len() as u32);
+                self.roots.push(file as FileNumber);
+                unknown.push(Unknown {
+                    inside: true,
+                    is_part: true,
+                    ..Unknown::default()
+                });
+            }
             let next = self.sets.len() as u32;
             let number = *numbers
                 .entry(programs)

@@ -24,7 +24,7 @@ pub(super) fn hybrid_query_exact_terms(query_text: &str) -> Vec<String> {
     tokens.into_iter().map(|(_, token)| token).collect()
 }
 
-pub(super) fn hybrid_specific_witness_query_terms(query_text: &str) -> Vec<String> {
+pub(crate) fn hybrid_specific_witness_query_terms(query_text: &str) -> Vec<String> {
     const GENERIC_WITNESS_TERMS: &[&str] = &[
         "action",
         "actions",

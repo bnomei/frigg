@@ -681,7 +681,21 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 }
                 (first, first_new) = (end, end_new);
             }
-            self.values[variable as usize] = out.unwrap_or(now);
+            let mut merged = out.unwrap_or(now);
+            // Each surviving arm contributes at most its last write. Keep the receiver
+            // alternatives for narrowing, including when a factory returns this binding.
+            if own_new.len() > 1
+                && let Some(binding) = &mut merged
+            {
+                let atoms = self.types().atoms(binding.ty);
+                let mut instances = atoms
+                    .iter()
+                    .filter(|atom| matches!(atom, Atom::Instance(..)));
+                if instances.nth(1).is_some() {
+                    binding.ty = self.types().union(atoms, true);
+                }
+            }
+            self.values[variable as usize] = merged;
             self.log.push((variable, before));
         }
         self.is_dead = is_dead;

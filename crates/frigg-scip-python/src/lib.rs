@@ -76,7 +76,7 @@ const COMMON_ATTRIBUTES: &str = "\
 
 impl Language for Python {
     const NAME: &'static str = "python";
-    const VERSION: u64 = 7;
+    const VERSION: u64 = 9;
 
     type Facts = code::FileCode;
     type Project = project::Project;
@@ -115,7 +115,7 @@ impl Language for Python {
             return Some(code::FileCode::empty());
         }
         let tree = syntax::parse(text)?;
-        let lowered = lower::lower(text, &tree, budget);
+        let lowered = lower::lower(path, text, &tree, budget);
         // Truncation can hide declarations, so a partial outline is unsafe to reuse.
         (!lowered.is_cut).then(|| slice::outline(&lowered))
     }

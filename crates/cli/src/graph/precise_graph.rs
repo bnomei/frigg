@@ -229,7 +229,8 @@ impl SymbolGraph {
         let is_local = |symbol| is_local_symbol(precise.symbols.parts(symbol)[0]);
         let mut symbols = vec![selected.symbol];
         if !is_definition(selected.roles) {
-            // Union keys, extension imports and variant dispatch can share a source span.
+            // A single span can dispatch to several declarations, including the
+            // inspection hooks for different payloads of a Roc result.
             let labels = precise.symbol_labels[selected.symbol as usize];
             let alternatives = labels.is_some_and(|label| {
                 matches!(
@@ -241,6 +242,7 @@ impl SymbolGraph {
                         "property",
                         Some(SymbolLanguage::TypeScript | SymbolLanguage::Kotlin)
                     ) | ("function", Some(SymbolLanguage::Goose))
+                        | ("method", Some(SymbolLanguage::Roc))
                 )
             });
             let occurrences = precise.occurrences_in(path);
@@ -263,6 +265,17 @@ impl SymbolGraph {
                     && (is_local(other.symbol) != is_local(selected.symbol)
                         || alternatives && precise.symbol_labels[other.symbol as usize] == labels)
                 {
+                    // Calling a destructured TypeScript callback also references its
+                    // returned property. A cursor on the bare name selects the binding.
+                    if is_local(other.symbol)
+                        && SymbolLanguage::TypeScript.matches_path(Path::new(path))
+                        && self.is_file_of_own_index(repository_id, path)
+                    {
+                        return precise
+                            .symbol_record(repository_id, other.symbol)
+                            .into_iter()
+                            .collect();
+                    }
                     symbols.push(other.symbol);
                     if !alternatives {
                         break;
@@ -287,6 +300,9 @@ impl SymbolGraph {
         let precise = self.part_with_file(repository_id, path)?;
         // TypeScript destructuring selects the local binding. Rust patterns jump to the field.
         let prefer_binding = SymbolLanguage::TypeScript.matches_path(Path::new(path));
+        // A returned shorthand call can also reference its arrow. The written
+        // member still navigates to the property, independent of symbol order.
+        let prefer_property = prefer_binding && self.is_file_of_own_index(repository_id, path);
         // A JVM invocation names both the class and the selected overload. Only the
         // constructor is callable. Imports and type annotations still name the class.
         let prefer_constructor = column.is_some()
@@ -304,17 +320,21 @@ impl SymbolGraph {
                     && !is_definition(found.roles)
                     && precise.symbol_labels[found.symbol as usize]
                         .is_some_and(|label| precise.labels.get(label.kind) == "constructor");
+                let property = prefer_property
+                    && precise.symbol_labels[found.symbol as usize]
+                        .is_some_and(|label| precise.labels.get(label.kind) == "property");
                 (
                     std::cmp::Reverse(found.start_column),
                     !(binding || constructor),
+                    !property,
                     found.symbol,
                 )
             })?;
         Some((precise, selected))
     }
 
-    /// Requires sorted columns. Returns occurrences only if every column matches a name
-    /// and every overlapping symbol is external.
+    /// Requires sorted columns. Every column must match a name without a source declaration:
+    /// either all external or all implicit block parameters, never a mixture.
     pub(crate) fn outside_name_at(
         &self,
         repository_id: &str,
@@ -334,11 +354,17 @@ impl SymbolGraph {
         let mut symbols = found.iter().map(|found| found.symbol).collect::<Vec<_>>();
         symbols.sort_unstable();
         symbols.dedup();
-        let is_outside = |symbol: &u32| {
-            !is_selectable(precise, *symbol)
-                && self.is_outside(repository_id, &precise.symbols.text(*symbol))
+        let without_declaration = |symbol: &u32| {
+            if is_selectable(precise, *symbol) {
+                return false;
+            }
+            let text = precise.symbols.text(*symbol);
+            if text == frigg_scip::IMPLICIT_BLOCK_PARAMETER {
+                return symbols.len() == 1 && self.is_file_of_own_index(repository_id, path);
+            }
+            self.is_outside(repository_id, &text)
         };
-        if !symbols.iter().all(is_outside) {
+        if !symbols.iter().all(without_declaration) {
             return None;
         }
         let names = columns.iter().map(|column| {
@@ -478,8 +504,8 @@ impl SymbolGraph {
         Some(count)
     }
 
-    /// Restricts unresolved references to nearby files. Another nonlocal symbol with the
-    /// same display name in this part suppresses the fallback.
+    /// The proximity fallback needs a unique name across the part. A resolver may instead
+    /// identify a candidate at a specific open site using its lexical scope.
     pub(crate) fn open_places_near(
         &self,
         repository_id: &str,
@@ -506,10 +532,18 @@ impl SymbolGraph {
                 })
         };
         let mut same_names = precise.symbols_maybe_named(&target.display_name);
-        if open.is_empty() || same_names.any(has_same_name) {
+        if open.is_empty() {
             return Vec::new();
         }
-        let mut can_guess = precise.guess_candidates_for(symbol);
+        let marker = (resolver.name() == "jvm"
+            && matches!(target.kind.as_str(), "function" | "method"))
+        .then(|| frigg_scip::open_candidate_symbol(resolver.name(), &target.symbol));
+        let marker = marker.and_then(|marker| precise.symbols.find(&marker));
+        let unique = !same_names.any(has_same_name);
+        if !unique && marker.is_none() {
+            return Vec::new();
+        }
+        let mut can_guess = precise.guess_candidates_for(symbol, unique, marker);
         let open = open.iter().filter(|position| can_guess(**position));
         open.map(|position| precise.occurrence_record(repository_id, *position))
             .collect()

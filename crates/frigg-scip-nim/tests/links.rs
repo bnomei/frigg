@@ -238,6 +238,84 @@ macro `->`(route, at, body: untyped): untyped = discard
 }
 
 #[test]
+fn bracket_calls_use_the_field_and_all_operands_and_track_overload_edits() {
+    let data = "\
+type Data* = object
+proc `[]`*(d: Data, i: int): char = 'a'
+proc `[]`*[T, U: Ordinal](d: Data, s: HSlice[T, U]): Data = d
+proc `[]=`*(d: Data, i: int, n: int) = discard
+proc `[]=`*(d: Data, i: int, c: char) = discard
+";
+    let app = "\
+import data
+type View = object
+  buf: Data
+proc clip[A, B](v: View, s: HSlice[A, B]): Data =
+  v.buf[s]
+proc read(v: View, i: int): char =
+  v.buf[i]
+proc put(v: View, i: int, c: char) =
+  v.buf[i] = c
+";
+    let mut files = texts(&[("data.nim", data), ("app.nim", app)]);
+    let before = run(&Nim, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert_eq!(
+        names(&before, "app.nim", 5..).replace("app.nim/", ""),
+        "\
+5: clip().(v) View#buf. data.nim/[](+1). clip().(s)
+6: View#
+7: read().(v) View#buf. data.nim/[](). read().(i)
+8: View#
+9: put().(v) View#buf. data.nim/[]=(+1). put().(i) put().(c)"
+    );
+    // The setter is no longer applicable. Do not fall back to the getter.
+    files.insert("data.nim".into(), data.replace("c: char", "c: string"));
+    let after = run(&Nim, &files, Some(&before));
+    assert_eq!(after.documents, run(&Nim, &files, None).documents);
+    assert_eq!(
+        names(&after, "app.nim", 9..).replace("app.nim/", ""),
+        "9: put().(v) View#buf. ?`[]=` put().(i) put().(c)"
+    );
+}
+
+#[test]
+fn bracket_calls_do_not_guess_for_builtins_or_ambiguous_overloads() {
+    let code = "\
+type Box = object
+proc `[]`(b: Box, i: int): int = i
+proc `[]`(b: Box, i: string): int = 0
+proc `[]=`(b: Box, i: int, c: char) = discard
+proc `[]=`(b: Box, i: int, n: int) = discard
+var a: array[2, int]
+var s: string
+var p: ptr UncheckedArray[int]
+var b: Box
+a[0] = p[0]
+p[0] = a[0]
+s[0] = s[1]
+discard p[]
+discard b[unknown]
+b[0] = unknown
+";
+    let run = resolve(&[("app.nim", code)]);
+    let doc = &run.documents["app.nim"];
+    let brackets = doc.occurrences.iter().filter_map(|occ| {
+        let at = occ.place;
+        let line = code.lines().nth(at.start_line as usize)?;
+        let text = line.get(at.start_column as usize..at.end_column as usize)?;
+        (text == "[").then(|| (at.start_line + 1, doc.symbols[occ.symbol as usize].as_str()))
+    });
+    assert_eq!(
+        brackets.collect::<Vec<_>>(),
+        [
+            (14, "frigg open nim . `[]`."),
+            (15, "frigg open nim . `[]=`."),
+        ]
+    );
+}
+
+#[test]
 fn an_optional_macro_field_is_not_a_routine_value_from_the_includer() {
     let schema = "\
 import pkg/schema
@@ -645,6 +723,71 @@ when defined(js):
 24: ?Tagref"
     );
     assert_eq!(names(&run, "app.nim", 2..), "2: ?Tagref");
+}
+
+#[test]
+fn alternative_values_follow_their_arm_or_the_same_module_constant() {
+    let code = "\
+const haveStatx* = defined(linux)
+when haveStatx:
+  var statxMask* = 7
+  proc native(mask = statxMask) = discard
+  var nativeOnly = 1
+else:
+  var statxMask* = cint(0)
+  discard statxMask
+  discard declared(nativeOnly)
+proc query(mask = statxMask) =
+  when haveStatx:
+    discard statxMask
+  else:
+    discard statxMask
+    discard declared(nativeOnly)
+  block:
+    const haveStatx = false
+    when haveStatx:
+      discard statxMask
+when defined(haveStatx):
+  discard statxMask
+";
+    let app = "import masks\ndiscard statxMask\ndiscard masks.statxMask\n";
+    let run = resolve(&[("masks.nim", code), ("app.nim", app)]);
+    assert_eq!(
+        names(&run, "masks.nim", 4..=19).replace("masks.nim/", ""),
+        "\
+4: statxMask.
+8: statxMask[1].
+9: ?nativeonly
+10: ?statxmask
+11: haveStatx.
+12: statxMask.
+14: statxMask[1].
+15: ?nativeonly
+18: 17:10
+19: ?statxmask"
+    );
+    assert_eq!(names(&run, "masks.nim", 21..), "21: ?statxmask");
+    assert_eq!(
+        names(&run, "app.nim", 2..),
+        "2: ?statxmask\n3: masks.nim/ ?statxmask"
+    );
+}
+
+#[test]
+fn repeating_an_opaque_test_does_not_choose_a_value() {
+    let code = "\
+proc enabled(): bool = true
+when enabled():
+  var mask = 1
+else:
+  var mask = 0
+when enabled():
+  discard mask
+else:
+  discard mask
+";
+    let run = resolve(&[("masks.nim", code)]);
+    assert_eq!(names(&run, "masks.nim", 7..), "7: ?mask\n9: ?mask");
 }
 
 #[test]

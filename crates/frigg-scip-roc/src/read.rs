@@ -27,6 +27,8 @@ pub(crate) enum Mention {
     Refer(Id),
     Outside,
     Open,
+    /// Implicit dependencies can share punctuation but not their unresolved names.
+    OpenAs(&'static str),
 }
 
 pub(crate) fn local_mention(id: Option<u32>) -> Mention {
@@ -1083,6 +1085,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 key,
                 is_builtin,
                 scheme,
+                ..
             } => {
                 let scheme = scheme.or_else(|| self.own_scheme(key));
                 let mention = match is_builtin {

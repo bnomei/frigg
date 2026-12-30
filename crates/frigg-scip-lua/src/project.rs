@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::eval::Eval;
-use crate::facts::{Expr, Facts, FunctionId, GLOBALS, NONE, Name, Type, TypeId};
+use crate::facts::{Expr, Facts, FunctionId, GLOBALS, List, NONE, Name, Type, TypeId};
 use crate::keys::Keys;
 use crate::library::{self, Known};
 use crate::modules::Modules;
@@ -93,6 +93,8 @@ pub struct Project {
     pub(crate) has_fields: Vec<bool>,
     /// Annotation classes retain a file ID only for a unique declaring file.
     pub(crate) classes: FxHashMap<Name, Only<u32>>,
+    /// Parameter lists in the declaring class file, keyed by class and field name.
+    pub(crate) field_parameters: FxHashMap<(Name, Name), Only<List>>,
     /// Multiple alias declarations prevent a unique resolution.
     pub(crate) aliases: FxHashMap<Name, Vec<(u32, TypeId)>>,
     pub(crate) globals: FxHashMap<Name, Setters>,
@@ -163,7 +165,8 @@ fn rename(facts: &mut Facts, numbers: &[Name]) {
             Expr::Text(name)
             | Expr::Ending(name)
             | Expr::Global(name)
-            | Expr::Field { name, .. } => {
+            | Expr::Field { name, .. }
+            | Expr::ExpectedField { name, .. } => {
                 new(name);
             }
             _ => {}
@@ -178,6 +181,9 @@ fn rename(facts: &mut Facts, numbers: &[Name]) {
         .iter_mut()
         .for_each(|table| new(&mut table.class));
     facts.sets.iter_mut().for_each(|set| new(&mut set.name));
+    for (_, name, _) in &mut facts.field_parameters {
+        new(name);
+    }
     for ty in &mut facts.types {
         if let Type::Named { name, .. } | Type::Parameter(name) | Type::Quoted(name) = ty {
             new(name);
@@ -306,6 +312,7 @@ impl Project {
             adds_parent,
             merges,
             classes: FxHashMap::default(),
+            field_parameters: FxHashMap::default(),
             aliases: FxHashMap::default(),
             globals: FxHashMap::default(),
             is_known: files
@@ -351,6 +358,13 @@ impl Project {
                 self.declared[class.name as usize] = true;
                 let known = self.classes.entry(class.name).or_insert(Only::One(id));
                 known.join(&Only::One(id));
+            }
+            for &(class, name, inputs) in &facts.field_parameters {
+                let class = facts.classes[class as usize].name;
+                self.field_parameters
+                    .entry((class, name))
+                    .and_modify(|known| *known = Only::Many)
+                    .or_insert(Only::One(inputs));
             }
             for alias in &facts.aliases {
                 self.declared[alias.name as usize] = true;

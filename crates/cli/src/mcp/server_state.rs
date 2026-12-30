@@ -49,6 +49,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub root_signature: String,
     pub source_paths: Vec<PathBuf>,
     pub source_files: Vec<CorpusSourceFile>,
+    /// Schemas can explain generated JVM names but have no symbol outline.
+    pub has_proto_schema: bool,
     /// Files marked `left_to_index` require a partial-results notice and a refresh before reuse.
     pub is_incomplete: bool,
     pub symbols: Vec<SymbolDefinition>,
@@ -218,6 +220,7 @@ fn blade_evidence_map_bytes(map: &BTreeMap<String, BladeSourceEvidence>) -> usiz
 
 fn blade_evidence_bytes(evidence: &BladeSourceEvidence) -> usize {
     evidence.relations.capacity() * size_of::<crate::languages::BladeRelationEvidence>()
+        + size_of_val(&*evidence.component_ends)
         + evidence
             .relations
             .iter()
@@ -286,7 +289,11 @@ pub(crate) struct DirectPreciseNavigationTarget {
 pub(crate) enum NavigationTargetSelection {
     Resolved(Box<ResolvedSymbolTarget>),
     DisambiguationRequired(DisambiguationRequiredSymbolTarget),
-    /// Only a confirmed external target can justify a complete result with no local declaration.
+    /// The compiler supplies a local binding without a declaration span or reference identity.
+    ImplicitParameter {
+        is_sure: bool,
+    },
+    /// Only a confirmed external target can rule out a local namesake.
     Outside {
         is_sure: bool,
         /// Available when precise occurrences agree on one symbol.
@@ -753,8 +760,8 @@ impl RankedSymbolMatch<'_> {
         &self.corpus.symbols[self.symbol_index]
     }
 
-    /// Row identity and deterministic tie-breaker for equally ranked symbols.
-    pub(crate) fn row_key(&self) -> (&str, &str, usize, &'static str, &str) {
+    /// Compare columns last so same-line overloads stay distinct without reordering other names.
+    pub(crate) fn row_key(&self) -> (&str, &str, usize, &'static str, &str, usize) {
         let symbol = self.symbol();
         (
             &self.corpus.repository_id,
@@ -762,6 +769,7 @@ impl RankedSymbolMatch<'_> {
             symbol.line,
             symbol.kind.as_str(),
             &symbol.name,
+            symbol.span.start_column,
         )
     }
 }

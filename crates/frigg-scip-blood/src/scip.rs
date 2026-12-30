@@ -61,7 +61,7 @@ impl Resolver for Blood {
 
     /// Bump for resolver, grammar or state changes that affect results for identical sources.
     fn version(&self) -> u64 {
-        21
+        23
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {

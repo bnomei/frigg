@@ -174,6 +174,9 @@ struct Lower<'t, 'b> {
     growing: FxHashSet<&'t str>,
     /// Import origins, including the selected member for `from` imports.
     imported: FxHashMap<u32, Vec<(u32, Option<u32>, bool)>>,
+    is_test_file: bool,
+    /// Targets of paired test writes that do not escape to the project outline.
+    restored: FxHashSet<usize>,
     set_names: BTreeSet<u32>,
     paths: Vec<(Place, Vec<u32>)>,
 }
@@ -200,7 +203,8 @@ enum How {
     Defined,
 }
 
-pub(crate) fn lower(text: &str, tree: &Tree, budget: &Budget) -> Lowered {
+pub(crate) fn lower(path: &str, text: &str, tree: &Tree, budget: &Budget) -> Lowered {
+    let file = path.rsplit('/').next().unwrap_or(path);
     let mut lower = Lower {
         text,
         budget,
@@ -225,6 +229,8 @@ pub(crate) fn lower(text: &str, tree: &Tree, budget: &Budget) -> Lowered {
         caught: FxHashMap::default(),
         growing: FxHashSet::default(),
         imported: FxHashMap::default(),
+        is_test_file: file.starts_with("test_") || file.ends_with("_test.py"),
+        restored: FxHashSet::default(),
         set_names: BTreeSet::new(),
         paths: Vec::new(),
     };
@@ -515,8 +521,22 @@ impl<'t> Lower<'t, '_> {
 
     fn block(&mut self, node: Node<'_>) {
         self.blocks += 1;
-        for child in node.parts() {
+        let scope = &self.scopes[self.current as usize].scope;
+        let in_test = self.is_test_file
+            && scope.kind == ScopeKind::Function
+            && self.out.names[scope.name as usize].starts_with("test_");
+        let mut previous = None;
+        let mut parts = node.parts().peekable();
+        while let Some(child) = parts.next() {
+            if in_test
+                && let Some(before) = previous
+                && let Some(&guard) = parts.peek().filter(|next| next.k() == Kind::Try)
+                && let Some(pair) = self.restored_patch(before, child, guard)
+            {
+                self.restored.extend(pair);
+            }
             self.any_statement(child);
+            previous = Some(child);
         }
         self.blocks -= 1;
     }
@@ -969,8 +989,80 @@ impl<'t> Lower<'t, '_> {
         }
     }
 
+    /// Recognize `old = m.f; m.f = fake; try: ... finally: m.f = old` in a test.
+    /// Keep both local stores, but don't invalidate `m.f` throughout the project.
+    fn restored_patch(
+        &self,
+        save: Node<'_>,
+        write: Node<'_>,
+        guard: Node<'_>,
+    ) -> Option<[usize; 2]> {
+        fn assignment(statement: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+            if statement.k() != Kind::ExpressionStatement || statement.has_error() {
+                return None;
+            }
+            let assignment = statement.part(Kind::Assignment)?;
+            if assignment.field("type").is_some() {
+                return None;
+            }
+            Some((assignment.field("left")?, assignment.field("right")?))
+        }
+        let (backup, original) = assignment(save)?;
+        let (target, replacement) = assignment(write)?;
+        let object = target.field("object")?;
+        let mut clauses = guard.parts();
+        let body = clauses.next()?;
+        let end = clauses.next()?;
+        if guard.has_error() || end.k() != Kind::FinallyClause {
+            return None;
+        }
+        let mut cleanup = end.part(Kind::Block)?.parts();
+        let (restore, value) = assignment(cleanup.next()?)?;
+        if cleanup.next().is_some()
+            || target.k() != Kind::Attribute
+            || object.k() != Kind::Identifier
+            || replacement.k() != Kind::Identifier
+            || backup.k() != Kind::Identifier
+            || value.k() != Kind::Identifier
+            || self.text_of(value) != self.text_of(backup)
+            || self.text_of(original) != self.text_of(target)
+            || self.text_of(restore) != self.text_of(target)
+        {
+            return None;
+        }
+        // Reject possible rebinding of either name or a direct read of the override.
+        let name = |node| normalized(self.text_of(node).into());
+        let saved = name(backup);
+        let root = name(object);
+        let member = name(target.field("attribute")?);
+        let here = &self.scopes[self.current as usize];
+        let nodes = body.descendants();
+        if root == saved
+            || !here.named.contains_key(self.names.get(&saved)?)
+            || !self.imported.contains_key(self.names.get(&root)?)
+            || !self.budget.spend(nodes.len())
+            || nodes
+                .filter(|node| node.k() == Kind::Identifier)
+                .any(|node| {
+                    let read = name(node);
+                    read == saved
+                        || read == member
+                        || read == root
+                            && node
+                                .parent()
+                                .is_none_or(|parent| parent.k() != Kind::Attribute)
+                })
+        {
+            return None;
+        }
+        Some([target.start_byte(), restore.start_byte()])
+    }
+
     /// Track cross-module attribute writes rooted at imported names.
     fn patch(&mut self, target: Node<'_>, name: u32) {
+        if self.restored.contains(&target.start_byte()) {
+            return;
+        }
         let mut path = Vec::new();
         let mut first = target.field("object");
         while let Some(node) = first.filter(|node| node.k() == Kind::Attribute) {
@@ -1126,6 +1218,7 @@ impl<'t> Lower<'t, '_> {
         self.block(consequence);
         self.ops.push(Op::Branch);
         self.facts(condition, false);
+        let mut falls_through = true;
         for clause in node.parts() {
             match clause.k() {
                 Kind::ElifClause => {
@@ -1140,13 +1233,17 @@ impl<'t> Lower<'t, '_> {
                         self.facts(condition, false);
                     }
                 }
-                Kind::ElseClause => self.clause(clause),
+                Kind::ElseClause => {
+                    // Keep explicit writes in the final arm distinct from an untouched path.
+                    self.ops.push(Op::Then);
+                    self.clause(clause);
+                    self.ops.push(Op::Branch);
+                    falls_through = false;
+                }
                 _ => {}
             }
         }
-        self.ops.push(Op::Merge {
-            falls_through: true,
-        });
+        self.ops.push(Op::Merge { falls_through });
     }
 
     fn clause(&mut self, clause: Node<'_>) {

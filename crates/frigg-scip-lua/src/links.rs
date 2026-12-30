@@ -2,7 +2,7 @@
 //! current source spans, including file-local declarations and references.
 
 use frigg_scip::{Definition, Key, SymbolKind, Target as To, Writer, written};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Lua;
 use crate::eval::{Eval, Meaning};
@@ -39,7 +39,7 @@ written! {
     pub(crate) struct Declared {
         key: Key,
         kind: DeclaredKind,
-        /// Overridden method or parent classes.
+        /// Implemented field, overridden method or parent classes.
         implements: Vec<Key>,
         of_type: Option<Key>,
     }
@@ -58,13 +58,16 @@ written! {
 
 struct Linker<'p> {
     eval: Eval<'p>,
+    implemented: FxHashMap<u32, Target>,
     out: Links,
 }
 
 /// Returns links and remaining work. Zero remaining work signals potentially partial links.
 pub(crate) fn links(project: &Project, file: u32, work: usize) -> Option<(Links, usize)> {
+    let mut eval = Eval::new(project, file, work);
     let mut linker = Linker {
-        eval: Eval::new(project, file, work),
+        implemented: eval.implemented_fields(),
+        eval,
         out: Links {
             module: project.keys.get(Target::File(file))?,
             spots: Vec::new(),
@@ -254,6 +257,13 @@ impl Linker<'_> {
                     let replaced = self.eval.replaced(owner, name);
                     let replaced = replaced.and_then(|target| project.keys.get(target));
                     declared.implements.extend(replaced);
+                    if let Spot::Set(id) = spot
+                        && let Some(&target) = self.implemented.get(&id)
+                        && let Some(contract) = project.keys.get(target)
+                        && replaced != Some(contract)
+                    {
+                        declared.implements.push(contract);
+                    }
                 }
             }
             Target::File(_) | Target::Local(..) => {}

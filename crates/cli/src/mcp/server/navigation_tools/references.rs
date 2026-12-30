@@ -3,7 +3,9 @@
 use super::*;
 use crate::languages::GooseReferences;
 use crate::mcp::server_cache::ContinuationBinding;
-use crate::mcp::types::ResultUnit;
+use crate::mcp::types::{
+    NextActionRole, NextActionTarget, ResultUnit, SearchPatternType, canonical_next_action,
+};
 
 fn error_code_tag(error: &ErrorData) -> Option<&str> {
     error
@@ -32,6 +34,39 @@ struct SelectedReferenceMatchArgs {
 }
 
 impl FriggMcpServer {
+    /// Both cursor and copied targets can name a field absent from the syntax corpus.
+    /// A member search narrows the text check without claiming a receiver type.
+    fn field_reference_recovery(
+        precision: &str,
+        graph: &SymbolGraph,
+        target: Option<&crate::graph::PreciseSymbolRecord>,
+    ) -> RecoveryFields {
+        let mut recovery = RecoveryFields::default();
+        if precision == "precise_partial"
+            && let Some(field) = target
+            && field.kind == "field"
+            && graph.language_of_precise_symbol(&field.repository_id, &field.symbol)
+                == Some(SymbolLanguage::Rust)
+        {
+            let name = Self::precise_symbol_label(field);
+            recovery.next_actions.push(canonical_next_action(
+                "verify-field-access",
+                NextActionRole::VerifyExact,
+                0,
+                NextActionTarget::SearchText(SearchTextParams {
+                    query: format!(r"\.\s*{}\b", regex::escape(&name)),
+                    pattern_type: Some(SearchPatternType::Regex),
+                    path_regex: Some(r"\.rs$".into()),
+                    case_sensitive: Some(true),
+                    repository_id: Some(field.repository_id.clone()),
+                    ..Default::default()
+                }),
+                "check possible Rust field accesses; verify the receiver type in source",
+            ));
+        }
+        recovery
+    }
+
     fn selected_target_reference_match(
         target_corpus: &RepositorySymbolCorpus,
         target: &SymbolCandidate,
@@ -872,8 +907,10 @@ impl FriggMcpServer {
                         target_selection: Some(target_selection),
                         metadata,
                         note,
-        recovery: RecoveryFields::default(),
-    }));
+                        recovery: Self::field_reference_recovery(
+                            precision, &direct_precise_target.graph, Some(&direct_precise_target.precise_target),
+                        ),
+                    }));
                     }
                 };
                 resolution_source = Some(resolved_target.resolution_source.to_owned());
@@ -1265,8 +1302,8 @@ impl FriggMcpServer {
                         target_selection: target_selection.clone(),
                         metadata,
                         note,
-                    recovery: RecoveryFields::default(),
-                }));
+                        recovery: Self::field_reference_recovery(precision, &graph, precise_target.as_ref()),
+                    }));
                 }
 
                 let loaded = server.load_heuristic_references(

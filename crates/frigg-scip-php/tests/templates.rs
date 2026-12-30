@@ -166,6 +166,89 @@ fn variables_come_from_elsewhere() {
 }
 
 #[test]
+fn blade_loop_targets_rebind_for_navigation_only_inside_the_body() {
+    let view = "resources/views/options.blade.php";
+    let blade = r#"@php($index = 0)
+@foreach ($options as $option)
+  <option value="{{ $option->value }}"></option>
+@endforeach
+@foreach ($options as $option)
+  {{ $option }}
+@endforeach
+@foreach ($options as $index => $option)
+  {{ $index }} {{ $option }}
+  @forelse ($option->children as $index => $option)
+    {{ $index }} {{ $option }}
+  @empty
+    {{ $index }} {{ $option }}
+  @endforelse
+  @php($seen = $option)
+@endforeach
+{{ $index }} {{ $option }} {{ $seen }}
+@foreach ($pairs as [$index, &$option])
+  {{ $index }} {{ $option }}
+@endforeach
+@php
+  foreach ($options as $option) { echo $option; }
+@endphp"#;
+    let php = "<?php
+foreach ($options as $option) { echo $option; }
+foreach ($options as $option) { echo $option; }";
+    let files = check::Texts::from([
+        (view.into(), blade.into()),
+        ("options.php".into(), php.into()),
+    ]);
+    let run = check::run(&Php, &files, None);
+    assert_eq!(run.summary.unfinished, 0);
+
+    // Compare one-based use and definition lines in the original file, not generated PHP.
+    let links = |path: &str, variable: &str| {
+        let doc = &run.documents[path];
+        let lines = files[path].lines().collect::<Vec<_>>();
+        let spelling = |p: frigg_scip::Place| {
+            &lines[p.start_line as usize][p.start_column as usize..p.end_column as usize]
+        };
+        let uses = doc
+            .occurrences
+            .iter()
+            .filter(|o| !o.is_definition && spelling(o.place) == variable);
+        uses.map(|o| {
+            assert!(doc.symbols[o.symbol as usize].starts_with("local "));
+            let target = doc
+                .occurrences
+                .iter()
+                .find(|d| d.is_definition && d.symbol == o.symbol)
+                .expect("loop variable definition");
+            assert_eq!(spelling(target.place), variable);
+            (o.place.start_line + 1, target.place.start_line + 1)
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        links(view, "$option"),
+        [
+            (3, 2),
+            (6, 5),
+            (9, 8),
+            (10, 8),
+            (11, 10),
+            (13, 8),
+            (15, 8),
+            (17, 2),
+            (19, 18),
+            (22, 2),
+            (22, 2),
+        ]
+    );
+    assert_eq!(
+        links(view, "$index"),
+        [(9, 8), (11, 10), (13, 8), (17, 1), (19, 18)]
+    );
+    assert_eq!(links(view, "$seen"), [(17, 15)]);
+    assert_eq!(links("options.php", "$option"), [(2, 2), (3, 2), (3, 2)]);
+}
+
+#[test]
 fn templates_have_names() {
     let shop = "packages/shop/resources/views";
     expect(&[

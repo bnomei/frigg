@@ -48,13 +48,14 @@ use std::hash::Hash;
 
 pub use budget::Budget;
 pub use document::{
-    Declaration, Definition, Document, Guess, Occurrence, Place, SymbolKind, Target, Writer,
+    Declaration, Definition, Document, Guess, IMPLICIT_BLOCK_PARAMETER, Occurrence, Place,
+    SymbolKind, Target, Writer,
 };
 pub use state::{File, Summary, update, version};
 pub use stored::{In, Mixer, Name, Out, Stored, Written};
 pub use symbols::{
-    Key, OPEN_PREFIX, OUTSIDE_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_implementation_symbol,
-    open_symbol, outside_symbol,
+    Key, OPEN_PREFIX, OUTSIDE_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_candidate_symbol,
+    open_implementation_symbol, open_symbol, outside_symbol,
 };
 pub use view::View;
 

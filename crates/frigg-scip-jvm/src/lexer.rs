@@ -2,7 +2,7 @@
 
 use frigg_scip::Name;
 
-use crate::ast::{Facts, Gap, Language, MAX_PATH, Span, Word};
+use crate::ast::{Facts, Gap, Language, MAX_PATH, ProtoType, Span, Word};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Token {
@@ -485,6 +485,33 @@ pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
     }) && open == 0
 }
 
+/// Protoc's lower camel case preserves internal capitals and starts a word after a digit.
+fn proto_field(statement: &[&str]) -> Option<Name> {
+    let (name, tag) = match statement {
+        ["option" | "reserved" | "extensions", ..] => return None,
+        [_, name, "=", tag, ..]
+        | ["optional" | "required" | "repeated", _, name, "=", tag, ..]
+        | ["map", "<", _, ",", _, ">", name, "=", tag, ..] => (*name, *tag),
+        _ => return None,
+    };
+    if tag.parse::<u32>().ok()? == 0 || name_length(name) != name.len() {
+        return None;
+    }
+    let mut field = String::with_capacity(name.len());
+    let mut upper = false;
+    for (index, ch) in name.chars().enumerate() {
+        if ch != '_' {
+            field.push(match (upper, index) {
+                (true, _) => ch.to_ascii_uppercase(),
+                (false, 0) => ch.to_ascii_lowercase(),
+                _ => ch,
+            });
+        }
+        upper = ch == '_' || ch.is_ascii_digit();
+    }
+    Some(Name::of(&field))
+}
+
 /// Only top-level messages and enums with separate Java files contribute package names.
 pub(crate) fn proto_types(text: &str) -> Facts {
     let mut package = None;
@@ -499,8 +526,8 @@ pub(crate) fn proto_types(text: &str) -> Facts {
         }
         let word = &text[token.start as usize..token.end as usize];
         if !matches!(word, ";" | "{" | "}") {
-            // Four tokens suffice for the options and signed enum values; retain one for overflow.
-            if statement.len() < 5 {
+            // Through the numeric tag in `map<K, V> field = 1`; ignore trailing field options.
+            if statement.len() < 9 {
                 statement.push(word);
             }
             continue;
@@ -510,16 +537,34 @@ pub(crate) fn proto_types(text: &str) -> Facts {
                 package = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
             }
             (0, ";", ["option", "java_multiple_files", "=", value]) => multiple = *value == "true",
-            (0, "{", ["message", name]) => types.push((Name::of(name), Vec::new())),
-            (0, "{", ["enum", name]) => current = Some((Name::of(name), Vec::new())),
-            (1, ";", [name, "=", "-", number, ..] | [name, "=", number, ..]) => {
-                if let Some((_, values)) = &mut current
-                    && number.parse::<u32>().is_ok()
-                {
+            (0, "{", ["message", name]) => {
+                current = Some(ProtoType::Message {
+                    name: Name::of(name),
+                    kotlin: Name::of(&format!("{name}Kt")),
+                    fields: Vec::new(),
+                });
+            }
+            (0, "{", ["enum", name]) => {
+                current = Some(ProtoType::Enum {
+                    name: Name::of(name),
+                    values: Vec::new(),
+                });
+            }
+            (1, ";", words) => match (&mut current, words) {
+                (Some(ProtoType::Message { fields, .. }), _) => fields.extend(proto_field(words)),
+                (
+                    Some(ProtoType::Enum { values, .. }),
+                    [name, "=", "-", number, ..] | [name, "=", number, ..],
+                ) if number.parse::<u32>().is_ok() => {
                     values.push(Name::of(name));
                 }
+                _ => {}
+            },
+            (1, "}", _) => {
+                types.extend(current.take().filter(
+                    |ty| !matches!(ty, ProtoType::Enum { values, .. } if values.is_empty()),
+                ));
             }
-            (1, "}", _) => types.extend(current.take().filter(|(_, values)| !values.is_empty())),
             (0, "}", _) => return Facts::default(),
             _ => {}
         }

@@ -30,6 +30,9 @@ pub(crate) struct Variables {
     is_arrow: bool,
 }
 
+/// PHP locals temporarily hidden by the targets of one Blade loop.
+pub(crate) type Rebindings = Vec<(Box<str>, u32)>;
+
 /// Flow snapshots at `break` and `continue` exits.
 #[derive(Default)]
 struct Loop {
@@ -540,6 +543,18 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         number.is_some_and(|number| self.locals[*number as usize].first.is_some())
     }
 
+    /// Give a repeated Blade target its own definition. A first write still introduces
+    /// the ordinary PHP local, which remains visible after the loop.
+    pub(crate) fn rebind(&mut self, name: &str, previous: &mut Rebindings) {
+        if self.is_written(name)
+            && !self.is_unclear(name)
+            && let Some(scope) = self.frame.variables.last_mut()
+            && let Some(old) = scope.numbers.remove_entry(name)
+        {
+            previous.push(old);
+        }
+    }
+
     pub(crate) fn context(&self) -> Context<'_> {
         let mut context = Context::new(self.view.budget, &self.imports);
         if let Some(inside) = &self.inside {
@@ -969,22 +984,34 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let (key, value) = self.infer.iterated(&ty);
         let (key, value) = (self.settled(&key), self.settled(&value));
         let hints = std::mem::take(&mut self.frame.hints);
+        // The `foreach (` prefix is synthetic for @foreach and @forelse, but
+        // maps back to the template for an ordinary foreach inside @php.
+        let prefix = node.start_byte()..subject.start_byte();
+        let blade = self.out.map.is_some_and(|map| map.place(&prefix).is_none());
         self.repeat(&mut |this| {
             let before = this.flow.clone();
             this.leave_loop(before);
             this.frame.hints.clone_from(&hints);
+            let mut previous = (blade && !this.is_dry()).then(Vec::new);
+            let mut assign = |node, ty| this.assign_place(node, ty, false, previous.as_mut());
             match target.k() {
                 Kind::Pair => {
                     let pair = target.parts();
                     if let [key_node, value_node] = pair[..] {
-                        this.assign(key_node, key.clone());
-                        this.assign(value_node, value.clone());
+                        assign(key_node, key.clone());
+                        assign(value_node, value.clone());
                     }
                 }
-                _ => this.assign(target, value.clone()),
+                _ => assign(target, value.clone()),
             }
             this.frame.hints.clear();
             this.block(body);
+            // Restore navigation identities, not PHP values or other writes in the body.
+            if let Some(previous) = previous
+                && let Some(scope) = this.frame.variables.last_mut()
+            {
+                scope.numbers.extend(previous.into_iter().rev());
+            }
         });
     }
 

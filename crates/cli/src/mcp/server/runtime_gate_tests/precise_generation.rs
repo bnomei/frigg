@@ -2131,10 +2131,16 @@ fn symbol_corpus_files_have_a_language_with_symbols() {
             size_bytes: 40,
             mtime_ns: Some(4),
         },
+        FileMetadataDigest {
+            path: PathBuf::from("data.proto"),
+            size_bytes: 50,
+            mtime_ns: Some(5),
+        },
     ];
 
-    let files = FriggMcpServer::symbol_corpus_files(&digests);
+    let (files, has_proto) = FriggMcpServer::symbol_corpus_files(&digests);
 
+    assert!(has_proto);
     assert_eq!(files, [&digests[0], &digests[1], &digests[2]]);
 }
 
@@ -3573,6 +3579,94 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
 }
 
 #[test]
+fn goose_implicit_block_parameters_have_no_source_declaration_or_shared_references() {
+    use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
+
+    let path = "main.goose";
+    let source = "struct Conn { fd: i64, inbuf: i64 }
+fn release<F>(entry: Conn&) { F(entry); }
+fn twice<F>() { F(); F(); }
+fn visit(entry: Conn&) {
+    var it = 7;
+    release(entry) { print(it.inbuf); };
+    release(entry) { print(it.inbuf); };
+    twice() { print(it); };
+    print(it);
+}
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "it.inbuf".into(),
+                ..Default::default()
+            })))
+            .expect("two blocks")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 2);
+        let at = |line, name| GoToDefinitionParams {
+            path: Some(path.into()),
+            line: Some(line),
+            column: Some(column_of(source, line, name)),
+            ..Default::default()
+        };
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("definition")
+                .0
+        };
+        for hit in hits {
+            let copied = GoToDefinitionParams {
+                target: Some(hit.target_ref.expect("issued text target")),
+                ..Default::default()
+            };
+            for params in [at(hit.line, "it.inbuf"), copied] {
+                let answer = definition(params);
+                assert!(answer.matches.is_empty());
+                assert!(answer.completeness.complete);
+                let selection = answer.target_selection.expect("implicit binding");
+                assert_eq!(
+                    selection.status,
+                    NavigationTargetSelectionStatus::ImplicitParameter
+                );
+                assert!(selection.selected_stable_symbol_id.is_none());
+                let recovery = answer.recovery;
+                assert_eq!(recovery.error_code.as_deref(), Some("IMPLICIT_PARAMETER"));
+                let message = recovery.message.expect("diagnostic");
+                assert!(message.contains("implicit block parameter"));
+            }
+        }
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some(path.into()),
+                line: Some(6),
+                column: Some(column_of(source, 6, "it.inbuf")),
+                ..Default::default()
+            })))
+            .expect("no shared binding across blocks")
+            .0;
+        assert!(references.matches.is_empty());
+        assert!(!references.completeness.complete);
+        for (line, name, declared) in [(6, "inbuf", 1), (8, "it", 5), (9, "it", 5)] {
+            let answer = definition(at(line, name));
+            assert_eq!(answer.matches.len(), 1);
+            let found = &answer.matches[0];
+            assert_eq!(
+                (found.line, found.column),
+                (declared, column_of(source, declared, name))
+            );
+        }
+        let print = definition(at(6, "print"));
+        assert_eq!(
+            print.recovery.error_code.as_deref(),
+            Some("OUTSIDE_REPOSITORY")
+        );
+    });
+}
+
+#[test]
 fn goose_generators_and_literal_text_do_not_navigate_to_the_enclosing_function() {
     let source = "struct Item { value: bool }
 fn fields() {}
@@ -3580,7 +3674,11 @@ fn main() {
     const for <N, A> in fields<Item> { print(N); }
     fields();
     print(\"fields\"); // fields
+    let pure = 9.0;
+    print(square_root(pure));
 }
+extern pure fn square_root(x: f64) -> f64 = \"sqrt\";
+extern \"lib\" { pure fn sample() -> f64; }
 ";
     with_indexed_files(&[("main.goose", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -3609,6 +3707,203 @@ fn main() {
                     assert_eq!(answer["mode"], "precise");
                 }
             }
+        }
+        for (line, name) in [(10, "pure"), (10, "extern"), (11, "pure"), (8, "pure")] {
+            let query = json!({"path": "main.goose", "line": line, "column": column_of(source, line, name)});
+            let answer = &navigation_answers(server, &query)[0].1;
+            if line == 8 {
+                assert_eq!(answer["matches"][0]["line"], 7);
+            } else {
+                assert_eq!(answer["matches"], json!([]));
+            }
+        }
+    });
+}
+
+#[test]
+fn goose_file_module_target_survives_a_leading_comment() {
+    let files = [
+        ("main.goose", "import stats.score;\nfn main() {}\n"),
+        ("stats/score.goose", "// Copyright\nfn rank() {}\n"),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("module definition")
+                .0
+                .matches
+        };
+        let found = definition(GoToDefinitionParams {
+            path: Some("main.goose".into()),
+            line: Some(1),
+            column: Some(14),
+            ..Default::default()
+        });
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "stats/score.goose");
+        let target = found[0].target_ref.clone().expect("file module");
+        let copied = definition(GoToDefinitionParams {
+            target: Some(target.clone()),
+            ..Default::default()
+        });
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].symbol, "score");
+        assert_eq!(copied[0].path, found[0].path);
+        assert_eq!(copied[0].stable_symbol_id, found[0].stable_symbol_id);
+        let refs = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                target: Some(target),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("module imports")
+            .0
+            .matches;
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].path, "main.goose");
+        assert_eq!(refs[0].column, column_of(files[0].1, 1, "stats.score"));
+    });
+}
+
+#[test]
+fn goose_file_module_is_not_the_namespace_on_its_first_line() {
+    let files = [
+        (
+            "main.goose",
+            "import util from \"./lib\";\nfn main() { util::run(); }\n",
+        ),
+        ("lib/util.goose", "namespace util;\nfn run() {}\n"),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("module definition")
+                .0
+                .matches
+        };
+        let first = definition(GoToDefinitionParams {
+            path: Some("main.goose".into()),
+            line: Some(1),
+            column: Some(8),
+            ..Default::default()
+        });
+        assert_eq!(first.len(), 1);
+        let copied = definition(GoToDefinitionParams {
+            target: first[0].target_ref.clone(),
+            ..Default::default()
+        });
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].path, "lib/util.goose");
+        assert_eq!(copied[0].column, 1);
+        assert!(first[0].stable_symbol_id.is_some());
+        assert_eq!(copied[0].stable_symbol_id, first[0].stable_symbol_id);
+    });
+}
+
+#[test]
+fn goose_same_line_overloads_keep_their_signatures_and_callers() {
+    let math = concat!(
+        "extern pure fn sqrt(x: f64) -> f64 = \"gs_sqrt\";            ",
+        "extern pure fn sqrt(x: f32) -> f32 = \"gs_sqrtf\";\n",
+    );
+    let main = "import stdlib.math;
+fn main() {
+    let x: f32 = 2.25;
+    print(sqrt(16.0), \" \", sqrt(x));
+}
+";
+    let files = [("stdlib/math.goose", math), ("main.goose", main)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let path_regex = Some("^stdlib/math[.]goose$".to_owned());
+        let symbols = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "sqrt".into(),
+                path_regex: path_regex.clone(),
+                ..Default::default()
+            })))
+            .expect("search overloads")
+            .0
+            .matches;
+        assert_eq!(symbols.len(), 2);
+        assert_ne!(symbols[0].stable_symbol_id, symbols[1].stable_symbol_id);
+        let names = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "sqrt(".into(),
+                    path_regex,
+                    ..Default::default()
+                })),
+            )
+            .expect("search declaration names")
+            .0
+            .matches;
+        assert_eq!(names.len(), 2);
+        let overloads = [(1, 16, 11, "f64"), (60, 75, 28, "f32")];
+        for (index, (start, name, call, width)) in overloads.into_iter().enumerate() {
+            let symbol = &symbols[index];
+            assert_eq!(symbol.column, Some(start));
+            assert_eq!(
+                symbol.signature,
+                Some(format!("sqrt(x: {width}) -> {width}"))
+            );
+            assert_eq!(names[index].column, name);
+            let at = |path: &str, line, column| GoToDefinitionParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            };
+            for params in [
+                GoToDefinitionParams {
+                    target: symbol.target_ref.clone(),
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    target: names[index].target_ref.clone(),
+                    ..Default::default()
+                },
+                at("stdlib/math.goose", 1, name),
+                at("main.goose", 4, call),
+            ] {
+                let answer = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("follow overload")
+                    .0;
+                assert_eq!(answer.matches.len(), 1);
+                let row = &answer.matches[0];
+                assert_eq!(
+                    (row.path.as_str(), row.line, row.column),
+                    ("stdlib/math.goose", 1, name)
+                );
+                assert_eq!(row.precision.as_deref(), Some("precise"));
+                assert_eq!(row.signature, symbol.signature);
+                assert_eq!(row.stable_symbol_id, symbol.stable_symbol_id);
+                let selection = answer.target_selection.expect("selected overload");
+                assert_eq!(selection.selected_stable_symbol_id, symbol.stable_symbol_id);
+            }
+            let references = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    target: symbol.target_ref.clone(),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("follow overload to its caller")
+                .0
+                .matches;
+            assert_eq!(references.len(), 1);
+            let row = &references[0];
+            assert_eq!(
+                (row.path.as_str(), row.line, row.column),
+                ("main.goose", 4, call)
+            );
+            assert_eq!(row.precision.as_deref(), Some("precise"));
+            assert_eq!(row.signature, symbol.signature);
+            assert_eq!(row.stable_symbol_id, symbol.stable_symbol_id);
         }
     });
 }
@@ -3679,7 +3974,7 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
         ("app/Views.php", "<?php Blade::directive('icon', $render);"),
         (
             "resources/views/cart.blade.php",
-            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n<x-modal>\n</x-modal>\n<x-tip />\n",
+            "@include('cart.summary')\n<span>@icon('cart')</span>\n    @yield('cart-title')\n<x-modal>\n</x-modal>\n<x-tip />\n@pushOnce('scripts')\n@endPushOnce\n",
         ),
         (
             "resources/views/components/tip.blade.php",
@@ -3787,6 +4082,7 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
         for (query, count, path) in [
             ("@icon", 1, "app/Views.php"),
             ("icon", 1, "app/Views.php"),
+            ("cart.summary", 1, "resources/views/cart/summary.blade.php"),
             ("<x-modal", 1, "app/View/Components/Modal.php"),
             ("</x-modal", 1, "app/View/Components/Modal.php"),
             ("x-modal", 2, "app/View/Components/Modal.php"),
@@ -3815,6 +4111,119 @@ fn symbol_targets_identify_php_properties_and_blade_templates() {
                 assert_eq!(definition.matches[0].path, path);
             }
         }
+        let hit = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "scripts".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("stack key")
+            .0
+            .matches
+            .remove(0);
+        for params in [
+            GoToDefinitionParams {
+                target: hit.target_ref,
+                ..Default::default()
+            },
+            GoToDefinitionParams {
+                path: Some(hit.path),
+                line: Some(hit.line),
+                column: Some(hit.column),
+                ..Default::default()
+            },
+        ] {
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("stack key is not a declaration of the enclosing view")
+                .0;
+            assert!(answer.matches.is_empty());
+            assert!(!answer.completeness.complete);
+        }
+    });
+}
+
+#[test]
+fn blade_literal_hits_do_not_identify_the_view_or_a_namesake() {
+    use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
+
+    let view = "resources/views/products/view.blade.php";
+    let component = "shop/views/components/breadcrumbs/index.blade.php";
+    let files = [
+        ("composer.json", "{}"),
+        ("app/Nav.php", "<?php function breadcrumbs() {}"),
+        (
+            "shop/Provider.php",
+            "<?php class Provider { function boot() { $this->loadViewsFrom(__DIR__.'/views', 'shop'); } }",
+        ),
+        (component, "<nav />"),
+        (
+            view,
+            r#"    @if ((core()->getConfigData('general.general.breadcrumbs.shop')))
+            <x-shop::breadcrumbs />
+    @endif
+    {{ $settings["breadcrumbs"] }}"#,
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "breadcrumbs".into(),
+                path_regex: Some("products/view[.]blade[.]php$".into()),
+                ..Default::default()
+            })))
+            .expect("search the product view")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 3);
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("resolve the selected occurrence")
+                .0
+        };
+        for hit in hits {
+            let follow = GoToDefinitionParams {
+                target: Some(hit.target_ref.expect("issued text target")),
+                ..Default::default()
+            };
+            let cursor = GoToDefinitionParams {
+                symbol: Some("breadcrumbs".into()),
+                path: Some(hit.path),
+                line: Some(hit.line),
+                column: Some(hit.column),
+                ..Default::default()
+            };
+            for params in [follow, cursor] {
+                let answer = definition(params);
+                if hit.line == 2 {
+                    assert_eq!(answer.mode, NavigationMode::Precise);
+                    assert_eq!(answer.matches.len(), 1);
+                    let tag = &answer.matches[0];
+                    assert_eq!((tag.path.as_str(), tag.line, tag.column), (component, 1, 1));
+                } else {
+                    assert!(answer.matches.is_empty());
+                    assert!(!answer.completeness.complete);
+                    let selection = answer.target_selection.expect("unresolved literal");
+                    assert_eq!(
+                        selection.status,
+                        NavigationTargetSelectionStatus::Unresolved
+                    );
+                    assert_eq!(selection.symbol_query, "breadcrumbs");
+                    assert!(selection.selected_stable_symbol_id.is_none());
+                }
+            }
+        }
+        let module = definition(GoToDefinitionParams {
+            symbol: Some("products.view".into()),
+            ..Default::default()
+        });
+        assert_eq!(module.mode, NavigationMode::Precise);
+        assert_eq!(module.matches.len(), 1);
+        let file = &module.matches[0];
+        assert_eq!((file.path.as_str(), file.line, file.column), (view, 1, 1));
     });
 }
 
@@ -3862,6 +4271,68 @@ fn shorthand_reference_targets_preserve_the_selected_declaration() {
             );
         }
     });
+}
+
+#[test]
+fn blood_native_search_follows_only_explicit_service_aliases_on_the_page() {
+    let source = r#"namespace demo;
+pub fn copy() {}
+pub extern service Sys {
+    fn copy() -> i32 = "native_copy";
+}
+pub service Fake { fn text() -> str = "not_native"; }
+"#;
+    with_indexed_files(
+        &[
+            ("src/api.blood", source),
+            (
+                "native/io.c",
+                "int native_copy(void);\nint native_copy_alt(void);\n",
+            ),
+        ],
+        |server| {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let search =
+                |query: &str, limit| {
+                    let result = runtime
+                        .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                            query: query.to_owned(),
+                            limit,
+                            path_regex: Some("^src/".to_owned()),
+                            ..Default::default()
+                        })))
+                        .expect("search")
+                        .0;
+                    assert!(!result.matches.is_empty());
+                    result.recovery.next_actions.into_iter().find_map(|action| {
+                        match action.target {
+                            crate::mcp::types::NextActionTarget::SearchText(params) => Some(params),
+                            _ => None,
+                        }
+                    })
+                };
+            for query in ["copy", "Sys.copy", "demo.Sys.copy"] {
+                let params = search(query, None).expect("native follow-up");
+                assert_eq!(
+                    params.repository_id,
+                    Some(server.known_workspaces().remove(0).repository_id)
+                );
+                let hits = runtime
+                    .block_on(server.search_text(Parameters(params)))
+                    .expect("replay")
+                    .0
+                    .matches;
+                assert_eq!(hits.len(), 2);
+                assert!(
+                    hits.iter()
+                        .any(|hit| hit.path == "native/io.c" && hit.line == 1)
+                );
+            }
+            assert!(search("copy", Some(1)).is_none());
+            assert!(search("Sys.cop", None).is_none());
+            assert!(search("Fake.text", None).is_none());
+        },
+    );
 }
 
 #[test]
@@ -3939,6 +4410,99 @@ fn previous() -> ContextWord { ContextWord.In }
                         NavigationTargetSelectionStatus::Unresolved
                     );
                     assert_eq!(selection.symbol_query, "spell");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn blood_unresolved_chained_members_do_not_select_the_caller() {
+    use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
+
+    let source = "fn span(v: simd<u8, 32>) -> u32 {
+    let four = std.simd.u8x32.splat(0xF0)
+    ((v & four) == four).bitmask().popcount() + (v == v).bitmask().popcount()
+}
+fn caller(v: simd<u8, 32>) -> u32 { span(v) }
+enum Draw { Picture(u32), Empty }
+fn draw() -> Draw { .Picture(1) }
+";
+    with_indexed_files(&[("main.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (query, expected) in [(".Picture(", vec![6]), (".popcount(", vec![])] {
+            let result = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: query.to_owned(),
+                    ..Default::default()
+                })))
+                .expect("search from the dot")
+                .0;
+            assert!(!result.matches.is_empty());
+            for hit in result.matches {
+                let definitions = runtime
+                    .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                        target: hit.target_ref,
+                        ..Default::default()
+                    })))
+                    .expect("follow the member, not its enclosing function")
+                    .0;
+                assert_eq!(
+                    definitions
+                        .matches
+                        .iter()
+                        .map(|m| m.line)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+        for (name, columns) in [("popcount", [36, 68]), ("four", [11, 20])] {
+            let hits = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: name.to_owned(),
+                    ..Default::default()
+                })))
+                .expect("find both occurrences")
+                .0
+                .matches;
+            for column in columns {
+                let target = hits
+                    .iter()
+                    .find(|hit| (hit.line, hit.column) == (3, column))
+                    .and_then(|hit| hit.target_ref.as_ref())
+                    .expect("target for this occurrence");
+                let direct = json!({"path": "main.blood", "line": 3, "column": column});
+                let mut named = direct.clone();
+                named["symbol"] = json!(name);
+                for question in [json!({"target": target}), direct, named] {
+                    let params = serde_json::from_value(question.clone()).expect("definition");
+                    let definition = runtime
+                        .block_on(server.go_to_definition(Parameters(params)))
+                        .expect("resolve the exact token")
+                        .0;
+                    if name == "four" {
+                        assert_eq!(definition.mode, NavigationMode::Precise);
+                        assert_eq!(definition.matches.len(), 1);
+                        let row = &definition.matches[0];
+                        assert_eq!((row.line, row.column), (2, 9));
+                        continue;
+                    }
+                    let params = serde_json::from_value(question).expect("references");
+                    let references = runtime
+                        .block_on(server.find_references(Parameters(params)))
+                        .expect("do not return calls to span")
+                        .0;
+                    assert!(definition.matches.is_empty());
+                    assert!(references.matches.is_empty());
+                    for selection in [definition.target_selection, references.target_selection] {
+                        let selection = selection.expect("unresolved member");
+                        assert_eq!(
+                            selection.status,
+                            NavigationTargetSelectionStatus::Unresolved
+                        );
+                        assert_eq!(selection.symbol_query, name);
+                    }
                 }
             }
         }
@@ -4238,6 +4802,54 @@ mod tests {
 }
 
 #[test]
+fn unresolved_rust_conversions_keep_the_written_path() {
+    let source = "struct Failure;\n\
+        impl From<u8> for Failure { fn from(_: u8) -> Self { Failure } }\n\
+        impl From<u16> for Failure { fn from(_: u16) -> Self { Failure } }\n\
+        fn convert() { external::read().map_err(Failure::from); }\n";
+    with_indexed_files(&[("src/lib.rs", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hit = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "from".into(),
+                    word: Some(true),
+                    case_sensitive: Some(true),
+                    ..Default::default()
+                })),
+            )
+            .expect("conversion")
+            .0
+            .matches
+            .into_iter()
+            .find(|hit| hit.line == 4)
+            .expect("use");
+        for params in [
+            GoToDefinitionParams {
+                target: hit.target_ref,
+                ..Default::default()
+            },
+            GoToDefinitionParams {
+                path: Some(hit.path),
+                line: Some(hit.line),
+                column: Some(hit.column),
+                ..Default::default()
+            },
+        ] {
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("unknown input")
+                .0;
+            assert!(answer.matches.is_empty());
+            assert_eq!(
+                json!(answer)["next_actions"][0]["arguments"]["query"],
+                "Failure::from"
+            );
+        }
+    });
+}
+
+#[test]
 fn rust_field_search_targets_follow_visibility_without_moving_the_match() {
     let source = r#"pub struct Color;
 pub struct Palette { pub first: Color,
@@ -4248,6 +4860,8 @@ pub struct Palette { pub first: Color,
 fn read(p: Palette) { let _ = (p.secondary, p.primary, p.muted); }
 struct Swatch { #[serde(serialize_with = "serialize_color")] value: Color }
 fn serialize_color() {}
+fn unknown() { let _ = external::get().primary; }
+fn comment() { /* p.primary */ }
 "#;
     let files = [
         ("Cargo.toml", "[package]\nname = \"demo\"\n"),
@@ -4327,15 +4941,49 @@ fn serialize_color() {}
                 (line, column_of(source, line, name))
             );
             assert_eq!(field.precision.as_deref(), Some("precise"));
-            let uses = runtime
+            let references = runtime
                 .block_on(server.find_references(Parameters(FindReferencesParams {
                     target: hit.target_ref.clone(),
                     include_definition: Some(false),
                     ..Default::default()
                 })))
                 .expect("follow field references")
-                .0
-                .matches;
+                .0;
+            if name == "primary" {
+                assert_eq!(references.mode, NavigationMode::PrecisePartial);
+                let action = &json!(references)["next_actions"][0];
+                assert_eq!(action["tool"], "search_text");
+                let search = serde_json::from_value(action["arguments"].clone()).expect("search");
+                let possible = runtime
+                    .block_on(server.search_text(Parameters(search)))
+                    .expect("possible field reads")
+                    .0;
+                assert_eq!(
+                    possible.matches.iter().map(|m| m.line).collect::<Vec<_>>(),
+                    [7, 10, 11]
+                );
+                for candidate in possible.matches {
+                    assert_eq!(
+                        candidate.column,
+                        column_of(source, candidate.line, ".primary")
+                    );
+                    let result = runtime
+                        .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                            target: candidate.target_ref,
+                            ..Default::default()
+                        })))
+                        .expect("follow member candidate")
+                        .0;
+                    if candidate.line == 7 {
+                        assert_eq!(result.matches.len(), 1);
+                        assert_eq!(result.matches[0].line, field.line);
+                        assert_eq!(result.matches[0].column, field.column);
+                    } else {
+                        assert!(result.matches.is_empty());
+                    }
+                }
+            }
+            let uses = references.matches;
             assert_eq!(uses.len(), 1, "{query}");
             assert_eq!(
                 (uses[0].line, uses[0].column),
@@ -4482,6 +5130,115 @@ fn go_build_coverage_applies_only_to_the_alternate_declaration() {
                     assert!(retry["arguments"]["path_regex"].is_null());
                 }
             }
+        }
+    });
+}
+
+#[test]
+fn go_incoming_calls_keeps_interface_callers_separate() {
+    let source = concat!(
+        "package app\n",
+        "type service struct{}\n",
+        "func (*service) Write() {}\n",
+        "func (*service) Extract() {}\n",
+        "func (*service) Print() {}\n",
+        "func (*service) Close() {}\n",
+        "func (*service) Save(int) {}\n",
+        "type Parser interface { Extract() }\n",
+        "func parse(p Parser) { p.Extract() }\n",
+        "func direct(s *service) { s.Print() }\n",
+    );
+    let web = concat!(
+        "package web\n",
+        "type Exporter interface {\n",
+        "\tWrite()\n",
+        "\tPrint()\n",
+        "}\n",
+        "func download(e Exporter) { e.Write(); e.Print() }\n",
+        "type Reset interface { Close() }\n",
+        "type Shutdown interface { Close() }\n",
+        "type Saver interface { Save(string) }\n",
+    );
+    let files = [
+        ("go.mod", "module example.org/app\n"),
+        ("service.go", source),
+        ("web/port.go", web),
+        (
+            "service_test.go",
+            "package app\nfunc check(s *service) { s.Write(); s.Print() }\n",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let call = |params| {
+            runtime
+                .block_on(server.incoming_calls(Parameters(params)))
+                .expect("incoming calls")
+                .0
+        };
+        let at = |line, name: &str| IncomingCallsParams {
+            path: Some("service.go".to_owned()),
+            line: Some(line),
+            column: Some(column_of(source, line, name)),
+            ..Default::default()
+        };
+        let repo = server.known_workspaces().remove(0).repository_id;
+        for (line, name, path, declaration, column, site) in [
+            (3, "Write", "web/port.go", 3, 2, 6),
+            (
+                4,
+                "Extract",
+                "service.go",
+                8,
+                column_of(source, 8, "Extract"),
+                9,
+            ),
+        ] {
+            let direct = call(at(line, name));
+            let answer = json!(direct);
+            let actions = answer["next_actions"].as_array().expect("follow-ups");
+            if name == "Write" {
+                assert_eq!(direct.completeness.total, Some(1));
+                assert_eq!(direct.matches[0].path, "service_test.go");
+                assert!(actions.iter().any(|a| a["tool"] == "go_to_definition"));
+            } else {
+                assert!(direct.matches.is_empty());
+                assert_eq!(direct.completeness.total, Some(0));
+                assert_eq!(answer["zero_hit_reason"], "indexed_search_complete");
+                assert!(actions.iter().any(|a| a["tool"] == "search_text"));
+            }
+            let mut follow = actions.iter().filter(|a| a["tool"] == "incoming_calls");
+            let action = follow.next().expect("separate interface query");
+            assert!(follow.next().is_none());
+            let args = &action["arguments"];
+            assert_eq!(args["repository_id"], repo);
+            assert_eq!(args["path"], path);
+            assert_eq!(args["line"], declaration);
+            assert_eq!(args["column"], column);
+            assert!(args["symbol"].is_null() && args["target"].is_null());
+            let replay = call(serde_json::from_value(args.clone()).expect("runnable arguments"));
+            assert_eq!(replay.completeness.total, Some(1));
+            assert_eq!(replay.matches[0].path, path);
+            assert_eq!(replay.matches[0].call_line, Some(site));
+        }
+
+        // The second page has only tests, but the first contains a production caller.
+        let mut print = at(5, "Print");
+        print.limit = Some(1);
+        let first = call(print.clone());
+        assert_eq!(first.matches[0].path, "service.go");
+        print.continuation = first.completeness.continuation.clone();
+        let second = call(print);
+        assert_eq!(second.matches[0].path, "service_test.go");
+        // Two proven contracts, or only a same-named method with the wrong signature.
+        for answer in [first, second, call(at(6, "Close")), call(at(7, "Save"))] {
+            assert!(
+                !answer
+                    .recovery
+                    .next_actions
+                    .iter()
+                    .any(|action| action.target.tool_name() == "incoming_calls")
+            );
         }
     });
 }
@@ -4885,6 +5642,12 @@ fn typescript_named_arrows_own_their_nested_calls() {
         "  };\n",
         "  restart();\n",
         "  stop();\n",
+        "  return { restart, action: () => {\n",
+        "    stop();\n",
+        "  } };\n",
+        "}\n",
+        "function wrap() {\n",
+        "  return function named() { stop(); };\n",
         "}\n",
     );
     with_indexed_files(&[("app.ts", source)], |server| {
@@ -4903,8 +5666,39 @@ fn typescript_named_arrows_own_their_nested_calls() {
             .collect::<BTreeMap<_, _>>();
         assert_eq!(
             sites,
-            BTreeMap::from([(Some(4), "restart"), (Some(7), "run")])
+            BTreeMap::from([
+                (Some(4), "restart"),
+                (Some(7), "run"),
+                (Some(9), "action"),
+                (Some(13), "named")
+            ])
         );
+        let outer = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                symbol: Some("wrap".into()),
+                ..Default::default()
+            })))
+            .expect("the wrapper returns the function without calling it")
+            .0;
+        assert!(outer.matches.is_empty());
+        let actions = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "action".into(),
+                ..Default::default()
+            })))
+            .expect("object action")
+            .0;
+        assert_eq!(actions.matches.len(), 1);
+        let calls = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                target: actions.matches[0].target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("calls in the object action")
+            .0;
+        assert_eq!(calls.matches.len(), 1);
+        assert_eq!(calls.matches[0].call_line, Some(9));
+        assert!(calls.matches[0].enclosing_anonymous_callback.is_none());
         let inner = runtime
             .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
                 path: Some("app.ts".to_owned()),
@@ -5169,6 +5963,143 @@ fn typescript_union_keys_offer_only_compatible_property_declarations() {
 }
 
 #[test]
+fn typescript_returned_shorthand_calls_reach_the_arrow_without_merging_properties() {
+    let hook = "export const useCopy = () => {
+  const load = () => {};
+  const reset = () => {};
+  return { load, reset, busy: false };
+};
+export const other = () => {
+  const load = () => {};
+  return { load };
+};";
+    let editor = "import { useCopy, other } from './hook';
+export function Editor() {
+  const copy = useCopy();
+  const read = copy.load;
+  if (copy.busy) return;
+  [1].forEach(() => {
+    copy.reset();
+    copy.load();
+    copy.reset();
+  });
+  const { reset: clear } = useCopy();
+  [2].forEach(() => clear());
+}
+function changed(flag: boolean) {
+  const written = useCopy();
+  written.load = () => {};
+  written.load();
+  const escaped = useCopy();
+  const alias = escaped;
+  alias.load = () => {};
+  escaped.load();
+  const ambiguous = flag ? useCopy() : other();
+  ambiguous.load();
+  let rebound = useCopy();
+  rebound = { ...rebound, load: () => {} };
+  rebound.load();
+  const distinct = other();
+  distinct.load();
+}";
+    with_indexed_files(&[("hook.ts", hook), ("editor.tsx", editor)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, name, sites) in [(2, "load", &[8][..]), (3, "reset", &[7, 9, 12][..])] {
+            let column = column_of(hook, line, name);
+            let calls = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some("hook.ts".into()),
+                    line: Some(line),
+                    column: Some(column),
+                    ..Default::default()
+                })))
+                .expect("arrow callers")
+                .0;
+            assert_eq!(
+                calls
+                    .matches
+                    .iter()
+                    .filter_map(|row| row.call_line)
+                    .collect::<Vec<_>>(),
+                sites
+            );
+            assert!(
+                calls.matches.iter().all(|row| row.source_symbol == "Editor"
+                    && row.enclosing_anonymous_callback.is_some())
+            );
+            let refs = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    path: Some("hook.ts".into()),
+                    line: Some(line),
+                    column: Some(column),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("arrow references")
+                .0;
+            assert_eq!(refs.matches.len(), sites.len() + 1);
+            assert!(
+                refs.matches
+                    .iter()
+                    .any(|row| row.path == "hook.ts" && row.line == 4)
+            );
+        }
+        let definition = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("editor.tsx".into()),
+                line: Some(8),
+                column: Some(column_of(editor, 8, "load")),
+                ..Default::default()
+            })))
+            .expect("written property")
+            .0;
+        assert_eq!(definition.matches.len(), 1);
+        assert_eq!(definition.matches[0].line, 4);
+        let local = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("editor.tsx".into()),
+                line: Some(12),
+                column: Some(column_of(editor, 12, "clear")),
+                ..Default::default()
+            })))
+            .expect("follow destructured binding")
+            .0;
+        assert_eq!(local.matches.len(), 1);
+        assert_eq!(local.matches[0].line, 11);
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                symbol: Some("Editor".into()),
+                ..Default::default()
+            })))
+            .expect("editor calls")
+            .0;
+        let cleared: Vec<_> = outgoing
+            .matches
+            .iter()
+            .filter(|row| row.call_line == Some(12))
+            .map(|row| (row.path.as_str(), row.line))
+            .collect();
+        assert_eq!(cleared, [("hook.ts", 3)]);
+        let load = outgoing
+            .matches
+            .iter()
+            .filter(|row| row.call_line == Some(8))
+            .collect::<Vec<_>>();
+        assert_eq!(load.len(), 1);
+        assert_eq!(load[0].line, 2);
+        let followed = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                target: load[0].target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("follow the arrow rather than the property")
+            .0;
+        assert_eq!(followed.matches.len(), 1);
+        assert_eq!(followed.matches[0].call_line, Some(8));
+    });
+}
+
+#[test]
 fn typescript_method_and_destructured_binding_keep_distinct_callers() {
     let source = concat!(
         "interface Registry { mount(): void; }\n",
@@ -5336,6 +6267,37 @@ read('1');
 }
 
 #[test]
+fn roc_nested_inspection_keeps_both_hooks_selectable() {
+    let source = r#"Cmd := [].{
+    Err := [TimedOut].{ to_inspect : Err -> Str }
+    Output := [Success].{ to_inspect : Output -> Str }
+}
+show : Try(Cmd.Output, [Failed(Cmd.Err)]) -> Str
+show = |result| Str.inspect(result)
+"#;
+    with_indexed_files(&[("Cmd.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let answer = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("Cmd.roc".into()),
+                line: Some(6),
+                column: Some(column_of(source, 6, ")")),
+                ..Default::default()
+            })))
+            .expect("inspection dependencies")
+            .0;
+        let selection = serde_json::to_value(answer.target_selection).expect("choices");
+        assert_eq!(
+            selection["status"], "disambiguation_required",
+            "{selection}"
+        );
+        assert_eq!(selection["candidate_count"], 2);
+        assert_eq!(selection["candidates"][0]["line"], 2);
+        assert_eq!(selection["candidates"][1]["line"], 3);
+    });
+}
+
+#[test]
 fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
     let source = "right = 1\nexpect 2 == right\nexpect 2 != right\nexpect 2 < right\nexpect 2 > right\nexpect 2 <= right\nexpect 2 >= right\na = 2 + right\nb = 2 - right\n";
     with_indexed_files(&[("main.roc", source)], |server| {
@@ -5487,6 +6449,45 @@ fn roc_builder_suffix_calls_map2_without_taking_over_the_type_name() {
 }
 
 #[test]
+fn nim_conditional_fields_share_uses_but_keep_their_own_definition_targets() {
+    let source = "when defined(linux):
+  type Info* = object
+    device*: int
+else:
+  type Info* = object
+    device*: int
+proc read(info: Info): int = info.device
+";
+    with_indexed_files(&[("info.nim", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("field definition")
+                .0
+                .matches
+        };
+        let rows = definition(GoToDefinitionParams {
+            path: Some("info.nim".into()),
+            line: Some(7),
+            column: Some(column_of(source, 7, "device")),
+            ..Default::default()
+        });
+        assert_eq!(rows.iter().map(|row| row.line).collect::<Vec<_>>(), [3, 6]);
+        assert_ne!(rows[0].stable_symbol_id, rows[1].stable_symbol_id);
+        for row in rows {
+            let selected = definition(GoToDefinitionParams {
+                target: row.target_ref,
+                ..Default::default()
+            });
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].line, row.line);
+            assert_eq!(selected[0].stable_symbol_id, row.stable_symbol_id);
+        }
+    });
+}
+
+#[test]
 fn nim_receiver_calls_are_not_qualified_values_or_field_reads() {
     let tree = "type Node* = ref object
   child*: Node
@@ -5584,6 +6585,11 @@ proc alignTable(row: Row) =
 template `!!`(n: int, msg: string) = discard
 proc check(row: Row) =
   if row.count == 0: row.count !! \"empty\"
+type Level = range[0 .. 8]
+proc convert(n: int): Level =
+  let direct: Level = Level(n)
+  discard 0.Level
+  n.Level
 ";
     with_indexed_files(&[("table.nim", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5591,6 +6597,7 @@ proc check(row: Row) =
             ("alignTable", 4, "doCol", 5, &[8, 10][..]),
             ("doCol", 5, "emit", 3, &[6]),
             ("check", 12, "!!", 11, &[13]),
+            ("convert", 15, "Level", 14, &[16, 17, 18]),
         ] {
             let incoming = runtime
                 .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
@@ -5619,7 +6626,11 @@ proc check(row: Row) =
                     assert_eq!(call.target_symbol, callee);
                     assert_eq!(call.line, definition);
                     assert_eq!(call.call_line, Some(line));
-                    assert_eq!(call.call_column, Some(column_of(source, line, callee)));
+                    let text = source.lines().nth(line - 1).expect("call line");
+                    assert_eq!(
+                        call.call_column,
+                        Some(text.rfind(callee).expect("callee") + 1)
+                    );
                 }
             }
         }
@@ -5707,6 +6718,72 @@ proc dispatch(message: string) =
 }
 
 #[test]
+fn nim_bracket_calls_follow_the_selected_overload_in_both_directions() {
+    let slice = "type MSlice* = object
+proc `[]`*(ms: MSlice, i: int): char = 'a'
+proc `[]=`*(ms: MSlice, i: int, c: char) = discard
+proc `[]`*[T, U: Ordinal](ms: MSlice, s: HSlice[T, U]): MSlice = ms
+";
+    let file = "import mslice
+type MFile* = object
+  mslc*: MSlice
+proc `[]`*[A,B](mf: MFile, s: HSlice[A,B]): MSlice = mf.mslc[s]
+proc `[]`*(mf: MFile, i: int): char = mf.mslc[i]
+proc `[]=`*(mf: MFile, i: int, c: char) = mf.mslc[i] = c
+";
+    with_indexed_files(&[("mslice.nim", slice), ("mfile.nim", file)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "[]".to_owned(),
+                ..Default::default()
+            })))
+            .expect("bracket operators")
+            .0
+            .matches;
+        let operator = |path: &str, line| {
+            hits.iter()
+                .find(|hit| hit.path == path && hit.line == line)
+                .expect("operator at line")
+                .target_ref
+                .clone()
+        };
+        for (from, to, site) in [(4, 4, "[s]"), (5, 2, "[i]"), (6, 3, "[i]")] {
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target: operator("mfile.nim", from),
+                    ..Default::default()
+                })))
+                .expect("bracket callee")
+                .0;
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    target: operator("mslice.nim", to),
+                    ..Default::default()
+                })))
+                .expect("bracket caller")
+                .0;
+            assert_eq!(outgoing.mode, NavigationMode::Precise);
+            assert_eq!(incoming.mode, NavigationMode::Precise);
+            let column = column_of(file, from, site);
+            for (matches, path, line) in [
+                (outgoing.matches, "mslice.nim", to),
+                (incoming.matches, "mfile.nim", from),
+            ] {
+                assert_eq!(matches.len(), 1, "{from} -> {to}");
+                let call = &matches[0];
+                assert_eq!((call.path.as_str(), call.line), (path, line));
+                assert_eq!(
+                    (call.call_line, call.call_column),
+                    (Some(from), Some(column))
+                );
+                assert_eq!(call.call_end_column, Some(column + 1));
+            }
+        }
+    });
+}
+
+#[test]
 fn nim_operator_search_targets_keep_their_own_overload() {
     let source = concat!(
         "type TagRef = object\n",
@@ -5715,9 +6792,20 @@ fn nim_operator_search_targets_keep_their_own_overload() {
         "func `$`*(self: Node): string = \"node\"\n",
         "func show(self: TagRef): string = $self\n",
         "func show(self: Node): string = $self\n",
+        "proc `:=`*(x: var int, y: int): int = y\n",
+        "proc assign(x: var int): int = x := 1\n",
     );
     with_indexed_files(&[("tag.nim", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                symbol: Some("assign".to_owned()),
+                ..Default::default()
+            })))
+            .expect("assignment operator")
+            .0;
+        assert_eq!(outgoing.matches.len(), 1);
+        assert_eq!(outgoing.matches[0].target_symbol, ":=");
         let search = SearchSymbolParams {
             query: "$".to_owned(),
             path_regex: Some("^tag[.]nim$".to_owned()),
@@ -6056,6 +7144,264 @@ fn java_new_calls_the_selected_constructor_but_still_references_the_class() {
 }
 
 #[test]
+fn gradle_catalog_accessors_offer_local_keys_without_claiming_definitions() {
+    use crate::mcp::types::{SearchPatternType, SearchTextParams};
+
+    let app = "app/build.gradle.kts";
+    let feature = "feature/settings/impl/build.gradle.kts";
+    let kotlin = "feature/settings/impl/src/main/kotlin/SettingsDialog.kt";
+    let catalog = "gradle/libs.versions.toml";
+    let toml = r#"[libraries]
+google-oss-licenses = "com.google.android.gms:play-services-oss-licenses:1"
+# other-oss-licenses = "test:missing:1"
+[plugins]
+google-osslicenses = { id = "com.google.android.gms.oss-licenses-plugin", version = "1" }
+"#;
+    let files = [
+        (catalog, toml),
+        ("other/gradle/libs.versions.toml", toml),
+        (
+            app,
+            "plugins {
+    alias(libs.plugins.google.osslicenses)
+    alias(libs.plugins.google.oss.licenses)
+}",
+        ),
+        (
+            feature,
+            "dependencies {
+    implementation(libs.google.oss.licenses); implementation(libs.other.oss.licenses)
+    implementation(vendor.libs.google.oss.licenses)
+}",
+        ),
+        (
+            kotlin,
+            "import com.google.android.gms.oss.licenses.OssLicensesMenuActivity
+fun show() = OssLicensesMenuActivity::class.java
+fun unrelated() = libs.google.oss.licenses",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let repository_id = server.known_workspaces().remove(0).repository_id;
+        let sources = BTreeMap::from(files);
+        let hits = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "OssLicensesMenuActivity|osslicenses|licenses".into(),
+                pattern_type: Some(SearchPatternType::Regex),
+                ..Default::default()
+            })))
+            .expect("find uses")
+            .0;
+        for (path, line, spelling, expected) in [
+            (app, 2, "osslicenses", Some(("google-osslicenses", 5))),
+            (
+                feature,
+                2,
+                "google.oss.licenses",
+                Some(("google-oss-licenses", 2)),
+            ),
+            (app, 3, "licenses", None), // Wrong catalog section.
+            (feature, 2, "other.oss.licenses", None), // Comment only, next to a real alias.
+            (feature, 3, "licenses", None), // Not the libs receiver.
+            (kotlin, 1, "OssLicensesMenuActivity", None),
+            (kotlin, 2, "OssLicensesMenuActivity", None),
+            (kotlin, 3, "licenses", None),
+        ] {
+            let name = spelling.rsplit('.').next().expect("leaf name");
+            let column = column_of(sources[path], line, spelling) + spelling.len() - name.len();
+            let hit = hits
+                .matches
+                .iter()
+                .find(|hit| hit.path == path && hit.line == line && hit.column == column)
+                .expect("search hit at the selected name");
+            for input in [
+                json!({"path": path, "line": line, "column": column + 1}),
+                json!({"target": hit.target_ref}),
+            ] {
+                let definition = serde_json::from_value(input.clone()).expect("definition params");
+                let declaration = serde_json::from_value(input).expect("declaration params");
+                let def = runtime
+                    .block_on(server.go_to_definition(Parameters(definition)))
+                    .expect("definition");
+                let decl = runtime
+                    .block_on(server.find_declarations(Parameters(declaration)))
+                    .expect("declaration");
+                for answer in [json!(def.0), json!(decl.0)] {
+                    let Some((key, row)) = expected else {
+                        assert_eq!(
+                            answer["error_code"], "OUTSIDE_REPOSITORY",
+                            "{path}:{line}:{column}"
+                        );
+                        assert_eq!(answer["completeness"]["complete"], true);
+                        continue;
+                    };
+                    assert_eq!(answer["matches"], json!([]));
+                    assert_eq!(answer["target_selection"]["status"], "unresolved");
+                    assert_eq!(answer["target_selection"]["symbol_query"], name);
+                    assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+                    assert_eq!(answer["completeness"]["complete"], false);
+                    let action = &answer["next_actions"][0];
+                    assert_eq!(action["tool"], "search_text");
+                    let params: SearchTextParams =
+                        serde_json::from_value(action["arguments"].clone())
+                            .expect("catalog search");
+                    assert_eq!(params.query, key);
+                    assert_ne!(params.pattern_type, Some(SearchPatternType::Regex));
+                    assert_eq!(params.repository_id.as_ref(), Some(&repository_id));
+                    let found = runtime
+                        .block_on(server.search_text(Parameters(params)))
+                        .expect("replay catalog search")
+                        .0;
+                    assert_eq!(found.matches.len(), 1);
+                    assert_eq!(
+                        (found.matches[0].path.as_str(), found.matches[0].line),
+                        (catalog, row)
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn kotlin_build_config_fields_offer_only_the_owning_modules_script() {
+    use crate::mcp::types::{SearchPatternType, SearchTextParams};
+
+    let path = "tools/benchmarks/src/main/kotlin/Utils.kt";
+    let script = "tools/benchmarks/build.gradle.kts";
+    let source = "package sample
+import sample.benchmarks.BuildConfig
+import java.io.ByteArrayOutputStream
+val PACKAGE_NAME = buildString {
+    append(BuildConfig.APP_FLAVOR_SUFFIX)
+}
+fun other() = BuildConfig.OTHER_MODULE
+fun old() = BuildConfig.REMOVED
+fun value() = BuildConfig.VALUE_ONLY";
+    let foreign = "tools/benchmarks/src/main/kotlin/Foreign.kt";
+    let files = [
+        (path, source),
+        (
+            foreign,
+            "import sample.app.BuildConfig\nfun foreign() = BuildConfig.APP_FLAVOR_SUFFIX",
+        ),
+        (
+            script,
+            r#"android {
+    namespace = "sample.benchmarks"
+    defaultConfig {
+        buildConfigField(
+            "String",
+            "APP_FLAVOR_SUFFIX",
+            "VALUE_ONLY"
+        )
+        /* buildConfigField("String", "REMOVED", "") */
+    }
+}"#,
+        ),
+        (
+            "app/build.gradle.kts",
+            r#"android {
+    namespace = "sample.app"
+    buildConfigField("String", "APP_FLAVOR_SUFFIX", "")
+}"#,
+        ),
+        (
+            "tools/build.gradle.kts",
+            r#"android {
+    namespace = "sample.benchmarks"
+    buildConfigField("String", "OTHER_MODULE", "")
+}"#,
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let repository_id = server.known_workspaces().remove(0).repository_id;
+        let field = "APP_FLAVOR_SUFFIX";
+        let hits = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: field.into(),
+                ..Default::default()
+            })))
+            .expect("find generated field")
+            .0;
+        let hit = hits
+            .matches
+            .iter()
+            .find(|hit| hit.path == path)
+            .expect("use");
+        for input in [
+            json!({"path": path, "line": 5, "column": column_of(source, 5, field) + 1}),
+            json!({"target": hit.target_ref}),
+        ] {
+            let definition = serde_json::from_value(input.clone()).expect("definition params");
+            let declaration = serde_json::from_value(input).expect("declaration params");
+            let def = runtime
+                .block_on(server.go_to_definition(Parameters(definition)))
+                .expect("definition");
+            let decl = runtime
+                .block_on(server.find_declarations(Parameters(declaration)))
+                .expect("declaration");
+            for answer in [json!(def.0), json!(decl.0)] {
+                assert_eq!(answer["matches"], json!([]));
+                assert_eq!(answer["target_selection"]["status"], "unresolved");
+                assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+                assert_eq!(answer["completeness"]["complete"], false);
+                let action = &answer["next_actions"][0];
+                assert_eq!(action["tool"], "search_text");
+                let params: SearchTextParams =
+                    serde_json::from_value(action["arguments"].clone()).expect("field search");
+                assert_eq!(params.repository_id.as_ref(), Some(&repository_id));
+                assert_eq!(params.query, field);
+                assert_ne!(params.pattern_type, Some(SearchPatternType::Regex));
+                assert_eq!(
+                    (params.word, params.case_sensitive),
+                    (Some(true), Some(true))
+                );
+                let found = runtime
+                    .block_on(server.search_text(Parameters(params)))
+                    .expect("replay field search")
+                    .0;
+                assert_eq!(found.matches.len(), 1);
+                assert_eq!(
+                    (found.matches[0].path.as_str(), found.matches[0].line),
+                    (script, 6)
+                );
+            }
+        }
+        let sources = BTreeMap::from(files);
+        let definition = |file: &str, line, name| {
+            let params = GoToDefinitionParams {
+                path: Some(file.to_owned()),
+                line: Some(line),
+                column: Some(column_of(sources[file], line, name)),
+                ..Default::default()
+            };
+            let answer = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("definition");
+            json!(answer.0)
+        };
+        for (file, line, name) in [
+            (path, 3, "ByteArrayOutputStream"),
+            (path, 7, "OTHER_MODULE"),
+            (path, 8, "REMOVED"),
+            (path, 9, "VALUE_ONLY"),
+            (foreign, 2, field),
+        ] {
+            let outside = definition(file, line, name);
+            assert_eq!(outside["error_code"], "OUTSIDE_REPOSITORY", "{file}:{line}");
+            assert_eq!(outside["completeness"]["complete"], true);
+        }
+        let local = definition(path, 4, "PACKAGE_NAME");
+        assert_eq!(local["mode"], "precise");
+        assert_eq!(local["matches"][0]["path"], path);
+        assert_eq!(local["matches"][0]["line"], 4);
+    });
+}
+
+#[test]
 fn kotlin_generated_proto_types_offer_a_literal_search_instead_of_an_outside_verdict() {
     let path = "app/src/main/kotlin/Preferences.kt";
     let source = "package app.store
@@ -6072,6 +7418,12 @@ fun decoy() = ThemeProto.THEME_LIGHT
 fun comment() = ThemeProto.THEME_OLD
 fun readStore(data: DataStore<Preferences>) = data
 fun unrelated(nested: Nested) = nested
+fun PreferencesKt.Dsl.clear() {
+    followedIds.clear()
+}
+fun reset(data: Preferences) = data.copy {
+    followedIds.clear()
+}
 ";
     let schema = "wire/src/main/proto/data/theme.proto";
     let files = [
@@ -6086,7 +7438,10 @@ enum ThemeProto {
   THEME_DARK = 0; /* THEME_OLD = 1; */
 }
 enum AnotherProto { THEME_LIGHT = 0; }
-message Preferences { message Nested {} }
+message Preferences {
+  message Nested {}
+  map<string, bool> followed_ids = 1;
+}
 "#,
         ),
         (
@@ -6139,6 +7494,30 @@ option java_multiple_files = true; enum ForeignProto { THEME_DARK = 0; }"#,
                     .any(|hit| hit.path == schema && hit.line == row)
             );
         }
+        for (line, name, row) in [
+            (15, "PreferencesKt", 8),
+            (15, "Dsl", 8),
+            (16, "followedIds", 10),
+            (19, "followedIds", 10),
+        ] {
+            let answer = definition(line, name);
+            assert_eq!(
+                answer["error_code"], "UNRESOLVED_NAME",
+                "{name} at {line}: {answer}"
+            );
+            assert_eq!(answer["completeness"]["complete"], false);
+            assert_eq!(answer["next_actions"][0]["arguments"]["query"], name);
+            let params: crate::mcp::types::SearchTextParams =
+                serde_json::from_value(answer["next_actions"][1]["arguments"].clone())
+                    .expect("schema search");
+            let hits = runtime
+                .block_on(server.search_text(Parameters(params)))
+                .expect("replay schema search")
+                .0;
+            assert_eq!(hits.matches.len(), 1);
+            assert_eq!(hits.matches[0].path, schema);
+            assert_eq!(hits.matches[0].line, row);
+        }
         let domain = definition(8, "DARK");
         assert_eq!(domain["mode"], "precise");
         assert_eq!(domain["matches"][0]["path"], "Theme.kt");
@@ -6163,10 +7542,14 @@ fn kotlin_resource_recovery_lists_files_without_claiming_a_definition() {
     let path = "app/src/main/kotlin/Screen.kt";
     let source = "package app.ui
 import app.R
+import app.R.drawable
+import app.R.layout as screens
 fun show() = listOf(R.string.badge, R.drawable.badge)
 fun system() = android.R.drawable.badge
 fun back() = Icons.Filled.ArrowBack
 fun qualified() = app.ui.R.drawable.badge
+fun imported() = drawable.badge
+fun unrelated() = layout.badge
 ";
     let icon = "app/src/main/res/drawable/badge.xml";
     let dark = "app/src/main/res/drawable-night/badge.xml";
@@ -6192,11 +7575,13 @@ fun qualified() = app.ui.R.drawable.badge
             .0;
         let mut questions = Vec::new();
         for (line, token) in [
-            (3, "R.drawable.badge"),
-            (3, "R.string.badge"),
-            (4, "android.R.drawable.badge"),
-            (5, "ArrowBack"),
-            (6, "app.ui.R.drawable.badge"),
+            (5, "R.drawable.badge"),
+            (5, "R.string.badge"),
+            (6, "android.R.drawable.badge"),
+            (7, "ArrowBack"),
+            (8, "app.ui.R.drawable.badge"),
+            (9, "drawable.badge"),
+            (10, "layout.badge"),
         ] {
             let column = column_of(source, line, token) + token.len() - 2;
             questions.push((token, json!({"path": path, "line": line, "column": column})));
@@ -6221,7 +7606,10 @@ fun qualified() = app.ui.R.drawable.badge
                 .expect("declaration");
             for answer in [json!(def.0), json!(decl.0)] {
                 let actions = &answer["next_actions"];
-                if !matches!(token, "R.drawable.badge" | "app.ui.R.drawable.badge") {
+                if !matches!(
+                    token,
+                    "R.drawable.badge" | "app.ui.R.drawable.badge" | "drawable.badge"
+                ) {
                     assert!(
                         actions
                             .as_array()
@@ -6258,6 +7646,161 @@ fun qualified() = app.ui.R.drawable.badge
                 assert_eq!(paths, BTreeSet::from([icon, dark]));
             }
         }
+    });
+}
+
+#[test]
+fn implicit_kotlin_receivers_do_not_navigate_to_the_enclosing_method() {
+    let path = "src/main/kotlin/Part.kt";
+    let source = r#"class Part(val id: Int)
+fun label(part: Part?) = part?.let { ":${it.id}" }
+fun explicit(part: Part) = part.let { it -> it.id }
+"#;
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "it.id".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("implicit and explicit uses")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            for params in [
+                GoToDefinitionParams {
+                    target: hit.target_ref,
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    path: Some(hit.path),
+                    line: Some(hit.line),
+                    column: Some(hit.column),
+                    ..Default::default()
+                },
+            ] {
+                let answer = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("lambda parameter")
+                    .0;
+                if hit.line == 2 {
+                    assert!(answer.matches.is_empty());
+                    assert!(!answer.completeness.complete);
+                } else {
+                    assert_eq!(answer.matches[0].column, column_of(source, 3, "it ->"));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn kotlin_package_extensions_in_unknown_lambdas_are_only_guesses() {
+    let actions = "package feed
+import lib.Scope
+fun Scope.loadFeed(flag: Boolean = false) {}
+private fun Scope.onlyMine() {}
+fun Scope.repeatIt() {}
+fun String.repeatIt() {}
+fun Scope.otherFeed() {}
+";
+    let run = "package feed
+import lib.Rule
+fun run(rule: Rule) = rule.measure {
+    loadFeed()
+    onlyMine()
+    repeatIt()
+    otherFeed()
+    rule.loadFeed()
+    loadFeed(1, 2)
+}
+fun noScope() = loadFeed()
+";
+    let files = [
+        ("src/main/kotlin/Actions.kt", actions),
+        ("src/main/kotlin/Run.kt", run),
+        (
+            "src/main/kotlin/Use.kt",
+            "package app\nimport feed.loadFeed\nimport lib.Rule\nfun use(rule: Rule) = rule.measure { loadFeed() }\n",
+        ),
+        (
+            "src/main/kotlin/Other.kt",
+            "package different\nimport lib.Rule\nfun Rule.otherFeed() {}\nfun other(rule: Rule) = rule.measure { loadFeed() }\n",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let references = |line, name| {
+            let answer = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    path: Some(files[0].0.into()),
+                    line: Some(line),
+                    column: Some(column_of(actions, line, name)),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("extension references")
+                .0;
+            assert_eq!(answer.mode, NavigationMode::PrecisePartial);
+            assert!(!answer.completeness.complete);
+            answer
+                .matches
+                .into_iter()
+                .map(|row| (row.path, row.line, row.precision.unwrap_or_default()))
+                .collect::<BTreeSet<_>>()
+        };
+        let local = |line| (files[1].0.to_owned(), line, "heuristic".to_owned());
+        assert_eq!(
+            references(3, "loadFeed"),
+            BTreeSet::from([
+                local(4),
+                (files[2].0.to_owned(), 2, "precise".to_owned()),
+                (files[2].0.to_owned(), 4, "heuristic".to_owned()),
+            ])
+        );
+        assert!(references(4, "onlyMine").is_empty());
+        assert!(references(5, "repeatIt").is_empty());
+        // A namesake in another package doesn't compete in `feed`.
+        assert_eq!(references(7, "otherFeed"), BTreeSet::from([local(7)]));
+    });
+}
+
+#[test]
+fn kotlin_member_extension_hint_stays_with_its_owner() {
+    let files = [
+        (
+            "Presenter.kt",
+            "package app
+import android.content.Intent
+class Presenter {
+    private fun Array<String>.addresses() {}
+    fun read(intent: Intent) = intent.getStringArrayExtra(Intent.EXTRA_EMAIL)?.addresses()
+}",
+        ),
+        (
+            "Mail.java",
+            "package app; class Mail { void addresses() {} }",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let answer = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(files[0].0.into()),
+                line: Some(4),
+                column: Some(column_of(files[0].1, 4, "addresses")),
+                ..Default::default()
+            })))
+            .expect("member callers")
+            .0;
+        assert_eq!(answer.mode, NavigationMode::PrecisePartial);
+        assert!(!answer.completeness.complete);
+        assert_eq!(answer.matches.len(), 1);
+        assert_eq!(answer.matches[0].call_line, Some(5));
+        assert_eq!(answer.matches[0].precision.as_deref(), Some("heuristic"));
     });
 }
 
@@ -8278,6 +9821,10 @@ function run(Order|Pending $order, $other) {
         assert_eq!(refs.mode, NavigationMode::PrecisePartial);
         let metadata = refs.metadata.expect("coverage");
         assert_eq!(metadata["open_places_with_this_name"], 3);
+        assert!(refs.recovery.next_actions.iter().any(|action| {
+            matches!(&action.target, crate::mcp::types::NextActionTarget::SearchText(params) if params.query == "shipOrder")
+                && action.reason.contains('3')
+        }));
         let expected = [
             (Some(13), Some("precise")),
             (Some(34), Some("precise")),

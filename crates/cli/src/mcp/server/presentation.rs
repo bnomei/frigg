@@ -859,6 +859,34 @@ impl FriggMcpServer {
 
         response.result_handle =
             self.assign_result_handle_for_text_matches("search_text", &mut response.matches);
+        if let Some(unbound) = response.matches.iter().find(|row| row.match_id.is_none()) {
+            response.recovery.correction_hint = Some(
+                "Rows without match_id count toward the total but have no verified text snapshot. \
+                 Binary files can match too. Use read_match only on rows with an ID, or narrow the search."
+                    .to_owned(),
+            );
+            // Keep raw counts and paging intact. A narrower retry starts a new search.
+            if params.exclude_glob.is_none()
+                && let Some((_, ext @ ("tar" | "zip" | "gz" | "tgz" | "jar" | "7z"))) =
+                    unbound.path.rsplit_once('.')
+                && !response.matches.iter().any(|row| {
+                    row.match_id.is_some()
+                        && row.path.rsplit_once('.').is_some_and(|(_, e)| e == ext)
+                })
+            {
+                response.recovery.next_actions.push(canonical_next_action(
+                    "exclude-archives",
+                    NextActionRole::Retry,
+                    0,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        exclude_glob: Some(format!("*.{ext}")),
+                        continuation: None,
+                        ..params.clone()
+                    }),
+                    format!("search outside .{ext} archives for source matches"),
+                ));
+            }
+        }
         self.append_target_follow_up_actions(
             &mut response.recovery,
             response
@@ -996,11 +1024,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         } else if !response.matches.is_empty() && response.recovery.next_actions.is_empty() {
-            let pivot_sources = Self::hybrid_pivot_match_sources(&response.matches);
-            response.recovery = RecoveryFields::hybrid_discovery_exact_pivot(
+            response.recovery = Self::hybrid_discovery_recovery(
                 query.unwrap_or(""),
                 response.best_pivot_path.as_deref(),
-                &pivot_sources,
+                &response.matches,
             );
             if let (Some(params), Some(result_handle), Some(match_id)) = (
                 params,
@@ -1242,6 +1269,20 @@ impl FriggMcpServer {
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }
+        if let Some(selection) = target_selection.filter(|selection| {
+            selection.status == NavigationTargetSelectionStatus::ImplicitParameter
+        }) {
+            let name = Self::bounded_text(&selection.symbol_query);
+            return RecoveryFields {
+                error_code: Some("IMPLICIT_PARAMETER".to_owned()),
+                message: Some(format!(
+                    "`{name}` is an implicit block parameter supplied by the compiler. It has no declaration in the source."
+                )),
+                zero_hit_reason: Some(ZeroHitReason::QueryMiss),
+                index,
+                ..RecoveryFields::default()
+            };
+        }
         let outside = target_selection.filter(|selection| {
             selection.status
                 == crate::mcp::types::NavigationTargetSelectionStatus::OutsideRepository
@@ -1322,8 +1363,22 @@ impl FriggMcpServer {
 
     /// A partial graph can miss uses inside macros, callbacks or templates. Keep text
     /// matches separate from resolved edges, including when the graph found some uses.
-    fn offer_partial_graph_check(recovery: &mut RecoveryFields, repository_id: &str, symbol: &str) {
+    fn offer_partial_graph_check(
+        recovery: &mut RecoveryFields,
+        repository_id: &str,
+        symbol: &str,
+        metadata: Option<&crate::mcp::types::MetadataObject>,
+    ) {
         let identifier = symbol.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let reason = match metadata
+            .and_then(|data| data.get("open_places_with_this_name")?.as_u64())
+        {
+            Some(count @ 1..) => format!(
+                "Unresolved sites with this name: {count}. Some may refer to other symbols. Verify text matches in source."
+            ),
+            _ => "check for possible uses outside the partial graph; verify each text match"
+                .to_owned(),
+        };
         recovery.next_actions.push(canonical_next_action(
             "verify-partial-graph",
             NextActionRole::VerifyExact,
@@ -1334,7 +1389,7 @@ impl FriggMcpServer {
                 word: identifier.then_some(true),
                 ..Default::default()
             }),
-            "check for possible uses outside the partial graph; verify each text match",
+            reason,
         ));
     }
 
@@ -1398,6 +1453,7 @@ impl FriggMcpServer {
                 &mut response.recovery,
                 &first.repository_id,
                 &first.symbol,
+                response.metadata.as_ref(),
             );
         }
         self.append_target_follow_up_actions(
@@ -1698,6 +1754,7 @@ impl FriggMcpServer {
         mut response: IncomingCallsResponse,
         response_mode: Option<ResponseMode>,
         held_corpora: &[Arc<RepositorySymbolCorpus>],
+        interface_callers: Option<crate::mcp::types::NextAction>,
     ) -> IncomingCallsResponse {
         response.result_handle = self.assign_result_handle_for_call_hierarchy_matches(
             "incoming_calls",
@@ -1710,6 +1767,7 @@ impl FriggMcpServer {
                 &mut response.recovery,
                 &first.repository_id,
                 &first.target_symbol,
+                response.metadata.as_ref(),
             );
         }
         self.append_target_follow_up_actions(
@@ -1747,6 +1805,8 @@ impl FriggMcpServer {
             held_corpora,
             response.matches.is_empty(),
         );
+        // This independent query must not suppress the direct call's zero-hit diagnosis.
+        response.recovery.next_actions.extend(interface_callers);
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;

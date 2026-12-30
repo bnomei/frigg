@@ -259,6 +259,50 @@ class B extends A { int x§x; }",
 }
 
 #[test]
+fn java_click_handlers_capture_outer_fields_and_locals() {
+    let java = "package app;
+import android.view.View;
+import android.view.View.OnClickListener;
+class Adapter extends outside.BaseAdapter {
+  private Events listener§outer;
+  private Item current§current;
+  void bind(View button, Item next§next) {
+    button.setOnClickListener(new OnClickListener() {
+      public void onClick(View v) { listener§outer.remove§remove(current§current); }
+    });
+    button.setOnClickListener(new OnClickListener() {
+      public void onClick(View v) { listener§outer.change§change(current§current, next§next); }
+    });
+    button.setOnClickListener(v -> listener§outer.copy§copy(current§current));
+  }
+  void shadow(View button, Other listener§local) {
+    button.setOnClickListener(new OnClickListener() {
+      public void onClick(View v) { listener§local.remove§other(current§current); }
+    });
+    button.setOnClickListener(new OnClickListener() {
+      Events listener§inner;
+      public void onClick(View v) { listener§inner.remove§remove(current§current); }
+    });
+    new outside.OnClickListener() {
+      public void onClick(View v) { listener§?.remove§?(current§?); }
+    };
+  }
+  int VISIBLE;
+  View row(android.content.Context context) {
+    return new View(context) { int visible() { return VISIBLE§?; } };
+  }
+  interface Events {
+    void remove§remove(Item a);
+    void change§change(Item a, Item b);
+    void copy§copy(Item a);
+  }
+  interface Other { void remove§other(Item a); }
+}
+class Item {}";
+    check(&[("app/Adapter.java", java)]);
+}
+
+#[test]
 fn what_can_mean_several_things_is_open() {
     check(&[
         (
@@ -690,6 +734,42 @@ class Screen {
 }
 
 #[test]
+fn java_static_factory_accepts_an_external_argument_with_unknown_ancestry() {
+    let loader = "package app;
+import android.content.Context;
+import outside.log.Sink;
+class Item {}
+class Loader§loader extends outside.Base {
+  private Loader(Context c, Sink sink) {}
+  Loader§query(Context c, Sink sink, String query) {}
+  Loader§items(Context c, Sink sink, Item... items) {}
+  static Loader create§factory(Context c, Sink sink, final int limit) {
+    return new Loader(c, sink) { int count() { return limit; } };
+  }
+  static void pick(Sink sink) {} static void pick(outside.Other sink) {}
+  static void many(Sink... sinks) {}
+  void attach(Sink sink) {}
+}";
+    let usage = "package app;
+import android.content.Context;
+import outside.log.testing.TestSink;
+class Use {
+  final TestSink sink = new TestSink();
+  void test(Context c) {
+    int limit = 1;
+    Loader value = Loader§loader.create§factory(c, sink, limit);
+    new Loader§items(c, sink, new Item()); new Loader§query(c, sink, \"text\");
+    Loader.create§?(c, sink); Loader.create§?(c, sink, false);
+    Loader.pick§?(sink); Loader.many§?(sink); value.attach§?(sink);
+  }
+}";
+    check(&[
+        ("src/main/java/app/Loader.java", loader),
+        ("src/test/java/app/Use.java", usage),
+    ]);
+}
+
+#[test]
 fn generated_app_resources_can_have_local_xml_definitions() {
     check(&[
         (
@@ -712,6 +792,130 @@ fn generated_app_resources_can_have_local_xml_definitions() {
             "package app; import app.R; class Menu { int id = R.id.item§?; }",
         ),
     ]);
+}
+
+#[test]
+fn generated_app_resources_follow_kotlin_class_aliases() {
+    let screen = "package app.ui
+import app.settings.R as settingsR
+import app.settings.BuildConfig as ConfigR
+import android.R as systemR
+import outside.Resources as OtherR
+import written.R as SourceR
+fun label() = settingsR.string.settings_title§?
+fun config() = ConfigR.string.settings_title§-
+fun system() = systemR.string.cancel§-
+fun other() = OtherR.string.settings_title§-
+fun shadow(settingsR§local: outside.Resources) = settingsR§local.string.settings_title§-
+fun source() = SourceR.string.title§title
+fun missing() = SourceR.unknown.settings_title§-";
+    let test = "package app.ui
+import app.settings.R as SettingsR
+fun labelInTest() = SettingsR.string.settings_title§?";
+    check(&[
+        (
+            "app/settings/Settings.kt",
+            "package app.settings\nclass Settings",
+        ),
+        ("app/ui/Screen.kt", screen),
+        ("app/ui/NavigationTest.kt", test),
+        (
+            "written/R.kt",
+            "package written\nobject R { object string { const val title§title = 1 } }",
+        ),
+    ]);
+}
+
+#[test]
+fn protobuf_dsl_properties_need_their_own_message_receiver() {
+    let schema = r#"option java_package = "app";
+option java_multiple_files = true;
+message Profile {
+  map<string, bool> saved_items = 1;
+  repeated string old_keys = 2 [deprecated = true];
+  bool isReady = 3;
+  message Nested { string hidden_name = 1; }
+  option deprecated = true;
+}
+message Other { string title_text = 1; }
+enum Mode { NORMAL = 0; BEFORE = -1; }"#;
+    let kotlin = "package app
+import androidx.datastore.core.DataMigration§-
+import lib.Foreign
+fun ProfileKt§?.Dsl§?.edit(other: Foreign) {
+    savedItems§?.clear()
+    this.isReady§? = false
+    val oldKeys§local = 1
+    use(oldKeys§local, this.oldKeys§?, other.savedItems§-, hiddenName§-, titleText§-)
+}
+fun migrate(p: Profile§?, o: Other§?, ext: Foreign, d: ProfileKt§?.Dsl§?) {
+    p.copy§? { savedItems§?.clear(); this.oldKeys§?.clear(); titleText§- }
+    p.copy { o.copy { savedItems§- }; ext.copy { savedItems§- } }
+    o.copy§? { titleText§? = isReady§- }
+    ext.copy { savedItems§- }
+    val local: Profile = p
+    local.copy§? { isReady§? = true }
+    val p: Foreign = ext
+    p.copy { savedItems§- }
+    use(d.savedItems§?, ext.savedItems§-, savedItems§-, Mode§?.BEFORE§?)
+}
+fun ModeKt§-.Dsl§-.notAMessage() = savedItems§-";
+    let imported = "package app
+import lib.ProfileKt§-
+import lib.Profile§-
+fun ProfileKt§-.Dsl§-.edit() = savedItems§-
+fun use(p: Profile§-) = p.copy { savedItems§- }";
+    let aliases = "package app
+import lib.external§- as savedItems
+import lib.copy§-
+fun ProfileKt§?.Dsl§?.readAlias() = savedItems§-
+fun copyOther(p: Profile§?) = p.copy§- { isReady§- }";
+    let other = "package elsewhere
+fun ProfileKt§-.Dsl§-.edit() = savedItems§-
+fun use(p: Profile§-) = p.copy { savedItems§- }";
+    check(&[
+        ("schemas/src/main/proto/data.proto", schema),
+        ("app/Use.kt", kotlin),
+        ("app/Imported.kt", imported),
+        ("app/Aliases.kt", aliases),
+        ("elsewhere/Use.kt", other),
+        (
+            "app/Java.java",
+            "package app; class Java { ProfileKt§- x; Profile§? y; }",
+        ),
+    ]);
+    let real = "package app
+object ProfileKt§object { class Dsl§dsl(val savedItems§property: Int) }
+fun ProfileKt§object.Dsl§dsl.read() = savedItems§property";
+    check(&[("data.proto", schema), ("app/Real.kt", real)]);
+}
+
+#[test]
+fn protobuf_dsl_field_edits_invalidate_unchanged_kotlin() {
+    let mut texts = Texts::from([
+        (
+            "Use.kt".into(),
+            "package app\nfun ItemKt.Dsl.get() = itemName\nfun edit(p: Item) = p.copy { itemName }"
+                .into(),
+        ),
+        (
+            "Unrelated.kt".into(),
+            "package other\nfun get() = itemName".into(),
+        ),
+    ]);
+    let mut previous = run(&Jvm, &texts, None);
+    for name in ["item_name", "new_name", "item_name"] {
+        let schema = format!(
+            "option java_package = \"app\"; option java_multiple_files = true; message Item {{ string {name} = 1; }}"
+        );
+        texts.insert("item.proto".into(), schema);
+        let next = run(&Jvm, &texts, Some(&previous));
+        assert_eq!(next.summary.unfinished, 0);
+        assert_eq!(next.summary.resolved, 1);
+        assert_ne!(next.documents["Use.kt"], previous.documents["Use.kt"]);
+        assert_eq!(next.documents, run(&Jvm, &texts, None).documents);
+        previous = next;
+    }
 }
 
 #[test]
@@ -836,6 +1040,46 @@ fun screen(model: Model) {
 }
 fun content(title§first: String, description§second: String) {}";
     check(&[("app/Model.kt", model), ("app/Screen.kt", screen)]);
+}
+
+#[test]
+fn hilt_creation_callbacks_use_the_specified_factory() {
+    let models = "package model
+import androidx.lifecycle.ViewModel
+class Feed : ViewModel() { interface Factory { fun create§feed(key: String): Feed } }
+class Inbox : ViewModel() { interface Factory { fun create§inbox(key: String): Inbox } }
+class Topic : ViewModel() { interface Factory { fun create§topic(key: String): Topic } }";
+    let entries = "package ui
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import model.Feed
+import model.Inbox
+import model.Topic
+import model.Topic.Factory
+fun show(viewModel: ViewModel) {}
+fun entries(key: String) {
+  show(viewModel = hiltViewModel§-<Feed, Feed.Factory> { it.create§feed(key) })
+  val inbox = hiltViewModel§-<Inbox, Inbox.Factory> {
+    it.create§inbox(key)
+  }
+  show(viewModel = hiltViewModel§-<Topic, Factory>(key = key) { factory ->
+    factory.create§topic(key)
+  })
+  hiltViewModel<Feed, Missing> { it.create§?(key) }
+}
+class Shadow {
+  fun <V, F> hiltViewModel§own(block: (Factory) -> V): V = TODO()
+  fun read(key: String) = hiltViewModel§own<Topic, Feed.Factory> { it.create§topic(key) }
+}";
+    let unrelated = "package other
+import external.hiltViewModel
+import model.Feed
+fun read(key: String) = hiltViewModel<Feed, Feed.Factory> { it.create§?(key) }";
+    check(&[
+        ("model/Models.kt", models),
+        ("ui/Entries.kt", entries),
+        ("other/Unrelated.kt", unrelated),
+    ]);
 }
 
 #[test]
@@ -1074,6 +1318,49 @@ package k
 @JvmName(\"other\") fun some§other() {}",
         ),
     ]);
+}
+
+#[test]
+fn java_calls_only_applicable_static_companion_overloads() {
+    let kotlin = "package app
+import android.content.Context
+import androidx.appcompat.app.AppCompatActivity
+import outside.Component
+abstract class BaseActivity : AppCompatActivity()
+class Account
+class Search
+class Home : BaseActivity() {
+  fun launch(account: Account) {}
+  companion object : Component {
+    @JvmStatic fun launch§one(context: Context) {}
+    @JvmStatic fun launch§account(context: Context, account: Account) {}
+    fun launch§uuid(context: Context, uuid: String) {}
+    @JvmStatic @JvmOverloads
+    fun display§display(context: Context, search: Search?, a: Boolean, b: Boolean, clear: Boolean = true) {}
+    @JvmStatic fun refresh§refresh(context: Context, clear: Boolean = true) {}
+  }
+}
+fun route(context: Context, uuid: String) {
+  Home.launch§one(context); Home.launch§uuid(context, uuid); Home.refresh§refresh(context)
+}
+class Closed { companion object {
+  @JvmStatic fun pick(account: Account) {}
+  fun pick(search: Search) {}
+  @JvmStatic fun choose(account: Account?) {}
+  @JvmStatic fun choose(search: Search?) {}
+} }";
+    let java = "package app;
+class Compose extends BaseActivity {
+  void run(Account account, Search search, String uuid) {
+    Home.launch§one(this); Home.launch§account(this, account);
+    Home.launch§?(this, uuid); Home.Companion.launch§uuid(this, uuid);
+    Home.display§display(this, search, false, true); Home.display§display(this, search, false, true, false);
+    Home.refresh§?(this); Home.refresh§refresh(this, true);
+    Closed.pick§?(search); Closed.choose§?(null);
+  }
+}
+class Other extends outside.AppCompatActivity { void run() { Home.launch§?(this); } }";
+    check(&[("app/Home.kt", kotlin), ("app/Compose.java", java)]);
 }
 
 #[test]
@@ -1742,6 +2029,61 @@ fun use(node: Node, hidden: Hidden, bounds: Int) {
 }
 
 #[test]
+fn an_unknown_receiver_only_hints_at_a_unique_member_extension() {
+    let kotlin = "package app
+import android.content.Intent
+class Result { fun consume§use() {} }
+class Presenter {
+  private fun Array<String>.toAddressArray§array() = Result()
+  private fun String.rival() {}
+  private fun Array<String>.rival() {}
+  fun read(intent: Intent, known: Array<String>, text: String) {
+    intent.getStringArrayExtra(Intent.EXTRA_EMAIL)?.toAddressArray§?()?.consume§?()
+    val unknown = intent.getStringArrayExtra(Intent.EXTRA_CC)
+    unknown?.toAddressArray(1)
+    unknown?.rival§?()
+    text.toAddressArray()
+    known.toAddressArray§array().consume§use()
+  }
+}";
+    let java = "package app;
+class MailTo {
+  private static void toAddressArray§java(String value) {}
+  void read(String value) { toAddressArray§java(value); }
+}";
+    let files = [("Presenter.kt", kotlin), ("MailTo.java", java)];
+    check(&files);
+
+    // Only the first open call gets a zero-width hint, at the start of its name.
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let doc = &run.documents["Presenter.kt"];
+    let name = "toAddressArray";
+    let target = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == name)
+        .expect("private extension");
+    let hint = frigg_scip::open_candidate_symbol(Jvm::NAME, &doc.symbols[target.symbol as usize]);
+    let open = frigg_scip::open_symbol(&Jvm, name);
+    let sites = doc.occurrences.iter().filter(|o| !o.is_definition);
+    let sites = sites.map(|o| (o.place, &doc.symbols[o.symbol as usize]));
+    let (at, _) = sites
+        .clone()
+        .find(|(_, symbol)| **symbol == open)
+        .expect("unresolved call");
+    let start = Place {
+        end_column: at.start_column,
+        ..at
+    };
+    let hints = sites
+        .clone()
+        .filter(|(_, s)| s.starts_with("frigg open jvm guess "));
+    assert_eq!(hints.collect::<Vec<_>>(), [(start, &hint)]);
+    assert_eq!(sites.filter(|(place, _)| *place == at).count(), 1);
+}
+
+#[test]
 fn only_names_that_no_library_has_can_be_guessed() {
     let can_guess = |name: &str| {
         let guess = Guess {
@@ -2103,6 +2445,24 @@ class C {
   fun t(o: Any) { a§a(); a§many(\"\"); c§c(1); c§list(1, 2); d§d(1); f§f(o); i§i(o); h§h(o) }
 }";
     check(&[("src/C.kt", text)]);
+}
+
+#[test]
+fn kotlin_spread_requires_a_vararg_even_when_the_array_type_is_unknown() {
+    let java = "package p;
+public class Loader {
+  public Loader§query(String query) {}
+  public Loader§items(Item... items) {}
+}
+class Item {}";
+    let kotlin = "package p
+fun load(vararg items: Item) {
+    val selected = external.fetch()
+    object : Loader§items(*selected) {}
+    object : Loader§items(*items) {}
+    Loader§query(\"term\")
+}";
+    check(&[("src/p/Loader.java", java), ("src/p/Use.kt", kotlin)]);
 }
 
 #[test]

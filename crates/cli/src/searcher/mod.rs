@@ -82,6 +82,7 @@ pub(crate) use path_witness_projection::{
 };
 use policy::apply_post_selection_guardrails_with_trace;
 pub(crate) use projection_service::ProjectionStoreService;
+pub(crate) use query_terms::hybrid_specific_witness_query_terms;
 use query_terms::{
     hybrid_excerpt_has_build_flow_anchor, hybrid_excerpt_has_test_double_anchor,
     hybrid_identifier_tokens, hybrid_overlap_count, hybrid_path_overlap_count,

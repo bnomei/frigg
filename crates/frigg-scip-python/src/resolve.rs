@@ -43,7 +43,7 @@ pub(crate) fn resolve(
             // Exhaustion marks the file unfinished and leaves all its names open.
             _ = view.budget().spend(usize::MAX);
         }
-        let lowered = lower(text, &tree, view.budget());
+        let lowered = lower(path, text, &tree, view.budget());
         // Stored project facts must match the current outline before reusing scope indices.
         if !lowered.is_cut && outline(&lowered) == project.files[module.0 as usize].code {
             let mut resolver = Resolver {

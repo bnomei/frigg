@@ -1,6 +1,7 @@
 //! `document_symbols` parses a live source file and binds outline pages to its content hash.
 
 use super::*;
+use crate::languages::BladeSourceEvidence;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{DocumentSymbolItem, ResultCompleteness, ResultUnit};
 use std::collections::hash_map::DefaultHasher;
@@ -134,19 +135,20 @@ impl FriggMcpServer {
                     .limit
                     .unwrap_or(DEFAULT_DOCUMENT_SYMBOLS_LIMIT)
                     .clamp(1, MAX_DOCUMENT_SYMBOLS_LIMIT);
+                let blade_evidence = (language == SymbolLanguage::Blade)
+                    .then(|| extract_blade_source_evidence_from_source(&source, &symbols));
                 let (rows, total_symbols) = Self::document_symbol_page(
                     &symbols,
                     &repository_id,
                     &display_path,
                     follow_up_file.as_ref(),
+                    blade_evidence.as_ref(),
                     top_level_only,
-                    resume_offset,
-                    limit,
+                    resume_offset..resume_offset.saturating_add(limit),
                 );
                 symbol_count = total_symbols;
 
-                let metadata = if language == SymbolLanguage::Blade {
-                    let blade_evidence = extract_blade_source_evidence_from_source(&source, &symbols);
+                let metadata = if let Some(blade_evidence) = blade_evidence {
                     json!({
                         "source": "tree_sitter",
                         "language": language.as_str(),
@@ -260,21 +262,15 @@ impl FriggMcpServer {
         format!("document-symbols-v2:{:016x}", hasher.finish())
     }
 
-    fn source_span_contains_symbol(parent: &SourceSpan, child: &SourceSpan) -> bool {
-        parent.start_byte <= child.start_byte
-            && child.end_byte <= parent.end_byte
-            && (parent.start_byte < child.start_byte || child.end_byte < parent.end_byte)
-    }
-
     /// Counts the whole outline but allocates rows and path copies only for the requested page.
     fn document_symbol_page(
         symbols: &[SymbolDefinition],
         repository_id: &str,
         display_path: &str,
         follow_up_file: Option<&StructuralFollowUpFile>,
+        blade: Option<&BladeSourceEvidence>,
         top_level_only: bool,
-        resume_offset: usize,
-        limit: usize,
+        page: std::ops::Range<usize>,
     ) -> (Vec<DocumentSymbolItem>, usize) {
         fn with_children(
             index: usize,
@@ -293,15 +289,9 @@ impl FriggMcpServer {
         let mut children = vec![Vec::new(); symbols.len()];
         let mut containers = vec![None; symbols.len()];
         let mut stack: Vec<usize> = Vec::new();
-        for (index, symbol) in symbols.iter().enumerate() {
-            while let Some(parent) = stack.last() {
-                if Self::source_span_contains_symbol(&symbols[*parent].span, &symbol.span) {
-                    break;
-                }
-                stack.pop();
-            }
-            let ancestors = Self::outline_ancestors(symbols, index, &stack);
-            containers[index] = ancestors.last().copied();
+        for (index, container) in containers.iter_mut().enumerate() {
+            let ancestors = Self::outline_ancestors(symbols, index, &mut stack, blade);
+            *container = ancestors.last().copied();
             let listed_under = &ancestors[..ancestors.len().min(MAX_OUTLINE_DEPTH - 1)];
             match listed_under.last() {
                 Some(parent) => children[*parent].push(index),
@@ -341,7 +331,7 @@ impl FriggMcpServer {
                 children: Vec::new(),
             }
         };
-        let page = roots.iter().skip(resume_offset).take(limit).copied();
+        let page = roots.iter().skip(page.start).take(page.len()).copied();
         let rows = if top_level_only {
             page.map(row).collect()
         } else {

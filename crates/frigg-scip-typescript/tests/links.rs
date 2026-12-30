@@ -563,6 +563,132 @@ Object.values({ a: {} as Text, b: {} as Digits }).map(it => it.of); // of = Text
 }
 
 #[test]
+fn destructured_calls_keep_the_binding_and_follow_only_proven_shorthand_callbacks() {
+    links(&[
+        (
+            "actions.tsx",
+            "\
+import { useCallback as memo } from 'react';
+export const actions = () => {
+  const start = memo(() => {}, []); // start = actions.start().
+  const stop = () => {};
+  return { start, stop }; // start = actions.start. & actions.start().
+};
+export const other = (memo: typeof import('react').useCallback) => {
+  const start = memo(() => {}, []);
+  return { start };
+};
+",
+        ),
+        (
+            "local.ts",
+            "\
+declare const useCallback: typeof import('react').useCallback;
+export const local = () => {
+  const start = useCallback(() => {}, []); // start = local 0
+  return { start };
+};
+",
+        ),
+        (
+            "editor.tsx",
+            "\
+import { actions as make, other } from './actions';
+import { local } from './local';
+export function run() {
+  const { start, stop: finish } = make(); // start = local 0 & actions.start., stop = actions.stop., make = actions.
+  [1].forEach(() => start()); // start = local 0 & actions.start. & actions.start().
+  finish(); // finish = local 1 & actions.stop. & actions.stop().
+  void start; // start = local 0
+  {
+    const start = () => {};
+    start(); // start = local 2
+  }
+  const direct = make();
+  direct.start(); // start = actions.start. & actions.start().
+  const { start: fake } = other(memo => memo); // fake = local 4, memo = local 5
+  fake(); // fake = local 4 & ?
+  let { start: changed } = make();
+  changed = () => {};
+  changed(); // changed = local 6 & ?
+  const { start: fallback = () => {} } = make();
+  fallback(); // fallback = local 7 & ?
+  const { start: localWrapper } = local();
+  localWrapper(); // localWrapper = local 8 & ?
+}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn typed_wrappers_forward_calls_to_their_own_pick_and_the_shared_callback() {
+    links(&[
+        (
+            "hooks.tsx",
+            "\
+import { useCallback } from 'react';
+type Result = { run: () => Promise<void>; busy: boolean };
+const actions = (format: string): Result => {
+  const run = useCallback(async () => { void format; }, [format]); // run = actions.run().
+  return { run, busy: false }; // run = Result#run. & actions.run().
+};
+type Csv = { exportCsv: () => Promise<void>; busy: boolean };
+export const csv = (): Csv => {
+  const { run: exportCsv, busy } = actions('csv'); // run = Result#run., exportCsv = csv.exportCsv().
+  return { exportCsv, busy }; // exportCsv = Csv#exportCsv. & csv.exportCsv()., busy = local 1 & Csv#busy.
+};
+type Sql = { exportSql: () => Promise<void> };
+export const sql = (): Sql => {
+  const { run: exportSql } = actions('sql'); // run = Result#run., exportSql = sql.exportSql().
+  return { exportSql }; // exportSql = Sql#exportSql. & sql.exportSql().
+};
+declare function unrelated(): Result;
+export const other = (): Sql => {
+  const { run: exportSql } = unrelated();
+  return { exportSql };
+};
+export const fallback = (): Sql => {
+  const { run: exportSql = async () => {} } = actions('sql');
+  return { exportSql };
+};
+",
+        ),
+        (
+            "editor.tsx",
+            "\
+import { csv, sql, other, fallback } from './hooks';
+export function editor() {
+  const { exportCsv } = csv(); // exportCsv = local 0 & Csv#exportCsv.
+  const { exportSql: send } = sql(); // exportSql = Sql#exportSql., send = local 1
+  [1].forEach(() => exportCsv()); // exportCsv = local 0 & Csv#exportCsv. & csv.exportCsv(). & Result#run. & actions.run().
+  send(); // send = local 1 & Sql#exportSql. & sql.exportSql(). & Result#run. & actions.run().
+  void send; // send = local 1
+  const { exportSql: fake } = other();
+  fake(); // fake = local 2 & ?
+  const { exportSql: uncertain } = fallback();
+  uncertain(); // uncertain = local 3 & ?
+}
+",
+        ),
+        (
+            "menu.tsx",
+            "\
+import { csv, sql } from './hooks';
+export function menu() {
+  const { exportCsv, busy } = csv();
+  const { exportSql } = sql();
+  if (!busy) exportCsv(); // exportCsv = local 0 & Csv#exportCsv. & csv.exportCsv(). & Result#run. & actions.run().
+  exportSql(); // exportSql = local 2 & Sql#exportSql. & sql.exportSql(). & Result#run. & actions.run().
+  const direct = csv();
+  direct.exportCsv(); // exportCsv = Csv#exportCsv. & csv.exportCsv(). & Result#run. & actions.run().
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn templates_and_other_rare_code_have_types() {
     links(&[
         (

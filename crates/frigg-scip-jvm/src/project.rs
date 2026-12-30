@@ -9,7 +9,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 
 use crate::ast::{
     Class, ClassIndex, ClassKind, Code, Facts, Flags, Gap, Language, MAX_PATH, Member, MemberIndex,
-    MemberKind, Owner, Primitive, TypeId, TypeRef,
+    MemberKind, Owner, Primitive, ProtoType, TypeId, TypeRef,
 };
 use crate::builder::DECLARATION;
 use crate::types::{Args, Likely, Null, Path, PathId, Ty};
@@ -23,8 +23,10 @@ stored! {
         /// Built-in JVM classes.
         Known,
         Package(PathId),
-        /// A schema could generate this Java type or enum constant.
-        ProtoType { at: PathId, value: Option<Name> },
+        /// A schema could generate this Java type or Kotlin DSL object.
+        ProtoType(PathId),
+        /// One enum constant or Kotlin DSL property of a particular schema type.
+        ProtoValue { at: PathId, value: Name },
         /// Source-set lookup for a top-level class or alias. `is_in_gap` indicates a possible
         /// declaration in an unparseable file with an unknown package.
         Class { from: Name, at: PathId, is_in_gap: bool },
@@ -69,9 +71,18 @@ stored! {
 }
 
 written! {
+    /// A message and its Kotlin DSL share the qualified message path for field queries.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Proto {
+        Enum,
+        Message(PathId),
+        Dsl(PathId),
+    }
+
     #[derive(Debug, Clone)]
     pub enum Answer<'p> {
         Yes,
+        Proto(Proto),
         /// Ambiguous or incomplete candidate set.
         Open,
         /// Lookup exceeded a candidate limit.
@@ -235,6 +246,7 @@ written! {
         pub is_std: bool,
         /// Top-level Kotlin declaration.
         pub is_top: bool,
+        pub has_jvm_overloads: bool,
         /// A property and its accessor share the same spelling, as in `isX` and `isX()`.
         pub has_one_name: bool,
     }
@@ -906,7 +918,8 @@ pub struct Project {
     extensions_named: Lists<Name, Key>,
     gaps: Gaps,
     /// Unlike parse gaps, schema names must not make unrelated packages or receivers ambiguous.
-    proto_types: FxHashSet<(PathId, Option<Name>)>,
+    proto_types: FxHashMap<PathId, Proto>,
+    proto_values: FxHashSet<(PathId, Name)>,
     /// `actual` to `expect` mapping and its reverse index.
     pub expected: FxHashMap<Key, Key>,
     pub actuals: FxHashMap<Key, Vec<Key>>,
@@ -1073,15 +1086,31 @@ impl Project {
                     .iter()
                     .map(|part| part.name)
                     .collect::<Vec<_>>();
-                for (name, values) in &facts.proto_types {
-                    if !has_time(budget, package.len() + (values.len() + 1) * 32) {
+                for ty in &facts.proto_types {
+                    let (name, values, kotlin) = match ty {
+                        ProtoType::Enum { name, values } => (name, values, None),
+                        ProtoType::Message {
+                            name,
+                            kotlin,
+                            fields,
+                        } => (name, fields, Some(*kotlin)),
+                    };
+                    if !has_time(budget, 2 * package.len() + (values.len() + 2) * 32) {
                         break;
                     }
                     let at = PathId::at(&package, *name);
-                    project.proto_types.insert((at, None));
+                    let kind = match kotlin {
+                        Some(kotlin) => {
+                            let object = PathId::at(&package, kotlin);
+                            project.proto_types.entry(object).or_insert(Proto::Dsl(at));
+                            Proto::Message(at)
+                        }
+                        None => Proto::Enum,
+                    };
+                    project.proto_types.insert(at, kind);
                     project
-                        .proto_types
-                        .extend(values.iter().map(|value| (at, Some(*value))));
+                        .proto_values
+                        .extend(values.iter().map(|value| (at, *value)));
                 }
                 continue;
             }
@@ -1557,9 +1586,10 @@ impl Project {
             Question::Package(path) => Answer::Package {
                 is_own: *self.packages.get(path)?,
             },
-            Question::ProtoType { at, value } => {
+            Question::ProtoType(at) => Answer::Proto(*self.proto_types.get(at)?),
+            Question::ProtoValue { at, value } => {
                 return self
-                    .proto_types
+                    .proto_values
                     .contains(&(*at, *value))
                     .then_some(Answer::Yes);
             }
@@ -2203,6 +2233,7 @@ impl Adder<'_> {
                 values: values.into(),
                 is_std: self.is_std,
                 is_top,
+                has_jvm_overloads: more.has_jvm_overloads,
                 has_one_name: more.other_names.contains(&name),
             },
             file: self.number,

@@ -1047,6 +1047,60 @@ async fn core_search_text_defaults_to_compact_and_supports_read_match_handles() 
 }
 
 #[tokio::test]
+async fn search_text_keeps_archive_counts_and_offers_a_reopenable_source_search() {
+    use frigg::mcp::types::NextActionTarget;
+
+    let root = fresh_fixture_root("archive-search");
+    fs::create_dir_all(root.join(".data")).expect("hidden files");
+    fs::write(
+        root.join(".data/image.tar"),
+        b"header\0\nmode: old\nmode: old\n",
+    )
+    .expect("archive");
+    fs::write(root.join(".data/settings.yml"), "mode: old\n").expect("settings");
+    fs::write(root.join("README.md"), "mode: old\n").expect("unrelated");
+    let server = server_for_workspace_root(&root).await;
+    let query = SearchTextParams {
+        query: "mode: old".into(),
+        include_hidden: Some(true),
+        path_regex: Some(r"^\.data/".into()),
+        limit: Some(2),
+        ..Default::default()
+    };
+    let result = server
+        .search_text(Parameters(query.clone()))
+        .await
+        .expect("search")
+        .0;
+    assert_eq!(result.total_matches, 3);
+    assert_eq!(result.matches.len(), 2);
+    assert!(result.result_handle.is_none());
+    assert!(result.recovery.correction_hint.is_some());
+    let NextActionTarget::SearchText(retry) = &result.recovery.next_actions[0].target else {
+        panic!("expected a filtered retry");
+    };
+    let source = server
+        .search_text(Parameters(retry.clone()))
+        .await
+        .expect("retry")
+        .0;
+    assert_eq!(source.total_matches, 1);
+    assert_eq!(source.matches[0].path, ".data/settings.yml");
+    assert!(source.result_handle.is_some() && source.matches[0].match_id.is_some());
+    assert!(source.recovery.correction_hint.is_none());
+    let filtered = server
+        .search_text(Parameters(SearchTextParams {
+            exclude_glob: Some("*.yml".into()),
+            ..query
+        }))
+        .await
+        .expect("existing exclusion")
+        .0;
+    assert!(filtered.recovery.next_actions.is_empty());
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn core_search_text_compact_opt_in_keeps_context_efficiency_and_freshness_metadata() {
     let workspace_root = temp_workspace_root("search-text-compact-context-efficiency");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create source dir");

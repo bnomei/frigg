@@ -334,14 +334,21 @@ impl FriggMcpServer {
 
     /// A search can start on `new` or the receiver separator. Adjust only the lookup,
     /// keeping the original match coordinates for `read_match`.
-    pub(super) fn jvm_name_at(
+    pub(super) fn member_name_at(
         text: &str,
         column: usize,
         language: SymbolLanguage,
     ) -> Option<(usize, &str)> {
         let (before, after) = text.split_at_checked(column.checked_sub(1)?)?;
-        let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-        let name = if let Some(name) = after
+        let jvm = matches!(language, SymbolLanguage::Java | SymbolLanguage::Kotlin);
+        let start = |c: char| c.is_alphabetic() || c == '_' || (jvm && c == '$');
+        let identifier = |c: char| start(c) || c.is_numeric();
+        let name = if !jvm {
+            if before.ends_with('.') {
+                return None;
+            }
+            after.strip_prefix('.')?.trim_start()
+        } else if let Some(name) = after
             .strip_prefix("::")
             .or_else(|| after.strip_prefix("?."))
         {
@@ -362,13 +369,16 @@ impl FriggMcpServer {
         } else {
             return None;
         };
-        if !name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
+        let column = column + (after.len() - name.len());
+        let name = if language == SymbolLanguage::Rust {
+            name.strip_prefix("r#").unwrap_or(name)
+        } else {
+            name
+        };
+        if !name.starts_with(start) {
             return None;
         }
-        Some((
-            column + (after.len() - name.len()),
-            name.split(|c| !identifier(c)).next()?,
-        ))
+        Some((column, name.split(|c| !identifier(c)).next()?))
     }
 
     fn resolve_target_ref_with_repository_assertion(
@@ -432,12 +442,14 @@ impl FriggMcpServer {
                     if anchor.stable_symbol_id.is_some() {
                         return None;
                     }
-                    let language @ (SymbolLanguage::Java | SymbolLanguage::Kotlin) =
-                        SymbolLanguage::from_path(Path::new(&anchor.path))?
+                    let language @ (SymbolLanguage::Blood
+                    | SymbolLanguage::Java
+                    | SymbolLanguage::Kotlin
+                    | SymbolLanguage::Rust) = SymbolLanguage::from_path(Path::new(&anchor.path))?
                     else {
                         return None;
                     };
-                    Self::jvm_name_at(snapshot.line_text(anchor.line)?, column, language)
+                    Self::member_name_at(snapshot.line_text(anchor.line)?, column, language)
                 });
                 // A result may name a SCIP-only symbol or point at a use inside another
                 // declaration. Never replace an issued identity with a nearby name.
@@ -1001,7 +1013,7 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         query: &str,
     ) -> impl Iterator<Item = (usize, BloodNameMatch)> {
-        let nim_cases = query
+        let nim_members = query
             .split_once('.')
             .into_iter()
             .flat_map(move |(owner, leaf)| {
@@ -1009,8 +1021,9 @@ impl FriggMcpServer {
                     .symbols_by_name()
                     .starting_with(leaf)
                     .filter_map(move |i| {
-                        let case = &corpus.symbols[i];
-                        if case.language != SymbolLanguage::Nim || case.kind != SymbolKind::EnumCase
+                        let member = &corpus.symbols[i];
+                        if member.language != SymbolLanguage::Nim
+                            || !matches!(member.kind, SymbolKind::EnumCase | SymbolKind::Field)
                         {
                             return None;
                         }
@@ -1018,9 +1031,9 @@ impl FriggMcpServer {
                         if !name.eq_ignore_ascii_case(owner) {
                             return None;
                         }
-                        let rank = if case.name.len() != leaf.len() {
+                        let rank = if member.name.len() != leaf.len() {
                             BloodNameMatch::Prefix
-                        } else if name == owner && case.name == leaf {
+                        } else if name == owner && member.name == leaf {
                             BloodNameMatch::Whole
                         } else {
                             BloodNameMatch::IgnoringCase
@@ -1041,7 +1054,7 @@ impl FriggMcpServer {
             corpus.symbols_by_name(),
             &corpus.canonical_symbol_names,
         ))
-        .chain(nim_cases)
+        .chain(nim_members)
     }
 
     pub(in crate::mcp::server) fn ranked_full_name_matches<'a>(
@@ -2347,7 +2360,7 @@ impl FriggMcpServer {
         best_match.map(|(_, _, literal, kind)| (literal, kind))
     }
 
-    fn first_simple_quoted_span_in_line(
+    pub(super) fn first_simple_quoted_span_in_line(
         source: &str,
         search_start: usize,
         line_end: usize,

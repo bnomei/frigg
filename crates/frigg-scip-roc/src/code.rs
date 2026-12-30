@@ -11,7 +11,7 @@ use crate::facts::{Item, TypeCode, TypeKind};
 use crate::lower::{Lower, is_general, is_lambda, record_in_braces, single_name};
 use crate::project::{Answer, Question, ValueAnswer};
 use crate::read::{At, Local, LocalType, Mention, Named, Reader, at, builder_dot, local_mention};
-use crate::solve::Use;
+use crate::solve::{Codec, Use};
 use crate::syntax::{Kind, NodeExt};
 use crate::types::{Definition, Id, PART, Scheme, Scope, Ty};
 
@@ -314,7 +314,32 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             }
         }
         match named {
-            Named::Key { .. } => self.answered_at(answer, at),
+            Named::Key { is_builtin, .. } => {
+                if is_builtin
+                    && node.field_name() == Some("caller")
+                    && let Some(call) = node.parent()
+                    && !call.has_error()
+                    && let Some(Answer::Value(ValueAnswer::Declared {
+                        is_builtin: true,
+                        scheme: Some(scheme),
+                        ..
+                    })) = &answer
+                {
+                    self.say(at, Mention::Outside);
+                    let arity = call.fields("args").count();
+                    let ty = self.instance(scheme);
+                    if node.text(self.text).starts_with("List.sort") {
+                        self.list_sort(at, &ty, arity);
+                    }
+                    if !scheme.required.is_empty()
+                        && let Some(close) = self.call_close(call)
+                    {
+                        self.key_hash(close, scheme, &ty, arity);
+                    }
+                    return Some(ty);
+                }
+                self.answered_at(answer, at)
+            }
             Named::Local(number) => {
                 let local = self.local_types.get(&number)?;
                 let (id, scheme) = local.members.get(&name)?.clone();
@@ -487,6 +512,19 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     // ---- calls ----
 
+    /// A closing parenthesis marks a dependency, not a direct hook call. A shorthand
+    /// record parsed as a block could incorrectly give its field's type to the argument.
+    fn call_close(&self, call: Node<'t>) -> Option<At> {
+        let end = call.end_byte();
+        let start = end.checked_sub(1)?;
+        (self.text.as_bytes().get(start) == Some(&b')')
+            && !call.has_error()
+            && !call
+                .fields("args")
+                .any(|arg| record_in_braces(arg).is_some()))
+        .then_some((start as u32, end as u32))
+    }
+
     fn call(&mut self, node: Node<'t>, ty: &Ty) {
         let Some(caller) = node.field("caller") else {
             return;
@@ -500,34 +538,43 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let types: Vec<_> = values.iter().map(|_| self.fresh()).collect();
         let mut parameters: Vec<_> = sent.iter().chain(&piped).cloned().collect();
         parameters.extend(types.iter().cloned());
-        // One explicit argument, no implicit leading arguments. A shorthand
-        // `{ value }` can parse as a block returning the value inside the record.
-        if let ([value], [argument]) = (values.as_slice(), parameters.as_slice())
+        // One explicit argument, no implicit leading arguments.
+        if let ([_], [argument]) = (values.as_slice(), parameters.as_slice())
             && caller.k() == Kind::Variable
-            && caller.text(self.text) == "Str.inspect"
-            && !node.has_error()
-            && record_in_braces(*value).is_none()
+            && let Some((owner, method)) = caller.text(self.text).split_once('.')
+            && matches!(
+                (owner, method),
+                ("Str", "inspect") | ("Json", "to_str" | "parse")
+            )
+            && let Some((_, end)) = self.call_close(node)
             && let Named::Key {
                 key,
                 is_builtin: true,
                 ..
-            } = self.find_type(Name::of("Str"))
+            } = self.find_type(Name::of(owner))
             && let Some(Answer::Value(ValueAnswer::Declared {
                 is_builtin: true, ..
             })) = self.view.ask(Question::Behind {
                 file: self.file,
                 of: key,
-                name: Name::of("inspect"),
+                name: Name::of(method),
             })
         {
-            // The immediate `(` leaves Str, inspect and the argument's links intact.
             let start = at(caller).1;
-            self.apply(argument, Use::Inspect((start, start + 1)));
+            if method == "inspect" {
+                self.apply(argument, Use::Inspect((start, end)));
+            } else if self.budget.spend(PART) {
+                let (codec, of) = match method {
+                    "parse" => (Codec::Parser, ty),
+                    _ => (Codec::Encoder, argument),
+                };
+                self.table.codecs.push(((start, end), codec, of.clone()));
+            }
         }
         match (caller.k(), sent) {
             // `$value->name(a)`
             (Kind::Variable, Some(receiver)) => {
-                let site = self.site(at(caller));
+                let site = self.call_site(at(caller), self.call_close(node));
                 let name = self.name(caller);
                 self.apply(
                     &receiver,
@@ -572,7 +619,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
         parameters.insert(0, receiver.clone());
         let word = self.name(name);
-        let site = self.site(at(name));
+        let close = caller.parent().and_then(|call| self.call_close(call));
+        let site = self.call_site(at(name), close);
         self.apply(
             &receiver,
             Use::Method {

@@ -135,6 +135,36 @@ fn show(g: Globals, durable: bool) -> bool {
 }
 
 #[test]
+fn unresolved_members_stay_open_without_a_same_named_project_item() {
+    let sites = sites_in(
+        "struct Row { key: u32 }
+fn inspect(row: Row) {
+    row.missing().key
+    unknown.tail()
+    Row.unavailable()
+    row.key.popcount()
+    vendor.External()
+}
+",
+    );
+    let open = sites
+        .iter()
+        .filter(|(_, name, _)| name.starts_with(OPEN_PREFIX));
+    assert_eq!(
+        open.cloned().collect::<Vec<_>>(),
+        [
+            ((3, 9), Blood.open_symbol("missing"), 0),
+            ((3, 19), Blood.open_symbol("key"), 0),
+            ((4, 13), Blood.open_symbol("tail"), 0),
+            ((5, 9), Blood.open_symbol("unavailable"), 0),
+        ]
+    );
+    assert_eq!(uses_of(&sites, (1, 14)), [(6, 9)]);
+    assert!(sites.contains(&((6, 13), Blood.outside_symbol("popcount"), 0)));
+    assert!(sites.contains(&((7, 12), Blood.outside_symbol("External"), 0)));
+}
+
+#[test]
 fn lenders_use_the_whole_parameter_list_without_capturing_fields_or_shadows() {
     let sites = sites_in(
         "struct Pair { key: u64 }
@@ -257,6 +287,86 @@ fn import2(code: str) fails { Error } {
     assert_eq!(uses_of(&sites, (1, 16)), [(4, 24), (5, 17), (6, 52)]);
     // The guarded expression, sibling arm and following statement see the parameter.
     assert_eq!(uses_of(&sites, (3, 12)), [(4, 24), (8, 34), (10, 23)]);
+}
+
+#[test]
+fn catch_clone_uses_the_failure_type_of_the_guarded_call() {
+    let api = "namespace jobs;
+pub struct Problem { step: str }
+pub struct Input { step: u64 }
+pub fn build_step() -> Input fails { Problem }
+";
+    let scheduler = r#"namespace jobs;
+
+fn run_step() -> u64 fails { Problem } {
+    let input = try { build_step()? } catch {
+        err => {
+            let failed = err.clone()
+            failed.step = "build"
+            fail failed
+        },
+    }
+    input.step
+}
+"#;
+    let scheduler = ("scheduler.blood", Some(scheduler));
+    let (index, summary) = run(&[("api.blood", Some(api)), scheduler], None);
+    assert_eq!(summary.unfinished, 0);
+    let sites = document_sites(&index.documents["scheduler.blood"]);
+    assert_eq!(uses_of(&sites, (5, 9)), [(6, 26)]);
+    assert_eq!(uses_of(&sites, (6, 17)), [(7, 13), (8, 18)]);
+    let problem = "frigg blood . . jobs/Problem#step.";
+    let input = "frigg blood . . jobs/Input#step.";
+    let definitions = document_sites(&index.documents["api.blood"]);
+    assert!(definitions.contains(&((2, 22), problem.into(), 1)));
+    let fields = sites
+        .into_iter()
+        .filter(|site| matches!(site.0, (7, 20) | (11, 11)));
+    assert_eq!(
+        fields.collect::<Vec<_>>(),
+        [((7, 20), problem.into(), 0), ((11, 11), input.into(), 0)]
+    );
+
+    // The caller's own `fails` clause cannot disambiguate the callee's failures.
+    for failures in [
+        "fails { Problem, Input }",
+        "fails { Problem, Missing }",
+        "fails { Problem } fails { Input }",
+    ] {
+        let changed = api.replace("fails { Problem }", failures);
+        let files = [("api.blood", Some(&*changed)), scheduler];
+        let (updated, _) = run(&files, Some(&index));
+        assert!(updated == run(&files, None).0);
+        let sites = document_sites(&updated.documents["scheduler.blood"]);
+        let write = sites.into_iter().filter(|site| site.0 == (7, 20));
+        assert_eq!(
+            write.collect::<Vec<_>>(),
+            [((7, 20), Blood.open_symbol("step"), 0)]
+        );
+    }
+}
+
+#[test]
+fn catch_tracks_propagation_only_inside_its_guard() {
+    let sites = sites_in(
+        "struct Problem { step: u64 }
+struct Input { step: u64 }
+fn build() -> u64 fails { Problem }
+fn read() -> u64 fails { Input }
+fn check() {
+    try { read()?; build()? } catch { err => err.step }
+    try {
+        try { read()? } catch { err => err.step }
+        let f = |n: u64| read()?
+        read() ?? 0
+        build()?
+    } catch { err => err.step }
+}
+",
+    );
+    assert!(sites.contains(&((6, 50), Blood.open_symbol("step"), 0)));
+    assert!(sites.contains(&((8, 44), "frigg blood . . Input#step.".into(), 0)));
+    assert_eq!(uses_of(&sites, (1, 18)), [(12, 26)]);
 }
 
 #[test]

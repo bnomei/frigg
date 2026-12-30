@@ -32,6 +32,7 @@ use types::{Id, Ty};
 
 enum HookResult {
     Builtin(&'static str),
+    Ordering,
     Owner,
 }
 
@@ -56,7 +57,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 18;
+    const VERSION: u64 = 23;
 
     type Facts = Facts;
     type Project = Project;
@@ -72,11 +73,12 @@ impl Language for Roc {
     }
 
     fn open_name<'n>(&self, written: &'n str) -> Cow<'n, str> {
-        // Implicit calls use the syntax that triggers them as their spans.
+        // Implicit references use the syntax that triggers them as their spans.
         Cow::Borrowed(match written {
             "." => "map2",
             "${" => "from_interpolation",
             "(" => "to_inspect",
+            ")" => "to_hash",
             _ => binary_hook(written).map_or(written, |(name, _)| name),
         })
     }
@@ -193,6 +195,7 @@ fn write(root: Node<'_>, mut reader: Reader<'_, '_, '_>, out: &mut Writer<'_, Ro
             },
             Mention::Outside => out.outside(range(at)),
             Mention::Open => out.open(range(at)),
+            Mention::OpenAs(name) => out.open_as(range(at), name),
         }
     }
     is_said.sort_unstable();

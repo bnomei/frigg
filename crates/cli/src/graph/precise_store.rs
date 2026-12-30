@@ -449,7 +449,7 @@ impl PreciseRepository {
 
     /// Accepts unresolved sites in the first definition file or files that reference it
     /// through at most one intermediate file. Any definition in a file can establish a link.
-    pub(super) fn guess_candidates_for(&self, symbol: u32) -> impl FnMut(u32) -> bool {
+    fn nearby_files(&self, symbol: u32) -> impl FnMut(u32) -> bool {
         let in_file = |file| self.occurrences_by_path.range(file);
         let defined_in = move |file| {
             let occurrences = self.occurrences[in_file(file)].iter();
@@ -482,31 +482,52 @@ impl PreciseRepository {
             }
         }
         let mut seen = BTreeMap::new();
-        move |position| {
-            let file = self.occurrences_by_path.owner(position);
-            let places = &self.occurrences[in_file(file)];
-            let near = *seen.entry(file).or_insert_with(|| {
+        move |file| {
+            *seen.entry(file).or_insert_with(|| {
                 users[file as usize]
-                    || places
+                    || self.occurrences[in_file(file)]
                         .iter()
                         .any(|place| is_defined_by_user[place.symbol as usize])
-            });
-            if !near {
-                return false;
-            }
-            // A union can resolve to this symbol and still be open for another arm. Keep
-            // the marker for coverage, but never guess the same symbol at that exact range.
+            })
+        }
+    }
+
+    pub(super) fn guess_candidates_for(
+        &self,
+        symbol: u32,
+        unique: bool,
+        marker: Option<u32>,
+    ) -> impl FnMut(u32) -> bool {
+        let mut nearby = unique.then(|| self.nearby_files(symbol));
+        move |position| {
+            let file = self.occurrences_by_path.owner(position);
+            let places = &self.occurrences[self.occurrences_by_path.range(file)];
             let site = StoredOccurrence {
                 symbol,
                 roles: 0,
                 ..self.occurrence(position)
             };
-            places
-                .binary_search_by_key(&site, |place| StoredOccurrence {
-                    roles: 0,
-                    ..place.unpack(&self.wide)
+            let contains = |needle| {
+                places
+                    .binary_search_by_key(&needle, |place| StoredOccurrence {
+                        roles: 0,
+                        ..place.unpack(&self.wide)
+                    })
+                    .is_ok()
+            };
+            // A hint applies to this open name alone, not its file or even its whole line.
+            let hinted = |symbol| {
+                contains(StoredOccurrence {
+                    symbol,
+                    end_line: site.start_line,
+                    end_column: site.start_column,
+                    ..site
                 })
-                .is_err()
+            };
+            // A union can resolve to this symbol and still be open for another arm. Keep
+            // the marker for coverage, but never guess the same symbol at that exact range.
+            (nearby.as_mut().is_some_and(|near| near(file)) || marker.is_some_and(hinted))
+                && !contains(site)
         }
     }
 

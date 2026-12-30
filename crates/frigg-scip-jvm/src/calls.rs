@@ -30,6 +30,8 @@ pub(super) struct Calling {
     pub is_alone: bool,
     /// A Java invocation used as a qualifier cannot infer type arguments from a target type.
     pub is_qualifier: bool,
+    /// A written receiver, rather than a possible implicit receiver of a lambda.
+    pub has_receiver: bool,
     /// Receiver nullability.
     pub on: Null,
     /// Receiver type is external to the project.
@@ -317,7 +319,9 @@ impl<'p> Coder<'_, '_, 'p> {
                 next
             };
             let value = values.get(place)?;
-            if is_given[place] && !value.is_vararg || is_trailing && value.is_vararg {
+            if (is_given[place] || argument.is_spread) && !value.is_vararg
+                || is_trailing && value.is_vararg
+            {
                 return None;
             }
             is_given[place] = true;
@@ -333,6 +337,14 @@ impl<'p> Coder<'_, '_, 'p> {
         for (place, (value, is_given)) in values.iter().zip(is_given).enumerate() {
             if is_given || value.is_context {
                 continue;
+            }
+            // A Kotlin default alone does not generate a shorter method for Java.
+            if !is_kotlin
+                && found.info.kind == MemberKind::Method
+                && !value.is_vararg
+                && !(found.info.has_jvm_overloads && value.has_default)
+            {
+                return None;
             }
             let has_default = value.has_default || value.is_vararg || is_copy;
             if !has_default && self.inherits_default(found, place) == Likely::No {

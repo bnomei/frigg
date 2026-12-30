@@ -59,7 +59,7 @@ pub struct Nim;
 
 impl Language for Nim {
     const NAME: &'static str = "nim";
-    const VERSION: u64 = 11;
+    const VERSION: u64 = 14;
 
     type Facts = Facts;
     type Project = Project;
@@ -168,7 +168,28 @@ fn write(
     for node in root.descendants() {
         let is_name = matches!(node.k(), Kind::Identifier | Kind::Quoted);
         let at = node.name_range();
-        if !is_name && node.k() != Kind::Operator || at.start < end {
+        if at.start < end {
+            continue;
+        }
+        // An implicit bracket call occupies just `[`, never the receiver or
+        // the indices. Unmentioned brackets include built-ins and type syntax.
+        if node.kind() == "["
+            && let Some(index) = node.parent().filter(|index| index.k() == Kind::Bracket)
+        {
+            match said.get(&(at.start as u32)) {
+                Some(Some(Mention::Refer(id))) => out.refer(at, target(*id)),
+                Some(Some(Mention::Open)) => {
+                    let setter = index.field_name() == Some("left")
+                        && index
+                            .parent()
+                            .is_some_and(|parent| parent.k() == Kind::Assignment);
+                    out.open_as(at, if setter { "[]=" } else { "[]" });
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if !is_name && node.k() != Kind::Operator {
             continue;
         }
         match said.get(&(at.start as u32)) {

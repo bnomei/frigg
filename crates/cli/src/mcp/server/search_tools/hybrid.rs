@@ -6,9 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::indexer::{SourceEvidence, StoredSourceFacts};
 use crate::mcp::types::{
-    ResultCompleteness, ResultIncompleteReason, ResultTruncationReason, ResultUnit,
-    SearchHybridExactPivotAssistance, SearchHybridQueryShape, SearchHybridRankReason,
+    NextActionRole, NextActionTarget, ResultCompleteness, ResultIncompleteReason,
+    ResultTruncationReason, ResultUnit, SearchHybridExactPivotAssistance, SearchHybridQueryShape,
+    SearchHybridRankReason, canonical_next_action,
 };
+use crate::path_class::is_test_helper_path;
 use crate::searcher::{SearchFilters, SearchTextQuery, TextSearcher};
 
 #[derive(Debug, Clone, Default)]
@@ -325,11 +327,10 @@ impl FriggMcpServer {
                     let recovery = if matches.is_empty() {
                         RecoveryFields::default()
                     } else {
-                        let pivot_sources = Self::hybrid_pivot_match_sources(&matches);
-                        RecoveryFields::hybrid_discovery_exact_pivot(
+                        Self::hybrid_discovery_recovery(
                             &query,
                             best_pivot_path.as_deref(),
-                            &pivot_sources,
+                            &matches,
                         )
                     };
                     let returned = matches.len();
@@ -1276,6 +1277,144 @@ impl FriggMcpServer {
             navigation_hint.go_to_definition as u8,
             tests_family.saturating_sub(looks_like_test),
         )
+    }
+
+    pub(in crate::mcp::server) fn hybrid_discovery_recovery(
+        query: &str,
+        pivot: Option<&str>,
+        matches: &[SearchHybridMatch],
+    ) -> RecoveryFields {
+        let mut recovery = RecoveryFields::hybrid_discovery_exact_pivot(
+            query,
+            pivot,
+            &Self::hybrid_pivot_match_sources(matches),
+        );
+        // A long guide can rank for one passage while its excerpt shows another.
+        // Check the topic inside that file before following unrelated example code.
+        if let Some(first) = matches.first()
+            && pivot.is_none_or(|path| path == first.path)
+            && matches.iter().take(3).all(|row| {
+                matches!(
+                    row.path.rsplit_once('.'),
+                    Some((_, "md" | "markdown" | "mdown"))
+                )
+            })
+            && Self::search_hybrid_query_looks_broad_natural_language(query)
+        {
+            let terms = crate::searcher::hybrid_specific_witness_query_terms(query);
+            if let Some(topic) = terms
+                .iter()
+                .filter(|word| word.len() >= 6)
+                .max_by_key(|word| word.len())
+                && !recovery.next_actions.iter().any(|action| {
+                    let name = match &action.target {
+                        NextActionTarget::SearchSymbol(params) => &params.query,
+                        NextActionTarget::SearchText(params) => &params.query,
+                        _ => return false,
+                    };
+                    let name = name.to_ascii_lowercase();
+                    terms.iter().any(|term| name.contains(term))
+                })
+            {
+                return recovery.with_next_actions([canonical_next_action(
+                    "hybrid-document-topic",
+                    NextActionRole::VerifyExact,
+                    0,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        query: topic.clone(),
+                        repository_id: Some(first.repository_id.clone()),
+                        path_regex: Some(format!("^{}$", regex::escape(&first.path))),
+                        ignore_case: Some(true),
+                        context_lines: Some(2),
+                        ..Default::default()
+                    }),
+                    "look for the question's topic elsewhere in the top-ranked document",
+                )]);
+            }
+        }
+        // Several filenames can match a question without showing the operation it asks about.
+        // Search those files together before widening to the entire repository.
+        if let Some(top) = matches.first_chunk::<3>()
+            && Self::search_hybrid_query_looks_broad_natural_language(query)
+            && top.iter().all(|row| {
+                row.repository_id == top[0].repository_id
+                    && row.source_class == Some(SourceClass::Runtime)
+                    && std::path::Path::new(&row.path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|stem| {
+                            query
+                                .split_whitespace()
+                                .any(|term| term.eq_ignore_ascii_case(stem))
+                        })
+            })
+            && let Some(term) = crate::searcher::hybrid_specific_witness_query_terms(query)
+                .into_iter()
+                .find(|term| {
+                    term.len() >= 4
+                        && !top.iter().any(|row| {
+                            row.excerpt
+                                .split_whitespace()
+                                .any(|word| word.eq_ignore_ascii_case(term))
+                        })
+                })
+        {
+            let paths = top.each_ref().map(|row| regex::escape(&row.path)).join("|");
+            recovery.next_actions.push(canonical_next_action(
+                "hybrid-runtime-topic",
+                NextActionRole::VerifyExact,
+                recovery.next_actions.len() as u16,
+                NextActionTarget::SearchText(SearchTextParams {
+                    query: term,
+                    repository_id: Some(top[0].repository_id.clone()),
+                    path_regex: Some(format!("^(?:{paths})$")),
+                    ignore_case: Some(true),
+                    word: Some(true),
+                    ..Default::default()
+                }),
+                "check for the missing query term inside the matching source files",
+            ));
+        }
+        if pivot.is_some_and(is_test_helper_path)
+            && Self::search_hybrid_query_looks_broad_natural_language(query)
+            && let Some(row) = matches.iter().find(|row| {
+                row.source_class == Some(SourceClass::Runtime)
+                    && !is_test_helper_path(&row.path)
+                    && !Self::search_hybrid_path_looks_like_test(&row.path)
+                    && row.path.rsplit('/').next().is_some_and(|name| {
+                        name.split(['_', '-', '.']).any(|word| {
+                            word.len() >= 4
+                                && query
+                                    .split_whitespace()
+                                    .any(|term| word.eq_ignore_ascii_case(term))
+                        })
+                    })
+                    && !recovery
+                        .next_actions
+                        .iter()
+                        .any(|action| match &action.target {
+                            NextActionTarget::SearchSymbol(params) => {
+                                row.excerpt.contains(&params.query)
+                            }
+                            NextActionTarget::SearchText(params) => {
+                                row.excerpt.contains(&params.query)
+                            }
+                            NextActionTarget::ReadFile(params) => row.path == params.path,
+                            _ => false,
+                        })
+            })
+        {
+            recovery.next_actions.push(canonical_next_action(
+                "hybrid-runtime-alternative", NextActionRole::Inspect, recovery.next_actions.len() as u16,
+                NextActionTarget::ReadFile(ReadFileParams {
+                    path: row.path.clone(), repository_id: Some(row.repository_id.clone()),
+                    start_line: Some(row.line.saturating_sub(5).max(1)), line_count: Some(60),
+                    max_bytes: None, end_line: None, presentation_mode: None, include_context_efficiency: None,
+                }),
+                "compare the test helper with ranked runtime code whose filename matches the question",
+            ));
+        }
+        recovery
     }
 
     fn search_hybrid_path_looks_like_test(path: &str) -> bool {

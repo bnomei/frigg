@@ -110,6 +110,18 @@ fn is_bare(node: Node<'_>) -> bool {
         .is_some_and(|first| first.is_named())
 }
 
+/// `name do: ...`, but not `name() do: ...` or a call with ordinary arguments.
+fn do_call(call: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    if call.k() != Kind::Call {
+        return None;
+    }
+    let list = call.part(Kind::Arguments)?;
+    if list.children().next()?.k() != Kind::Do {
+        return None;
+    }
+    Some((call.field("function")?, list))
+}
+
 fn is_untyped(ty: &Ty) -> bool {
     matches!(
         wanted(ty),
@@ -152,7 +164,7 @@ impl<'p> Engine<'_, 'p> {
             Kind::Dot | Kind::DotGeneric => return self.dot(node, None, expected, is_loop),
             Kind::Call => return self.call(node, expected, is_loop),
             Kind::CodedString => return self.coded_string(node),
-            Kind::Bracket => return self.index(node),
+            Kind::Bracket => return self.index(node, &mut None),
             Kind::Curly => return self.curly_index(node),
             Kind::Infix => return self.infix(node, expected, is_loop),
             Kind::Prefix => return self.prefix(node, expected),
@@ -535,20 +547,13 @@ impl<'p> Engine<'_, 'p> {
         // In `call a, b do:` the grammar attaches the block to `b`, not `call`.
         let is_command = list.children().next().is_some_and(|first| first.is_named());
         if is_command
-            && let Some(last) = parts.last().copied().filter(|last| last.k() == Kind::Call)
-            && let Some(inner) = last.part(Kind::Arguments)
-            && let Some(function) = last.field("function")
+            && let Some((function, inner)) = parts.last().copied().and_then(do_call)
             && let [block] = inner.parts().collect::<Vec<_>>().as_slice()
-            && block.k() == Kind::Do
-            && inner
-                .children()
-                .next()
-                .is_some_and(|first| first.k() == Kind::Do)
         {
             parts.pop();
             parts.extend([function, *block]);
         }
-        let given = parts.into_iter().map(|part| match part.k() {
+        let argument = |part: Node<'t>| match part.k() {
             Kind::Equal | Kind::Colon => Given {
                 name: part.field("left"),
                 is_field: part.k() == Kind::Colon,
@@ -574,8 +579,29 @@ impl<'p> Engine<'_, 'p> {
                 ..Given::new(part)
             },
             _ => Given::new(part),
-        });
-        given.collect()
+        };
+        let mut given = parts.into_iter().map(argument).collect::<Vec<_>>();
+        // In `do: before` followed by `do: after`, the grammar can attach the
+        // remaining clauses to `before`. Peel only aligned siblings of a single
+        // inline name or dot expression, leaving nested calls in their own block.
+        while let Some(last) = given.last_mut()
+            && last.node.k() == Kind::Statements
+            && let Some(block) = last.node.parent().filter(|block| block.k() == Kind::Do)
+            && !block.has_error()
+            && let Some((function, inner)) = last.node.parts().next().and_then(do_call)
+            && last.node.parts().nth(1).is_none()
+            && (function.is_name() || function.k() == Kind::Dot)
+            && function.end_position().row == block.start_position().row
+            && inner.parts().all(|next| {
+                next.k() == Kind::Do
+                    && next.start_position().column == block.start_position().column
+            })
+        {
+            last.node = function;
+            last.is_value = true;
+            given.extend(inner.parts().map(argument));
+        }
+        given
     }
 
     fn call(&mut self, node: Node<'_>, expected: &Ty, is_loop: bool) -> Ty {
@@ -956,8 +982,14 @@ impl<'p> Engine<'_, 'p> {
             self.mention_callee(node, Mention::Outside);
             return self.value(code.node, UNKNOWN);
         }
-        let (selection, arguments) =
+        let (mut selection, arguments) =
             self.arrange(&candidates, &mut given, &explicit, is_loop, has_receiver);
+        if node.is_some_and(|node| node.kind() == "[")
+            && let Selection::One(chosen, certain) = &mut selection
+            && !chosen.decl.is_library
+        {
+            *certain &= self.fits_bracket(chosen, &arguments);
+        }
         self.find_words(&candidates, &selection, &given);
         if !matches!(selection, Selection::One(_, true)) {
             self.declare_all(&candidates, &arguments, &mut given);
@@ -1976,8 +2008,14 @@ impl<'p> Engine<'_, 'p> {
             self.value(right, &expected);
             return;
         }
-        let expected = self.value(left, UNKNOWN);
-        self.value(right, expected.plain());
+        let mut assigned = Some(right);
+        let expected = match left.k() {
+            Kind::Bracket => self.index(left, &mut assigned),
+            _ => self.value(left, UNKNOWN),
+        };
+        if let Some(right) = assigned {
+            self.value(right, expected.plain());
+        }
     }
 
     fn is_slice(&self, node: Node<'_>) -> bool {
@@ -1985,8 +2023,9 @@ impl<'p> Engine<'_, 'p> {
         sign.is_some_and(|sign| sign.text(self.text).starts_with(".."))
     }
 
-    /// `value[index]`, or `name[types]`.
-    fn index(&mut self, node: Node<'_>) -> Ty {
+    /// Only `[]=` consumes the assigned value. Built-in lvalues leave it to
+    /// `assignment` so their element type still supplies the expected type.
+    fn index<'t>(&mut self, node: Node<'t>, assigned: &mut Option<Node<'t>>) -> Ty {
         let Some(left) = node.field("left") else {
             self.inside(node);
             return Ty::Unknown;
@@ -2027,7 +2066,7 @@ impl<'p> Engine<'_, 'p> {
             | Ty::Named { arguments, .. } => arguments.first().cloned().unwrap_or(Ty::Unknown),
             _ => Ty::Unknown,
         };
-        let mut given = vec![Given::read(node, ty.clone())];
+        let mut given = vec![Given::read(left, ty)];
         for part in &parts {
             let index = match part.k() {
                 Kind::Colon | Kind::Equal => self.expr(*part, UNKNOWN),
@@ -2062,10 +2101,23 @@ impl<'p> Engine<'_, 'p> {
                 _ => return Ty::Unknown,
             },
             _ => {
-                let candidates = self.candidates(Name::of("[]"), true);
+                // Keep the receiver's own reference. Only a known nominal
+                // value with indices can claim the opening bracket as a call.
+                let bracket = node
+                    .children()
+                    .find(|child| child.kind() == "[")
+                    .filter(|_| !parts.is_empty() && !node.has_error() && self.is_nominal(&plain));
+                let operator = if bracket.is_some()
+                    && let Some(value) = assigned.take()
+                {
+                    given.push(Given::new(value));
+                    "[]="
+                } else {
+                    "[]"
+                };
                 let callee = Callee {
-                    node: None,
-                    candidates,
+                    node: bracket,
+                    candidates: self.candidates(Name::of(operator), true),
                     explicit: Vec::new(),
                     has_receiver: true,
                 };

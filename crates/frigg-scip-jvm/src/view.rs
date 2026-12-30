@@ -14,7 +14,7 @@ use crate::ast::{
 use crate::build::{Build, MAX_ABOVE};
 use crate::project::{
     AboutMember, Above, Answer, Blank, CONSTRUCTOR, ClassInfo, ClassTypes, FileKeys, Found, Known,
-    MemberInfo, Named, Own, Places, Question, Signature, deeper,
+    MemberInfo, Named, Own, Places, Proto, Question, Signature, deeper,
 };
 use crate::types::{Args, Likely, Null, Path, PathId, Ty, Wild};
 
@@ -1467,13 +1467,65 @@ impl<'a, 'p> View<'a, 'p> {
         let mut implicit = self.implicit().iter();
         implicit
             .find_map(|package| self.class_in(package, name))
-            .or_else(|| self.proto_type(name, None).then_some(Meaning::Open))
+            .or_else(|| self.proto_type(name).map(|_| Meaning::Open))
     }
 
     /// Only an unimported, otherwise unresolved name can stand for a same-package generated type.
-    pub(crate) fn proto_type(&self, owner: Name, value: Option<Name>) -> bool {
+    fn proto_type(&self, owner: Name) -> Option<Proto> {
+        if !self.imports_of(owner).is_empty() {
+            return None;
+        }
         let at = PathId::at(&self.keys.package, owner);
-        self.imports_of(owner).is_empty() && self.ask(Question::ProtoType { at, value }).is_some()
+        match self.ask(Question::ProtoType(at))? {
+            Answer::Proto(Proto::Dsl(_)) if !self.is_kotlin() => None,
+            Answer::Proto(ty) => Some(ty),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn proto_value(&self, owner: Name, value: Name) -> bool {
+        match self.proto_type(owner) {
+            Some(Proto::Enum) => {
+                let at = PathId::at(&self.keys.package, owner);
+                self.ask(Question::ProtoValue { at, value }).is_some()
+            }
+            Some(Proto::Dsl(_)) => value == Name::of("Dsl"),
+            _ => false,
+        }
+    }
+
+    /// Keep schema evidence separate from `Ty`: it cannot establish overloads or links.
+    pub(crate) fn proto_receiver(
+        &self,
+        place: Place,
+        code: &Code,
+        id: Option<TypeId>,
+        ty: &Ty,
+    ) -> Option<Proto> {
+        if !self.is_kotlin() || !ty.is_unknown() {
+            return None;
+        }
+        let TypeRef::Named(parts) = code.types.get(id?.at())? else {
+            return None;
+        };
+        let owner = parts.first()?.name.name;
+        let proto = self.proto_type(owner)?;
+        match (proto, &**parts) {
+            (Proto::Message(_), [_]) => {}
+            (Proto::Dsl(_), [_, part]) if part.name.name == Name::of("Dsl") => {}
+            _ => return None,
+        }
+        // An alias or a real class with an unresolved nested name can also yield `Unknown`.
+        (parts.iter().all(|part| part.arguments.is_empty())
+            && self.find_type(place, owner) == Meaning::Open)
+            .then_some(proto)
+    }
+
+    pub(crate) fn proto_field(&self, receiver: Option<Proto>, value: Name) -> bool {
+        let Some(Proto::Dsl(at)) = receiver else {
+            return false;
+        };
+        self.imports_of(value).is_empty() && self.ask(Question::ProtoValue { at, value }).is_some()
     }
 
     // Types.

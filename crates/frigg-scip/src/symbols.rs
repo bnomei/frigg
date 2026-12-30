@@ -98,6 +98,11 @@ pub fn open_implementation_symbol(language: &str, target: &str) -> String {
     format!("{OPEN_PREFIX}{language} impl {:016x}.", Name::of(target).0)
 }
 
+/// A scoped candidate for an open name, distinct from a reference to the target.
+pub fn open_candidate_symbol(language: &str, target: &str) -> String {
+    format!("{OPEN_PREFIX}{language} guess {:016x}.", Name::of(target).0)
+}
+
 /// Marks a name as external without implying that equal spellings share a target.
 pub fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OUTSIDE_PREFIX, language, name)

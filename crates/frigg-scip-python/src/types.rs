@@ -146,6 +146,8 @@ struct Shape {
     depth: u8,
     size: u32,
     is_generic: bool,
+    /// The receiver itself, not a nested type argument, varies between branch writes.
+    is_choice: bool,
 }
 
 impl Shape {
@@ -154,6 +156,7 @@ impl Shape {
             depth: self.depth.max(other.depth),
             size: self.size.saturating_add(other.size),
             is_generic: self.is_generic | other.is_generic,
+            is_choice: false,
         }
     }
 
@@ -161,7 +164,8 @@ impl Shape {
         Self {
             depth: self.depth + 1,
             size: self.size.saturating_add(1),
-            ..self
+            is_generic: self.is_generic,
+            is_choice: false,
         }
     }
 }
@@ -352,6 +356,10 @@ impl Types {
         self.data(ty).shape.is_generic
     }
 
+    pub(crate) fn is_choice(&self, ty: Ty) -> bool {
+        self.data(ty).shape.is_choice
+    }
+
     pub(crate) fn parts(&self, list: List) -> &[Ty] {
         self.lists.arena.get(list.0).map_or(&[], |list| &list.parts)
     }
@@ -406,7 +414,7 @@ impl Types {
         let generic = Shape {
             size: 1,
             is_generic: true,
-            depth: 0,
+            ..Shape::default()
         };
         match atom {
             Atom::Instance(_, arguments)
@@ -510,6 +518,10 @@ impl Types {
     }
 
     pub(crate) fn of(&self, atoms: &[Atom]) -> Ty {
+        self.union(atoms, false)
+    }
+
+    pub(crate) fn union(&self, atoms: &[Atom], is_choice: bool) -> Ty {
         if let [atom] = atoms {
             let atom = self.limited(*atom);
             return self
@@ -526,18 +538,27 @@ impl Types {
         if sorted.len() > MAX_ATOMS {
             return Ty::MANY;
         }
-        let mut mixer = Mixer::new(2);
+        // Distinguish runtime choices in incremental answers, but canonicalize a
+        // single surviving receiver exactly like a straight-line assignment.
+        let is_choice = is_choice && sorted.len() > 1;
+        let mut mixer = Mixer::new(if is_choice { 5 } else { 2 });
         sorted.iter().for_each(|(hash, _)| mixer.number(*hash));
         let hash = mixer.finish();
-        let is_same =
-            |data: &Listed<Atom>| data.parts.iter().eq(sorted.iter().map(|(_, atom)| atom));
-        let make = || Listed {
-            hash,
-            parts: sorted.iter().map(|(_, atom)| *atom).collect(),
-            shape: sorted
+        let is_same = |data: &Listed<Atom>| {
+            data.shape.is_choice == is_choice
+                && data.parts.iter().eq(sorted.iter().map(|(_, atom)| atom))
+        };
+        let make = || {
+            let mut shape = sorted
                 .iter()
                 .map(|(_, atom)| self.shape(*atom))
-                .fold(Shape::default(), Shape::add),
+                .fold(Shape::default(), Shape::add);
+            shape.is_choice = is_choice;
+            Listed {
+                hash,
+                parts: sorted.iter().map(|(_, atom)| *atom).collect(),
+                shape,
+            }
         };
         self.types
             .intern(hash, make, is_same)
@@ -563,8 +584,10 @@ impl Types {
         if one == Ty::MANY || other == Ty::MANY {
             return Ty::MANY;
         }
-        let atoms = self.atoms(one).iter().chain(self.atoms(other));
-        self.of(&atoms.copied().collect::<SmallVec<[Atom; 8]>>())
+        let (one, other) = (self.data(one), self.data(other));
+        let atoms = one.parts.iter().chain(other.parts.iter());
+        let atoms = atoms.copied().collect::<SmallVec<[Atom; 8]>>();
+        self.union(&atoms, one.shape.is_choice || other.shape.is_choice)
     }
 
     pub(crate) fn list(&self, types: &[Ty]) -> List {

@@ -75,7 +75,7 @@ pub(crate) struct AllNotes {
     behind: FxHashMap<usize, (usize, Notes)>,
     /// `--[[@as type]]` casts indexed by the preceding expression's end offset.
     casts: FxHashMap<usize, TypeId>,
-    /// Positional parameter types needed only until a local's implementation is known.
+    /// Positional inputs pending a local implementation or a callable field declaration.
     pub function_parameters: FxHashMap<TypeId, Vec<TypeId>>,
 }
 
@@ -202,7 +202,7 @@ fn read_line(
         at: 0,
         lower,
         is_cut: false,
-        is_type: tag == "type",
+        parameter_default: (tag == "type").then_some(NONE),
         generics: &notes.generics,
         class_generics: around.as_ref().map_or(&[], |around| &around.generics),
     };
@@ -255,18 +255,22 @@ fn read_line(
             for scope in ["private", "protected", "public", "package"] {
                 reader.word(scope);
             }
-            let Some(class) = around.as_ref().map(|around| around.class) else {
+            let (Some(around), Some(class)) = (around.as_ref(), notes.class) else {
                 return;
             };
+            let mut string_index = false;
             let (name, span) = if reader.eat('[') {
+                reader.space();
                 match reader.quoted() {
                     Some(found) => {
                         reader.eat(']');
                         found
                     }
                     None => {
+                        let start = reader.at;
                         reader.ty();
-                        reader.eat(']');
+                        let key = reader.text[start..reader.at].trim();
+                        string_index = reader.eat(']') && key == "string";
                         (NONE, Span::default())
                     }
                 }
@@ -277,8 +281,16 @@ fn read_line(
                 }
             };
             reader.eat('?');
+            reader.parameter_default = (name != NONE || string_index).then_some(ANY);
             let ty = reader.ty();
-            lower.add_typed_set(class, name, span, ty);
+            lower.add_typed_set(around.class, name, span, ty);
+            // Even a non-callable or incompatible index must block a competing signature.
+            let inputs = match lower.notes.function_parameters.remove(&ty) {
+                Some(inputs) => lower.type_list(&inputs),
+                None if name == NONE => List::default(),
+                None => return,
+            };
+            lower.facts.field_parameters.push((class, name, inputs));
         }
         "param" => {
             let Some((name, span)) = reader.name() else {
@@ -354,7 +366,9 @@ struct Reader<'r, 'a> {
     lower: &'r mut Lower<'a>,
     /// Exceeding the nesting limit invalidates the entire enclosing type.
     is_cut: bool,
-    is_type: bool,
+    /// Retain positional inputs when set. An untyped parameter is absent on a
+    /// forward declaration (`NONE`) and unknown in a stored field signature (`ANY`).
+    parameter_default: Option<TypeId>,
     generics: &'r [Name],
     class_generics: &'r [Name],
 }
@@ -597,6 +611,11 @@ impl Reader<'_, '_> {
         let text = &self.text[span.start as usize - self.start..span.end as usize - self.start];
         match text {
             "fun" => return self.function(depth),
+            "async" if self.rest().trim_start().starts_with("fun(") => {
+                self.space();
+                self.at += "fun".len();
+                return self.function(depth);
+            }
             "string" => return add(self, Type::Text),
             "nil" | "boolean" | "number" | "integer" | "true" | "false" | "void" | "thread" => {
                 return add(self, Type::Plain);
@@ -653,13 +672,9 @@ impl Reader<'_, '_> {
                     break;
                 }
                 self.eat('?');
-                let ty = if self.eat(':') {
-                    self.union(depth)
-                } else {
-                    NONE
-                };
-                if self.is_type && !is_generic {
-                    parameters.push(ty);
+                let ty = self.eat(':').then(|| self.union(depth));
+                if !is_generic && let Some(default) = self.parameter_default {
+                    parameters.push(ty.unwrap_or(default));
                 }
                 if !self.eat(',') {
                     break;

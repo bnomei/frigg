@@ -96,6 +96,12 @@ impl Sink for Says<'_, '_, '_, '_> {
         }
     }
 
+    fn candidate(&mut self, at: Span, target: Key) {
+        if !at.is_none() && !self.is_broken(at) && !self.view.cache.is_cut() {
+            self.out.open_candidate(at.start as usize, target);
+        }
+    }
+
     fn variable(&mut self, at: Span, number: u32, ty: Option<Key>, is_parameter: bool) {
         let kind = match is_parameter {
             true => SymbolKind::Parameter,

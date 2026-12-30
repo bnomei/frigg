@@ -3,7 +3,9 @@
 use super::*;
 use crate::indexer::SymbolKind;
 use crate::mcp::server::navigation_precise::CallSources;
-use crate::mcp::types::ResultUnit;
+use crate::mcp::types::{
+    NextAction, NextActionRole, NextActionTarget, ResultUnit, canonical_next_action,
+};
 
 impl FriggMcpServer {
     pub(in crate::mcp::server) async fn find_implementations_impl(
@@ -323,6 +325,88 @@ impl FriggMcpServer {
             .await
     }
 
+    /// Go records implementation edges from the implementing method to the interface
+    /// method. They prove compatibility, not which receiver an interface call used.
+    fn go_interface_callers(
+        graph: &SymbolGraph,
+        corpus: &RepositorySymbolCorpus,
+        target: &SymbolDefinition,
+        method: &crate::graph::PreciseSymbolRecord,
+    ) -> Option<NextAction> {
+        let id = &corpus.repository_id;
+        let mut implemented = graph
+            .precise_relationships_from_symbol(id, &method.symbol)
+            .into_iter()
+            .filter(|edge| edge.kind == PreciseRelationshipKind::Implementation);
+        let edge = implemented.next()?;
+        // A promoted interface method can itself have implementation edges. Only
+        // start from a concrete (top-level) method and never choose among contracts.
+        let source = corpus.symbol_index(target.stable_id)?;
+        if implemented.next().is_some()
+            || edge.to_symbol == method.symbol
+            || method.kind != "method"
+            || method.display_name != target.name
+            || corpus.container_symbol_index_by_index[source].is_some()
+        {
+            return None;
+        }
+        let contract = graph.precise_symbol(id, &edge.to_symbol)?;
+        if contract.kind != "method" || contract.display_name != target.name {
+            return None;
+        }
+        let definitions = graph.precise_definitions_for_symbol(id, &contract.symbol);
+        let [site] = definitions.as_slice() else {
+            return None;
+        };
+        let (line, column) = (site.range.start_line, site.range.start_column);
+        let at = (line, column);
+        if !site.range.is_name()
+            || graph
+                .precise_definitions_in(id, &site.path, at..=at)
+                .nth(1)
+                .is_some()
+        {
+            return None;
+        }
+        // Go interface method outlines start at the name. Require one local outline
+        // at that exact position and its enclosing interface, not just a namesake.
+        let file = corpus.symbols_by_relative_path.get(&site.path)?;
+        let start = |i: usize| {
+            let span = &corpus.symbols[i].span;
+            (span.start_line, span.start_column)
+        };
+        let first = file.partition_point(|&i| start(i) < at);
+        let end = file.partition_point(|&i| start(i) <= at);
+        let &[index] = &file[first..end] else {
+            return None;
+        };
+        let outline = &corpus.symbols[index];
+        let owner = &corpus.symbols[corpus.container_symbol_index_by_index[index]?];
+        if outline.language != SymbolLanguage::Go
+            || outline.kind != SymbolKind::Method
+            || outline.name != target.name
+            || owner.kind != SymbolKind::Interface
+        {
+            return None;
+        }
+        Some(canonical_next_action(
+            "go-interface-callers",
+            NextActionRole::Inspect,
+            0,
+            NextActionTarget::IncomingCalls(IncomingCallsParams {
+                repository_id: Some(id.clone()),
+                path: Some(site.path.clone()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            }),
+            format!(
+                "inspect callers of the Go interface method {}.{} separately; they may dispatch to another implementation",
+                owner.name, outline.name,
+            ),
+        ))
+    }
+
     /// Reuse the impact bundle's selected target when supplied.
     pub(in crate::mcp::server) async fn incoming_calls_for_resolved_target_impl(
         &self,
@@ -355,6 +439,7 @@ impl FriggMcpServer {
             let mut precise_artifacts_ingested = 0usize;
             let mut precise_artifacts_failed = 0usize;
             let mut held_corpora = Vec::new();
+            let mut interface_callers = None;
             let result = (|| -> Result<Json<IncomingCallsResponse>, ErrorData> {
                 let limit = usize::MAX;
                 let include_follow_up_structural =
@@ -577,6 +662,22 @@ impl FriggMcpServer {
                 // An indexed target can have only non-call references. Keep coverage and
                 // unresolved-name diagnostics even when filtering leaves no callers.
                 if !precise_targets.is_empty() && precise_coverage != PreciseCoverageMode::None {
+                    // Check all direct rows, not just a page that may contain only tests.
+                    if target.symbol.language == SymbolLanguage::Go
+                        && target.symbol.kind == SymbolKind::Method
+                        && target_selection_same_rank_count == 1
+                        && let [method] = precise_targets.as_slice()
+                        && precise_matches
+                            .iter()
+                            .all(|row| TEST_MENTION_PATH.is_match(&row.path))
+                    {
+                        interface_callers = Self::go_interface_callers(
+                            &graph,
+                            &target_corpus,
+                            &target.symbol,
+                            method,
+                        );
+                    }
                     let total_incoming_calls = precise_matches.len();
                     if precise_matches.len() > limit {
                         precise_matches.truncate(limit);
@@ -725,6 +826,7 @@ impl FriggMcpServer {
                     response,
                     params_for_blocking.response_mode,
                     &held_corpora,
+                    interface_callers,
                 ))
             })
         });

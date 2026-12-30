@@ -1411,6 +1411,44 @@ template attempt(n, body, other: untyped) =
   except CatchableError as n: other
 attempt(e) do: raise newException(ValueError, "")
 do: echo e.msg #? e a.nim:5
+=== a colon body and aligned inline do blocks select the full template overload
+==> a.nim
+template recFailDefault(context: string, err = stderr) = discard
+template forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p: int; always, preRec, postRec, recFail: untyped) =
+  always
+  preRec
+  postRec
+  recFail
+template forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p: int; always, preRec, postRec: untyped) =
+  forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p): #= forPath a.nim:2
+    always
+  do: preRec #= preRec a.nim:7
+  do: postRec #= postRec a.nim:7
+  do: recFailDefault("", stderr) #= recFailDefault a.nim:1
+template forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p: int; always, preRec: untyped) =
+  forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p): #= forPath a.nim:2
+    always
+  do: preRec
+  do: discard
+  do: recFailDefault("", stderr) #= recFailDefault a.nim:1
+template forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p: int; always: untyped) =
+  forPath(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p): #= forPath a.nim:2
+    always
+  do: discard
+  do: discard
+  do: recFailDefault("", stderr) #= recFailDefault a.nim:1
+var count = 0
+forPath(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16): #= forPath a.nim:19
+  discard
+forPath(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16): #= forPath a.nim:2
+  discard
+do: discard
+do: count.inc #= count a.nim:25
+do: recFailDefault("stats") #= recFailDefault a.nim:1
+template nested(body: untyped) = body
+forPath(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16): #= forPath a.nim:13
+  discard
+do: nested do: recFailDefault("inner") #= nested a.nim:33
 === a parameter that a template declares with an arrow
 ==> a.nim
 import std/sugar

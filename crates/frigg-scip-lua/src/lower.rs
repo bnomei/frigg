@@ -680,10 +680,24 @@ impl<'a> Lower<'a> {
                 notes: notes.as_ref(),
             };
             let value = self.value(part, purpose);
-            if let Some(&ty) = self.facts.type_lists[types.range()].get(position as usize)
+            let index = position as usize;
+            let explicit = notes.as_ref().and_then(|notes| notes.types.get(index));
+            let result = self.facts.type_lists[types.range()].get(index);
+            if self.function != 0
+                && let Some(&ty) = explicit.or(result)
                 && !part.has_error()
             {
+                // A statement's `@type` describes this result, not the whole function.
                 self.expect_table(value, Expr::Typed(ty));
+            } else if self.function == 0
+                && position == 0
+                && !part.has_error()
+                && let Some(&ty) = explicit
+                && let Expr::Table(id) = self.facts.exprs[value as usize]
+                && self.facts.tables[id as usize].class == NONE
+            {
+                // A module implements its contract; its exported keys still define symbols.
+                self.facts.contracts.push((value, ty));
             }
             self.returned
                 .push((self.function, Returned { position, value }));
@@ -804,7 +818,7 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// Attach the expectation only to this literal, not to any nested tables.
+    /// Children project from this literal's expectation, not its inferred value.
     fn expect_table(&mut self, value: ExprId, expectation: Expr) {
         if let Expr::Table(id) = self.facts.exprs[value as usize]
             && !self.facts.tables[id as usize].is_empty
@@ -1292,6 +1306,7 @@ impl<'a> Lower<'a> {
             expected: NONE,
         });
         let table = self.add_expr(Expr::Table(id));
+        let mut element = None;
         let mut fields = node.parts().peekable();
         while let Some(field) = fields.next() {
             if field.k() == Kind::Error {
@@ -1334,8 +1349,23 @@ impl<'a> Lower<'a> {
                 owner: table,
                 notes: notes.as_ref(),
             };
+            let is_literal = matches!(value.k(), Kind::Table | Kind::Parenthesized);
             let value = self.value(value, purpose);
             let ty = self.variable_type(notes.as_ref(), 0, value);
+            // The parent's expectation arrives after its children have been lowered.
+            // Preserve explicit annotations and share one projection per list.
+            if is_literal && ty == NONE && name != NONE && !field.has_error() {
+                self.expect_table(value, Expr::ExpectedField { table: id, name });
+            } else if is_literal
+                && key.is_none()
+                && ty == NONE
+                && let Expr::Table(child) = self.facts.exprs[value as usize]
+                && !self.facts.tables[child as usize].is_empty
+            {
+                let expected =
+                    element.get_or_insert_with(|| self.add_expr(Expr::ParameterElement(id)));
+                self.facts.tables[child as usize].expected = *expected;
+            }
             let is_call = matches!(self.facts.exprs[value as usize], Expr::Call(_));
             if key.is_none() && is_call && fields.peek().is_none() {
                 kind = SetKind::Rest;

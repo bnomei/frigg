@@ -1139,6 +1139,28 @@ impl<'p> Engine<'_, 'p> {
         })
     }
 
+    /// Bracket syntax alone does not identify a routine. Reject the sole-candidate
+    /// fallback and unknown operands. Inside a generic routine `HSlice[A, B]`
+    /// still identifies the constructor even when its arguments are unknown.
+    pub(crate) fn fits_bracket(&self, chosen: &Chosen<'p>, arguments: &[Argument]) -> bool {
+        let Some(routine) = chosen.decl.routine() else {
+            return false;
+        };
+        let mut pairs = chosen.places.iter().zip(&chosen.fits).zip(arguments);
+        pairs.all(|((&place, &fit), argument)| {
+            if matches!(argument.ty.plain(), Ty::Unknown | Ty::Outside) || fit == Fit::No {
+                return false;
+            }
+            if fit != Fit::Unknown {
+                return true;
+            }
+            let parameter = self.expanded(routine.parameters[place].ty.plain());
+            let value = self.expanded(argument.ty.plain());
+            matches!((&parameter, value), (Ty::Named { id, .. }, Ty::Named { id: other, .. })
+                if *id == other && has_parameter(&parameter))
+        })
+    }
+
     /// Compare match counts, then specificity. `None` means unknown types or
     /// conflicting argument preferences prevent a definite ordering.
     fn better(&self, one: &Chosen<'p>, other: &Chosen<'p>, is_outer: bool) -> Option<Ordering> {

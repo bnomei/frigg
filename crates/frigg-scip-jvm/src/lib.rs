@@ -24,7 +24,8 @@
 //!   superclass method can take precedence over an interface redeclaration such as `size()`.
 //! - Scala, Groovy and Lombok contribute possible names, not types. Lombok predictions exclude
 //!   names copied by `@Delegate` or chosen by `lombok.config`.
-//! - Protobuf messages and enums generated as separate Java classes can leave same-package names open.
+//! - Protobuf messages and enums generated as separate Java classes can leave same-package names
+//!   open, including Kotlin DSL properties on a matching `MessageKt.Dsl` or `message.copy { ... }`.
 //! - Unimported project classes or functions, calls with `implies` contracts and parse errors
 //!   can obscure targets. A Java identifier escape such as `\u0061` affects the entire file.
 //!   A listed but unreadable file may declare any name in the packages implied by its path.
@@ -93,6 +94,55 @@ fn is_code(path: &str) -> bool {
     ends.any(|end| path.ends_with(end))
 }
 
+/// Check a module's Kotlin DSL for a literal field of the `BuildConfig` imported at this use.
+/// This is evidence for a search, not a claim about the active build variant.
+pub fn has_build_config_field(source: &str, offset: usize, name: &str, script: &str) -> bool {
+    let tokens = lexer::lex(script);
+    let word = |token: lexer::Lexeme| &script[token.start as usize..token.end as usize];
+    let mut assignments = tokens
+        .windows(4)
+        .filter(|row| word(row[0]) == "namespace" && word(row[1]) == "=");
+    let Some(binding) = assignments.next() else {
+        return false;
+    };
+    if assignments.next().is_some()
+        || binding[2].token != lexer::Token::Text
+        || !(binding[3].is_first || matches!(word(binding[3]), ";" | "}" | ""))
+    {
+        return false;
+    }
+    let field = format!("\"{name}\"");
+    if !tokens.windows(6).any(|args| {
+        word(args[0]) == "buildConfigField"
+            && word(args[1]) == "("
+            && args[2].token == lexer::Token::Text
+            && word(args[3]) == ","
+            && word(args[4]) == field
+            && word(args[5]) == ","
+    }) {
+        return false;
+    }
+    let namespace = word(binding[2]).trim_matches('"');
+    let mut imported = None;
+    for token in lexer::lex(source) {
+        let (start, end) = (token.start as usize, token.end as usize);
+        if end > offset {
+            // A cursor in a comment or string must not borrow a nearby field's evidence.
+            return start <= offset && &source[start..end] == name && imported == Some(namespace);
+        }
+        if token.is_first && &source[start..end] == "import" {
+            let line = source[end..].split(['\n', ';']).next().unwrap_or_default();
+            let path = line.split_once("//").map_or(line, |(path, _)| path);
+            if let Some(package) = path.trim().strip_suffix(".BuildConfig")
+                && imported.replace(package).is_some()
+            {
+                return false;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `None` if omitted declarations could change name resolution throughout the file.
 fn read(path: &str, text: &str, budget: &Budget) -> Option<ast::Ast> {
     // Parsers treat NUL as EOF even inside string literals.
@@ -111,7 +161,7 @@ fn read(path: &str, text: &str, budget: &Budget) -> Option<ast::Ast> {
 
 impl Language for Jvm {
     const NAME: &'static str = "jvm";
-    const VERSION: u64 = 20;
+    const VERSION: u64 = 28;
 
     type Facts = ast::Facts;
     type Project = project::Project;

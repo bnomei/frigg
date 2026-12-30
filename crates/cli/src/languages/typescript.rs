@@ -61,6 +61,16 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         "function_declaration" | "generator_function_declaration" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::Function, name))
         },
+        "function_expression" | "generator_function" => |source, node| {
+            let name = node.child_by_field_name("name")?;
+            if has_function_binding(source, node) {
+                return None;
+            }
+            Some((
+                SymbolKind::Function,
+                source.get(name.byte_range())?.to_owned(),
+            ))
+        },
         "method_definition" | "method_signature" | "abstract_method_signature" => {
             |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Method, name))
         }
@@ -68,6 +78,15 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             normalized_name_text(node, source).map(|name| (SymbolKind::Property, name))
         },
         "identifier" => parameter_property,
+        "pair" => |source, node| {
+            let value = node.child_by_field_name("value")?;
+            if !matches!(value.kind(), "arrow_function" | "function_expression") {
+                return None;
+            }
+            let key = node.child_by_field_name("key")?;
+            let name = normalize_name(source.get(key.byte_range())?)?;
+            Some((SymbolKind::Function, name))
+        },
         "assignment_expression" => |source, node| {
             let function = node.child_by_field_name("right")?;
             if !matches!(function.kind(), "arrow_function" | "function_expression") {
@@ -92,9 +111,10 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
 
 /// An unnamed expression can still have an outline identity through its binding.
 pub(crate) fn is_anonymous_callback(source: &str, function: Node<'_>) -> bool {
-    if function.child_by_field_name("name").is_some() {
-        return false;
-    }
+    function.child_by_field_name("name").is_none() && !has_function_binding(source, function)
+}
+
+fn has_function_binding(source: &str, function: Node<'_>) -> bool {
     let Some(mut binding) = function.parent() else {
         return false;
     };
@@ -106,7 +126,7 @@ pub(crate) fn is_anonymous_callback(source: &str, function: Node<'_>) -> bool {
     {
         binding = declaration;
     }
-    !matches!(
+    matches!(
         symbol_reader(binding.kind()).and_then(|read| read(source, binding)),
         Some((SymbolKind::Function | SymbolKind::Property, _))
     )

@@ -26,12 +26,19 @@ there is one.
 `androidx/activity.kt` and `android/app.java` model the ancestry of
 [`ComponentActivity`](https://developer.android.com/reference/kotlin/androidx/activity/ComponentActivity)
 through `Activity` to `Context`, including `Activity.onCreate`.
+`androidx/appcompat/app.java` and `androidx/fragment/app.java` connect
+[`AppCompatActivity`](https://developer.android.com/reference/androidx/appcompat/app/AppCompatActivity)
+through `FragmentActivity` to `ComponentActivity`.
 `android/app.java` identifies [`ActivityManager.RunningTaskInfo`](https://developer.android.com/reference/android/app/ActivityManager.RunningTaskInfo) in overloaded callbacks.
 `android/content.java` describes the two Android `Context.getString` overloads used for resources.
 `android/os.java` describes the public API of
 [`FileObserver`](https://developer.android.com/reference/android/os/FileObserver) and identifies
 [`Binder`](https://developer.android.com/reference/android/os/Binder), `IBinder` and `IInterface`
 so Kotlin calls to `Stub.asInterface` can link to the project's Java methods.
+`android/view.java` describes
+[`View.OnClickListener`](https://developer.android.com/reference/android/view/View.OnClickListener)
+so anonymous handlers can capture enclosing fields and locals. The unmodeled `AccessibilityEventSource`
+keeps lookup through `View` itself open.
 `androidx/lifecycle.kt` describes the public and protected methods of
 [`ViewModel`](https://developer.android.com/reference/kotlin/androidx/lifecycle/ViewModel).
 `androidx/compose/runtime.kt` describes Compose
@@ -39,6 +46,9 @@ so Kotlin calls to `Stub.asInterface` can link to the project's Java methods.
 `androidx/lifecycle/compose.kt` describes the `StateFlow` overload of
 [`collectAsStateWithLifecycle`](https://developer.android.com/reference/kotlin/androidx/lifecycle/compose/collectAsStateWithLifecycle.composable)
 that takes an optional `LifecycleOwner`.
+`androidx/hilt/lifecycle/viewmodel/compose.kt` describes the assisted-creation overload of
+[`hiltViewModel`](https://developer.android.com/reference/kotlin/androidx/hilt/lifecycle/viewmodel/compose/hiltViewModel.composable)
+so its callback receives the specified factory type.
 
 `kotlin/numbers.kt` and `kotlin/builtin.kt` describe what the language builds in, for which there are no
 such classes.

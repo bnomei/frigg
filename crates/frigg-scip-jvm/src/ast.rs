@@ -334,6 +334,8 @@ stored! {
         pub setter: Option<Box<Setter>>,
         /// How the other language calls a method, or the getter and the setter of a property.
         pub other_names: Vec<Name>,
+        /// `@JvmOverloads` exposes shorter method signatures to Java.
+        pub has_jvm_overloads: bool,
         /// The body of an enum constant.
         pub constant_class: Option<ClassIndex>,
     }
@@ -856,8 +858,14 @@ stored! {
         /// Candidate names when a class has unreadable members.
         pub words: Vec<Name>,
         pub made: Vec<Made>,
-        /// Generated top-level types and any enum constants, not JVM declarations.
-        pub proto_types: Vec<(Name, Vec<Name>)>,
+        pub proto_types: Vec<ProtoType>,
+    }
+
+    /// Possible generated names, not JVM declarations.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ProtoType {
+        Enum { name: Name, values: Vec<Name> },
+        Message { name: Name, kotlin: Name, fields: Vec<Name> },
     }
 
     /// Possible name of an annotation-generated member.

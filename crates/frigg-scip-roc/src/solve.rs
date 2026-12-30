@@ -8,7 +8,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{Rest, TypeKind};
-use crate::project::{Answer, Question};
+use crate::project::{Answer, Question, TypeAnswer, ValueAnswer};
 use crate::read::{At, Mention, Reader, local_mention};
 use crate::types::{Change, Definition, Field, Id, PART, Required, Scheme, Tag, Ty, Values};
 use crate::{HookResult, binary_hook, range};
@@ -35,6 +35,8 @@ struct Open {
 #[derive(Debug)]
 pub(crate) struct Site {
     pub at: At,
+    /// Only an actual call can introduce an implicit key dependency.
+    close: Option<At>,
     found: Option<Mention>,
     /// External callers may supply additional type instantiations.
     is_shared: bool,
@@ -50,6 +52,12 @@ pub(crate) struct Site {
 pub(crate) struct Mark {
     waits: usize,
     values: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Codec {
+    Encoder,
+    Parser,
 }
 
 /// Type constraint from a value's construction or use.
@@ -84,8 +92,10 @@ pub(crate) enum Use {
     },
     /// Wait for the literal's type before looking up its interpolation hook.
     Interpolation { at: At, values: Vec<Ty> },
-    /// Only the immediate argument of `Str.inspect` can select a hook here.
+    /// Both parentheses of `Str.inspect`: direct hook at `(`, dependencies at `)`.
     Inspect(At),
+    /// The list item or the result of the key function, not the whole list.
+    Order(At),
     /// Binary operators dispatch on the common outer type of both operands.
     Operator(At),
     /// Default literal type when unconstrained.
@@ -101,7 +111,7 @@ impl Use {
             }
             Self::Tag { values, .. } | Self::Interpolation { values, .. } => values.clone(),
             Self::Record { fields, .. } => fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
-            Self::Inspect(_) | Self::Operator(_) | Self::Literal(_) => Vec::new(),
+            Self::Inspect(_) | Self::Order(_) | Self::Operator(_) | Self::Literal(_) => Vec::new(),
         }
     }
 }
@@ -134,6 +144,10 @@ pub(crate) struct Table {
     /// An inference variable moved to an outer scope.
     is_lowered: bool,
     sites: Vec<Site>,
+    /// Instantiated collection keys, checked after argument and result inference.
+    hashes: Vec<(At, Ty)>,
+    /// Keep the JSON argument or result until inference ends, even for unresolved owners.
+    pub codecs: Vec<(At, Codec, Ty)>,
     /// Mutually recursive values awaiting generalization in an enclosing scope.
     pub values: Vec<(Key, bool)>,
 }
@@ -166,6 +180,7 @@ impl Table {
     fn site(&mut self, at: At, of: Option<u32>) -> u32 {
         self.sites.push(Site {
             at,
+            close: None,
             found: None,
             is_shared: false,
             level: self.level,
@@ -386,6 +401,12 @@ impl Reader<'_, '_, '_> {
         self.table.site(at, None)
     }
 
+    pub(crate) fn call_site(&mut self, at: At, close: Option<At>) -> u32 {
+        let site = self.site(at);
+        self.table.sites[site as usize].close = close;
+        site
+    }
+
     fn first_site(&mut self, site: u32) -> u32 {
         self.table.first_site(site, self.budget)
     }
@@ -441,6 +462,18 @@ impl Reader<'_, '_, '_> {
 
     /// For unresolved receivers, `only` checks whether a unique method exists.
     pub(crate) fn say_sites(&mut self, only: impl Fn(At) -> Option<Mention>) {
+        for (at, key) in std::mem::take(&mut self.table.hashes) {
+            if !self.budget.spend(1) {
+                return;
+            }
+            self.say_hash(at, &key);
+        }
+        for (at, codec, ty) in std::mem::take(&mut self.table.codecs) {
+            if !self.budget.spend(1) {
+                return;
+            }
+            self.codec_hook(at, codec, &ty);
+        }
         for site in std::mem::take(&mut self.unclear) {
             let first = self.first_site(site);
             let first = &self.table.sites[first as usize];
@@ -568,9 +601,10 @@ impl Reader<'_, '_, '_> {
         match what {
             Use::Method { name, ty, site } => self.method(&known, name, &ty, site),
             Use::Literal(_) => {}
-            Use::Inspect(at) => {
+            Use::Inspect(at) => self.inspect(at, &known),
+            Use::Order(at) => {
                 if let Ty::Named { id, .. } = known {
-                    self.hook(at, id, "to_inspect", 1, HookResult::Builtin("Str"));
+                    self.hook(at, id, "order_relative_to", 2, HookResult::Ordering);
                 }
             }
             Use::Operator(at) => {
@@ -706,6 +740,224 @@ impl Reader<'_, '_, '_> {
         }
     }
 
+    fn try_ok<'a>(&self, ty: &'a Ty) -> Option<&'a Ty> {
+        if let Ty::Named { id, arguments } = ty
+            && let [ok, _] = arguments.as_ref()
+            && let Ty::Named { id: tried, .. } = self.builtin("Try", Vec::new())
+            && *id == tried
+        {
+            return Some(ok);
+        }
+        None
+    }
+
+    /// Structural inspection can depend on a payload's hook without calling it on
+    /// every branch. Follow declared payloads, not inferred literal sites, function
+    /// signatures or the type parameters of arbitrary user-defined wrappers.
+    fn inspect(&mut self, (start, end): At, value: &Ty) {
+        let close = (end - 1, end);
+        let mut pending = vec![(value, (start, start + 1))];
+        while let Some((ty, at)) = pending.pop() {
+            if !self.budget.spend(1) {
+                return;
+            }
+            match ty {
+                Ty::Named { id, arguments } => {
+                    let is_list = arguments.len() == 1
+                        && matches!(self.builtin("List", Vec::new()), Ty::Named { id: list, .. } if *id == list);
+                    if is_list || self.try_ok(ty).is_some() {
+                        pending.extend(arguments.iter().map(|ty| (ty, close)));
+                    } else if at != close || arguments.is_empty() {
+                        self.hook(at, *id, "to_inspect", 1, HookResult::Builtin("Str"));
+                    }
+                }
+                Ty::Tags(union) if union.rest == Rest::Nothing => {
+                    for tag in &union.tags {
+                        if !self.budget.spend(1 + tag.values.len()) {
+                            return;
+                        }
+                        if matches!(tag.id, Some(Id::Key(_) | Id::Local(_))) {
+                            pending.extend(tag.values.iter().map(|ty| (ty, close)));
+                        }
+                    }
+                }
+                Ty::Record(record) if record.rest == Rest::Nothing => {
+                    for field in &record.fields {
+                        if !self.budget.spend(1) {
+                            return;
+                        }
+                        if matches!(field.id, Some(Id::Key(_) | Id::Local(_))) {
+                            pending.push((&field.ty, close));
+                        }
+                    }
+                }
+                Ty::Tuple(parts) if self.budget.spend(parts.len()) => {
+                    pending.extend(parts.iter().map(|ty| (ty, close)));
+                }
+                Ty::Unknown | Ty::Rigid(_) | Ty::Variable(_) if at == close => {
+                    self.say(close, Mention::OpenAs("to_inspect"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Only the encoded argument or the success type of the expected built-in `Try`
+    /// selects the owner. A nested encoder says nothing about the parser's target.
+    fn codec_hook(&mut self, (start, end): At, codec: Codec, ty: &Ty) {
+        let ty = self.known(ty);
+        let (name, owner) = match codec {
+            Codec::Encoder => ("encoder_for", ty),
+            Codec::Parser => {
+                let Some(ok) = self.try_ok(&ty) else { return };
+                ("parser_for", self.known(ok))
+            }
+        };
+        let close = (end - 1, end);
+        let open = Mention::OpenAs(name);
+        let id = match owner {
+            Ty::Named { id, .. } => id,
+            Ty::Open(_) | Ty::Unknown | Ty::Rigid(_) | Ty::Variable(_) => {
+                return self.say(close, open);
+            }
+            _ => return,
+        };
+        let name = Name::of(name);
+        let (mention, scheme) = match id {
+            Id::Key(of) => match self.view.ask(Question::Member { of, name }) {
+                // A standalone `: _` declares a dependency, not a call to a project body.
+                Some(Answer::Value(ValueAnswer::Declared {
+                    key,
+                    is_builtin: false,
+                    is_derived: true,
+                    ..
+                })) => return self.say(close, Mention::Refer(Id::Key(key))),
+                answer => self.answered(answer),
+            },
+            _ => self.named_method(id, name),
+        };
+        if mention == Some(Mention::Open) {
+            return self.say(close, open);
+        }
+        // Only a verified custom factory gets the call marker `(`. Its returned
+        // function consumes the owner or produces it in the parsed `value` field.
+        let is_owner = |ty: &Ty| matches!(ty, Ty::Named { id: owner, .. } if *owner == id);
+        if let (Some(Mention::Refer(target)), Some(scheme)) = (mention, scheme)
+            && let Ty::Function(factory) = &scheme.ty
+            && matches!(factory.parameters.as_slice(), [Ty::Variable(_)])
+            && let Ty::Function(inner) = &factory.result
+            && let Some(ok) = self.try_ok(&inner.result)
+            && match (codec, inner.parameters.as_slice(), ok) {
+                (Codec::Encoder, [value, state @ Ty::Variable(_)], _) => {
+                    is_owner(value) && state == ok
+                }
+                (Codec::Parser, [state @ Ty::Variable(_)], Ty::Record(record)) => {
+                    let field = |name| find(&record.fields, Name::of(name), |field| field.name);
+                    record.rest == Rest::Nothing
+                        && record.fields.len() == 2
+                        && field("value").is_some_and(|f| !f.is_optional && is_owner(&f.ty))
+                        && field("rest").is_some_and(|f| !f.is_optional && &f.ty == state)
+                }
+                _ => false,
+            }
+        {
+            self.say((start, start + 1), Mention::Refer(target));
+        }
+    }
+
+    /// Follow the instantiated built-in signature so inference can supply the key later.
+    pub(crate) fn list_sort(&mut self, at: At, ty: &Ty, arity: usize) {
+        let Ty::Function(signature) = ty else { return };
+        let key = match (self.text.get(range(at)), signature.parameters.as_slice()) {
+            (Some("sort" | "sort_reversed"), [Ty::Named { arguments, .. }]) => arguments.first(),
+            (Some("sort_by" | "sort_by_reversed"), [_, Ty::Function(by)]) => Some(&by.result),
+            _ => None,
+        };
+        if let Some(key) = key
+            && signature.parameters.len() == arity
+            && self.text.as_bytes().get(at.1 as usize) == Some(&b'(')
+        {
+            // Keep the explicit callee's own link, as for Str.inspect.
+            self.settle(key, Use::Order((at.1, at.1 + 1)));
+        }
+    }
+
+    /// Follow `k.to_hash` only for the key of a built-in Dict or Set. The result
+    /// supplies the key for constructors and projections, the receiver for lookups.
+    pub(crate) fn key_hash(&mut self, at: At, scheme: &Scheme, ty: &Ty, arity: usize) {
+        let (Ty::Function(decl), Ty::Function(used)) = (&scheme.ty, ty) else {
+            return;
+        };
+        if decl.parameters.len() != arity || !self.budget.spend(scheme.required.len()) {
+            return;
+        }
+        for required in scheme.required.iter() {
+            if required.id != Some(Id::Outside) || required.method != Name::of("to_hash") {
+                continue;
+            }
+            let first = decl.parameters.first().zip(used.parameters.first());
+            for (original, instance) in std::iter::once((&decl.result, &used.result)).chain(first) {
+                if let Ty::Named { id, arguments } = original
+                    && arguments.first() == Some(&Ty::Variable(required.variable))
+                    && ["Dict", "Set"].iter().any(|name| {
+                        let builtin = self.view.ask(Question::Builtin(Name::of(name)));
+                        matches!(builtin, Some(Answer::Type(TypeAnswer::Declared { key, .. }))
+                            if *id == Id::Key(key))
+                    })
+                    && let Ty::Named { arguments, .. } = instance
+                    && let Some(key) = arguments.first()
+                    && self.budget.spend(PART)
+                {
+                    self.table.hashes.push((at, key.clone()));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn say_hash(&mut self, at: At, key: &Ty) {
+        let unresolved = |ty: &Ty| {
+            matches!(
+                ty,
+                Ty::Open(_) | Ty::Rigid(_) | Ty::Unknown | Ty::Variable(_)
+            )
+        };
+        let key = self.known(key);
+        let Ty::Named { id, arguments } = &key else {
+            if unresolved(&key) {
+                self.say(at, Mention::Open);
+            }
+            return;
+        };
+        let (mention, scheme) = self.named_method(*id, Name::of("to_hash"));
+        let target = match mention {
+            Some(Mention::Refer(target)) => target,
+            Some(Mention::Open) => return self.say(at, Mention::Open),
+            _ => return,
+        };
+        let Some(Ty::Function(signature)) = scheme.map(|scheme| scheme.ty) else {
+            return self.say(at, Mention::Open);
+        };
+        let [owner, state] = signature.parameters.as_slice() else {
+            return;
+        };
+        // Don't assume a specialized method applies to every instantiation.
+        if !arguments.is_empty()
+            || unresolved(owner)
+            || unresolved(state)
+            || unresolved(&signature.result)
+        {
+            return self.say(at, Mention::Open);
+        }
+        if owner == &key
+            && matches!(state, Ty::Named { .. })
+            && *state == self.builtin("Hasher", Vec::new())
+            && signature.result == *state
+        {
+            self.say(at, Mention::Refer(target));
+        }
+    }
+
     /// Only link a project hook with the expected signature. Structural fallbacks
     /// must not impose a method requirement or guess a target by name.
     fn hook(&mut self, at: At, id: Id, name: &str, arity: usize, result: HookResult) {
@@ -717,6 +969,17 @@ impl Reader<'_, '_, '_> {
             && signature.parameters.iter().all(is_owner)
             && match result {
                 HookResult::Builtin(name) => signature.result == self.builtin(name, Vec::new()),
+                HookResult::Ordering => {
+                    let Ty::Tags(union) = &signature.result else {
+                        return;
+                    };
+                    union.rest == Rest::Nothing
+                        && union.tags.len() == 3
+                        && ["Before", "Same", "After"].iter().all(|name| {
+                            find(&union.tags, Name::of(name), |tag| tag.name)
+                                .is_some_and(|tag| tag.values.is_empty())
+                        })
+                }
                 HookResult::Owner => is_owner(&signature.result),
             }
         {
@@ -757,6 +1020,20 @@ impl Reader<'_, '_, '_> {
                 let chain = self.table.chain.clone();
                 if scheme.required.is_empty() || self.follow((*id, name), used, &scheme) {
                     let ty = self.instance(&scheme);
+                    if let (Some(Mention::Outside), Some(site), Ty::Function(call)) =
+                        (mention, site, used)
+                        && let Site {
+                            at,
+                            close,
+                            of: None,
+                            ..
+                        } = self.table.sites[site as usize]
+                    {
+                        self.list_sort(at, &ty, call.parameters.len());
+                        if let Some(close) = close {
+                            self.key_hash(close, &scheme, &ty, call.parameters.len());
+                        }
+                    }
                     self.join(&ty, used);
                 }
                 self.table.chain = chain;

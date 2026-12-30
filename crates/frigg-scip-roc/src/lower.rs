@@ -356,7 +356,9 @@ impl<'a> Lower<'a> {
         let name = self.ident(name);
         let annotation = self.annotation_of(node);
         let ty = annotation.as_ref().map(|annotation| &annotation.ty);
-        let is_derived = matches!(ty, None | Some(TypeCode::Any));
+        // Only a literal `_` is a derive candidate, not a missing or unrecognized type.
+        let is_derived = !node.has_error()
+            && (node.k() == Kind::DerivedMethod || node.part(Kind::AnyType).is_some());
         Some(Value {
             name,
             is_function: is_derived || matches!(ty, Some(TypeCode::Function { .. })),

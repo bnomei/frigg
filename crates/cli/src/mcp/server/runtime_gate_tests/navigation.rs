@@ -286,7 +286,7 @@ fn precise_definition_fast_path_resolves_location_without_symbol_corpus_rebuild(
         precise_graph,
         targets,
         false,
-        10,
+        ("src/lib.rs", 1, Some(13)),
         &serde_json::json!({
             "mode": "manifest_only",
             "cacheable": true,
@@ -1550,6 +1550,7 @@ fn compact_navigation_presenters_strip_metadata_and_keep_handles() {
         },
         None,
         &[],
+        None,
     );
     let serialized = assert_compact_shape("incoming_calls", &incoming);
     assert_eq!(incoming.matches[0].match_id.as_deref(), Some("nav:m1"));

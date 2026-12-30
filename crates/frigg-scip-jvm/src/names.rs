@@ -13,7 +13,7 @@ use crate::ast::MAX_PATH;
 use crate::ast::{Call, ClassKind, Flags, Ident, Language, MemberKind, Owner, Primitive};
 use crate::calls::{Calling, Choice, What};
 use crate::code::{Coder, Doubt, Level, Local, On, Shape, Stable, Step, Value};
-use crate::project::{Answer, MemberInfo, Question};
+use crate::project::{Answer, MemberInfo, Proto, Question};
 use crate::types::{Args, Likely, Null, Path, Ty};
 use crate::view::{
     BUILTIN, Builtin, Candidate, Candidates, Link, Meaning, More, Reach, View, path_of,
@@ -493,6 +493,14 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
                 return On::Value(self.link_value(name, &found, this.stable.as_ref()));
             }
+            // Do not leak an outer DSL's properties into another receiver's block.
+            if index + 1 == self.levels.len()
+                && this.ty.is_unknown()
+                && self.view.proto_field(level.proto, name.name)
+            {
+                self.say(name.span, Link::Open);
+                return On::Open;
+            }
             let doubt = self.doubt;
             if found.is_open && !level.is_possible {
                 self.doubt = self.doubt.max(self.doubt_in(&this.ty));
@@ -964,6 +972,11 @@ impl<'p> Coder<'_, '_, 'p> {
         }
         let mut is_open = members.is_open || self.is_lost(&value.ty, name.name);
         if self.view.is_kotlin() {
+            let proto = self.proto_on(&value.ty, value.stable.as_ref());
+            if self.view.proto_field(proto, name.name) {
+                self.say(name.span, Link::Open);
+                return Value::default();
+            }
             let all = self.extensions(name.name);
             let found = self.extension_value(name, &value.ty, value.null, &all, members.is_open);
             if let Some(found) = found {
@@ -1261,6 +1274,11 @@ impl<'p> Coder<'_, '_, 'p> {
         more: More,
     ) -> bool {
         match more {
+            // After excluding instance overloads, Java's sole-candidate shortcut in `choose`
+            // is not proof that a Kotlin static bridge accepts the supplied arguments.
+            More::Nothing if !self.view.is_kotlin() && found.info.flags.has(Flags::JVM_STATIC) => {
+                return self.fits(found, calling) != Likely::Yes;
+            }
             More::Nothing => return false,
             More::Project => return !self.is_exact(found, calling),
             More::Library => {}
@@ -1283,16 +1301,32 @@ impl<'p> Coder<'_, '_, 'p> {
         if !direct {
             return true;
         }
+        let args = calling.passed.as_slice();
         if info.language == Language::Java {
-            let mut args = calling.passed.iter();
-            return among.len() != 1
-                || !args
+            if among.len() != 1 {
+                return true;
+            }
+            // The hierarchy between two library classes may be missing. Accept this
+            // uncertainty for a sole Java static method, not to rank overloads.
+            let external = |ty: &Ty| match ty {
+                Ty::Outside(path, args) => path.len() > 1 && args.is_empty(),
+                _ => false,
+            };
+            let mut pairs = args.iter().zip(&types.values);
+            let static_call = !self.view.is_kotlin()
+                && is_static(found)
+                && pairs.all(|(arg, wanted)| {
+                    matches!(&arg.what, What::Value(value)
+                        if value.ty == *wanted || external(&value.ty) && external(wanted))
+                });
+            return !static_call
+                && !args
+                    .iter()
                     .any(|arg| matches!(&arg.what, What::Value(value) if value.ty.is_unknown()));
         }
 
         // Kotlin overrides often delegate on `this`: f(x) calls f(x, make(...)).
         // Require an exact positional prefix and an unknown final value.
-        let args = calling.passed.as_slice();
         let (Owner::Member(index), [prefix @ .., last]) = (self.place.owner, args) else {
             return true;
         };
@@ -1680,12 +1714,37 @@ impl<'p> Coder<'_, '_, 'p> {
         }
         if (self.doubt != Doubt::None || self.levels.iter().any(|level| level.is_foreign))
             && class.is_none()
-            && let Some(ty) = {
-                let all = self.extensions(name.name);
-                self.call_extension(&Ty::Unknown, &all, calling, Some(true))
-            }
         {
-            return ty;
+            let all = self.extensions(name.name);
+            if let Some(ty) = self.call_extension(&Ty::Unknown, &all, calling, Some(true)) {
+                // An unknown lambda may supply a receiver, not necessarily this one. A
+                // unique visible package extension is a search hint, never a type or link.
+                if self.last == Link::Open
+                    && !self.is_operator
+                    && let Some(level) = self.levels.last()
+                    && level.is_possible
+                    && level.proto.is_none()
+                    && all.possible.is_empty()
+                    && all.members.is_empty()
+                    && let [tier] = all.tiers.as_slice()
+                    && !tier.is_open
+                    && !tier.is_import
+                    && let [only] = tier.found.as_slice()
+                    && only.info.is_top
+                    && !only.info.is_std
+                    && !only.is_far
+                    && only.info.package == self.view.keys.package
+                    && only.info.kind == MemberKind::Method
+                    && let Some(receiver) = only.types.and_then(|types| types.receiver.as_deref())
+                    && !receiver.is_unknown()
+                    && (!level.is_foreign || self.view.is_foreign(receiver))
+                    && self.view.spend(calling.steps())
+                    && self.fits(only, calling) == Likely::Yes
+                {
+                    self.sink.candidate(name.span, only.key);
+                }
+                return ty;
+            }
         }
         for (index, tier) in tiers.iter().enumerate() {
             let mut found = Self::callable(&tier.found, name.name, true);
@@ -2165,6 +2224,28 @@ impl<'p> Coder<'_, '_, 'p> {
                     continue;
                 }
                 self.not_found(calling.name, true);
+                // A call on an unknown result may use the enclosing class's extension.
+                // After ruling out rivals, hint at it without linking or inferring its result.
+                if receiver.is_unknown()
+                    && calling.has_receiver
+                    && self.last == Link::Open
+                    && !self.is_operator
+                    && all.members.is_empty()
+                    && all.possible.is_empty()
+                    && !tier.is_import
+                    && !all.tiers.iter().any(|tier| tier.is_outside)
+                    && let [only] = found.as_slice()
+                    && let Some(class) = self.levels.last().and_then(|level| level.class)
+                    && only.info.owner == Some(class)
+                    && !only.is_far
+                    && !only.is_doubtful
+                    && let Some(wanted) = only.types.and_then(|types| types.receiver.as_deref())
+                    && !wanted.is_unknown()
+                    && self.view.spend(calling.steps())
+                    && self.fits(only, calling) == Likely::Yes
+                {
+                    self.sink.candidate(calling.name.span, only.key);
+                }
                 // An unknown member can shadow `run` or `apply`; neither establishes a receiver type.
                 let shape = Shape {
                     is_known: false,
@@ -2216,6 +2297,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let mut calling = self.calling(call.name, &types, &call.arguments, call.has_trailing);
         calling.opening = call.opening;
         calling.is_qualifier = is_qualifier;
+        calling.has_receiver = true;
         let name = call.name;
         self.null = Null::Unknown;
         self.implied = None;
@@ -2404,6 +2486,31 @@ impl<'p> Coder<'_, '_, 'p> {
             let value = self.use_local(name, number);
             return self.invoke(&value.ty, calling);
         }
+        // Only a failed lookup on a schema-typed receiver can introduce a generated DSL.
+        if name.name == Name::of("copy")
+            && calling.types.is_empty()
+            && let [only] = &*calling.passed
+            && only.name.is_none()
+            && !only.is_spread
+            && matches!(
+                only.what,
+                What::Lambda {
+                    count: None | Some(0),
+                    own: None,
+                    ..
+                }
+            )
+            && self.view.imports_of(name.name).is_empty()
+            && let Some(Proto::Message(at)) = self.proto_on(receiver, calling.stable.as_ref())
+        {
+            self.say(name.span, Link::Open);
+            let shape = Shape {
+                proto_dsl: Some(at),
+                ..Shape::default()
+            };
+            self.loose_like(calling, &shape);
+            return Ty::Unknown;
+        }
         let could_fit = |other: &Candidate<'p>| {
             self.accepts(other, receiver) != Likely::No && self.fits(other, calling) != Likely::No
         };
@@ -2503,8 +2610,17 @@ impl<'p> Coder<'_, '_, 'p> {
         }
         let members = self.members_of(class, name.name);
         let mut found = Self::callable(&members.found, name.name, is_kotlin);
-        found.retain(|found| !is_kotlin || is_object || is_static(found));
-        if let Some(found) = self.try_call(found.clone(), Some(&ty), calling, members.more()) {
+        // In Java `C.Companion.f()` explicitly names the instance, unlike `C.f()`.
+        let instance = match is_kotlin {
+            true => is_object,
+            false => info.is_some_and(|info| info.flags.has(Flags::COMPANION)),
+        };
+        found.retain(|found| {
+            instance
+                || is_static(found)
+                || !is_kotlin && (found.info.is_top || found.info.flags.has(Flags::JVM_STATIC))
+        });
+        if let Some(found) = self.try_call(found, Some(&ty), calling, members.more()) {
             return found;
         }
         let mut could_have = members.is_open || !members.found.is_empty();
@@ -2512,8 +2628,9 @@ impl<'p> Coder<'_, '_, 'p> {
         let companions = (!is_kotlin).then(|| self.companions(class));
         for companion in companions.into_iter().flatten() {
             let members = view.members(&companion, name.name);
-            let found = Self::callable(&members.found, name.name, is_kotlin);
+            let mut found = Self::callable(&members.found, name.name, is_kotlin);
             could_have |= members.is_open || found.iter().any(|found| !found.info.is_std);
+            found.retain(|found| found.info.flags.has(Flags::JVM_STATIC));
             if let Some(ty) = self.try_call(found, Some(&companion), calling, members.more()) {
                 return ty;
             }

@@ -54,6 +54,102 @@ fn match_fixture(
 }
 
 #[test]
+fn hybrid_guide_checks_the_topic_when_example_code_is_unrelated() {
+    use crate::mcp::types::NextActionTarget;
+
+    let path = "guides/v2.1.md";
+    let mut guide = match_fixture(
+        path,
+        Some(SourceClass::Project),
+        &["docs"],
+        false,
+        false,
+        false,
+    );
+    let query = "how can I override the thumbnail size";
+    let actions = |guide: &SearchHybridMatch| {
+        FriggMcpServer::hybrid_discovery_recovery(query, None, std::slice::from_ref(guide))
+            .next_actions
+    };
+    guide.excerpt = "Use SCHEDULER_AUTOSTART on only one host".into();
+    assert!(matches!(
+        &actions(&guide)[0].target,
+        NextActionTarget::SearchText(params) if params.query == "thumbnail"
+            && params.repository_id.as_deref() == Some("repo-001")
+            && params.path_regex.as_deref() == Some(r"^guides/v2\.1\.md$")
+    ));
+    guide.excerpt = "Call setThumbnailSize to resize a preview".into();
+    assert!(matches!(
+        &actions(&guide)[0].target,
+        NextActionTarget::SearchSymbol(params) if params.query == "setThumbnailSize"
+    ));
+}
+
+#[test]
+fn hybrid_checks_a_missing_term_only_inside_the_ranked_repository() {
+    use crate::mcp::types::NextActionTarget;
+
+    let mut rows = ["app/job.rs", "src/worker.rs", "v1.2/queue.rs"]
+        .map(|path| match_fixture(path, Some(SourceClass::Runtime), &[], true, true, true));
+    let search = |rows: &[SearchHybridMatch]| {
+        FriggMcpServer::hybrid_discovery_recovery("retry job in worker queue", None, rows)
+            .next_actions
+            .into_iter()
+            .find_map(|action| match action.target {
+                NextActionTarget::SearchText(params) if params.query == "retry" => Some(params),
+                _ => None,
+            })
+    };
+    let retry = search(&rows).expect("scoped retry");
+    assert_eq!(retry.repository_id.as_deref(), Some("repo-001"));
+    let paths = regex::Regex::new(&retry.path_regex.expect("file scope")).expect("regex");
+    assert!(rows.iter().all(|row| paths.is_match(&row.path)));
+    assert!(!paths.is_match("v1x2/queue.rs"));
+    rows[2].repository_id = "other".into();
+    assert!(search(&rows).is_none());
+}
+
+#[test]
+fn hybrid_test_helper_offers_a_distinct_runtime_read_for_a_question() {
+    let mut rows = [
+        "testutil/image.go",
+        "image_test.go",
+        "src/cache_image.go",
+        "src/image_loader.go",
+    ]
+    .map(|path| {
+        match_fixture(
+            path,
+            Some(SourceClass::Runtime),
+            &["runtime"],
+            true,
+            true,
+            true,
+        )
+    });
+    rows[2].excerpt = "function cacheImageWithExpiry".to_owned();
+    rows[3].repository_id = "repo-002".to_owned();
+    let reads = |query, pivot| {
+        FriggMcpServer::hybrid_discovery_recovery(query, Some(pivot), &rows)
+            .next_actions
+            .into_iter()
+            .filter_map(|action| match action.target {
+                crate::mcp::types::NextActionTarget::ReadFile(params) => {
+                    Some((params.path, params.repository_id))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let question = "why is the image missing";
+    let result = reads(question, &rows[0].path);
+    assert_eq!(result.len(), 2);
+    assert!(result.contains(&(rows[3].path.clone(), Some(rows[3].repository_id.clone()))));
+    assert_eq!(reads("cacheImageWithExpiry", &rows[0].path).len(), 1);
+    assert_eq!(reads(question, &rows[3].path).len(), 1);
+}
+
+#[test]
 fn search_hybrid_utility_summary_prefers_runtime_source_pivot() {
     let matches = vec![
         match_fixture(

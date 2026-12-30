@@ -82,6 +82,7 @@ words! {
     this = "this",
     this_type = "ThisType",
     undefined = "undefined",
+    use_callback = "useCallback",
     value = "value",
 }
 
@@ -232,6 +233,20 @@ pub(crate) mod flags {
     pub(crate) const PRIVATE: u32 = 1 << 23;
     /// A function that can end without returning a value.
     pub(crate) const ENDS: u32 = 1 << 24;
+    /// Fresh object literal returned directly, not through an assignment or alias.
+    pub(crate) const RETURNED: u32 = 1 << 25;
+    /// A local const arrow exposed through a returned shorthand property.
+    pub(crate) const SHORTHAND_ARROW: u32 = 1 << 26;
+    /// Local `const x = make()` or `const { x } = make()` with a direct call initializer.
+    pub(crate) const CALL_RESULT: u32 = 1 << 27;
+    /// A returned shorthand wrapping an arrow. The wrapper still needs resolution.
+    pub(crate) const SHORTHAND_CALLBACK: u32 = 1 << 28;
+    /// A returned shorthand picked directly from another call, without a default.
+    pub(crate) const SHORTHAND_PICK: u32 = 1 << 29;
+    /// A single literal result needs its value provenance despite a return annotation.
+    pub(crate) const RETURNS_CALLBACK: u32 = 1 << 30;
+    pub(crate) const CALLBACK_CANDIDATE: u32 =
+        SHORTHAND_ARROW | SHORTHAND_CALLBACK | SHORTHAND_PICK;
 }
 
 stored! {
@@ -674,6 +689,10 @@ pub(crate) enum Mention {
     Declaration(u32),
     /// [`Expr::Name`], [`Expr::Member`] or [`Expr::Picked`].
     Value(u32),
+    /// A bare receiver used only to read a property.
+    Receiver(u32),
+    /// The name in a direct `name()` or `receiver.name()` invocation.
+    Callee(u32),
     /// `new` can reference both the class and its constructor.
     Constructed(u32),
     /// [`Type::Name`] or [`Type::Qualified`], used as a type or as the namespace of one.

@@ -200,6 +200,7 @@ struct Modifiers<'s> {
     is_inner: bool,
     /// The argument of `JvmName`, and those for the getter and setter.
     jvm_names: [Option<&'s str>; 3],
+    has_jvm_overloads: bool,
     contexts: Vec<Parameter>,
 }
 
@@ -919,6 +920,7 @@ impl<'s> Reader<'s> {
             match name {
                 "JvmStatic" => modifiers.flags.add(Flags::JVM_STATIC),
                 "JvmField" => modifiers.flags.add(Flags::JVM_FIELD),
+                "JvmOverloads" => modifiers.has_jvm_overloads = true,
                 "LowPriorityInOverloadResolution" => modifiers.flags.add(Flags::LAST),
                 _ => {}
             }
@@ -1665,6 +1667,7 @@ impl<'s> Reader<'s> {
         member_ref.flags = flags;
         member_ref.with_more(|more| {
             more.other_names = other_names;
+            more.has_jvm_overloads = modifiers.has_jvm_overloads;
             more.parameters = parameters.into();
             more.receiver = receiver;
         });

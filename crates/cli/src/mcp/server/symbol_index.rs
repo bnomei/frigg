@@ -449,6 +449,7 @@ impl RepositorySymbolCorpus {
         self.container_symbol_index_by_index = FriggMcpServer::container_symbol_index_by_index(
             &self.symbols,
             &self.symbols_by_relative_path,
+            &self.blade_evidence_by_relative_path,
         );
         assign_blood_containers(
             &self.symbols,
@@ -489,7 +490,7 @@ impl RepositorySymbolCorpus {
         self.symbols.extend(facts.symbols);
         self.rust_symbol_context_by_index
             .resize(self.symbols.len(), None);
-        // Retain only the evidence needed to build the lazy relation graph.
+        // Retain only the evidence needed for outlines and the lazy relation graph.
         match evidence {
             Some(SourceEvidence::Php(evidence)) => {
                 let relations = PhpSourceEvidence {
@@ -503,6 +504,7 @@ impl RepositorySymbolCorpus {
             Some(SourceEvidence::Blade(evidence)) => {
                 let relations = BladeSourceEvidence {
                     relations: evidence.relations,
+                    component_ends: evidence.component_ends,
                     ..BladeSourceEvidence::default()
                 };
                 self.blade_evidence_by_relative_path
@@ -745,15 +747,27 @@ impl RepositorySymbolCorpus {
 }
 
 impl FriggMcpServer {
-    /// List TypeScript parameter properties and Python instance fields on the class
-    /// without popping the method for subsequent local symbols.
+    /// Keep live and cached outlines on the same enclosing symbols. Blade component
+    /// bodies can contain children even though the navigation span covers only the name.
     pub(super) fn outline_ancestors<'a>(
         symbols: &[SymbolDefinition],
         index: usize,
-        stack: &'a [usize],
+        stack: &'a mut Vec<usize>,
+        blade: Option<&BladeSourceEvidence>,
     ) -> &'a [usize] {
         let symbol = &symbols[index];
-        if let [.., class, method] = stack
+        while let Some(&parent) = stack.last() {
+            let parent = &symbols[parent];
+            if Self::source_span_strictly_contains(&parent.span, &symbol.span)
+                || blade.is_some_and(|evidence| evidence.component_contains(parent, symbol))
+            {
+                break;
+            }
+            stack.pop();
+        }
+        // List TypeScript parameter properties and Python instance fields on the class
+        // without popping the method for subsequent local symbols.
+        if let [.., class, method] = stack.as_slice()
             && symbols[*method].kind == SymbolKind::Method
             && symbols[*class].kind == SymbolKind::Class
             && match (symbol.language, symbol.kind) {
@@ -774,9 +788,11 @@ impl FriggMcpServer {
     fn container_symbol_index_by_index(
         symbols: &[SymbolDefinition],
         symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
+        blade_evidence: &BTreeMap<String, BladeSourceEvidence>,
     ) -> Vec<Option<usize>> {
         let mut containers = vec![None; symbols.len()];
-        for file_symbol_indices in symbols_by_relative_path.values() {
+        for (path, file_symbol_indices) in symbols_by_relative_path {
+            let blade = blade_evidence.get(path);
             let mut ordered = file_symbol_indices.clone();
             ordered.sort_by(|left, right| {
                 let left_span = &symbols[*left].span;
@@ -790,16 +806,8 @@ impl FriggMcpServer {
 
             let mut open_containers: Vec<usize> = Vec::new();
             for symbol_index in ordered {
-                while open_containers.last().is_some_and(|candidate_index| {
-                    !Self::source_span_strictly_contains(
-                        &symbols[*candidate_index].span,
-                        &symbols[symbol_index].span,
-                    )
-                }) {
-                    open_containers.pop();
-                }
                 containers[symbol_index] =
-                    Self::outline_ancestors(symbols, symbol_index, &open_containers)
+                    Self::outline_ancestors(symbols, symbol_index, &mut open_containers, blade)
                         .last()
                         .copied();
                 open_containers.push(symbol_index);
@@ -1103,8 +1111,10 @@ impl FriggMcpServer {
         let reported = lock(&builds.reported).clone();
         corpus.root_signature = manifest.root_signature;
         corpus.diagnostics = manifest.diagnostics;
+        let (files, has_proto_schema) = Self::symbol_corpus_files(&manifest.file_digests);
+        corpus.has_proto_schema = has_proto_schema;
         corpus.update(
-            &Self::symbol_corpus_files(&manifest.file_digests),
+            &files,
             &reported,
             || {
                 !self
@@ -1147,14 +1157,18 @@ impl FriggMcpServer {
 
     pub(super) fn symbol_corpus_files(
         file_digests: &[FileMetadataDigest],
-    ) -> Vec<&FileMetadataDigest> {
-        file_digests
-            .iter()
-            .filter(|digest| {
-                supported_language_for_path(&digest.path, LanguageCapability::SymbolCorpus)
-                    .is_some()
-            })
-            .collect()
+    ) -> (Vec<&FileMetadataDigest>, bool) {
+        let mut files = Vec::new();
+        let mut has_proto = false;
+        for digest in file_digests {
+            if supported_language_for_path(&digest.path, LanguageCapability::SymbolCorpus).is_some()
+            {
+                files.push(digest);
+            } else if digest.path.extension().is_some_and(|ext| ext == "proto") {
+                has_proto = true;
+            }
+        }
+        (files, has_proto)
     }
 
     pub(super) fn collect_repository_symbol_corpora(
@@ -1226,7 +1240,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            FriggMcpServer::container_symbol_index_by_index(&symbols, &by_path),
+            FriggMcpServer::container_symbol_index_by_index(&symbols, &by_path, &BTreeMap::new()),
             vec![None, Some(0), Some(1), None]
         );
     }

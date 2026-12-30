@@ -172,6 +172,14 @@ impl<'v, 'p> Infer<'v, 'p> {
             out.sources = self.types().join_sources(out.sources, found.sources);
             out.is_open |= found.is_open;
         }
+        // Competing branch implementations are possible dispatches, not references
+        // to every method. A single inherited definition is still unambiguous.
+        if atoms.len() > 1
+            && self.types().is_choice(object)
+            && self.types().targets(out.sources).len() > 1
+        {
+            out.is_open = true;
+        }
         match is_missing && out.sources == Sources::EMPTY {
             true => Found::OPEN,
             false => out,
@@ -1893,7 +1901,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 }
             }
         }
-        let narrowed = types.of(&out);
+        let narrowed = types.union(&out, types.is_choice(ty));
         match (narrowed, holds) {
             // A positive runtime test can expose missing multiple-inheritance relationships.
             (Ty::NEVER, true) => self.instantiate(types.of(&classes), None),

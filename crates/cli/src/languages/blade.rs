@@ -177,10 +177,89 @@ pub(crate) struct FluxComponentHint {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BladeSourceEvidence {
     pub(crate) relations: Vec<BladeRelationEvidence>,
+    /// Opening name offset and closing tag offset, in source order. The symbol span
+    /// must stay on the name for stable IDs and cursor navigation.
+    pub(crate) component_ends: Box<[(usize, usize)]>,
     pub(crate) livewire_components: Vec<String>,
     pub(crate) wire_directives: Vec<String>,
     pub(crate) flux_components: Vec<String>,
     pub(crate) flux_hints: BTreeMap<String, FluxComponentHint>,
+}
+
+impl BladeSourceEvidence {
+    pub(crate) fn component_contains(
+        &self,
+        parent: &SymbolDefinition,
+        child: &SymbolDefinition,
+    ) -> bool {
+        parent.kind == SymbolKind::Component
+            && parent.span.start_byte < parent.span.end_byte
+            && parent.span.end_byte <= child.span.start_byte
+            && self
+                .component_ends
+                .binary_search_by_key(&parent.span.start_byte, |&(start, _)| start)
+                .is_ok_and(|index| child.span.end_byte <= self.component_ends[index].1)
+    }
+}
+
+/// Only explicit end tags close outline containers. The parser also returns elements
+/// for unclosed tags, whose recovered extents can run through unrelated siblings.
+fn collect_component_ends(source: &str, base: usize, ends: &mut Vec<(usize, usize)>) {
+    let tree = frigg_blade_syntax::parse(source);
+    let nodes = &tree.nodes;
+    for (index, element) in nodes.iter().enumerate() {
+        if !matches!(element.kind, "element" | "script_element") {
+            continue;
+        }
+        let mut children = tree.children(index);
+        let Some(open) = children.next().filter(|&i| nodes[i].kind == "start_tag") else {
+            continue;
+        };
+        // Vue stores markup in raw script text. Reparse just that fragment, not
+        // ordinary scripts where tag-shaped strings are JavaScript literals.
+        if element.kind == "script_element" {
+            let template = tree
+                .children(open)
+                .filter(|&i| nodes[i].kind == "attribute")
+                .filter_map(|i| source[nodes[i].range.clone()].split_once('='))
+                .any(|(name, value)| {
+                    let value = value.trim_ascii().trim_matches(['\'', '"']);
+                    name.trim_ascii().eq_ignore_ascii_case("type")
+                        && value.eq_ignore_ascii_case("text/x-template")
+                });
+            if base == 0
+                && template
+                && let Some(raw) = children.next().filter(|&i| nodes[i].kind == "raw_text")
+            {
+                let range = nodes[raw].range.clone();
+                collect_component_ends(&source[range.clone()], range.start, ends);
+            }
+            continue;
+        }
+        let opening = &nodes[open + 1..nodes[open].next];
+        let Some(name) = opening.iter().find(|n| n.kind == "tag_name") else {
+            continue;
+        };
+        let tag = &source[name.range.clone()];
+        if tag == "x-slot" || !matches!(classify_tag_name(tag), Some((SymbolKind::Component, _))) {
+            continue;
+        }
+        // A missing `>` can make the next tag look like an attribute name.
+        if opening
+            .iter()
+            .any(|n| n.kind == "attribute_name" && source[n.range.clone()].contains('<'))
+        {
+            continue;
+        }
+        if let Some(close) = children.last().filter(|&i| nodes[i].kind == "end_tag")
+            && let Some(closing_name) = source[nodes[close].range.clone()]
+                .strip_prefix("</")
+                .and_then(|s| s.strip_suffix('>'))
+            && closing_name.trim_ascii_end() == tag
+        {
+            ends.push((base + name.range.start, base + nodes[close].range.start));
+        }
+    }
 }
 
 pub(crate) const FLUX_REGISTRY_VERSION: &str = "2026-03-08-mvp";
@@ -197,6 +276,11 @@ pub(crate) fn extract_source_evidence_from_source(
         })
         .map(|symbol| symbol.stable_id);
     let mut evidence = BladeSourceEvidence::default();
+    if file_symbols.iter().any(|s| s.kind == SymbolKind::Component) && source.contains("</") {
+        let mut ends = Vec::new();
+        collect_component_ends(source, 0, &mut ends);
+        evidence.component_ends = ends.into_boxed_slice();
+    }
 
     for capture in blade_view_relation_regex().captures_iter(source) {
         let Some(directive) = capture.name("directive").map(|value| value.as_str()) else {

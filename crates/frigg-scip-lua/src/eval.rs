@@ -366,7 +366,7 @@ impl<'p> Eval<'p> {
             Expr::Parameter { callee, position } => {
                 let Some(Kind::Function(file, id)) = self.eval(callee).single().map(Val::kind)
                 else {
-                    return Vals::NOTHING;
+                    return self.field_parameter(callee, position).unwrap_or_default();
                 };
                 let facts = &self.project.files[file as usize].facts;
                 let parameters = facts.functions[id as usize].parameters;
@@ -380,6 +380,38 @@ impl<'p> Eval<'p> {
                     } if local.ty != NONE => self.type_value(file, local.ty, 0),
                     _ => Vals::NOTHING,
                 }
+            }
+            Expr::ParameterElement(table) => {
+                // Only project one explicit list type. Ordinary element lookup also
+                // considers inferred fields and could include the literal itself.
+                let expected = self.facts.tables[table as usize].expected;
+                if matches!(
+                    self.facts.exprs.get(expected as usize),
+                    Some(Expr::Parameter { .. })
+                ) && let Some(Kind::Type(file, ty)) = self.eval(expected).single().map(Val::kind)
+                    && let Type::Values(element) =
+                        self.project.files[file as usize].facts.types[ty as usize]
+                {
+                    self.type_value(file, element, 0)
+                } else {
+                    Vals::NOTHING
+                }
+            }
+            Expr::ExpectedField { table, name } => {
+                // Project only the annotation. Ordinary field lookup can include
+                // assignments inferred from the very constructor being checked.
+                let expected = self.facts.tables[table as usize].expected;
+                self.nested_field(expected, name)
+                    .and_then(|(_, field)| field.typed?.single())
+                    .filter(|ty| match ty.kind() {
+                        Kind::Class(_) => true,
+                        Kind::Type(file, id) => {
+                            let facts = &self.project.files[file as usize].facts;
+                            facts.types[id as usize] == Type::Shape
+                        }
+                        _ => false,
+                    })
+                    .map_or(Vals::NOTHING, Vals::one)
             }
         }
     }
@@ -778,7 +810,8 @@ impl<'p> Eval<'p> {
             let is_outside = outside.is_some() && !matches!(root.kind(), Kind::Class(_));
             // Annotated fields apply to every subclass.
             let is_hidden = |owner| {
-                let is_annotated = self.world.is_complete() && self.is_annotated(owner, name);
+                let is_annotated =
+                    self.world.is_complete() && self.annotated_field(owner, name).is_some();
                 is_hidden && !is_annotated
             };
             let found = match owners.single() {
@@ -1075,6 +1108,44 @@ impl<'p> Eval<'p> {
     }
 
     // Calls
+
+    /// Only a genuinely absent string key can use the class's index signature.
+    /// Element lookup also collects inferred values and fields of unrelated names.
+    fn field_parameter(&mut self, callee: ExprId, position: u32) -> Option<Vals> {
+        let Expr::Field { base, name } = self.facts.exprs[callee as usize] else {
+            return None;
+        };
+        let base = self.eval(base);
+        let owner = self.escape(base).single()?;
+        let Kind::Class(class) = owner.kind() else {
+            return None;
+        };
+        let file = self.unique_class_file(class)?;
+        let signatures = &self.project.field_parameters;
+        let inputs = if let Some(inputs) = signatures.get(&(class, name)) {
+            let field = self.annotated_field(owner, name)?;
+            if field.home_sets != 1 || field.file != file {
+                return None;
+            }
+            inputs.get()?
+        } else {
+            let inputs = signatures.get(&(class, NONE))?.get()?;
+            if !matches!(
+                self.find(owner, name),
+                FoundField::Missing { is_open: false }
+            ) {
+                return None;
+            }
+            inputs
+        };
+        let facts = &self.project.files[file as usize].facts;
+        let ty = *facts.type_lists[inputs.range()].get(position as usize)?;
+        let expected = self.type_value(file, ty, 0);
+        if let Some(Kind::Class(class)) = expected.single().map(Val::kind) {
+            self.unique_class_file(class)?;
+        }
+        Some(expected)
+    }
 
     fn call(&mut self, id: ExprId, call: Call) -> Results {
         let callee = self.eval(call.callee);
@@ -1895,21 +1966,23 @@ impl<'p> Eval<'p> {
             Expr::Table(id) if set.kind == SetKind::Key => self.facts.tables[id as usize].expected,
             _ => NONE,
         };
-        // An untyped call such as `adapt({ name = obj.name })` still permits
-        // ordinary same-name re-exports.
-        let expected = self.facts.exprs.get(expected as usize).and_then(|expr| {
-            let value = self.eval(expected);
-            (!matches!(expr, Expr::Parameter { .. }) || value != Vals::NOTHING).then_some(value)
-        });
+        // A failed projection or untyped call still permits same-name re-exports.
+        let source =
+            self.facts.exprs.get(expected as usize).filter(|expr| {
+                matches!(expr, Expr::Typed(_)) || self.eval(expected) != Vals::NOTHING
+            });
         // A typed constructor initializes the declared field, not a same-named
         // field that supplied its value. Keep the literal's own key if uncertain.
-        let alias = match expected {
+        let alias = match source {
             None => match self.alias(value_expr, set.name, value, 0) {
                 // In `{ f = f }`, only the value names the local function.
                 Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
                 alias => alias,
             },
-            Some(expected) => self.constructor_field(expected, set.name),
+            Some(Expr::ExpectedField { .. }) => self
+                .nested_field(expected, set.name)
+                .map(|(owner, _)| Target::Field(owner, set.name)),
+            Some(_) => self.constructor_field(expected, set.name),
         };
         let mut targets = Vec::<(Val, bool)>::new();
         for table in self.escape(tables).list() {
@@ -2009,15 +2082,14 @@ impl<'p> Eval<'p> {
         }
         // A function assignment overrides an inherited method unless its field is annotated.
         let owner = owners.single()?;
-        let is_own = is_function && !self.is_annotated(owner, set.name);
+        let is_own = is_function && self.annotated_field(owner, set.name).is_none();
         (!is_own).then_some(owner)
     }
 
-    fn is_annotated(&self, owner: Val, name: Name) -> bool {
-        self.world.field(owner, name).is_some_and(|field| {
-            let facts = &self.project.files[field.file as usize].facts;
-            facts.sets[field.set as usize].kind == SetKind::Annotated
-        })
+    fn annotated_field(&self, owner: Val, name: Name) -> Option<&'p Field> {
+        let field = self.world.field(owner, name)?;
+        let facts = &self.project.files[field.file as usize].facts;
+        (facts.sets[field.set as usize].kind == SetKind::Annotated).then_some(field)
     }
 
     fn unique_class_file(&self, class: Name) -> Option<u32> {
@@ -2027,11 +2099,112 @@ impl<'p> Eval<'p> {
         self.project.classes.get(&class)?.get()
     }
 
+    /// Match literal functions to declared fields without aliasing their module symbols.
+    pub(crate) fn implemented_fields(&mut self) -> FxHashMap<u32, Target> {
+        let mut out = FxHashMap::default();
+        let facts = self.facts;
+        if facts.contracts.is_empty() || !self.spend(facts.sets.len()) {
+            return out;
+        }
+        let mut tables = FxHashMap::default();
+        for &(table, ty) in &facts.contracts {
+            if let Some(owner) = self.type_value(self.id, ty, 0).single() {
+                tables.insert(table, owner);
+            }
+        }
+        // Lowering appends a key after its value, so parents precede children in reverse.
+        for (id, set) in facts.sets.iter().enumerate().rev() {
+            if set.kind != SetKind::Key || set.name == NONE || set.ty != NONE {
+                continue;
+            }
+            let Some(&owner) = tables.get(&set.table) else {
+                continue;
+            };
+            let Kind::Class(class) = owner.kind() else {
+                continue;
+            };
+            let Some(field) = self.annotated_field(owner, set.name) else {
+                continue;
+            };
+            if field.home_sets != 1 || self.unique_class_file(class) != Some(field.file) {
+                continue;
+            }
+            let Some(ty) = field.typed.and_then(|ty| ty.single()) else {
+                continue;
+            };
+            match (facts.exprs[set.value as usize], ty.kind()) {
+                (Expr::Table(_), Kind::Class(_)) => {
+                    tables.insert(set.value, ty);
+                }
+                // The linker checks that the exported field resolves to one function.
+                // For `{ f = f }` the key implements the contract; the value stays local.
+                (Expr::Function(_) | Expr::Local(_), Kind::Type(..)) if field.is_function => {
+                    out.insert(id as u32, Target::Field(owner, set.name));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A key and its nested literal must agree on the same field owner.
+    fn constructor_slot(&mut self, expected: ExprId, name: Name) -> Option<(Val, &'p Field)> {
+        let expr = self.facts.exprs.get(expected as usize)?;
+        let expected = self.eval(expected);
+        if let Some(owner) = expected.single() {
+            Some((owner, self.world.field(owner, name)?))
+        } else {
+            // Only a closed argument union can select a field by key. Require one
+            // direct declaration and rule out even inherited or untyped competitors.
+            let is_argument = matches!(expr, Expr::Parameter { .. } | Expr::ParameterElement(_));
+            if !is_argument || expected.is_open {
+                return None;
+            }
+            let mut matched = None;
+            for &arm in expected.list() {
+                let Kind::Class(class) = arm.kind() else {
+                    return None;
+                };
+                let file = self.unique_class_file(class)?;
+                if let Some(field) = self.world.field(arm, name) {
+                    if matched.is_some() || field.file != file || field.home_sets != 1 {
+                        return None;
+                    }
+                    matched = Some((arm, field));
+                    continue;
+                }
+                let (found, tables) = self.find_above(arm, name);
+                if !matches!(found, FoundField::Missing { is_open: false })
+                    || tables
+                        .iter()
+                        .any(|&table| self.world.elements(table).is_some())
+                {
+                    return None;
+                }
+            }
+            matched
+        }
+    }
+
+    /// Every step through a nested literal requires one direct `@field` or shape key.
+    fn nested_field(&mut self, expected: ExprId, name: Name) -> Option<(Val, &'p Field)> {
+        let (owner, field) = self.constructor_slot(expected, name)?;
+        let file = match owner.kind() {
+            Kind::Class(class) => self.unique_class_file(class)?,
+            Kind::Type(file, _) => file,
+            _ => return None,
+        };
+        let facts = &self.project.files[field.file as usize].facts;
+        (field.file == file
+            && field.home_sets == 1
+            && facts.sets[field.set as usize].kind == SetKind::Annotated)
+            .then_some((owner, field))
+    }
+
     /// Prefer `@field` and inline shapes. A class can also declare a typed default
     /// on its own table, but writes through instances share the same field identity.
-    fn constructor_field(&self, expected: Vals, name: Name) -> Option<Target> {
-        let owner = expected.single()?;
-        let field = self.world.field(owner, name)?;
+    fn constructor_field(&mut self, expected: ExprId, name: Name) -> Option<Target> {
+        let (owner, field) = self.constructor_slot(expected, name)?;
         let facts = &self.project.files[field.file as usize].facts;
         let set = facts.sets[field.set as usize];
         if set.kind == SetKind::Annotated {

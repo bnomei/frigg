@@ -220,7 +220,7 @@ Shaping guidance:
 - `max_count_per_file` keeps one noisy file from dominating the result set
 - `files_with_matches=true` is the quickest way to reduce repeated-path spam
 - `count_only=true` returns the count contract without bulky match rows
-- compact responses still return `result_handle` and row `match_id` values so you can reopen one hit with `read_match`
+- compact responses support `read_match` when both `result_handle` and the row’s `match_id` are present. Binary hits can lack an ID. Use the suggested `exclude_glob` retry to search outside archives.
 
 ## `read_match`
 

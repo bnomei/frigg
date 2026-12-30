@@ -54,6 +54,13 @@ pub(crate) enum Again {
     Dotted,
 }
 
+/// A compiler flag and a constant with the same spelling are independent tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Guard {
+    Defined(Name),
+    Constant(Id),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Binding<'p> {
     Decl(DeclRef<'p>),
@@ -177,8 +184,9 @@ pub(crate) struct Engine<'a, 'p> {
     pub lent: Vec<DeclRef<'p>>,
     /// File-local targets visible at a particular template parameter's substitution site.
     pub fixed_locals: FxHashMap<Id, FxHashMap<Name, FixedLocal>>,
-    /// Module types already visited, whose enum values are in scope.
-    pub read_types: FxHashSet<Id>,
+    /// Module types and conditional values already visited. Late lookup must not
+    /// bring back an earlier declaration excluded by the current `when` arm.
+    pub read_items: FxHashSet<Id>,
     /// A nesting cutoff can hide declarations, invalidating subsequent definite links.
     pub is_cut: bool,
     /// Module declarations by source offset.
@@ -197,8 +205,10 @@ pub(crate) struct Engine<'a, 'p> {
     pub is_loop: bool,
     pub was_iterator: bool,
     pub whens: u32,
-    /// Simple `when defined(symbol)` tests by `when` ID since the last symbol change.
-    pub guards: FxHashMap<u32, Name>,
+    /// Unconditional module constants already bound in this file.
+    pub constants: FxHashSet<Id>,
+    /// Repeatable tests by `when` ID since the last symbol change.
+    pub guards: FxHashMap<u32, Guard>,
     /// Nesting depth of macros that can reinterpret their arguments.
     pub macros: u32,
     converters: OnceCell<Converters<'p>>,
@@ -241,7 +251,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             locals: 0,
             lent: Vec::new(),
             fixed_locals: FxHashMap::default(),
-            read_types: FxHashSet::default(),
+            read_items: FxHashSet::default(),
             inferred: FxHashMap::default(),
             branches: Rc::default(),
             frames: Vec::new(),
@@ -262,6 +272,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             is_loop: false,
             was_iterator: false,
             whens: 0,
+            constants: FxHashSet::default(),
             guards: FxHashMap::default(),
             macros: 0,
             converters: OnceCell::new(),
@@ -506,8 +517,10 @@ impl<'a, 'p> Engine<'a, 'p> {
                         && flag == other
                     {
                         match decl.meaning {
-                            Meaning::Type(_) if positive != declared => continue,
-                            Meaning::Type(_) => true,
+                            Meaning::Type(_) | Meaning::Value { .. } if positive != declared => {
+                                continue;
+                            }
+                            Meaning::Type(_) | Meaning::Value { .. } => true,
                             Meaning::Routine(_) => positive && declared,
                             _ => false,
                         }
@@ -581,7 +594,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                     && seen.insert(decl.id)
                 {
                     let is_read =
-                        matches!(ty, Ty::Named { id, .. } if self.read_types.contains(id));
+                        matches!(ty, Ty::Named { id, .. } if self.read_items.contains(id));
                     found.is_late |= found.all.is_empty();
                     found.all.push((1, DeclRef::Project(decl)));
                     found
@@ -597,12 +610,12 @@ impl<'a, 'p> Engine<'a, 'p> {
             found.add(&names, &mut seen, budget);
         }
         if found.all.is_empty() && self.outline_context.is_none() {
-            // Instantiation can expose later declarations, not a type already excluded.
+            // Instantiation can expose later declarations.
             let later = self
                 .own(name)
                 .into_iter()
                 .map(|(_, decl)| decl)
-                .filter(|decl| !self.read_types.contains(&decl.id) && seen.insert(decl.id));
+                .filter(|decl| !self.read_items.contains(&decl.id) && seen.insert(decl.id));
             let later = later.map(|decl| (1, DeclRef::Project(decl))).collect();
             found.all = later;
             found.is_late |= !found.all.is_empty();

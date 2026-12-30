@@ -61,6 +61,7 @@ pub(crate) fn resolve(
         text,
         out,
         locals: FxHashMap::default(),
+        forwarded: FxHashMap::default(),
     };
     resolver.run();
 }
@@ -73,6 +74,8 @@ struct Resolver<'r, 'v, 'p, 'w> {
     out: &'r mut Writer<'w, TypeScript>,
     /// File-local symbol numbers keyed by the first declaration in each group.
     locals: FxHashMap<At, u32>,
+    /// Source property and callback, if proven, for each returned destructuring binding.
+    forwarded: FxHashMap<At, Option<(At, At)>>,
 }
 
 /// Possible targets of a contextual property reference.
@@ -112,6 +115,10 @@ impl Resolver<'_, '_, '_, '_> {
             unit: this.checker.own_unit(module, unit),
             index,
         };
+        // Key by the factory call, not the spelling of its result or a picked name.
+        // A receiver must not escape. Destructuring reads the properties immediately.
+        let mut receivers = FxHashMap::<At, Option<FxHashSet<Name>>>::default();
+        let mut picked_keys = FxHashMap::default();
         for mention in &file.mentions {
             let span = mention.span.range();
             let at = |this: &Self, index| at_of(this, mention.module, mention.unit, index);
@@ -119,6 +126,27 @@ impl Resolver<'_, '_, '_, '_> {
             match mention.what {
                 Mention::Declaration(decl) => self.declaration(span, at(self, decl)),
                 Mention::ObjectKey(decl) => self.object_key(span, at(self, decl)),
+                Mention::Value(expr) | Mention::Callee(expr) => {
+                    let value = at(self, expr);
+                    if let Expr::Picked { source, name, .. } = *self.checker.expr_node(value)
+                        && matches!(self.checker.expr_node(value.to(source)), Expr::Call { .. })
+                    {
+                        picked_keys.insert(value, (value.to(source), name, mention.span));
+                    }
+                    if let Some(receiver) = self.call_result(value)
+                        && matches!(self.checker.expr_node(receiver), Expr::Call { .. })
+                    {
+                        receivers.insert(receiver, None);
+                    }
+                    if matches!(mention.what, Mention::Callee(_))
+                        && let Some((receiver, name)) = self.called_property(value)
+                        && let Some(calls) = receivers
+                            .entry(receiver)
+                            .or_insert_with(|| Some(FxHashSet::default()))
+                    {
+                        calls.insert(name);
+                    }
+                }
                 Mention::Block(module) => {
                     if let Some(key) = self.checker.own_module_key(module) {
                         let name = &self.text[span.clone()];
@@ -127,6 +155,16 @@ impl Resolver<'_, '_, '_, '_> {
                     }
                 }
                 _ => {}
+            }
+        }
+        let mut aliases = FxHashMap::default();
+        for (receiver, calls) in receivers {
+            self.checker.doubt.set(Doubt::None);
+            if let Some(calls) = calls
+                && let Some(arrows) = self.returned_arrows(receiver, &calls)
+                && !self.checker.is_cut()
+            {
+                aliases.insert(receiver, arrows);
             }
         }
         let mut templates = FxHashSet::default();
@@ -153,7 +191,41 @@ impl Resolver<'_, '_, '_, '_> {
             match mention.what {
                 Mention::Declaration(_) | Mention::ObjectKey(_) => {}
                 Mention::Block(_) => {}
-                Mention::Value(expr) => self.value(span, at(self, expr)),
+                Mention::Value(expr) | Mention::Receiver(expr) => self.value(span, at(self, expr)),
+                Mention::Callee(expr) => {
+                    let callee = at(self, expr);
+                    self.value(span.clone(), callee);
+                    let key = self.named_local(callee).and_then(|local| {
+                        picked_keys.get(&local.to(self.checker.decl(local).value))
+                    });
+                    if let Some((receiver, name)) = self.called_property(callee)
+                        && let Some(&(property, binding)) =
+                            aliases.get(&receiver).and_then(|calls| calls.get(&name))
+                        && !self.checker.is_cut()
+                    {
+                        // Member syntax already referred to the property. A bare call
+                        // instead referred to its local binding, which stays distinct.
+                        let mut targets = SmallVec::<[At; 4]>::new();
+                        if key.is_some() {
+                            targets.push(property);
+                        }
+                        targets.push(binding);
+                        if let Some((source_property, callback)) = self.forwarded_arrow(binding) {
+                            targets.extend([source_property, callback]);
+                        }
+                        self.decls(span, &targets);
+                    } else if let Some(&(call, name, key)) = key {
+                        // A destructured method has a separate local caller. Only a
+                        // possible callback alias leaves the original property's uses open.
+                        let ty = self.checker.type_of(call);
+                        let method = matches!(self.checker.property(ty, name), Lookup::Found(member)
+                            if !member.is_open && !member.decls.is_empty()
+                            && member.decls.iter().all(|(at, _)| self.checker.decl(*at).kind == DeclKind::Method));
+                        if !method {
+                            self.out.open_as(span, &self.text[key.range()]);
+                        }
+                    }
+                }
                 Mention::Constructed(class) => self.constructor(span, at(self, class)),
                 Mention::Type(ty, meaning) => {
                     let meant = self.checker.entity(at(self, ty), meaning);
@@ -203,7 +275,11 @@ impl Resolver<'_, '_, '_, '_> {
 
     /// Only declarations in this file may fall back to file-local symbol numbers.
     fn target(&mut self, at: At) -> Option<Target> {
-        if let Some(key) = self.checker.key(at) {
+        // Keys are reserved before imports resolve. Unproven callbacks and
+        // non-callable siblings picked from the same result stay file-local.
+        if let Some(key) = self.checker.key(at)
+            && (!self.checker.decl(at).has(flags::CALLBACK_CANDIDATE) || self.is_returned_arrow(at))
+        {
             return Some(Target::Symbol(key));
         }
         if !self.checker.is_own(at) {
@@ -224,6 +300,8 @@ impl Resolver<'_, '_, '_, '_> {
         let Some(target) = self.target(at) else {
             return self.out.open(span);
         };
+        let is_callback =
+            decl.has(flags::SHORTHAND_CALLBACK) && matches!(target, Target::Symbol(_));
         let implements = self.implements(at);
         let is_value = matches!(
             decl.kind,
@@ -247,6 +325,7 @@ impl Resolver<'_, '_, '_, '_> {
             {
                 SymbolKind::Function
             }
+            _ if is_callback => SymbolKind::Function,
             _ => kind_of(decl.kind, decl.flags),
         };
         let definition = Definition {
@@ -599,6 +678,194 @@ impl Resolver<'_, '_, '_, '_> {
             }
             _ => self.out.open(span),
         }
+    }
+
+    fn named_local(&self, at: At) -> Option<At> {
+        let Expr::Name { binding, .. } = self.checker.expr_node(at) else {
+            return None;
+        };
+        Some(at.to(some(binding.local)?))
+    }
+
+    fn call_result(&self, at: At) -> Option<At> {
+        let local = self.named_local(at)?;
+        let decl = self.checker.decl(local);
+        (decl.has(flags::CALL_RESULT) && !decl.has(flags::REASSIGNED))
+            .then_some(local.to(decl.value))
+    }
+
+    /// `const r = make(); r.f()` and `const { f: run } = make(); run()`.
+    fn called_property(&self, at: At) -> Option<(At, Name)> {
+        if let Expr::Member { object, name, .. } = *self.checker.expr_node(at) {
+            return Some((self.call_result(at.to(object))?, name));
+        }
+        let pick = self.call_result(at)?;
+        let Expr::Picked {
+            source,
+            name,
+            default: NONE,
+        } = *self.checker.expr_node(pick)
+        else {
+            return None;
+        };
+        Some((pick.to(source), name))
+    }
+
+    /// Only the bundled React function preserves an arrow here. Import aliases are
+    /// fine; a project function with the same name or signature is not evidence.
+    fn is_react_callback(&mut self, at: At) -> bool {
+        let decl = self.checker.decl(at);
+        decl.has(flags::SHORTHAND_CALLBACK)
+            && self.single_callee(at.to(decl.value)).is_some_and(|hook| {
+                self.checker.is_library(hook) && self.checker.decl(hook).name == WORDS.use_callback
+            })
+    }
+
+    fn single_callee(&mut self, call: At) -> Option<At> {
+        let Expr::Call { callee, .. } = *self.checker.expr_node(call) else {
+            return None;
+        };
+        let callee = call.to(callee);
+        let Expr::Name { binding, .. } = self.checker.expr_node(callee) else {
+            return None;
+        };
+        let Meant::Symbol(sym) = self.checker.binding(callee, binding, Meaning::VALUE) else {
+            return None;
+        };
+        let [target] = *self.checker.decls(sym) else {
+            return None;
+        };
+        (!self.checker.is_incomplete(sym) && !self.checker.is_cut()).then_some(target)
+    }
+
+    fn is_direct_arrow(&mut self, at: At) -> bool {
+        self.checker.decl(at).has(flags::SHORTHAND_ARROW) || self.is_react_callback(at)
+    }
+
+    fn is_returned_arrow(&mut self, at: At) -> bool {
+        self.is_direct_arrow(at) || self.forwarded_arrow(at).is_some()
+    }
+
+    /// Follow one `const { run: alias } = make(); return { alias }` hop. Requiring
+    /// a direct arrow at the source rules out cycles and longer forwarding chains.
+    fn forwarded_arrow(&mut self, at: At) -> Option<(At, At)> {
+        let decl = self.checker.decl(at);
+        if !decl.has(flags::SHORTHAND_PICK) {
+            return None;
+        }
+        if let Some(origin) = self.forwarded.get(&at) {
+            return *origin;
+        }
+        let Expr::Picked {
+            source,
+            name,
+            default: NONE,
+        } = *self.checker.expr_node(at.to(decl.value))
+        else {
+            return None;
+        };
+        let origin = self
+            .returned_shorthands(at.to(source), &FxHashSet::from_iter([name]))
+            .and_then(|shorthands| shorthands.get(&name).copied())
+            .filter(|&(_, binding)| self.is_direct_arrow(binding));
+        if self.checker.is_cut() {
+            return None;
+        }
+        self.forwarded.insert(at, origin);
+        origin
+    }
+
+    /// Every invoked sibling must also be an arrow, so no earlier method can
+    /// replace a property via `this`.
+    fn returned_arrows(
+        &mut self,
+        call: At,
+        calls: &FxHashSet<Name>,
+    ) -> Option<FxHashMap<Name, (At, At)>> {
+        let arrows = self.returned_shorthands(call, calls)?;
+        arrows
+            .values()
+            .all(|&(_, binding)| self.is_returned_arrow(binding))
+            .then_some(arrows)
+    }
+
+    /// Follow only the single, freshly returned literal of this exact factory.
+    /// A matching structural type is not provenance.
+    fn returned_shorthands(
+        &mut self,
+        call: At,
+        calls: &FxHashSet<Name>,
+    ) -> Option<FxHashMap<Name, (At, At)>> {
+        let make = self.single_callee(call)?;
+        let factory = self.checker.decl(make);
+        if factory.kind != DeclKind::Variable
+            || !factory.has(flags::CONST)
+            || factory.has(flags::REASSIGNED)
+        {
+            return None;
+        }
+        let Expr::Declared(function) = *self.checker.expr_node(make.to(factory.value)) else {
+            return None;
+        };
+        let function_at = make.to(function);
+        let function = self.checker.decl(function_at);
+        let [result] = *function.results else {
+            return None;
+        };
+        let Expr::Declared(object) = *self.checker.expr_node(make.to(result)) else {
+            return None;
+        };
+        let object = make.to(object);
+        let literal = self.checker.decl(object);
+        if function.has(flags::BROKEN | flags::ENDS | flags::ASYNC | flags::GENERATOR)
+            || !literal.has(flags::RETURNED)
+            || literal.has(flags::BROKEN)
+            || !self.checker.spend(literal.members.len())
+        {
+            return None;
+        }
+        let ty = self.checker.type_of(call);
+        if function.ty != NONE {
+            if self.checker.called_signature(call)?.at != Some(function_at) {
+                return None;
+            }
+        } else if !matches!(self.checker.types.data(ty), Data::Members(at, _) if *at == object) {
+            return None;
+        }
+        // Reject spreads, accessors and computed keys, including uncalled siblings.
+        let mut shorthands = FxHashMap::default();
+        for &index in &literal.members {
+            let property = self.checker.decl(object.to(index));
+            if property.kind != DeclKind::Property || property.has(flags::COMPUTED) {
+                return None;
+            }
+            if !calls.contains(&property.name) {
+                continue;
+            }
+            if !property.has(flags::SHORTHAND) {
+                return None;
+            }
+            let binding = self.named_local(object.to(property.value))?;
+            // With a return annotation the shorthand references a contextual key;
+            // it does not define a property on the literal itself.
+            let key = if function.ty == NONE {
+                object.to(index)
+            } else if let Lookup::Found(member) = self.checker.property(ty, property.name)
+                && !member.is_open
+                && !member.is_optional
+                && let [(key, _)] = member.decls[..]
+                && self.checker.decl(key).kind == DeclKind::Property
+                && !self.checker.is_library(key)
+            {
+                key
+            } else {
+                return None;
+            };
+            if shorthands.insert(property.name, (key, binding)).is_some() {
+                return None;
+            }
+        }
+        (shorthands.len() == calls.len()).then_some(shorthands)
     }
 
     /// Record a constructor reference alongside the class reference.

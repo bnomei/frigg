@@ -27,9 +27,9 @@ pub(crate) use blade::{
 };
 pub(crate) use blood::{
     BloodNameMatch, assign_blood_containers, blood_declarations, blood_implementation_candidates,
-    blood_mention_can_mean, blood_namespace_at, blood_path_at, blood_receiver_type,
-    blood_symbol_names, blood_symbols_named, is_blood_manifest_path, is_blood_path,
-    is_blood_test_path, parse_blood_declarations, path_prefix as blood_path_prefix,
+    blood_mention_can_mean, blood_namespace_at, blood_native_alias, blood_path_at,
+    blood_receiver_type, blood_symbol_names, blood_symbols_named, is_blood_manifest_path,
+    is_blood_path, is_blood_test_path, parse_blood_declarations, path_prefix as blood_path_prefix,
 };
 pub(crate) use goose::{
     GooseImport, GooseImports, GooseReferences, GooseSymbols, assign_goose_containers,

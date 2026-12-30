@@ -277,9 +277,13 @@ impl FriggMcpServer {
                     resolution_source,
                 )
             }
-            NavigationTargetSelection::Outside { .. }
+            NavigationTargetSelection::ImplicitParameter { .. }
+            | NavigationTargetSelection::Outside { .. }
             | NavigationTargetSelection::Unresolved(_) => {
                 let (status, self_type) = match selection {
+                    NavigationTargetSelection::ImplicitParameter { .. } => {
+                        (NavigationTargetSelectionStatus::ImplicitParameter, None)
+                    }
                     NavigationTargetSelection::Unresolved(self_type) => (
                         NavigationTargetSelectionStatus::Unresolved,
                         self_type.clone(),
@@ -301,7 +305,7 @@ impl FriggMcpServer {
         }
     }
 
-    /// Distinguish external, unresolved, and ambiguous targets in responses without rows.
+    /// A conclusive absence of a declaration does not imply a complete list of uses.
     pub(in crate::mcp::server) fn answer_without_target(
         selection: &NavigationTargetSelection,
         summary: Option<&NavigationTargetSelectionSummary>,
@@ -310,10 +314,14 @@ impl FriggMcpServer {
     ) -> (NavigationMode, Value) {
         let asks_for_declaration = matches!(unit, ResultUnit::Definition | ResultUnit::Declaration);
         let (mode, precision) = match selection {
-            NavigationTargetSelection::Outside { is_sure: true, .. } if asks_for_declaration => {
+            NavigationTargetSelection::ImplicitParameter { is_sure: true }
+            | NavigationTargetSelection::Outside { is_sure: true, .. }
+                if asks_for_declaration =>
+            {
                 (NavigationMode::Precise, "precise")
             }
-            NavigationTargetSelection::Outside { .. } => {
+            NavigationTargetSelection::ImplicitParameter { .. }
+            | NavigationTargetSelection::Outside { .. } => {
                 (NavigationMode::PrecisePartial, "precise_partial")
             }
             NavigationTargetSelection::Unresolved(_) => {
@@ -339,6 +347,7 @@ impl FriggMcpServer {
         selection: &NavigationTargetSelection,
     ) -> NavigationAvailability {
         let reason = match selection {
+            NavigationTargetSelection::ImplicitParameter { .. } => "implicit_parameter",
             NavigationTargetSelection::Outside { .. } => "outside_repository",
             NavigationTargetSelection::Unresolved(_) => "unresolved_name",
             _ => "disambiguation_required",

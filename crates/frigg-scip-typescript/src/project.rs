@@ -424,6 +424,7 @@ fn suffix(kind: DeclKind) -> Suffix {
 /// Whether a function-local declaration can affect other files.
 fn is_seen_from_outside(decl: &Decl) -> bool {
     !decl.has(flags::LOCAL)
+        || decl.has(flags::CALLBACK_CANDIDATE)
         || matches!(
             decl.kind,
             DeclKind::Class
@@ -1184,6 +1185,13 @@ impl KeyMaker<'_> {
         }
         let text = self.texts.get(index).map_or("", |text| text);
         let (name, text) = name_or_default(decl, text);
+        // A block-scoped const cannot merge with a sibling block's namesake.
+        // Use a method descriptor so the shorthand property's term key is unchanged.
+        if decl.has(flags::CALLBACK_CANDIDATE) {
+            let key = self.symbols.add(around, Suffix::Method, &text);
+            self.keys[index] = Some(key);
+            return Some(key);
+        }
         let suffix = suffix(decl.kind);
         let group = (
             around,

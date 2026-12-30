@@ -169,7 +169,7 @@ impl<'a> GooseReferences<'a> {
 }
 
 /// Keep equally compatible overloads in the nearest scope. Non-code text and
-/// generator keywords must not fall back to the enclosing declaration.
+/// contextual keywords must not fall back to the enclosing declaration.
 pub(crate) fn goose_symbols_at(
     symbols: GooseSymbols<'_>,
     path: &Path,
@@ -186,6 +186,8 @@ pub(crate) fn goose_symbols_at(
                         | "fields"
                         | "types"
                         | "variants"
+                        | "function_modifier"
+                        | "pure"
                         | "string_literal"
                         | "raw_string_literal"
                         | "char_literal"

@@ -1688,18 +1688,28 @@ fn signature(node: Node<'_>, source: &str) -> Signature {
             .map(|parameter| field_type(parameter, "type", source))
             .collect()
     });
-    let failures = child_of_kind(node, "fails_clause").map(|clause| {
-        let paths = paths_in(clause).into_iter();
-        paths
-            .filter_map(|path| path_of(path.into_iter(), source))
-            .map(|(path, _)| TypeExpr::Name(path.into(), Box::default()))
-            .collect::<Box<[_]>>()
-    });
-    let failures = failures.filter(|failures| failures.len() < MAX_TYPE_PARTS as usize);
+    // Never turn a partial list of failures into an apparently unique catch type.
+    let mut failures = Vec::new();
+    for clause in node
+        .children()
+        .filter(|child| child.kind() == "fails_clause")
+    {
+        let paths = paths_in(clause);
+        if clause.has_error() || failures.len() + paths.len() >= MAX_TYPE_PARTS as usize {
+            failures = vec![TypeExpr::Unknown];
+            break;
+        }
+        for path in paths {
+            failures.push(match path_of(path.into_iter(), source) {
+                Some((path, _)) => TypeExpr::Name(path.into(), Box::default()),
+                None => TypeExpr::Unknown,
+            });
+        }
+    }
     Signature {
         parameters: parameters.unwrap_or_default(),
         result: result_type(node, source),
-        failures: failures.unwrap_or_default(),
+        failures: failures.into(),
     }
 }
 

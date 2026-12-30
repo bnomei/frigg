@@ -383,7 +383,7 @@ impl FriggMcpServer {
                 precise_graph,
                 targets,
                 include_follow_up_structural,
-                usize::MAX,
+                (&path, line, column),
                 freshness_basis,
             )
         });
@@ -426,9 +426,13 @@ impl FriggMcpServer {
             });
             return Ok((precise_graph, answer));
         };
+        let selected_id = match response.matches.as_slice() {
+            [only] => only.stable_symbol_id.as_ref().unwrap_or(&precise_symbol),
+            _ => &precise_symbol,
+        };
         response.target_selection = Some(Self::navigation_target_selection_summary_for_direct(
             location_hint.map_or(precise_symbol.as_str(), |hint| hint.symbol_query.as_str()),
-            Some(precise_symbol.clone()),
+            Some(selected_id.clone()),
             resolution_source,
         ));
         let answer = PlaceAnswer {
@@ -466,20 +470,41 @@ impl FriggMcpServer {
                 else {
                     return Ok(None);
                 };
-                if anchor.stable_symbol_id.is_some()
-                    || !matches!(
-                        SymbolLanguage::of_names_in(Path::new(&anchor.path)),
-                        Some(SymbolLanguage::Php | SymbolLanguage::Goose | SymbolLanguage::Roc)
-                    )
-                {
-                    return Ok(None);
-                }
                 let Some(corpus) = corpora
                     .iter()
                     .find(|c| c.repository_id == anchor.repository_id)
                 else {
                     return Ok(None);
                 };
+                let language = SymbolLanguage::of_names_in(Path::new(&anchor.path));
+                if let Some(id) = &anchor.stable_symbol_id {
+                    // Only a field's own outline position can narrow a shared Nim
+                    // definition. A reference may carry its owner's ID instead.
+                    if language != Some(SymbolLanguage::Nim)
+                        || !Self::unique_coordinate_symbol_index(
+                            corpus,
+                            &anchor.path,
+                            anchor.line,
+                            anchor.column,
+                        )
+                        .is_some_and(|index| {
+                            let symbol = &corpus.symbols[index];
+                            symbol.kind == SymbolKind::Field && symbol.stable_id.to_string() == *id
+                        })
+                    {
+                        return Ok(None);
+                    }
+                } else if !matches!(
+                    language,
+                    Some(
+                        SymbolLanguage::Php
+                            | SymbolLanguage::Goose
+                            | SymbolLanguage::Roc
+                            | SymbolLanguage::Nim
+                    )
+                ) {
+                    return Ok(None);
+                }
                 scope = std::slice::from_ref(corpus);
                 self.verify_result_target_anchor_freshness(result_handle, match_id, &anchor)?;
                 (anchor.path.clone(), anchor.line, anchor.column)
@@ -517,7 +542,10 @@ impl FriggMcpServer {
             Some(hint)
         });
         if target.is_some()
-            && SymbolLanguage::of_names_in(Path::new(&path)) != Some(SymbolLanguage::Roc)
+            && !matches!(
+                SymbolLanguage::of_names_in(Path::new(&path)),
+                Some(SymbolLanguage::Roc | SymbolLanguage::Nim)
+            )
             && !hint.as_ref().is_some_and(|hint| {
                 hint.resolution_source == "location_token_goose"
                     || column
@@ -614,10 +642,30 @@ impl FriggMcpServer {
                 return false;
             };
             frigg_blade_syntax::parse(&source).nodes.iter().any(|node| {
-                matches!(node.kind, "directive" | "directive_start" | "directive_end")
-                    && node.range.contains(&offset)
-                    && source[node.range.clone()].trim_start().strip_prefix('@')
-                        == Some(hint.symbol_query.as_str())
+                if !node.range.contains(&offset) {
+                    return false;
+                }
+                let text = source[node.range.clone()].trim_start();
+                match node.kind {
+                    "directive" | "directive_start" | "directive_end" => {
+                        text.strip_prefix('@') == Some(hint.symbol_query.as_str())
+                    }
+                    // Stack names and other directive keys have no PHP fallback. Leave
+                    // expressions following the key to normal variable resolution.
+                    "parameter" if text.starts_with(['\'', '"']) => {
+                        Self::first_simple_quoted_span_in_line(
+                            &source,
+                            node.range.start,
+                            node.range.end,
+                        )
+                        .is_some_and(|(start, end)| {
+                            start < offset
+                                && offset < end
+                                && !(text.starts_with('"') && source[start..end].contains('$'))
+                        })
+                    }
+                    _ => false,
+                }
             })
         })
     }
@@ -674,7 +722,7 @@ impl FriggMcpServer {
     ) -> Option<ListFilesParams> {
         static RESOURCE: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"(?:^|[^\w.$])((?:[a-zA-Z_]\w*\.)*)R\.",
+                r"(?:^|[^\w.$])(?:((?:[a-zA-Z_]\w*\.)*)R\.)?",
                 r"(anim|animator|color|drawable|font|interpolator|",
                 r"layout|menu|mipmap|navigation|raw|transition|xml)\.([a-z_][a-z0-9_]*)\b",
             ))
@@ -691,12 +739,37 @@ impl FriggMcpServer {
             .ok()?;
         let text = source.line_text(line)?;
         let resource = RESOURCE.captures_iter(text).find(|resource| {
-            &resource[1] != "android."
-                && resource
-                    .get(3)
-                    .is_some_and(|leaf| leaf.range().contains(&offset) && leaf.as_str() == name)
+            resource
+                .get(3)
+                .is_some_and(|leaf| leaf.range().contains(&offset) && leaf.as_str() == name)
         })?;
         let kind = &resource[2];
+        match resource.get(1).map(|prefix| prefix.as_str()) {
+            Some("android.") => return None,
+            Some(_) => {}
+            None => {
+                // A bare `drawable` can also be a variable. Require an explicit app import.
+                let imported = (1..line).any(|row| {
+                    let Some(text) = source.line_text(row) else {
+                        return false;
+                    };
+                    let mut words = text.split_whitespace();
+                    if words.next() != Some("import") {
+                        return false;
+                    }
+                    let Some(path) = words
+                        .next()
+                        .and_then(|path| path.trim_end_matches(';').strip_suffix(kind))
+                    else {
+                        return false;
+                    };
+                    path.ends_with(".R.") && path != "android.R." && words.next() != Some("as")
+                });
+                if !imported {
+                    return None;
+                }
+            }
+        }
         Some(ListFilesParams {
             repository_id: Some(corpus.repository_id.clone()),
             glob: Some(format!("{name}.*")),
@@ -704,6 +777,46 @@ impl FriggMcpServer {
             limit: Some(10),
             ..Default::default()
         })
+    }
+
+    // Generated Kotlin DSL names differ from the message and field names written in a schema.
+    fn kotlin_schema_spelling(
+        &self,
+        corpus: &RepositorySymbolCorpus,
+        file: &str,
+        cursor: Option<(usize, usize)>,
+        name: &str,
+    ) -> Option<String> {
+        let (line, column) = cursor?;
+        let field = name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.contains(|c: char| c.is_ascii_uppercase());
+        if !corpus.has_proto_schema || !(field || name.ends_with("Kt") || name == "Dsl") {
+            return None;
+        }
+        let source = self
+            .file_content_snapshot(&corpus.root, &corpus.root.join(file))
+            .ok()?;
+        if field {
+            // Only suggest a field search within a possible DSL receiver or copy block.
+            for row in (1..=line).rev() {
+                let text = source.line_text(row)?;
+                if text.contains("Kt.Dsl") || text.contains(".copy {") {
+                    return Some(Self::camel_to_snake_case(name));
+                }
+                if text.trim_start().starts_with('}') || text.contains("fun ") {
+                    break;
+                }
+            }
+            return None;
+        }
+        static DSL: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"\b([A-Z]\w*)Kt\s*\.\s*Dsl\b").expect("Kotlin protobuf receiver")
+        });
+        let offset = column.checked_sub(1)?;
+        let receiver = DSL
+            .captures_iter(source.line_text(line)?)
+            .find(|hit| hit.get(0).is_some_and(|m| m.range().contains(&offset)))?;
+        Some(receiver[1].to_owned())
     }
 
     fn recover_unresolved_source(
@@ -740,7 +853,7 @@ impl FriggMcpServer {
             Some(SymbolLanguage::Kotlin | SymbolLanguage::Java)
         );
         if !jvm
-            && language != Some(SymbolLanguage::Lua)
+            && !matches!(language, Some(SymbolLanguage::Lua | SymbolLanguage::Rust))
             && !Self::unsupported_navigation_source(path)
         {
             return;
@@ -757,6 +870,48 @@ impl FriggMcpServer {
         let (Some((corpus, file)), None) = (files.next(), files.next()) else {
             return;
         };
+        if language == Some(SymbolLanguage::Rust) {
+            // Preserve the written qualifier when several impls share a short name.
+            static QUALIFIED: LazyLock<regex::Regex> = LazyLock::new(|| {
+                regex::Regex::new(r"\b(?:\w+::)+(\w+)\b").expect("Rust qualified name")
+            });
+            let Some((line, column)) = cursor else { return };
+            let Ok(text) =
+                Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(file), line)
+            else {
+                return;
+            };
+            let Some(hit) = QUALIFIED.captures_iter(&text).find(|hit| {
+                hit.get(1).is_some_and(|member| {
+                    member.as_str() == selection.symbol_query
+                        && member.range().contains(&column.saturating_sub(1))
+                })
+            }) else {
+                return;
+            };
+            if recovery.is_empty() {
+                *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
+            }
+            let mut actions = std::mem::take(&mut recovery.next_actions);
+            for action in &mut actions {
+                action.order = action.order.saturating_add(1);
+            }
+            actions.push(canonical_next_action(
+                "verify-rust-path",
+                NextActionRole::VerifyExact,
+                0,
+                NextActionTarget::SearchText(SearchTextParams {
+                    repository_id: Some(corpus.repository_id.clone()),
+                    query: hit[0].to_owned(),
+                    word: Some(true),
+                    case_sensitive: Some(true),
+                    ..Default::default()
+                }),
+                "compare qualified uses without assuming which implementation applies",
+            ));
+            recovery.set_next_actions(actions);
+            return;
+        }
         if language == Some(SymbolLanguage::Lua) {
             let name = &selection.symbol_query;
             if !corpus
@@ -803,6 +958,84 @@ impl FriggMcpServer {
             return;
         }
         if jvm {
+            if language == Some(SymbolLanguage::Kotlin)
+                && let Some(cursor) = cursor
+                && let Ok(source) =
+                    self.file_content_snapshot(&corpus.root, &corpus.root.join(&file))
+                && source.line_text(cursor.0).is_some_and(|line| {
+                    line.contains(if file.ends_with(".gradle.kts") {
+                        "libs."
+                    } else {
+                        "BuildConfig."
+                    })
+                })
+                && let Some((input, query)) = Self::gradle_accessor_source(
+                    &corpus.root,
+                    &file,
+                    &source.read_file_content(),
+                    cursor,
+                    &selection.symbol_query,
+                )
+            {
+                let (id, message, reason) = if file.ends_with(".gradle.kts") {
+                    (
+                        "search-gradle-catalog",
+                        format!(
+                            "The Gradle catalog contains `{query}`, but Frigg cannot resolve the generated Kotlin accessor."
+                        ),
+                        "inspect the alias in the Gradle version catalog",
+                    )
+                } else {
+                    (
+                        "search-build-config-field",
+                        format!(
+                            "The module declares `{query}` with `buildConfigField`, but Frigg cannot resolve the generated field."
+                        ),
+                        "inspect the field in the module's Gradle build script",
+                    )
+                };
+                *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
+                recovery.message = Some(message);
+                recovery.set_next_actions([canonical_next_action(
+                    id,
+                    NextActionRole::VerifyExact,
+                    0,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        repository_id: Some(corpus.repository_id.clone()),
+                        query,
+                        path_regex: Some(format!("^{}$", regex::escape(&input))),
+                        word: Some(true),
+                        case_sensitive: Some(true),
+                        limit: Some(10),
+                        ..Default::default()
+                    }),
+                    reason,
+                )]);
+                return;
+            }
+            if language == Some(SymbolLanguage::Kotlin)
+                && let Some(query) =
+                    self.kotlin_schema_spelling(corpus, &file, cursor, &selection.symbol_query)
+            {
+                *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
+                let mut actions = std::mem::take(&mut recovery.next_actions);
+                actions.push(canonical_next_action(
+                    "search-protobuf-schema",
+                    NextActionRole::Inspect,
+                    1,
+                    NextActionTarget::SearchText(SearchTextParams {
+                        repository_id: Some(corpus.repository_id.clone()),
+                        query,
+                        glob: Some("*.proto".to_owned()),
+                        word: Some(true),
+                        case_sensitive: Some(true),
+                        ..Default::default()
+                    }),
+                    "check the schema spelling of a possible generated Kotlin name",
+                ));
+                recovery.set_next_actions(actions);
+                return;
+            }
             let Some(params) =
                 self.android_resource_files(corpus, &file, cursor, &selection.symbol_query)
             else {

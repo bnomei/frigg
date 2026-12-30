@@ -355,15 +355,24 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.said.extend(words.map(|word| word.start_byte()));
     }
 
-    fn say(&mut self, name: Node<'a>, target: Option<Target>) {
+    /// Leave references that may cross a damaged boundary open, even for implicit locals.
+    fn reference_range(&mut self, name: Node<'a>) -> Option<std::ops::Range<usize>> {
         let start = name.start_byte();
         self.said.insert(start);
+        if start >= self.end || self.at_gaps.contains_key(&start) {
+            self.out.open(name.byte_range());
+            return None;
+        }
+        Some(name.byte_range())
+    }
+
+    fn say(&mut self, name: Node<'a>, target: Option<Target>) {
+        let Some(at) = self.reference_range(name) else {
+            return;
+        };
         match target {
-            _ if start >= self.end || self.at_gaps.contains_key(&start) => {
-                self.out.open(name.byte_range());
-            }
-            Some(target) => self.out.refer(name.byte_range(), target),
-            None => self.out.outside(name.byte_range()),
+            Some(target) => self.out.refer(at, target),
+            None => self.out.outside(at),
         }
     }
 
@@ -397,7 +406,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     fn refer_local(&mut self, name: Node<'a>, local: &Local) {
         match local.kind {
-            Kind::Implicit => self.say(name, None),
+            Kind::Implicit => {
+                if let Some(at) = self.reference_range(name) {
+                    self.out.implicit_block_parameter(at);
+                }
+            }
             Kind::Unclear => self.open(name),
             _ => self.say(name, Some(Target::Local(local.number))),
         }

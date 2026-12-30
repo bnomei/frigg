@@ -1,7 +1,7 @@
 //! Goose link fixtures: `‹=x›` labels a definition, `‹x›` references it and `‹x+y›`
 //! references both targets. `‹?›` marks an open name, `‹!›` an external name and
-//! `‹@a.goose›` an import target. Set `GOOSE_PROGRAMS` to a directory to export
-//! unmarked programs for compiler checks.
+//! `‹implicit›` a block parameter without a declaration. `‹@a.goose›` marks an import
+//! target. Set `GOOSE_PROGRAMS` to a directory to export unmarked programs for compiler checks.
 
 use std::collections::BTreeMap;
 
@@ -119,6 +119,7 @@ fn check(files: &[(&str, &str)]) {
             Some(label) => *label,
             None if symbol.starts_with("frigg open ") => "?",
             None if symbol.starts_with("frigg outside ") => "!",
+            None if symbol == frigg_scip::IMPLICIT_BLOCK_PARAMETER => "implicit",
             None => symbol.as_str(),
         });
         let mut found = found.collect::<Vec<_>>();
@@ -256,6 +257,74 @@ fn main() { util‹util›::run‹run›(); util::more‹more›(); web‹!›::
             "namespace util;\nfn more‹=more›() { help‹help›(); }\n",
         ),
         ("lib/helper.goose", "namespace util;\nfn help‹=help›() {}\n"),
+    ]);
+}
+
+#[test]
+fn a_shared_package_requires_the_same_source_as_the_program() {
+    let tools = (
+        "lib/tools/tools.goose",
+        "namespace tools;\nfn twice‹=twice›(x: i64) -> i64 { x * 2 }\n",
+    );
+    let other = (
+        "other/tools.goose",
+        "namespace tools;\nfn twice‹=other›(x: i64) -> i64 { x * 3 }\n",
+    );
+    let good = (
+        "app/main.goose",
+        "import greet from \"../lib/greet\";
+import tools from \"../lib/tools\";
+fn main() { print(tools::twice‹twice›(4)); }
+",
+    );
+    let wrong = (
+        "wrong.goose",
+        "import greet from \"./lib/greet\";
+import tools from \"./other\";
+fn main() { print(tools::twice‹other›(4)); }
+",
+    );
+    let missing = (
+        "missing.goose",
+        "import greet from \"./lib/greet\";\nfn main() {}\n",
+    );
+    let greet = "lib/greet/greet.goose";
+    check(&[
+        tools,
+        other,
+        good,
+        wrong,
+        missing,
+        (
+            greet,
+            "namespace greet;
+import tools‹@lib/tools/tools.goose› from \"../tools\";
+fn hello() { print(tools::twice‹twice›(21)); }
+",
+        ),
+    ]);
+    // A requirement cannot declare a package or use a different one with the same name.
+    for root in [wrong, missing] {
+        check(&[
+            tools,
+            other,
+            root,
+            (
+                greet,
+                "namespace greet;\nimport tools‹?› from \"../tools\";\nfn hello() { print(tools::twice‹?›(21)); }\n",
+            ),
+        ]);
+    }
+    // Without a requirement both roots are valid and disagree.
+    check(&[
+        tools,
+        other,
+        good,
+        wrong,
+        (
+            greet,
+            "namespace greet;\nfn hello() { print(tools::twice‹?›(21)); }\n",
+        ),
     ]);
 }
 
@@ -827,8 +896,9 @@ fn each<F>(n: i64) { for i in n { F(i); } }
 fn main() {
     var it‹=it› = 1;
     twice() { it‹it› += 1; };
-    each(3) { print(it‹!›); };
+    each(3) { print(it‹implicit›); };
     each(3) { n‹=n› => print(n‹n›, it‹it›); };
+    unknown() { print(it‹?›); };
 }
 ",
     )]);

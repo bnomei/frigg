@@ -1303,8 +1303,33 @@ untyped = |name| "${name}"
 }
 
 #[test]
-fn builtin_str_inspect_links_only_the_direct_arguments_hook() {
+fn builtin_str_inspect_distinguishes_direct_hooks_from_nested_dependencies() {
+    let cmd = r#"Cmd := [].{
+    Err := [TimedOut].{
+        to_inspect : Err -> Str
+        to_inspect = |_| ""
+        to_str : Err -> Str
+    }
+    Output := { problem : Err }.{ to_inspect : Output -> Str }
+}
+expect {
+    result : Try({}, [CmdErr(Cmd.Err)])
+    result = Err(CmdErr(TimedOut))
+    Str.inspect(result) == ""
+}
+show : Cmd.Err -> Str
+show = |err| Str.inspect(err)
+output : Cmd.Output -> Str
+output = |val| Str.inspect(val)
+plain : Cmd.Err -> Str
+plain = |err| err.to_str()
+nested : List({ errors : (Cmd.Err, Cmd.Err) }) -> Str
+nested = |items| Str.inspect(items)
+generic : Try({}, [Failed(a)]) -> Str
+generic = |result| Str.inspect(result)
+"#;
     let run = resolve(&[
+        ("Cmd.roc", cmd),
         (
             "Duration.roc",
             r#"Duration :: { nanos : U64 }.{
@@ -1333,6 +1358,10 @@ Other :: { n : U64 }.{
     to_inspect : Duration -> Str
     to_inspect = |_| ""
 }
+wrong : Try({}, [TooSlow(Other)]) -> Str
+wrong = |result| Str.inspect(result)
+callback : { run : Duration -> Str } -> Str
+callback = |item| Str.inspect(item)
 "#,
         ),
         (
@@ -1340,9 +1369,49 @@ Other :: { n : U64 }.{
             r#"import Duration
 Str :: [].{ inspect = |_| "" }
 expect Str.inspect(Duration.zero) == ""
+show : Try({}, [TooSlow(Duration)]) -> Str
+show = |result| Str.inspect(result)
+"#,
+        ),
+        (
+            "Wrapper.roc",
+            r#"import Duration
+Try(ok, err) := [Hidden]
+show : Try({}, [TooSlow(Duration)]) -> Str
+show = |result| Str.inspect(result)
 "#,
         ),
     ]);
+    let doc = &run.documents["Cmd.roc"];
+    let lines: Vec<_> = cmd.lines().collect();
+    let hooks: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|o| !o.is_definition && o.place.start_line >= 8)
+        .filter_map(|o| {
+            let symbol = &doc.symbols[o.symbol as usize];
+            let hook = symbol.split_once("Cmd#")?.1.strip_suffix("().")?;
+            let p = o.place;
+            let line = lines[p.start_line as usize];
+            let token = &line[p.start_column as usize..p.end_column as usize];
+            Some((p.start_line + 1, token, hook))
+        })
+        .collect();
+    assert_eq!(
+        hooks,
+        [
+            (12, ")", "Err#to_inspect"),
+            (15, "(", "Err#to_inspect"),
+            (17, "(", "Output#to_inspect"),
+            (19, "to_str", "Err#to_str"),
+            (21, ")", "Err#to_inspect"),
+        ]
+    );
+    assert_eq!(
+        names(&run, "Cmd.roc", 12..=12),
+        "12: 11:4 Cmd/Cmd#Err#to_inspect()."
+    );
+    assert!(names(&run, "Cmd.roc", 23..).contains("?to_inspect"));
     assert_eq!(
         names(&run, "Duration.roc", 11..=14),
         "\
@@ -1351,10 +1420,16 @@ expect Str.inspect(Duration.zero) == ""
 13: Duration/Duration#to_inspect(). Duration/Duration# Duration/Duration#zero.
 14: Duration/Duration# Duration/Duration#zero. Duration/Duration#to_str()."
     );
-    let controls = names(&run, "Duration.roc", 15..=22);
-    assert!(!controls.contains("to_inspect"), "{controls}");
+    for controls in [
+        names(&run, "Duration.roc", 15..=22),
+        names(&run, "Duration.roc", 27..),
+        names(&run, "Shadow.roc", 5..),
+        names(&run, "Wrapper.roc", 4..),
+    ] {
+        assert!(!controls.contains("to_inspect"), "{controls}");
+    }
     assert_eq!(
-        names(&run, "Shadow.roc", 3..),
+        names(&run, "Shadow.roc", 3..=3),
         "3: Shadow/Str# Shadow/Str#inspect(). Duration/Duration# Duration/Duration#zero."
     );
     let document = &run.documents["Duration.roc"];
@@ -1365,6 +1440,376 @@ expect Str.inspect(Duration.zero) == ""
         .map(|occurrence| (occurrence.place.start_column, occurrence.place.end_column))
         .collect();
     assert_eq!(spans, [(7, 10), (11, 18), (18, 19), (19, 27), (28, 34)]);
+}
+
+#[test]
+fn builtin_json_dispatches_on_the_encoded_value_or_the_parsed_success_type() {
+    let run = resolve(&[
+        (
+            "Url.roc",
+            r#"Url :: { raw : Str }.{
+    parse : Str -> Try(Url, [Invalid])
+    to_str : Url -> Str
+    to_inspect : Url -> Str
+    to_inspect = |url| "Url(${Json.to_str(to_str(url))})"
+    encoder_for : encoding -> (Url, state -> Try(state, err))
+    parser_for : encoding -> (state -> Try({ value : Url, rest : state }, err))
+}
+"#,
+        ),
+        (
+            "main.roc",
+            r#"import Url
+url : Url
+url = "https://example.com"
+encoded = Json.to_str(url)
+decoded : Try(Url, [InvalidJson(Str)])
+decoded = Json.parse(encoded)
+expect {
+    result : Try(Url, [InvalidJson(Str)])
+    result = Json.parse("bad")
+    result == Err(Json.invalid_json({}))
+}
+shown = Str.inspect(url)
+direct = Url.parse(encoded)
+text = Json.to_str(Url.to_str(url))
+record = Json.to_str({ url })
+unknown = Json.parse(encoded)
+other : Try(Str, [InvalidJson(Str)])
+other = Json.parse(encoded)
+Wrong := Str.{
+    encoder_for : encoding -> (Url, state -> Try(state, err))
+    parser_for : encoding -> (state -> Try({ value : Url, rest : state }, err))
+}
+bad = Json.to_str(Wrong.(""))
+wrong : Try(Wrong, [InvalidJson(Str)])
+wrong = Json.parse(encoded)
+"#,
+        ),
+        (
+            "Shadow.roc",
+            r#"import Url
+Json := [].{
+    to_str : Url -> Str
+    parse : Str -> Try(Url, [InvalidJson(Str)])
+}
+round_trip : Try(Url, [InvalidJson(Str)])
+round_trip = Json.parse(Json.to_str(url))
+url : Url
+url = ""
+"#,
+        ),
+    ]);
+    let doc = &run.documents["main.roc"];
+    let hooks: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|occurrence| !occurrence.is_definition)
+        .filter_map(|occurrence| {
+            let symbol = &doc.symbols[occurrence.symbol as usize];
+            let method = symbol.split_once('#')?.1.strip_suffix("().")?;
+            let p = occurrence.place;
+            Some((p.start_line + 1, p.start_column, p.end_column, method))
+        })
+        .collect();
+    assert_eq!(
+        hooks,
+        [
+            (4, 21, 22, "encoder_for"),
+            (6, 20, 21, "parser_for"),
+            (9, 23, 24, "parser_for"),
+            (12, 19, 20, "to_inspect"),
+            (13, 13, 18, "parse"),
+            (14, 23, 29, "to_str"),
+        ]
+    );
+    assert!(!names(&run, "Url.roc", 5..=5).contains("encoder_for"));
+    assert_eq!(
+        names(&run, "Shadow.roc", 7..=7),
+        "7: Shadow/Json# Shadow/Json#parse(). Shadow/Json# Shadow/Json#to_str(). Shadow/url."
+    );
+}
+
+#[test]
+fn derived_json_codecs_are_owner_specific_dependencies_not_factory_calls() {
+    let path = r#"import OsStr
+Path :: [Utf8(Str)].{
+    utf8 : Str -> Path
+    parser_for : _
+    encoder_for : _
+    show : Str -> Str
+    show = |raw| "Path(${Json.to_str(raw)})"
+}
+expect {
+    original = Path.utf8("p")
+    decoded : Try(Path, _)
+    decoded = Json.parse(Json.to_str(original))
+    decoded == Ok(original)
+}
+expect Json.to_str(Path.utf8("a")) == Json.to_str(OsStr.utf8("a"))
+result : Try(OsStr, _)
+result = Json.parse(Json.to_str(Path.utf8("b")))
+unknown = Json.parse(Json.to_str(OsStr.utf8("c")))
+generic = |value| Json.to_str(value)
+"#;
+    let run = resolve(&[
+        ("Path.roc", path),
+        (
+            "OsStr.roc",
+            r#"OsStr := Str.{
+    utf8 : Str -> OsStr
+    parser_for : _
+    encoder_for : _
+}
+"#,
+        ),
+        (
+            "Custom.roc",
+            r#"Custom := Str.{
+    encoder_for : _
+    encoder_for = |encoding| encoding
+    parser_for : _
+    parser_for = |encoding| encoding
+}
+encoded = Json.to_str(Custom.("x"))
+parsed : Try(Custom, _)
+parsed = Json.parse(encoded)
+Duplicate := Str.{
+    encoder_for : _
+    encoder_for : _
+}
+ambiguous = Json.to_str(Duplicate.("x"))
+"#,
+        ),
+    ]);
+    let doc = &run.documents["Path.roc"];
+    let lines: Vec<_> = path.lines().collect();
+    let hooks: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|occurrence| !occurrence.is_definition)
+        .filter_map(|occurrence| {
+            let symbol = &doc.symbols[occurrence.symbol as usize];
+            let hook = symbol.rsplit_once('/')?.1.strip_suffix("().")?;
+            let p = occurrence.place;
+            let line = lines[p.start_line as usize];
+            let token = &line[p.start_column as usize..p.end_column as usize];
+            (hook.ends_with("#encoder_for") || hook.ends_with("#parser_for")).then_some((
+                p.start_line + 1,
+                p.start_column,
+                token,
+                hook,
+            ))
+        })
+        .collect();
+    assert_eq!(
+        hooks,
+        [
+            (12, 45, ")", "Path#encoder_for"),
+            (12, 46, ")", "Path#parser_for"),
+            (15, 33, ")", "Path#encoder_for"),
+            (15, 65, ")", "OsStr#encoder_for"),
+            (17, 46, ")", "Path#encoder_for"),
+            (17, 47, ")", "OsStr#parser_for"),
+            (18, 48, ")", "OsStr#encoder_for"),
+        ]
+    );
+    assert!(!names(&run, "Path.roc", 7..=7).contains("encoder_for"));
+    assert!(names(&run, "Path.roc", 18..=18).contains("?parser_for"));
+    assert!(names(&run, "Path.roc", 19..).contains("?encoder_for"));
+    assert!(!names(&run, "Custom.roc", 7..=9).contains("_for"));
+    assert!(names(&run, "Custom.roc", 14..).contains("?encoder_for"));
+}
+
+#[test]
+fn builtin_list_sorts_compare_the_item_or_the_projected_key() {
+    let run = resolve(&[
+        (
+            "Utc.roc",
+            r#"Utc := { nanos : I128 }.{
+    order_relative_to : Utc, Utc -> [Before, Same, After]
+    order_relative_to = |a, b| a.nanos.order_relative_to(b.nanos)
+}
+epoch : Utc
+epoch = Utc.{ nanos: 0 }
+times = [epoch, epoch]
+files = [{ modified: epoch, name: "old" }]
+sorted = List.sort([epoch, epoch])
+names = List.sort_by(files, |file| file.modified).map(|file| file.name)
+reverse = times.sort_reversed()
+latest = files.sort_by_reversed(|file| file.modified)
+numbers = List.sort([epoch.nanos])
+primitive = List.sort_by(times, |time| time.nanos)
+explicit = List.sort_with(times, |_, _| Same)
+unknown = |items| List.sort(items)
+Wrong := I128.{ order_relative_to : Wrong, Wrong -> [Before, Same, Later] }
+bad = List.sort([Wrong.(0)])
+"#,
+        ),
+        (
+            "Shadow.roc",
+            r#"import Utc
+List := [].{ sort = |items| items }
+sorted = List.sort([Utc.{ nanos: 0 }])
+"#,
+        ),
+    ]);
+    let document = &run.documents["Utc.roc"];
+    let spans: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|occurrence| {
+            !occurrence.is_definition
+                && document.symbols[occurrence.symbol as usize].ends_with("#order_relative_to().")
+        })
+        .map(|occurrence| {
+            let p = occurrence.place;
+            (p.start_line + 1, p.start_column, p.end_column)
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (2, 4, 21), // The annotation still refers to the definition.
+            (9, 18, 19),
+            (10, 20, 21),
+            (11, 29, 30),
+            (12, 31, 32),
+        ]
+    );
+    assert!(document.occurrences.iter().any(|occurrence| {
+        let p = occurrence.place;
+        (p.start_line + 1, p.start_column, p.end_column) == (9, 14, 18)
+            && document.symbols[occurrence.symbol as usize].starts_with(OUTSIDE_PREFIX)
+    }));
+    assert_eq!(
+        names(&run, "Shadow.roc", 3..),
+        "3: Shadow/List# Shadow/List#sort(). Utc/Utc# Utc/Utc#nanos."
+    );
+}
+
+#[test]
+fn collection_key_hashes_are_dependencies_not_calls_or_argument_links() {
+    let main = r#"import Key
+expect
+    match (Key.parse("A"), Key.parse("a")) {
+        (Ok(stored), Ok(lookup)) => Dict.single(stored, "ok").get(lookup) == Ok("ok")
+        _ => False
+    }
+key : Key
+key = Key.make("a")
+expect Dict.single(Key.make("a"), 1).get(Key.make("A")) == Ok(1)
+expect Dict.from_list([(Key.make("a"), 1), (key, 2)]).get(key) == Ok(2)
+expect Set.from_list([Key.make("a"), key]).contains(key)
+expect Set.from_list([key, key]).len() == 1
+expect Dict.from_list([(key, 1)]).len() == 1
+read : Dict(Key, Str), Key -> Try(Str, [KeyNotFound])
+read = |dict, item| Dict.get(dict, item)
+explicit = |state| Key.to_hash(key, state)
+expect [key].contains(key)
+expect List.contains([key], key)
+expect Dict.single("name", key).get("name") == Ok(key)
+expect Dict.from_list([("name", key)]).len() == 1
+expect Key.parse("a") == Ok(key)
+unknown = |item| Set.single(item)
+"#;
+    let run = resolve(&[
+        (
+            "Key.roc",
+            r#"Key :: { raw : Str }.{
+    make : Str -> Key
+    parse : Str -> Try(Key, [Invalid])
+    is_eq : Key, Key -> Bool
+    to_hash : Key, Hasher -> Hasher
+    to_hash = |key, state| Str.to_hash(key.raw, state)
+}
+"#,
+        ),
+        ("main.roc", main),
+    ]);
+    let doc = &run.documents["main.roc"];
+    let lines: Vec<_> = main.lines().collect();
+    let hashes: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|occurrence| doc.symbols[occurrence.symbol as usize].ends_with("Key#to_hash()."))
+        .map(|occurrence| {
+            let p = occurrence.place;
+            let line = lines[p.start_line as usize];
+            let token = &line[p.start_column as usize..p.end_column as usize];
+            (p.start_line + 1, p.start_column, token)
+        })
+        .collect();
+    assert_eq!(
+        hashes,
+        [
+            (4, 60, ")"),
+            (4, 72, ")"),
+            (9, 35, ")"),
+            (9, 54, ")"),
+            (10, 52, ")"),
+            (10, 61, ")"),
+            (11, 41, ")"),
+            (11, 55, ")"),
+            (12, 31, ")"),
+            (13, 32, ")"),
+            (15, 39, ")"),
+            (16, 23, "to_hash"),
+        ]
+    );
+    assert_eq!(
+        names(&run, "main.roc", 4..=4),
+        "4: 4:12 Key/Key#to_hash(). 4:24 Key/Key#to_hash()."
+    );
+    assert!(!names(&run, "main.roc", 17..=21).contains("to_hash"));
+    assert!(names(&run, "main.roc", 22..).contains("?to_hash"));
+    assert!(names(&run, "Key.roc", 5..=5).contains("Key/Key#to_hash()."));
+}
+
+#[test]
+fn key_hashes_require_the_real_collection_and_owner_hasher_signature() {
+    let run = resolve(&[
+        (
+            "Shadow.roc",
+            r#"Key := Str.{ to_hash : Key, Hasher -> Hasher }
+Dict := [].{
+    single : Key, Str -> Dict
+    get : Dict, Key -> Str
+}
+Set := [].{
+    from_list : List(Key) -> Set
+    contains : Set, Key -> Bool
+}
+key = Key.("x")
+value = Dict.single(key, "x").get(key)
+expect Set.from_list([key]).contains(key)
+"#,
+        ),
+        (
+            "Wrong.roc",
+            r#"Other := U64
+Wrong := U64.{ to_hash : Other, Hasher -> Hasher }
+Short := U64.{ to_hash : Short -> Hasher }
+Result := U64.{ to_hash : Result, Hasher -> Str }
+one = Dict.single(Wrong.(1), "x")
+two = Set.single(Short.(1))
+three = Set.from_list([Result.(1)])
+"#,
+        ),
+        (
+            "Fake.roc",
+            r#"Hasher := U64
+Fake := Str.{ to_hash : Fake, Hasher -> Hasher }
+dict = Dict.single(Fake.("x"), 1)
+"#,
+        ),
+    ]);
+    for (path, start) in [("Shadow.roc", 11), ("Wrong.roc", 5), ("Fake.roc", 3)] {
+        let controls = names(&run, path, start..);
+        assert!(!controls.contains("to_hash"), "{controls}");
+    }
+    assert!(names(&run, "Shadow.roc", 11..).contains("Shadow/Dict#get()."));
+    assert!(names(&run, "Shadow.roc", 12..).contains("Shadow/Set#contains()."));
 }
 
 #[test]

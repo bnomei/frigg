@@ -14,13 +14,14 @@ use crate::ast::{
 };
 use crate::calls::Calling;
 use crate::names::Tiers;
-use crate::project::deeper;
-use crate::types::{Args, Likely, Null, Path, Ty};
+use crate::project::{Proto, deeper};
+use crate::types::{Args, Likely, Null, Path, PathId, Ty};
 use crate::view::{Builtin, Link, Meaning, Place, Reach, View, path_of};
 
 /// Receives links and local declarations during expression analysis.
 pub(crate) trait Sink {
     fn link(&mut self, at: Span, link: Link);
+    fn candidate(&mut self, at: Span, target: Key);
     fn variable(&mut self, at: Span, number: u32, ty: Option<Key>, is_parameter: bool);
 }
 
@@ -28,6 +29,7 @@ struct Nowhere;
 
 impl Sink for Nowhere {
     fn link(&mut self, _: Span, _: Link) {}
+    fn candidate(&mut self, _: Span, _: Key) {}
     fn variable(&mut self, _: Span, _: u32, _: Option<Key>, _: bool) {}
 }
 
@@ -184,6 +186,7 @@ pub(super) enum Local {
 #[derive(Debug, Clone)]
 pub(super) struct Level {
     pub ty: Ty,
+    pub proto: Option<Proto>,
     /// Enclosing class whose static members are also in scope.
     pub class: Option<Key>,
     pub label: Option<Name>,
@@ -225,6 +228,8 @@ pub(super) struct Shape {
     pub values: Vec<Ty>,
     pub result: Ty,
     pub has_receiver: bool,
+    /// Possible DSL receiver of a generated Kotlin `copy` block.
+    pub proto_dsl: Option<PathId>,
     pub is_known: bool,
     /// No expected result type.
     pub is_free: bool,
@@ -236,7 +241,7 @@ pub(super) struct Shape {
 
 pub(crate) struct Coder<'c, 'a, 'p> {
     pub(super) view: &'c View<'a, 'p>,
-    sink: &'c mut dyn Sink,
+    pub(super) sink: &'c mut dyn Sink,
     facts: &'c Facts,
     /// Bodies excluded from shared declaration facts.
     bodies: &'c Code,
@@ -246,6 +251,8 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     pub(super) place: Place,
     pub(super) levels: Vec<Level>,
     pub(super) locals: Vec<Local>,
+    /// Written schema types indexed by local number, not by a possibly shadowed name.
+    proto_locals: FxHashMap<u32, Proto>,
     /// Context parameters of enclosing functions.
     pub(super) contexts: Vec<Ty>,
     names: FxHashMap<Name, Vec<u32>>,
@@ -367,6 +374,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             place: Place::of(Owner::File),
             levels: Vec::new(),
             locals: Vec::new(),
+            proto_locals: FxHashMap::default(),
             contexts: Vec::new(),
             names: FxHashMap::default(),
             added: Vec::new(),
@@ -459,6 +467,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let ty = self.view.keys.types[index.at()];
         let level = Level {
             ty: Ty::Class(ty, self.view.own_args(key)),
+            proto: None,
             class: Some(key),
             label: Some(class.name.name),
             hides_outer: self.view.is_kotlin() && !class.flags.has(Flags::INNER),
@@ -499,6 +508,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         if let Some(receiver) = types.and_then(|types| types.receiver.as_deref()) {
             self.levels.push(Level {
                 ty: receiver.clone(),
+                proto: self.view.proto_receiver(
+                    self.place,
+                    &self.facts.code,
+                    more.receiver,
+                    receiver,
+                ),
                 class: None,
                 label: Some(member.name.name),
                 hides_outer: false,
@@ -616,7 +631,8 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             return;
         };
         let values = info.values.iter().zip(&types.values);
-        for ((value, ty), null) in values.zip(&types.values_null) {
+        let written = &self.facts.members[index.at()].values;
+        for (((value, ty), null), parameter) in values.zip(&types.values_null).zip(written) {
             // In Java the type is the array already.
             let is_list = value.is_vararg && self.view.is_kotlin();
             let ty = match is_list {
@@ -635,7 +651,28 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 is_fixed: true,
                 is_shared: false,
             };
-            self.add(value.name, local);
+            let number = self.add(value.name, local);
+            self.note_proto(number, &self.facts.code, parameter.ty);
+        }
+    }
+
+    fn note_proto(&mut self, number: u32, code: &Code, written: Option<TypeId>) {
+        if let Local::Variable { ty, .. } = &self.locals[number as usize]
+            && let Some(proto) = self.view.proto_receiver(self.place, code, written, ty)
+            && self.view.spend(32)
+        {
+            self.proto_locals.insert(number, proto);
+        }
+    }
+
+    pub(super) fn proto_on(&self, ty: &Ty, path: Option<&Stable>) -> Option<Proto> {
+        if !ty.is_unknown() {
+            return None;
+        }
+        match &**path? {
+            [Step::Local(number)] => self.proto_locals.get(number).copied(),
+            [Step::This(level)] => self.levels.get(*level as usize)?.proto,
+            _ => None,
         }
     }
 
@@ -732,9 +769,10 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.locals.len() as u32 - 1
     }
 
-    fn variable(&mut self, name: Ident, ty: &Ty, null: Null, is_parameter: bool) {
+    fn variable(&mut self, name: Ident, ty: &Ty, null: Null, is_parameter: bool) -> u32 {
         let number = self.declare(name, ty, null, is_parameter);
         self.know(name.name, number);
+        number
     }
 
     pub(super) fn apply_hints(&mut self, hints: &[Hint]) {
@@ -1245,9 +1283,24 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             } => {
                 // Android generates R.<type> fields from XML. An unresolved R in an
                 // app package can still have a local resource, unlike android.R.
-                let from_app = |path: &[Name]| {
-                    matches!(path, [.., class, _] if *class == Name::of("R"))
+                let app_r = |path: &[Name]| {
+                    path.last() == Some(&Name::of("R"))
                         && !path.starts_with(&[Name::of("android"), Name::of("R")])
+                };
+                let from_app =
+                    |path: &[Name]| path.split_last().is_some_and(|(_, class)| app_r(class));
+                // An open qualifier has lost its path. Recover it from the import,
+                // not from the spelling of a Kotlin alias like `settingsR`.
+                let resource_class = |root: Name| match self.view.imports_of(root) {
+                    [] => root == Name::of("R"),
+                    [i] => {
+                        let index = *i as usize;
+                        let path = &self.view.facts.imports[index].path;
+                        app_r(path)
+                            && self.view.imports_own(index)
+                            && self.view.class_at_path(path).is_none()
+                    }
+                    _ => false,
                 };
                 let resource = match &on {
                     On::Outside(path) => from_app(path),
@@ -1256,7 +1309,9 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                         ty: Ty::Unknown, ..
                     }) => match &code.exprs[parent.at()] {
                         Expr::Field { on: class, .. } => match &code.exprs[class.at()] {
-                            Expr::Name(root) => root.name == Name::of("R"),
+                            Expr::Name(root) => {
+                                resource_class(root.name) && self.local(root.name).is_none()
+                            }
                             Expr::Field {
                                 on,
                                 name,
@@ -1278,7 +1333,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 };
                 let proto_value = matches!(on, On::Open)
                     && matches!(&code.exprs[parent.at()], Expr::Name(owner)
-                        if self.view.proto_type(owner.name, Some(name.name)));
+                        if self.view.proto_value(owner.name, name.name));
                 if resource || proto_value {
                     self.say(name.span, Link::Open);
                     return On::Open;
@@ -2059,12 +2114,13 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         };
         let first = self.locals.len();
         match &variable.pattern {
-            Pattern::Name { name, .. } => {
+            Pattern::Name { name, ty: id } => {
                 let has_type = written.is_some();
                 let (ty, null) = written.unwrap_or_else(|| (value.ty.clone(), value.null));
-                self.variable(*name, &ty, null, false);
+                let number = self.variable(*name, &ty, null, false);
+                self.note_proto(number, self.code, *id);
                 if variable.is_fixed {
-                    self.remember(first as u32, value, has_type);
+                    self.remember(number, value, has_type);
                 }
             }
             pattern => self.pattern(pattern, &value.ty, value.null, false),
@@ -2130,10 +2186,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     fn pattern(&mut self, pattern: &Pattern, ty: &Ty, null: Null, is_parameter: bool) {
         let is_done = deeper(self.view.budget(), || match pattern {
             Pattern::Any => {}
-            Pattern::Name { name, ty: written } => {
-                let written = written.map(|written| self.ty_and_null(written));
+            Pattern::Name { name, ty: id } => {
+                let written = id.map(|written| self.ty_and_null(written));
                 let (ty, null) = written.unwrap_or_else(|| (ty.clone(), null));
-                self.variable(*name, &ty, null, is_parameter);
+                let number = self.variable(*name, &ty, null, is_parameter);
+                self.note_proto(number, self.code, *id);
             }
             Pattern::Type(ty) => {
                 self.ty(*ty);
@@ -2366,6 +2423,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         if receiver.is_some() || is_possible {
             self.levels.push(Level {
                 ty: receiver.clone().unwrap_or_default(),
+                proto: shape.proto_dsl.map(Proto::Dsl),
                 class: None,
                 label,
                 hides_outer: false,
@@ -2662,10 +2720,10 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
 
     fn this(&mut self, label: Option<Ident>) -> Value {
         let Some(label) = label else {
-            let level = self.levels.iter().rposition(|level| !level.is_possible);
-            let is_certain = level.is_some_and(|level| level + 1 == self.levels.len());
-            return match level {
-                Some(level) if is_certain => self.this_at(level),
+            return match self.levels.last() {
+                Some(level) if !level.is_possible || level.proto.is_some() => {
+                    self.this_at(self.levels.len() - 1)
+                }
                 _ => Value::default(),
             };
         };

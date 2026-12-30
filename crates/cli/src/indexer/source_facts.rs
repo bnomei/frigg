@@ -23,7 +23,7 @@ use crate::languages::{
 use crate::storage::{SourceFactsRecord, Storage, StorageSession, resolve_provenance_db_path};
 
 /// Bump when extraction, grammar or encoding changes invalidate facts within a crate version.
-const SOURCE_FACTS_VERSION: u32 = 39;
+const SOURCE_FACTS_VERSION: u32 = 44;
 
 const PHP_DECLARATION_KINDS: [RelationKind; 2] = [RelationKind::Extends, RelationKind::Implements];
 const PHP_TYPE_KINDS: [PhpTypeEvidenceKind; 5] = [
@@ -92,6 +92,7 @@ enum EncodedEvidence<S> {
     },
     Blade {
         relations: Vec<EncodedRelation<S>>,
+        component_ends: Box<[(usize, usize)]>,
         livewire_components: Vec<S>,
         wire_directives: Vec<S>,
         flux_components: Vec<S>,
@@ -240,6 +241,7 @@ impl SourceFacts {
                             )
                         })
                         .collect(),
+                    component_ends: evidence.component_ends.clone(),
                     livewire_components: texts(&evidence.livewire_components),
                     wire_directives: texts(&evidence.wire_directives),
                     flux_components: texts(&evidence.flux_components),
@@ -373,6 +375,7 @@ impl SourceFacts {
             })),
             Some(EncodedEvidence::Blade {
                 relations,
+                component_ends,
                 livewire_components,
                 wire_directives,
                 flux_components,
@@ -390,6 +393,7 @@ impl SourceFacts {
                         })
                     })
                     .collect::<Option<_>>()?,
+                component_ends,
                 livewire_components,
                 wire_directives,
                 flux_components,
@@ -588,7 +592,9 @@ class Report extends Document implements Sendable, \Countable {
             "resources/views/invoice.blade.php",
             "@extends('layout')\n@include('partials.total')\n@component('card')\n@yield('body')\n\
              <livewire:counter wire:click=\"add\" />\n<flux:button variant=\"primary\" />\n\
-             <x-dynamic-component component=\"alert\" />\n<x-slot:footer></x-slot:footer>\n",
+             <x-dynamic-component component=\"alert\" />\n\
+             <x-card><x-slot:footer></x-slot:footer></x-card>\n\
+             <x-broken\n<x-slot:header></x-slot></x-broken>\n",
         );
         let Some(SourceEvidence::Blade(evidence)) = &extracted.evidence else {
             panic!("expected Blade evidence");
@@ -599,6 +605,7 @@ class Report extends Document implements Sendable, \Countable {
                 .iter()
                 .any(|relation| relation.kind == *kind)
         }));
+        assert_eq!(evidence.component_ends.len(), 1);
         assert!(!evidence.livewire_components.is_empty());
         assert!(!evidence.wire_directives.is_empty());
         assert!(!evidence.flux_components.is_empty());

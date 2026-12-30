@@ -578,6 +578,58 @@ impl<'a> Lowerer<'a> {
                 }) = values;
             }
         }
+        // Only these local values can be named by calls in a different file. Check
+        // after binding so a shadowed or conflicting name cannot supply the target.
+        for index in 1..self.unit.decls.len() {
+            let property = &self.unit.decls[index];
+            if property.has(flags::SHORTHAND)
+                && self.unit.decls[property.parent as usize].has(flags::RETURNED)
+                && let Expr::Name { binding, .. } = self.unit.exprs[property.value as usize]
+                && let Some(local) = some(binding.local)
+                && let value = &self.unit.decls[local as usize]
+                && value.kind == DeclKind::Variable
+                && value.has(flags::CONST)
+                && !value.has(flags::REASSIGNED)
+            {
+                let (candidate, flag) = if value.has(flags::CALL_RESULT)
+                    && let Expr::Call {
+                        callee, arguments, ..
+                    } = &self.unit.exprs[value.value as usize]
+                    && let Expr::Name { binding, .. } = self.unit.exprs[*callee as usize]
+                    && binding.local == NONE
+                    && let [first, _] = arguments[..]
+                {
+                    (first, flags::SHORTHAND_CALLBACK)
+                } else {
+                    (value.value, flags::SHORTHAND_ARROW)
+                };
+                let factory = self.unit.decls[property.parent as usize].parent;
+                if let Expr::Declared(function) = self.unit.exprs[candidate as usize]
+                    && self.unit.decls[function as usize].has(flags::ARROW)
+                {
+                    self.decl(local).flags |= flag;
+                } else if value.has(flags::CALL_RESULT)
+                    && let Expr::Picked {
+                        source,
+                        default: NONE,
+                        ..
+                    } = self.unit.exprs[value.value as usize]
+                    && matches!(self.unit.exprs[source as usize], Expr::Call { .. })
+                {
+                    self.decl(local).flags |= flags::SHORTHAND_PICK;
+                } else {
+                    continue;
+                }
+                let owner = &self.unit.decls[factory as usize];
+                if owner.ty != NONE
+                    && owner.results.len() == 1
+                    && self.unit.decls[owner.parent as usize].has(flags::CONST)
+                    && !owner.has(flags::BROKEN | flags::ENDS | flags::ASYNC | flags::GENERATOR)
+                {
+                    self.decl(factory).flags |= flags::RETURNS_CALLBACK;
+                }
+            }
+        }
         self.scopes.clear();
         self.names.clear();
         self.constants.clear();
@@ -1938,6 +1990,14 @@ impl<'a> Lowerer<'a> {
             };
             let ty = declarator.child_by_field_name("type");
             let value = declarator.child_by_field_name("value");
+            let mut flags = flags;
+            if self.walk.is_local
+                && kind == "const"
+                && ty.is_none()
+                && value.is_some_and(|value| self.k(value) == Kind::Call)
+            {
+                flags |= flags::CALL_RESULT;
+            }
             if self.k(name) != Kind::Identifier {
                 let ty = ty.map_or(NONE, |ty| self.annotation(ty));
                 let context = self.typed_context(ty);
@@ -3765,14 +3825,46 @@ impl<'a> Lowerer<'a> {
         ) else {
             return self.add_expr(Expr::Unknown);
         };
-        let object = self.expr(object, NONE);
+        // A const binding does not freeze the object. Only mark uses that cannot
+        // write a property or pass the receiver itself to another binding.
+        let parent = node.parent().map(|parent| self.k(parent));
+        let call = parent == Some(Kind::Call) && node.field_name() == Some("function");
+        let read = matches!(
+            parent,
+            Some(
+                Kind::Member
+                    | Kind::Subscript
+                    | Kind::Binary
+                    | Kind::JsxExpression
+                    | Kind::Return
+                    | Kind::Arguments
+                    | Kind::ExpressionStatement
+                    | Kind::VariableDeclarator
+            )
+        ) || parent == Some(Kind::Parenthesized)
+            && node
+                .parent()
+                .and_then(|part| part.parent())
+                .is_some_and(|part| self.k(part) == Kind::IfStatement);
+        let object = if (call || read) && self.k(object) == Kind::Identifier {
+            let receiver = self.name(self.text(object));
+            self.mention(span_of(object), Mention::Receiver(receiver));
+            receiver
+        } else {
+            self.expr(object, NONE)
+        };
         let number = self.add_expr(Expr::Member {
             object,
             name: self.member_name(property),
             flow: self.walk.flow,
             is_chain: self.is_chain(node, object),
         });
-        self.mention(span_of(property), Mention::Value(number));
+        let mention = if call {
+            Mention::Callee(number)
+        } else {
+            Mention::Value(number)
+        };
+        self.mention(span_of(property), mention);
         number
     }
 
@@ -3860,7 +3952,13 @@ impl<'a> Lowerer<'a> {
             }
             return self.add_expr(Expr::Unknown);
         }
-        let callee = self.expr(function, NONE);
+        let callee = if self.k(function) == Kind::Identifier {
+            let name = self.name(self.text(function));
+            self.mention(span_of(function), Mention::Callee(name));
+            name
+        } else {
+            self.expr(function, NONE)
+        };
         let types = node.child_by_field_name("type_arguments");
         let type_arguments = types.map_or(Box::default(), |types| self.types(types));
         let number = self.add_expr(Expr::Unknown);
@@ -4011,6 +4109,13 @@ impl<'a> Lowerer<'a> {
             "",
             if is_const { flags::AS_CONST } else { 0 },
         );
+        if (context == NONE || self.unit.decls[self.walk.function as usize].ty != NONE)
+            && node
+                .parent()
+                .is_some_and(|part| self.k(part) == Kind::Return)
+        {
+            self.decl(decl).flags |= flags::RETURNED;
+        }
         let context = self.object_context(context, decl);
         self.check_members(decl, node);
         let was = self.walk;

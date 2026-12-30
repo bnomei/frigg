@@ -45,7 +45,7 @@ enum Type {
     /// Enclosing type parameter or `Self` inside a trait.
     Parameter(Rc<str>),
     Range(Rc<Type>),
-    /// Return type and known failures before `?`, `??`, `try` or `catch` handles them.
+    /// Return type and declared failures, including unresolved alternatives.
     Fallible(Rc<Type>, Rc<[Type]>),
     /// One of several error types.
     OneOf(Rc<[Type]>),
@@ -271,6 +271,9 @@ struct Resolver<'a> {
     possible_locals: HashSet<&'a str>,
     result: Type,
     failures: Type,
+    /// Failures propagated in the innermost guarded expression. An empty slice means
+    /// none yet; `None` means outside a guard or conflicting/incomplete evidence.
+    propagated: Option<Rc<[Type]>>,
     loops: Vec<Loop>,
     depth: u32,
     steps: Cell<u64>,
@@ -317,6 +320,7 @@ pub(super) fn resolve_file(
         },
         result: Type::Unknown,
         failures: Type::Unknown,
+        propagated: None,
         loops: Vec::new(),
         depth: 0,
         steps: Cell::new(STEPS + STEPS_PER_BYTE * source.len() as u64),
@@ -1534,19 +1538,19 @@ impl<'a> Resolver<'a> {
 
     /// Locals and type parameters shadow project items at the start of a path.
     fn path(&mut self, names: &[Node<'a>], is_called: bool) -> Subject {
-        let Some(&head) = names.first() else {
+        let Some((&head, members)) = names.split_first() else {
             return Subject::Value(Type::Unknown);
         };
         let first = name_text(head, self.source);
         let (start, used) = if let Some(value) = self.local_value(head) {
             (Subject::Value(value), 1)
         } else if self.can_be_hidden_local(first) && !self.has_capitalized_member(names) {
-            return Subject::Value(Type::Unknown);
+            return self.unresolved_members(members);
         } else if self.refer_type_parameter(head) {
             (Subject::Type(Type::Parameter(first.into())), 1)
         } else {
             let Some((id, used)) = self.resolve_names(names, Place::Value) else {
-                return Subject::Value(Type::Unknown);
+                return self.unresolved_members(members);
             };
             (self.subject_of_item(id), used)
         };
@@ -1625,7 +1629,7 @@ impl<'a> Resolver<'a> {
                     let receiver = None;
                     Subject::Function { id, receiver }
                 }
-                None => Subject::Value(Type::Unknown),
+                None => self.unresolved_members(&[name]),
             },
             subject => {
                 let value = self.value_of(subject).value();
@@ -1660,6 +1664,23 @@ impl<'a> Resolver<'a> {
         if is_called && written == "clone" && value.is_known() {
             self.settle(name);
             return Subject::Value(Type::Function(Rc::new([]), Rc::new(value)));
+        }
+        self.unresolved_members(&[name])
+    }
+
+    /// Fields and library methods need not appear in the project name table. Keep each
+    /// unresolved member open so navigation cannot substitute the enclosing function.
+    fn unresolved_members(&mut self, names: &[Node<'_>]) -> Subject {
+        for &name in names {
+            // A failed path lookup may already have classified the path as external.
+            if !is_name(&name) || self.is_settled(name.start_byte()) {
+                continue;
+            }
+            self.settle(name);
+            let written = name_text(name, self.source);
+            self.names
+                .unsettled
+                .push((Position::of(name), written.into()));
         }
         Subject::Value(Type::Unknown)
     }
@@ -1772,6 +1793,8 @@ impl<'a> Resolver<'a> {
                 Type::Unknown
             }
             "fail_expr" => {
+                // An explicit failure can differ from both `?` and the caller's `fails`.
+                self.propagated = None;
                 let failures = self.failures.clone();
                 self.inner_values(node, &failures);
                 Type::Unknown
@@ -2297,7 +2320,7 @@ impl<'a> Resolver<'a> {
         }
         let failures = signature.failures.iter();
         let failures = failures.map(|written| self.lower(written, bindings));
-        Type::Fallible(Rc::new(result), failures.filter(Type::is_known).collect()).limited()
+        Type::Fallible(Rc::new(result), failures.collect()).limited()
     }
 
     fn labelled(&mut self, label: Node<'a>, argument: Node<'a>, options: &Type) {
@@ -2464,18 +2487,32 @@ impl<'a> Resolver<'a> {
 
     /// `value?` passes a failure on, or leaves early with `.None` or `.Err(e)`.
     fn question(&mut self, node: Node<'a>) -> Type {
-        match parts(node).next() {
-            Some(operand) => self.unwrapped(operand),
-            None => Type::Unknown,
+        let Some(operand) = parts(node).next() else {
+            return Type::Unknown;
+        };
+        let found = self.expression(operand, &Type::Unknown);
+        match &found {
+            Type::Fallible(_, failures) => self.propagate(failures),
+            Type::Unknown => self.propagated = None,
+            _ => {}
+        }
+        self.unwrapped(found)
+    }
+
+    /// Only identical failure sets can supply a unique type across multiple calls.
+    fn propagate(&mut self, failures: &Rc<[Type]>) {
+        if let Some(previous) = &self.propagated {
+            self.propagated =
+                (previous.is_empty() || previous == failures).then(|| Rc::clone(failures));
         }
     }
 
     /// Infers the success type for `operand?` and `operand ?? default`.
-    fn unwrapped(&mut self, operand: Node<'a>) -> Type {
+    fn unwrapped(&self, operand: Type) -> Type {
         let shaped = [self.standard.option, self.standard.result];
-        match self.expression(operand, &Type::Unknown) {
+        match operand {
             // With no known failure, `?` might unwrap the returned `Option` or `Result` instead.
-            Type::Fallible(value, failures) if failures.is_empty() => {
+            Type::Fallible(value, failures) if !failures.iter().any(Type::is_known) => {
                 match self.argument_of(&value, &shaped) {
                     Some(_) => Type::Unknown,
                     None => (*value).clone(),
@@ -2522,7 +2559,8 @@ impl<'a> Resolver<'a> {
                 boolean
             }
             "??" => {
-                let wanted = self.unwrapped(left).or(expected);
+                let operand = self.expression(left, &Type::Unknown);
+                let wanted = self.unwrapped(operand).or(expected);
                 let default = self.value(right, &wanted);
                 if wanted.is_complete() {
                     wanted
@@ -2574,16 +2612,18 @@ impl<'a> Resolver<'a> {
             "try_expr" => "body",
             _ => "value",
         });
+        // `?` consumes the failure channel before a block yields its success type.
+        let outer = self.propagated.replace(Rc::new([]));
         let guarded = guarded.map_or(Type::Unknown, |value| self.expression(value, expected));
-        let (value, failures) = match guarded {
-            Type::Fallible(value, failures) => ((*value).clone(), failures),
-            value => (value, Rc::new([]) as Rc<[Type]>),
-        };
+        if let Type::Fallible(_, failures) = &guarded {
+            self.propagate(failures);
+        }
+        let failures = std::mem::replace(&mut self.propagated, outer).unwrap_or_default();
         let raised = match &failures[..] {
-            [one] => one.clone(),
+            [one] if one.is_known() => one.clone(),
             _ => Type::OneOf(failures),
         };
-        let wanted = value.or(expected);
+        let wanted = guarded.value().or(expected);
         let handled = self.arms(node, "catch_arm", &raised, &wanted);
         wanted.or(&handled)
     }
@@ -2656,6 +2696,9 @@ impl<'a> Resolver<'a> {
                 if !result.is_complete() {
                     result = found.or(&result);
                 }
+            } else if has_token(arm, "?") {
+                // A rethrow can add another failure to the enclosing guard.
+                self.propagated = None;
             }
             self.locals.truncate(own_locals);
         }
@@ -2756,10 +2799,12 @@ impl<'a> Resolver<'a> {
         let result = self.annotation(node, "return").or(&wanted_result);
         let outer_result = std::mem::replace(&mut self.result, result.clone());
         let outer_loops = std::mem::take(&mut self.loops);
+        let outer_propagated = self.propagated.take();
         let found = match node.child_by_field_name("body") {
             Some(body) => self.value(body, &result),
             None => self.block(node, &result),
         };
+        self.propagated = outer_propagated;
         self.loops = outer_loops;
         self.result = outer_result;
         self.locals.truncate(own_locals);

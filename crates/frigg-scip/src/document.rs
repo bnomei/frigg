@@ -8,6 +8,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::symbols::{Key, Symbols, file_symbol, outside_symbol, symbol_in_package};
 use crate::{Budget, Language, Name, Role, open_symbol};
 
+/// SCIP metadata marker for a binding with no written declaration, not a shared target.
+pub const IMPLICIT_BLOCK_PARAMETER: &str = "frigg implicit . . block_parameter:";
+
 /// One indexed file. All symbol numbers index this document's `symbols` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
@@ -156,6 +159,7 @@ pub struct Writer<'a, L> {
     numbers: FxHashMap<Target, u32>,
     open: FxHashMap<&'a str, u32>,
     outside: FxHashMap<&'a str, u32>,
+    implicit_block_parameter: Option<u32>,
     /// External package and optional member, distinct from unqualified outside names.
     packages: FxHashMap<(Name, Option<Name>), u32>,
     left: usize,
@@ -188,6 +192,7 @@ impl<'a, L: Language> Writer<'a, L> {
             numbers: FxHashMap::default(),
             open: FxHashMap::default(),
             outside: FxHashMap::default(),
+            implicit_block_parameter: None,
             packages: FxHashMap::default(),
             left: (64 << 10) + text.len() * 64,
         }
@@ -224,6 +229,21 @@ impl<'a, L: Language> Writer<'a, L> {
             return self.open(at);
         }
         if let Some(symbol) = self.symbol(target.into()) {
+            self.add(at, symbol, false);
+        }
+    }
+
+    /// Records a compiler-supplied block parameter without linking uses across blocks.
+    pub fn implicit_block_parameter(&mut self, at: Range<usize>) {
+        if !self.is_certain() {
+            return self.open(at);
+        }
+        let symbol = self.implicit_block_parameter.or_else(|| {
+            let symbol = self.push(IMPLICIT_BLOCK_PARAMETER.to_owned())?;
+            self.implicit_block_parameter = Some(symbol);
+            Some(symbol)
+        });
+        if let Some(symbol) = symbol {
             self.add(at, symbol, false);
         }
     }
@@ -295,6 +315,16 @@ impl<'a, L: Language> Writer<'a, L> {
     pub fn open_implementation(&mut self, at: usize, target: Key) {
         if let Some(target) = self.symbols.text(target)
             && let Some(symbol) = self.push(crate::open_implementation_symbol(L::NAME, &target))
+        {
+            self.add(at..at, symbol, false);
+        }
+    }
+
+    /// Annotate the start of an existing open name without adding a navigable reference.
+    pub fn open_candidate(&mut self, at: usize, target: Key) {
+        if self.is_certain()
+            && let Some(target) = self.symbols.text(target)
+            && let Some(symbol) = self.push(crate::open_candidate_symbol(L::NAME, &target))
         {
             self.add(at..at, symbol, false);
         }

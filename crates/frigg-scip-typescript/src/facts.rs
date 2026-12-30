@@ -205,7 +205,9 @@ impl<'u> Pruner<'u> {
                 let parameter = &self.unit.decls[*parameter as usize];
                 parameter.has(flags::UNTYPED)
             });
-        let results = |all: &'u [u32]| if is_typed { &[][..] } else { all };
+        // A return annotation tells callers the property type but not which callback it holds.
+        let omit_results = is_typed && !decl.has(flags::RETURNS_CALLBACK);
+        let results = |all: &'u [u32]| if omit_results { &[][..] } else { all };
         Decl {
             next: self.decl(decl.next),
             first: self.decl(decl.first),

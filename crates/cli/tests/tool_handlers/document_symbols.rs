@@ -877,6 +877,102 @@ async fn nim_enum_cases_share_targets_between_search_and_nested_outlines() {
 }
 
 #[tokio::test]
+async fn nim_field_search_matches_each_owner_and_conditional_outline() {
+    let root = temp_workspace_root("nim-fields");
+    let path = "src/fields.nim";
+    fs::create_dir_all(root.join("src")).expect("create fixture directory");
+    fs::write(
+        root.join(path),
+        r#"type
+  MFile* = object
+    fd*, mslc*: int
+    when defined(windows):
+      fh*: int
+  Other = object
+    mslc: string
+when not haveStatx:
+  type Statx* {.final, pure.} = object
+    stx_dev_major*: uint32
+else:
+  type Statx* {.importc: "struct statx".} = object
+    stx_dev_major*: uint32
+"#,
+    )
+    .expect("write Nim fields");
+    let server = server_for_workspace_root(&root).await;
+    let outline = server
+        .document_symbols(Parameters(DocumentSymbolsParams {
+            path: path.to_owned(),
+            repository_id: Some("repo-001".to_owned()),
+            top_level_only: Some(false),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("nested Nim outline")
+        .0;
+    assert_eq!(
+        outline
+            .symbols
+            .iter()
+            .map(|owner| (owner.symbol.as_str(), owner.children.len()))
+            .collect::<Vec<_>>(),
+        [("MFile", 3), ("Other", 1), ("Statx", 1), ("Statx", 1)]
+    );
+    let mut members = Vec::new();
+    for owner in &outline.symbols {
+        for field in &owner.children {
+            assert_eq!(field.container.as_ref(), Some(&owner.symbol));
+            assert_eq!(field.kind, "field");
+            assert_eq!(field.end_column, Some(field.column + field.symbol.len()));
+            assert!(field.stable_symbol_id.is_some());
+            members.push(field);
+        }
+    }
+    assert_eq!(
+        members
+            .iter()
+            .map(|f| (f.symbol.as_str(), f.line, f.column))
+            .collect::<Vec<_>>(),
+        [
+            ("fd", 3, 5),
+            ("mslc", 3, 10),
+            ("fh", 5, 7),
+            ("mslc", 7, 5),
+            ("stx_dev_major", 10, 5),
+            ("stx_dev_major", 13, 5),
+        ]
+    );
+    assert_ne!(members[4].stable_symbol_id, members[5].stable_symbol_id);
+    for (query, expected) in [
+        ("mslc", vec![members[1], members[3]]),
+        ("MFile.mslc", vec![members[1]]),
+        ("MFile.fh", vec![members[2]]),
+        ("Statx.stx_dev_major", vec![members[4], members[5]]),
+    ] {
+        let result = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: query.to_owned(),
+                repository_id: Some("repo-001".to_owned()),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("search for Nim field")
+            .0;
+        assert_eq!(result.matches.len(), expected.len(), "{query}");
+        for (hit, field) in result.matches.iter().zip(expected) {
+            assert_eq!(hit.symbol, field.symbol);
+            assert_eq!(hit.kind, field.kind);
+            assert_eq!(hit.container, field.container);
+            assert_eq!((hit.line, hit.column), (field.line, Some(field.column)));
+            assert_eq!(hit.stable_symbol_id, field.stable_symbol_id);
+        }
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn document_symbols_returns_hierarchy_for_nested_symbols() {
     let workspace_root = temp_workspace_root("document-symbols-hierarchy");
     let src_root = workspace_root.join("src");
@@ -1202,6 +1298,105 @@ async fn document_symbols_returns_blade_outline() {
     assert_eq!(blade_metadata["flux_registry_version"], "2026-03-08-mvp");
 
     cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn blade_slots_belong_to_their_matched_component_in_both_outlines() {
+    let root = temp_workspace_root("blade-component-owners");
+    fs::create_dir_all(root.join("resources/views")).expect("create views");
+    let path = "resources/views/filters.blade.php";
+    fs::write(
+        root.join(path),
+        r#"<x-shop::drawer
+    :open="$a > $b" label='/>'
+>
+  <x-shop::drawer />
+  <x-shop::drawer>
+    <x-slot:header></x-slot>
+  </x-shop::drawer>
+  <div title="</x-shop::drawer>"></div>
+  <x-slot:header></x-slot>
+</x-shop::drawer>
+<x-shop::drawer>
+  <x-slot:header></x-slot>
+</x-shop::drawer>
+<script type="text/x-template">
+<x-shop::accordion>
+  <x-slot:header></x-slot>
+</x-shop::accordion>
+</script>
+<x-broken>
+<x-slot:outside />
+</x-broken"#,
+    )
+    .expect("write Blade fixture");
+    let server = server_for_workspace_root(&root).await;
+    let outline = server
+        .document_symbols(Parameters(DocumentSymbolsParams {
+            path: path.to_owned(),
+            top_level_only: Some(false),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("Blade outline")
+        .0;
+    let search = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "header".to_owned(),
+            path_class: Some(SearchSymbolPathClass::Any),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("indexed Blade slots")
+        .0;
+
+    let top = &outline.symbols[0].children;
+    assert_eq!(
+        top.iter()
+            .map(|s| (s.symbol.as_str(), s.line))
+            .collect::<Vec<_>>(),
+        [
+            ("shop::drawer", 1),
+            ("shop::drawer", 11),
+            ("shop::accordion", 15),
+            ("broken", 19),
+            ("outside", 20),
+        ]
+    );
+    let outer = &top[0];
+    assert_eq!(
+        (outer.column, outer.end_line, outer.end_column),
+        (2, Some(1), Some(16))
+    );
+    assert!(outer.children[0].children.is_empty());
+    let inner = &outer.children[1];
+    assert_eq!(
+        (inner.line, inner.container.as_deref()),
+        (5, Some("shop::drawer"))
+    );
+    assert_eq!(search.matches.len(), 4);
+    for (owner, line, column) in [
+        (inner, 6, 6),
+        (outer, 9, 4),
+        (&top[1], 12, 4),
+        (&top[2], 16, 4),
+    ] {
+        let slot = owner
+            .children
+            .iter()
+            .find(|s| s.symbol == "header")
+            .expect("direct header slot");
+        assert_eq!((slot.line, slot.column), (line, column));
+        assert_eq!(slot.container.as_ref(), Some(&owner.symbol));
+        assert!(slot.target_ref.is_some() && slot.stable_symbol_id.is_some());
+        assert!(search.matches.iter().any(|hit| hit.line == line
+            && hit.column == Some(column)
+            && hit.container == slot.container
+            && hit.stable_symbol_id == slot.stable_symbol_id));
+    }
+    cleanup_workspace_root(&root);
 }
 
 #[tokio::test]

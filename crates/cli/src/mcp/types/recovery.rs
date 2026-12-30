@@ -1346,13 +1346,17 @@ impl RecoveryFields {
                     .with_query(primary.clone())
                     .with_reason("exact symbol pivot after hybrid discovery"),
             );
-            let text_query = tokens.get(1).unwrap_or(primary);
+            let text_query = tokens
+                .iter()
+                .find(|token| *token != primary)
+                .unwrap_or(primary);
             // A short query word can identify a file even when it is too weak for text search.
             if text_query == primary
                 && query.contains(char::is_whitespace)
                 && let Some(pivot) = pivot_path
                 && let Some(other) = matches.iter().take(HYBRID_PIVOT_TOP_MATCHES).find(|row| {
                     row.path != pivot
+                        && !crate::path_class::is_test_helper_path(row.path)
                         && path_file_stem(row.path).is_some_and(|stem| {
                             !is_reserved_pivot_keyword(stem)
                                 && extract_code_like_tokens(query).any(|term| term == stem)
@@ -2045,11 +2049,9 @@ fn hybrid_pivot_candidate_tokens(
             .or_insert((score, token));
     };
 
+    // A filename is evidence for read_file, not for a token in the source.
     for matched in matches.iter().take(HYBRID_PIVOT_TOP_MATCHES) {
         let row_boost = if matched.prefers_exact { 2 } else { 0 };
-        if let Some(stem) = path_file_stem(matched.path) {
-            push_token(stem, row_boost);
-        }
         for token in extract_code_like_tokens(matched.excerpt) {
             push_token(token, row_boost + 1);
         }
@@ -2612,13 +2614,13 @@ mod tests {
     #[test]
     fn recovery_hybrid_discovery_exact_pivot_prefers_excerpt_identifier_over_nl_query() {
         let matches = [HybridPivotMatchSource {
-            path: "crates/cli/src/mcp/server/content.rs",
+            path: "crates/cli/src/mcp/server/content_test.rs",
             excerpt: "pub async fn read_match_impl(",
             prefers_exact: true,
         }];
         let recovery = RecoveryFields::hybrid_discovery_exact_pivot(
             "where can I open nearby code for an earlier hit without retyping the path",
-            Some("crates/cli/src/mcp/server/content.rs"),
+            Some(matches[0].path),
             &matches,
         );
         assert_recovery_actionable(&recovery);
@@ -2637,13 +2639,7 @@ mod tests {
             .iter()
             .find(|next| next.tool == "search_text")
             .expect("text pivot");
-        assert!(
-            text.query
-                .as_deref()
-                .is_some_and(|query| query == "read_match_impl" || query == "content"),
-            "text pivot should be a short code-like token, got {:?}",
-            text.query
-        );
+        assert_eq!(text.query.as_deref(), Some("read_match_impl"));
     }
 
     #[test]

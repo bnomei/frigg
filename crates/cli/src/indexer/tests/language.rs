@@ -719,6 +719,16 @@ fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
         "  const local = 1\n",
         "  var counter = local\n",
         "  first = counter\n",
+        "  when debug:\n",
+        "    const hidden = 2\n",
+        "when enabled:\n",
+        "  const\n",
+        "    Public* = 3\n",
+        "elif fallback:\n",
+        "  let defaultValue* = 4\n",
+        "else:\n",
+        "  when other:\n",
+        "    var last* = 5\n",
     );
     let symbols = extract_symbols_from_source(SymbolLanguage::Nim, path, bindings)?;
     assert_eq!(
@@ -729,9 +739,62 @@ fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
             (4, SymbolKind::Static, "first"),
             (4, SymbolKind::Static, "second"),
             (5, SymbolKind::Static, "width"),
+            (14, SymbolKind::Const, "Public"),
+            (16, SymbolKind::Static, "defaultValue"),
+            (19, SymbolKind::Static, "last"),
         ]
     );
 
+    Ok(())
+}
+
+#[test]
+fn symbols_nim_fields_use_individual_names_in_module_types_only() -> FriggResult<()> {
+    let source = r#"type
+  Entry*[T] = ref object of RootObj
+    first*, second {.deprecated.}: T
+    _, `type`*: int
+    callback: proc (arg: int): string
+    details: tuple[inner: int]
+    case active*: bool
+    of true:
+      when windows:
+        handle*: int
+      elif posix: fd: cint
+      else: other: int
+    else: discard
+  Link = ptr object
+    next*: Link
+  Pair = tuple[left, right: int]
+  Values = tuple[int, string]
+  Mode = enum idle, busy
+var global: tuple[part: string]
+proc read(param: Entry[int]): tuple[resultPart: int] =
+  when debug:
+    type Local = object
+      hidden: int
+  let local = param.first
+  discard
+"#;
+    let symbols =
+        extract_symbols_from_source(SymbolLanguage::Nim, Path::new("fields.nim"), source)?;
+    let fields = symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::Field);
+    let names = fields.map(|symbol| {
+        let span = &symbol.span;
+        assert_eq!(&source[span.start_byte..span.end_byte], symbol.name);
+        assert_eq!(span.end_line, span.start_line);
+        assert_eq!(span.end_column, span.start_column + symbol.name.len());
+        symbol.name.as_str()
+    });
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "first", "second", "`type`", "callback", "details", "active", "handle", "fd", "other",
+            "next", "left", "right"
+        ]
+    );
     Ok(())
 }
 

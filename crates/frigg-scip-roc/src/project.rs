@@ -66,7 +66,7 @@ written! {
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum ValueAnswer {
-        Declared { key: Key, is_builtin: bool, scheme: Option<Scheme> },
+        Declared { key: Key, is_builtin: bool, is_derived: bool, scheme: Option<Scheme> },
         Outside,
         Unknown,
     }
@@ -904,6 +904,7 @@ impl Project {
         ValueAnswer::Declared {
             key: declared.key,
             is_builtin: self.files[declared.file as usize].is_builtin,
+            is_derived: value.is_derived,
             scheme: self.scheme(number, value, budget),
         }
     }

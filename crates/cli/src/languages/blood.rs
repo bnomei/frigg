@@ -143,6 +143,46 @@ fn declaration_span(node: Node<'_>) -> SourceSpan {
     span
 }
 
+/// A literal on an extern service operation names a native entry point, not a Blood definition.
+pub(crate) fn blood_native_alias<'a>(
+    source: &'a str,
+    service: &SymbolDefinition,
+    method: &SymbolDefinition,
+) -> Option<&'a str> {
+    if method.span.end_byte > service.span.end_byte || service.path != method.path {
+        return None;
+    }
+    let (header, _) = source
+        .get(service.span.start_byte..method.span.start_byte)?
+        .split_once('{')?;
+    let mut words = header
+        .split_whitespace()
+        .skip_while(|word| matches!(*word, "pub" | "priv" | "shareable"));
+    if words.next() != Some("extern")
+        || words.next() != Some("service")
+        || words.next()? != service.name
+    {
+        return None;
+    }
+    let declaration = source.get(method.span.start_byte..method.span.end_byte)?;
+    let (signature, body) = declaration.split_once('=')?;
+    if written_name(signature, &method.name)? != method.name || signature.contains("//") {
+        return None;
+    }
+    let alias = body
+        .trim()
+        .trim_end_matches(';')
+        .trim_end()
+        .strip_prefix('"')?
+        .strip_suffix('"')?;
+    (!alias.is_empty()
+        && alias.len() <= MAX_NAME_BYTES
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    .then_some(alias)
+}
+
 /// Builds dotted names following `declared_binding` in the Blood compiler's
 /// `compiler/syntax/surface.blood`. Requires `file_symbol_indices` in source order.
 /// Namespaces, impls and tests have no full name.

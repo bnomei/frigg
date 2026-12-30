@@ -47,9 +47,12 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .any(|component| is_non_first_party_boundary_component(component));
     let go_source = normalized.ends_with(".go");
     let python_source = normalized.ends_with(".py") || normalized.ends_with(".pyi");
-    // Python monorepos often put the import package beside pyproject.toml without a src/ root.
-    let python_package =
-        python_source && matches!(components.as_slice(), ["libs" | "packages", _, _, .., _]);
+    // Count the import package, not build scripts directly under its source root.
+    let python_package = python_source
+        && matches!(
+            components.as_slice(),
+            ["libs" | "packages", _, _, .., _] | ["backend", _, .., _]
+        );
     // An outer src/ can contain several packages, each with its own test tree.
     let python_test = python_source
         && (components
@@ -107,6 +110,12 @@ pub(crate) fn is_jvm_test_source(path: &str) -> bool {
         && TEST_ROOT.is_match(path)
 }
 
+/// Test helpers can be ordinary runtime packages. Avoid suggesting them as alternative reads.
+pub(crate) fn is_test_helper_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| matches!(part, "testutil" | "testutils" | "test_helpers"))
+}
+
 fn is_generic_support_component(component: &str) -> bool {
     matches!(
         component,
@@ -155,6 +164,10 @@ mod tests {
         for (path, class) in [
             ("libs/core/messages/history.py", PathClass::Runtime),
             ("packages/api/client/__init__.pyi", PathClass::Runtime),
+            ("backend/api/routers/files.py", PathClass::Runtime),
+            ("backend/api/main.py", PathClass::Runtime),
+            ("backend/api/tests/files.py", PathClass::Support),
+            ("backend/build_wheel.py", PathClass::Project),
             ("libs/core/tests/history.py", PathClass::Support),
             ("libs/core/messages/test_history.py", PathClass::Support),
             ("src/api/tests/data/component.py", PathClass::Support),
