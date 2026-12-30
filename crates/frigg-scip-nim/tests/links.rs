@@ -1199,6 +1199,65 @@ draw(unknown)
 }
 
 #[test]
+fn imported_globals_keep_the_type_of_long_object_constructors() {
+    let settings = format!(
+        r#"type
+  Config* = object
+    hTabCols*: string
+    reqSep*: bool
+  Other* = object
+    hTabCols*: string
+    reqSep*: bool
+var cfg* = Config(
+  hTabCols: "{}", # longer than the retained expression limit
+  reqSep: false)
+"#,
+        "x".repeat(1_024)
+    );
+    let app = "import settings\ncfg.hTabCols = \"short\"\ncfg.reqSep = true\n";
+    let mut files = texts(&[("settings.nim", &settings), ("app.nim", app)]);
+    let before = run(&Nim, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert_eq!(
+        names(&before, "app.nim", 2..).replace("settings.nim/", ""),
+        "2: cfg. Config#hTabCols.\n3: cfg. Config#reqSep."
+    );
+
+    files.insert("settings.nim".into(), settings.replace("Config(", "Other("));
+    let after = run(&Nim, &files, Some(&before));
+    assert_eq!(after.documents, run(&Nim, &files, None).documents);
+    assert_eq!(
+        names(&after, "app.nim", 2..).replace("settings.nim/", ""),
+        "2: cfg. Other#hTabCols.\n3: cfg. Other#reqSep."
+    );
+}
+
+#[test]
+fn long_calls_do_not_guess_a_factory_overload_or_an_ambiguous_object() {
+    let model = "type Config* = object\n  label*: string\n";
+    let settings = format!(
+        r#"import first, second
+proc Build(): first.Config = first.Config()
+proc Build(value: string): int = value.len
+let made* = Build(value = "{text}")
+let ambiguous* = Config(label: "{text}")
+"#,
+        text = "x".repeat(1_024)
+    );
+    let app = "import settings\ndiscard made.label\ndiscard ambiguous.label\n";
+    let run = resolve(&[
+        ("first.nim", model),
+        ("second.nim", model),
+        ("settings.nim", &settings),
+        ("app.nim", app),
+    ]);
+    assert_eq!(
+        names(&run, "app.nim", 2..),
+        "2: settings.nim/made. ?label\n3: settings.nim/ambiguous. ?label"
+    );
+}
+
+#[test]
 fn an_auto_result_can_supply_an_iterator_to_a_generic_overload() {
     let streams = r#"proc words*(path: string): auto =
   result = iterator(): string =

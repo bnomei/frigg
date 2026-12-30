@@ -1306,7 +1306,7 @@ impl FriggMcpServer {
         ) && graph.is_file_of_own_index(repository_id, path)
     }
 
-    /// Goose outlines can start at a modifier and Roc locals at a type annotation.
+    /// A modifier or a type annotation can precede the name in the outline.
     /// Match the indexed name to the same enclosing span in both directions.
     fn function_needs_outline_span(
         graph: &SymbolGraph,
@@ -1314,6 +1314,10 @@ impl FriggMcpServer {
         path: &str,
         kind: &str,
     ) -> bool {
+        if matches!(kind, "getter" | "setter") {
+            return SymbolLanguage::TypeScript.matches_path(Path::new(path))
+                && graph.is_file_of_own_index(repository_id, path);
+        }
         matches!(kind, "function" | "method" | "static_method")
             && matches!(
                 (SymbolLanguage::from_path(Path::new(path)), kind),
@@ -1342,8 +1346,10 @@ impl FriggMcpServer {
                 && matches!(target.kind.as_str(), "method" | "static_method"))
             || matches!(
                 (symbol.kind, target.kind.as_str()),
-                (SymbolKind::Method, "static_method" | "constructor")
-                    | (SymbolKind::Class, "interface")
+                (
+                    SymbolKind::Method,
+                    "static_method" | "constructor" | "getter" | "setter"
+                ) | (SymbolKind::Class, "interface")
                     | (SymbolKind::PhpTrait, "trait")
                     | (SymbolKind::PhpEnum, "enum")
                     | (
@@ -1945,6 +1951,20 @@ impl FriggMcpServer {
                 && method.kind == "method"
             {
                 return at_name;
+            }
+            // An accessor's outline starts at `get` or `set`. Its name is the first
+            // definition inside that span, not necessarily the first one on the line.
+            let span = &target_symbol.span;
+            let range = (span.start_line, span.start_column)..=(span.end_line, span.end_column);
+            if let Some(site) = graph
+                .precise_definitions_in(repository_id, &file, range)
+                .next()
+                && let Some(accessor) = graph.precise_symbol(repository_id, &site.symbol)
+                && matches!(accessor.kind.as_str(), "getter" | "setter")
+                && Self::annotated_outline(corpus, graph, &accessor, &site)
+                    .is_some_and(|owner| owner.stable_id == target_symbol.stable_id)
+            {
+                return vec![accessor];
             }
         }
         // The dotted view name and zero-width component alias denote the same template.

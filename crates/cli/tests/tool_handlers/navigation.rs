@@ -2687,6 +2687,51 @@ async fn navigation_unsupported_source_requires_a_precise_link_not_a_namesake() 
             .0;
         assert!(hits.matches.iter().any(|hit| hit.line == 1));
         assert!(hits.matches.iter().all(|hit| hit.path == path));
+        if symbol.is_none() {
+            let target = hits
+                .matches
+                .iter()
+                .find(|hit| hit.line == 2)
+                .and_then(|hit| hit.target_ref.clone())
+                .expect("unlinked call target");
+            let copied = server
+                .go_to_definition(Parameters(GoToDefinitionParams {
+                    target: Some(target.clone()),
+                    ..Default::default()
+                }))
+                .await
+                .expect("a text hit is a valid input")
+                .0;
+            assert!(copied.matches.is_empty() && !copied.completeness.complete);
+            let wider = copied
+                .recovery
+                .next_actions
+                .into_iter()
+                .find_map(|action| match action.target {
+                    NextActionTarget::SearchText(params) if params.path_regex.is_none() => {
+                        Some(params)
+                    }
+                    _ => None,
+                })
+                .expect("repository-wide fallback");
+            assert_eq!(wider.repository_id.as_ref(), Some(&repository_id));
+            let mentions = server
+                .search_text(Parameters(wider))
+                .await
+                .expect("text fallback")
+                .0;
+            assert!(mentions.matches.iter().any(|hit| hit.path == "cli.lua"));
+            let refs = server
+                .find_references(Parameters(FindReferencesParams {
+                    target: Some(target),
+                    ..Default::default()
+                }))
+                .await
+                .expect("unlinked references should stay unresolved")
+                .0;
+            assert_eq!(refs.mode, NavigationMode::HeuristicNoPrecise);
+            assert!(refs.matches.is_empty() && !refs.completeness.complete);
+        }
     }
 
     for (location, expected) in [(Some((path, 3, 2)), path), (None, "cli.lua")] {

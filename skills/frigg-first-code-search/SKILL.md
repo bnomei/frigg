@@ -69,7 +69,7 @@ Both `glob='Cargo.toml'` and `glob='**/Cargo.toml'` match root and nested manife
 ## Trace a failure or unfamiliar feature
 
 1. Start from an exact message, test name, route or stack frame. If you have only the behavior, use hybrid discovery. **BAD: hybrid -> grep**. Choose the strongest relevant hit and follow `next_actions[].tool` with its exact `arguments`. A natural-language question is rarely a symbol name.
-2. For several independent clues, `search_batch` runs 2–8 probes. The fixed `reciprocal_rank_fusion` merge favors consensus across probes. A high score says where to look. Read each `probe_summary` before deciding which clue matched. A dependent step such as resolving a selected hit needs a separate call.
+2. Give `search_batch` 2–8 independent probes, each with its own `id`, `kind` and `query`: `{"probes":[{"id":"msg","kind":"text","query":"cache full"},{"id":"fn","kind":"symbol","query":"evict"}]}`. The `reciprocal_rank_fusion` merge favors consensus. Read each `probe_summary` before deciding which clue matched.
 3. Check the body, caller and condition that connect the symptom to the behavior. When hits are implementations but you need the contract, follow the base type or search for the shared method in the core package. For a generated name, inspect its configuration, schema or registration site before assuming an external dependency.
 4. If the first result is a test, use it to find the runtime entry point. Compare `path_class=runtime` with the unrestricted package paths before excluding anything: a path class is a heuristic. For coverage, look separately in tests and fixtures.
 
@@ -77,7 +77,7 @@ Both `glob='Cargo.toml'` and `glob='**/Cargo.toml'` match root and nested manife
 
 ## Check impact before editing
 
-Select the declaration by path, kind and owner. Prefer its `target_ref` over a bare name, especially for overloads. If using coordinates, supply the token’s line and column. Check `ambiguous_location` and `location_warning` before trusting a line-only lookup. Resolve ambiguity before following the graph.
+Select the declaration by path, kind and owner. Prefer its `target_ref` over a bare name. Outlines can omit fields and locals. Find a specific occurrence with `search_text` and `word=true`. If `explore` or `search_structural` gives no `target_ref`, pass the file `path` and the name’s 1-based `line` and byte `column` to `go_to_definition`. Check `ambiguous_location` and `location_warning` before trusting a line-only lookup.
 
 - For a broad change use `impact_bundle(target=...)`. In `sections`, distinguish whether the section ran, how trustworthy it is and whether it is complete. An unresolved target can leave every section unrun. Follow each relevant `proof_targets[].action_id` to its `next_actions` entry.
 - For one relationship use the corresponding navigation tool directly. Pass `include_definition=false` to count other references. If `incoming_calls` is empty, check `find_references` for callbacks passed to schedulers and handlers registered elsewhere.

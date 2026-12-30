@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
     Body, Branch, Declared, Field, Generic, Ident, Item, Keyword, Pointer, RoutineKind, TypeCode,
-    What, excludes, is_certain, name_of,
+    ValueCode, What, excludes, is_certain, name_of,
 };
 use crate::lower::MAX_CODE;
 use crate::overloads::{has_parameter, wanted};
@@ -1248,12 +1248,30 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Infer a type by reparsing a retained initializer or routine.
+    /// Infer a type from a retained initializer or routine.
     pub(crate) fn type_from_code(&mut self, item: &Item, decl: &'p Decl) -> Option<Ty> {
         let mut ty = match (&item.what, &decl.meaning) {
-            (What::Variable { code, .. }, _) => {
-                self.read_code("let x = ", code.as_ref()?, &[], &[])?
-            }
+            (What::Variable { code, .. }, _) => match code.as_ref()? {
+                ValueCode::Expression(code) => self.read_code("let x = ", code, &[], &[])?,
+                ValueCode::Constructor(name) => {
+                    let found = self.candidates(*name, false);
+                    let [(_, object)] = found.all.as_slice() else {
+                        return None;
+                    };
+                    if found.is_late
+                        || found.is_open
+                        || !found.maybe.is_empty()
+                        || object.is_generic
+                        || !matches!(object.meaning, Meaning::Type(Nominal::Object { .. }))
+                    {
+                        return None;
+                    }
+                    Ty::Named {
+                        id: object.id,
+                        arguments: Arc::default(),
+                    }
+                }
+            },
             // Bundled bodies preserve template injections, not result expressions.
             (What::Routine(_), _) if decl.is_library => return None,
             (What::Routine(routine), Meaning::Routine(known)) => {

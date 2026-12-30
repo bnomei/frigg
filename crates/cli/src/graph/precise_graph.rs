@@ -133,6 +133,21 @@ impl SymbolGraph {
             .collect()
     }
 
+    fn references_at<'g>(
+        &'g self,
+        repository_id: &str,
+        path: &'g str,
+        range: PreciseRange,
+    ) -> impl Iterator<Item = (&'g PreciseRepository, StoredOccurrence)> + 'g {
+        let start = (range.start_line, range.start_column);
+        self.occurrences_in_range(repository_id, path, start..=start)
+            .filter(move |(_, name)| {
+                !is_definition(name.roles)
+                    && name.end_line as usize + 1 == range.end_line
+                    && name.end_column as usize + 1 == range.end_column
+            })
+    }
+
     /// A single name can reference both a class and a constructor. Inspect every kind
     /// at the exact range without allocating records or scanning the whole file.
     pub(crate) fn precise_reference_kinds_at<'g>(
@@ -141,18 +156,36 @@ impl SymbolGraph {
         path: &'g str,
         range: PreciseRange,
     ) -> impl Iterator<Item = &'g str> + 'g {
-        let start = (range.start_line, range.start_column);
-        self.occurrences_in_range(repository_id, path, start..=start)
-            .filter_map(move |(precise, name)| {
-                if is_definition(name.roles)
-                    || name.end_line as usize + 1 != range.end_line
-                    || name.end_column as usize + 1 != range.end_column
-                {
-                    return None;
-                }
+        self.references_at(repository_id, path, range)
+            .filter_map(|(precise, name)| {
                 let labels = precise.symbol_labels[name.symbol as usize]?;
                 Some(precise.labels.get(labels.kind))
             })
+    }
+
+    /// A contextual accessor defines a local body and references the contract at
+    /// the same name. Never pick one of several compatible union properties.
+    pub(crate) fn typescript_accessor_property(
+        &self,
+        body: &PreciseSymbolRecord,
+    ) -> Option<PreciseSymbolRecord> {
+        if !matches!(body.kind.as_str(), "getter" | "setter") {
+            return None;
+        }
+        let id = &body.repository_id;
+        let path = local_symbol_file(&body.symbol)?;
+        if !SymbolLanguage::TypeScript.matches_path(Path::new(path))
+            || !self.is_file_of_own_index(id, path)
+        {
+            return None;
+        }
+        let site = self.precise_definition_occurrence_for_symbol(id, &body.symbol)?;
+        let mut properties = self
+            .references_at(id, path, site.range)
+            .filter_map(|(precise, name)| precise.symbol_record(id, name.symbol))
+            .filter(|other| other.kind == "property" && other.display_name == body.display_name);
+        let property = properties.next()?;
+        properties.next().is_none().then_some(property)
     }
 
     /// Zero-based, half-open byte ranges of names on a one-based line.

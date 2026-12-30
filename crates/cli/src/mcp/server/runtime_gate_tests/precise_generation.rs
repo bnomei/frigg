@@ -6530,6 +6530,112 @@ export function run(other: any) {
 }
 
 #[test]
+fn typescript_contextual_accessor_calls_belong_to_the_selected_body() {
+    use crate::mcp::types::SearchTextParams;
+
+    let source = "interface Box { value: number }
+function read() { return 1 }
+function write(n: number) {}
+export function make(): Box {
+  return { get value() { return read() }, set value(n: number) { write(n) } }
+}";
+    let usage = "import { make } from './box'\nmake().value;";
+    with_indexed_files(&[("box.ts", source), ("use.ts", usage)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let symbols = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "value".into(),
+                ..Default::default()
+            })))
+            .expect("property and accessor outlines")
+            .0;
+        for (query, outline, expected) in [
+            ("value:", Some("value:"), None),
+            ("value()", Some("get value"), Some("read")),
+            ("value(n", Some("set value"), Some("write")),
+            ("value;", None, None),
+        ] {
+            let hits = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: query.into(),
+                    ..Default::default()
+                })))
+                .expect("search for the property")
+                .0;
+            let hit = &hits.matches[0];
+            let text = hit.target_ref.clone().expect("coordinate target");
+            let mut targets = vec![None, Some(text)];
+            if let Some(start) = outline {
+                let column = column_of(source, hit.line, start);
+                let symbol = symbols
+                    .matches
+                    .iter()
+                    .find(|row| row.line == hit.line && row.column == Some(column))
+                    .expect("selected outline");
+                targets.push(Some(symbol.target_ref.clone().expect("outline target")));
+                if let Some(callee) = expected {
+                    let incoming = runtime
+                        .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                            symbol: Some(callee.into()),
+                            ..Default::default()
+                        })))
+                        .expect("accessor caller")
+                        .0;
+                    assert_eq!(incoming.matches.len(), 1);
+                    assert_eq!(
+                        incoming.matches[0].source_stable_symbol_id,
+                        symbol.stable_symbol_id
+                    );
+                }
+            }
+            for target in targets {
+                let path = target.is_none().then(|| hit.path.clone());
+                let line = target.is_none().then_some(hit.line);
+                let column = target.is_none().then_some(hit.column);
+                let references = runtime
+                    .block_on(server.find_references(Parameters(FindReferencesParams {
+                        path: path.clone(),
+                        line,
+                        column,
+                        target: target.clone(),
+                        include_definition: Some(false),
+                        ..Default::default()
+                    })))
+                    .expect("contract references")
+                    .0;
+                assert_eq!(references.mode, NavigationMode::Precise);
+                assert!(references.completeness.complete);
+                let sites = references
+                    .matches
+                    .iter()
+                    .map(|row| (row.path.as_str(), row.line, row.column));
+                assert_eq!(
+                    sites.collect::<Vec<_>>(),
+                    [
+                        ("box.ts", 5, column_of(source, 5, "value()")),
+                        ("box.ts", 5, column_of(source, 5, "value(n")),
+                        ("use.ts", 2, column_of(usage, 2, "value")),
+                    ],
+                    "{query}: {target:?}"
+                );
+                let calls = runtime
+                    .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                        path,
+                        line,
+                        column,
+                        target,
+                        ..Default::default()
+                    })))
+                    .expect("accessor calls")
+                    .0;
+                let callees = calls.matches.iter().map(|call| call.target_symbol.as_str());
+                assert!(callees.eq(expected), "{query}: {:?}", calls.matches);
+            }
+        }
+    });
+}
+
+#[test]
 fn typescript_method_and_destructured_binding_keep_distinct_callers() {
     let source = concat!(
         "interface Registry { mount(): void; }\n",

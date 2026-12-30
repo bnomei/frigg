@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
     At, Body, Branch, Choice, Export, Facts, Field, Generic, Ident, Import, Include, Item, Keyword,
-    Parameter, Pointer, Routine, RoutineKind, TupleField, TypeCode, What, name_of,
+    Parameter, Pointer, Routine, RoutineKind, TupleField, TypeCode, ValueCode, What, name_of,
 };
 use crate::library::PLACE;
 use crate::syntax::{Kind, NodeExt, normalized, parse};
@@ -807,6 +807,35 @@ impl<'a> Lower<'a> {
         names.map(|name| Name::of(&name)).collect()
     }
 
+    fn value_code(&self, value: Node<'_>) -> Option<ValueCode> {
+        if value.byte_range().len() <= MAX_CODE {
+            return Some(ValueCode::Expression(value.text(self.text).into()));
+        }
+        // Keep just the name for object syntax. Dropping ordinary arguments
+        // and replaying `f()` could select an unrelated factory overload.
+        if value.k() != Kind::Call || value.has_error() {
+            return None;
+        }
+        let head = value.field("function")?;
+        let args = value.part(Kind::Arguments)?;
+        if !head.is_name()
+            || head.byte_range().len() > MAX_CODE
+            || !args.text(self.text).starts_with('(')
+        {
+            return None;
+        }
+        let mut fields = args.parts().peekable();
+        fields.peek()?;
+        let is_field = |field: Node<'_>| {
+            self.budget.spend(1)
+                && field.k() == Kind::Colon
+                && field.field("left").is_some_and(NodeExt::is_name)
+        };
+        fields
+            .all(is_field)
+            .then(|| ValueCode::Constructor(name_of(head.text(self.text))))
+    }
+
     fn variables(&mut self, section: Node<'_>, keyword: Keyword, items: &mut Vec<Item>) {
         for node in section.parts().filter(|part| part.k() == Kind::Variable) {
             let value = node.field("value");
@@ -819,11 +848,15 @@ impl<'a> Lower<'a> {
                 }
                 _ => literal_type(value?, self.text),
             });
-            let code = value.filter(|value| ty.is_none() && value.byte_range().len() <= MAX_CODE);
-            let code = code.map(|value| Box::<str>::from(value.text(self.text)));
+            let code = value
+                .filter(|_| ty.is_none())
+                .and_then(|value| self.value_code(value));
             if let Some(names) = node.part(Kind::Symbols) {
                 // Each binding duplicates the type or initializer in project facts.
-                let code_length = code.as_ref().map_or(0, |code| 2 * code.len());
+                let code_length = match &code {
+                    Some(ValueCode::Expression(code)) => 2 * code.len(),
+                    _ => 0,
+                };
                 let mut copied = 0;
                 self.variable_names(names, &mut Vec::new(), &mut |lower, name, path| {
                     if !lower.copy(copied) {

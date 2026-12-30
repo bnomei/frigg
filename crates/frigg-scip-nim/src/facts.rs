@@ -148,12 +148,18 @@ stored! {
     }
 
     #[derive(Debug, Clone, PartialEq)]
+    pub(crate) enum ValueCode {
+        Expression(Box<str>),
+        /// Head of a long `T(field: value, ...)` call, not yet resolved to a type.
+        Constructor(Name),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
     pub(crate) enum What {
         Variable {
             keyword: Keyword,
             ty: Option<TypeCode>,
-            /// Short initializer retained for type inference.
-            code: Option<Box<str>>,
+            code: Option<ValueCode>,
             /// Tuple destructuring indices, outermost first.
             path: Vec<u32>,
         },

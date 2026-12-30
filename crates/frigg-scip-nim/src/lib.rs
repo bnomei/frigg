@@ -59,7 +59,7 @@ pub struct Nim;
 
 impl Language for Nim {
     const NAME: &'static str = "nim";
-    const VERSION: u64 = 20;
+    const VERSION: u64 = 21;
 
     type Facts = Facts;
     type Project = Project;

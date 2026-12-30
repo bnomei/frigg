@@ -473,6 +473,85 @@ end
 }
 
 #[test]
+fn assigning_a_same_named_local_keeps_the_field_and_its_value_distinct() {
+    let text = "\
+local function new_value() return {} end
+local function fill(flag)
+  local secondaries
+  if flag then secondaries = {} end
+  local value = new_value()
+  if secondaries then
+    value.secondaries = secondaries
+    table.insert(secondaries, value)
+    secondaries.used = true
+    print(value.secondaries.used)
+  end
+end
+";
+    let path = "main.lua";
+    let run = resolve(&[(path, text)]);
+    assert_eq!(
+        field_references(&run, path, 3),
+        [
+            (path, 4, 16),
+            (path, 6, 6),
+            (path, 7, 25),
+            (path, 8, 18),
+            (path, 9, 5),
+        ]
+    );
+    assert_eq!(
+        field_references(&run, path, 5),
+        [(path, 7, 5), (path, 8, 31), (path, 10, 11)]
+    );
+    assert_eq!(field_references(&run, path, 7), [(path, 10, 17)]);
+    assert_eq!(field_references(&run, path, 9), [(path, 10, 29)]);
+}
+
+#[test]
+fn data_writes_preserve_module_exports_methods_and_field_aliases() {
+    let source = "\
+local M = {}
+local defaults = {}
+local function run() end
+local item = {}
+item.defaults = defaults
+M.defaults = defaults
+M.run = run
+item.run = run
+return M
+";
+    let main = "\
+local source = require 'source'
+local copy = {}
+copy.defaults = source.defaults
+source.run(copy.defaults)
+";
+    let run = resolve(&[("source.lua", source), ("main.lua", main)]);
+    assert_eq!(
+        field_references(&run, "source.lua", 2),
+        [
+            ("main.lua", 3, 6),
+            ("main.lua", 3, 24),
+            ("main.lua", 4, 17),
+            ("source.lua", 5, 17),
+            ("source.lua", 6, 3),
+            ("source.lua", 6, 14),
+        ]
+    );
+    assert_eq!(
+        field_references(&run, "source.lua", 3),
+        [
+            ("main.lua", 4, 8),
+            ("source.lua", 7, 3),
+            ("source.lua", 7, 9),
+            ("source.lua", 8, 6),
+            ("source.lua", 8, 12),
+        ]
+    );
+}
+
+#[test]
 fn a_typed_table_key_is_not_a_reexport_of_its_value() {
     let run = resolve(&[
         (

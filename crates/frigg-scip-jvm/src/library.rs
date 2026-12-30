@@ -31,6 +31,7 @@ pub(crate) const FILES: &[(&str, &str)] = files![
     "androidx/lifecycle.kt",
     "androidx/lifecycle/compose.kt",
     "androidx/preference.java",
+    "androidx/room3.kt",
     "java/io.java",
     "java/lang.java",
     "java/lang/annotation.java",

@@ -204,9 +204,6 @@ impl<'p> Eval<'p> {
         for id in 0..self.facts.exprs.len() as ExprId {
             self.eval(id);
         }
-        for id in 0..self.facts.sets.len() as u32 {
-            self.set(id);
-        }
         for class in &self.facts.classes {
             let mut parents = Parents::NOTHING;
             for ty in &self.facts.type_lists[class.parents.range()] {
@@ -230,6 +227,10 @@ impl<'p> Eval<'p> {
             None if self.facts.is_old_module => Vals::one(Val::globals(self.id)),
             None => Vals::NOTHING,
         };
+        let module = export.single();
+        for id in 0..self.facts.sets.len() as u32 {
+            self.set(id, module);
+        }
         let mut children = std::mem::take(&mut self.out.children);
         let mut held = Gathered::default();
         let mut global_fields = Gathered::default();
@@ -1957,7 +1958,7 @@ impl<'p> Eval<'p> {
         }
     }
 
-    fn set(&mut self, id: u32) {
+    fn set(&mut self, id: u32, export: Option<Val>) {
         let set = self.facts.sets[id as usize];
         let value_expr = self.facts.exprs[set.value as usize];
         let mut value = self.eval(set.value);
@@ -2009,7 +2010,8 @@ impl<'p> Eval<'p> {
         };
         let is_function = function.is_some();
         let takes_self = function.is_some_and(|function| function.takes_self);
-        let expected = match self.facts.exprs[set.table as usize] {
+        let table_expr = self.facts.exprs[set.table as usize];
+        let expected = match table_expr {
             Expr::Table(id) if set.kind == SetKind::Key => self.facts.tables[id as usize].expected,
             _ => NONE,
         };
@@ -2024,6 +2026,18 @@ impl<'p> Eval<'p> {
             None => match self.alias(value_expr, set.name, value, 0) {
                 // In `{ f = f }`, only the value names the local function.
                 Some(Target::Local(..)) if set.kind == SetKind::Key && is_function => None,
+                // A data write `item.x = x` does not rename the field after the local.
+                // Keep module exports, attached functions and aliases through `other.x`.
+                Some(Target::Local(file, local))
+                    if set.kind == SetKind::Assigned
+                        && !is_function
+                        && matches!(table_expr, Expr::Local(_))
+                        && file == self.id
+                        && value_expr == Expr::Local(local)
+                        && export.is_none_or(|owner| tables.single() != Some(owner)) =>
+                {
+                    None
+                }
                 alias => alias,
             },
             Some(expr) => self

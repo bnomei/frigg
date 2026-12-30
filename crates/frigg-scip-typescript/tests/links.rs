@@ -1178,6 +1178,28 @@ texts.push({ kind: 'text', value: '' }); // value = Word#value.
 }
 
 #[test]
+fn contextual_accessors_define_separate_bodies_beside_the_contract() {
+    links(&[(
+        "view.ts",
+        "\
+export interface View { readonly label: string; value: string; reset(): void; format(): string }
+export function make(): View {
+  function format() { return 'text' }
+  return {
+    get label() { return format() }, // label = View#label. & local 0, format = make().format().
+    get value() { return '' }, // value = View#value. & local 1
+    set value(next: string) {}, // value = View#value. & local 2
+    reset() {}, // reset = View#reset().
+    format,
+  }
+}
+make().label; // label = View#label.
+make().value; // value = View#value.
+",
+    )]);
+}
+
+#[test]
 fn object_keys_keep_every_union_member_not_missing_a_required_key() {
     links(&[
         ("types.ts", "\

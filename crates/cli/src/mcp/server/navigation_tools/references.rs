@@ -694,6 +694,11 @@ impl FriggMcpServer {
                 let resolved_target = match resolved_target {
                     Ok(resolved_target) => resolved_target,
                     Err((mut direct_precise_target, source)) => {
+                    if let Some(property) = direct_precise_target.graph
+                        .typescript_accessor_property(&direct_precise_target.precise_target)
+                    {
+                        direct_precise_target.precise_target = property;
+                    }
                     direct_precise_target.coverage_mode = covered(direct_precise_target.coverage_mode);
                     resolution_source = Some(source.to_owned());
                     selected_precise_symbol =
@@ -995,7 +1000,11 @@ impl FriggMcpServer {
                 precise_artifacts_failed = target_precise_stats.artifacts_failed;
                 precise_artifacts_failed_bytes = target_precise_stats.artifacts_failed_bytes;
 
-                let precise_target = precise_targets.into_iter().next();
+                // Keep the selected outline for follow-ups, but count and qualify
+                // references against the property, not the accessor's local body.
+                let precise_target = precise_targets.into_iter().next().map(|selected| {
+                    graph.typescript_accessor_property(&selected).unwrap_or(selected)
+                });
                 if let Some(precise_target) = &precise_target {
                     selected_precise_symbol = Some(precise_target.symbol.clone());
                 }

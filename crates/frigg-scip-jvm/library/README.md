@@ -21,6 +21,7 @@ there is one.
 | `kotlinx`, except for `test.kt` | `kotlinx-coroutines-core` 1.9.0 |
 | `kotlinx/test.kt` | `kotlinx-coroutines-test` 1.10.2 |
 | `androidx/fragment`, `androidx/preference.java` | AndroidX `fragment` 1.8.7 and `preference` 1.2.1 |
+| `androidx/room3.kt` | AndroidX `room3-runtime-jvm` 3.0.3 |
 | `rikka` | RikkaX `core-ktx` 1.4.1 and `recyclerview-adapter` 1.3.0 |
 
 `androidx/activity.kt` and `android/app.java` model the ancestry of
@@ -59,6 +60,8 @@ that takes an optional `LifecycleOwner`.
 `androidx/hilt/lifecycle/viewmodel/compose.kt` describes the assisted-creation overload of
 [`hiltViewModel`](https://developer.android.com/reference/kotlin/androidx/hilt/lifecycle/viewmodel/compose/hiltViewModel.composable)
 so its callback receives the specified factory type.
+`androidx/room3.kt` gives `withReadTransaction` and `withWriteTransaction` blocks their
+`TransactionScope` receiver so lookup can distinguish its members from imported properties.
 
 `kotlin/numbers.kt` and `kotlin/builtin.kt` describe what the language builds in, for which there are no
 such classes.

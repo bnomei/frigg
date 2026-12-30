@@ -1179,23 +1179,35 @@ impl FriggMcpServer {
             "Frigg cannot outline this file type and found no precise link for the name here."
                 .to_owned(),
         );
-        recovery.set_next_actions([canonical_next_action(
-            "search-name-in-source",
-            NextActionRole::VerifyExact,
-            0,
-            NextActionTarget::SearchText(SearchTextParams {
-                query: selection.symbol_query.clone(),
-                repository_id: Some(corpus.repository_id.clone()),
-                path_regex: Some(format!("^{}$", regex::escape(&file))),
-                word: selection
-                    .symbol_query
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_')
-                    .then_some(true),
-                ..Default::default()
-            }),
-            "look for a local declaration in the source file",
-        )]);
+        let search = SearchTextParams {
+            query: selection.symbol_query.clone(),
+            repository_id: Some(corpus.repository_id.clone()),
+            word: selection
+                .symbol_query
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_')
+                .then_some(true),
+            ..Default::default()
+        };
+        recovery.set_next_actions([
+            canonical_next_action(
+                "search-name-in-source",
+                NextActionRole::VerifyExact,
+                0,
+                NextActionTarget::SearchText(SearchTextParams {
+                    path_regex: Some(format!("^{}$", regex::escape(&file))),
+                    ..search.clone()
+                }),
+                "look for a local declaration in the source file",
+            ),
+            canonical_next_action(
+                "search-name-in-repository",
+                NextActionRole::VerifyExact,
+                1,
+                NextActionTarget::SearchText(search),
+                "check other files for declarations or bindings with the same spelling",
+            ),
+        ]);
     }
 
     fn declarations_of(definitions: GoToDefinitionResponse) -> FindDeclarationsResponse {

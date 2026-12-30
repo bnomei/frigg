@@ -308,7 +308,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 .iter()
                 .fold(ty.clone(), |ty, position| self.part(&ty, *position));
             if let Some((_, decl)) = self.item(name) {
-                // Long initializers are omitted from project facts.
+                // Full source can refine initializers omitted from project facts.
                 if matches!(&decl.meaning, Meaning::Value { ty: known, .. } if known.is_unknown())
                     || matches!(ty, Ty::Tuple(_))
                 {

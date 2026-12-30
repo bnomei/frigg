@@ -306,8 +306,12 @@ impl Resolver<'_, '_, '_, '_> {
         }
         let sym = self.checker.symbol_of(at);
         let first = self.checker.decls(sym)[0];
+        Some(self.local_target(first))
+    }
+
+    fn local_target(&mut self, at: At) -> Target {
         let next = self.locals.len() as u32;
-        Some(Target::Local(*self.locals.entry(first).or_insert(next)))
+        Target::Local(*self.locals.entry(at).or_insert(next))
     }
 
     fn declaration(&mut self, span: Range<usize>, at: At) {
@@ -319,6 +323,11 @@ impl Resolver<'_, '_, '_, '_> {
         let Some(target) = self.target(at) else {
             return self.out.open(span);
         };
+        self.define(span, at, target);
+    }
+
+    fn define(&mut self, span: Range<usize>, at: At, target: Target) {
+        let decl = self.checker.decl(at);
         let is_callback = decl.has(flags::RETURNED_WRAPPER) && matches!(target, Target::Symbol(_));
         let implements = self.implements(at);
         let is_value = matches!(
@@ -446,7 +455,17 @@ impl Resolver<'_, '_, '_, '_> {
             object.has(flags::ATTRIBUTES)
         });
         match self.expected_member(at) {
-            Some(Members::Found(decls)) if !decls.contains(&at) => self.decls(span, &decls),
+            Some(Members::Found(decls)) if !decls.contains(&at) => {
+                self.decls(span.clone(), &decls);
+                // Reads name the contract property, but each accessor body has
+                // its own definition. A project property key would merge get/set.
+                if matches!(decl.kind, DeclKind::Getter | DeclKind::Setter)
+                    && decl.has(flags::HAS_BODY)
+                {
+                    let body = self.local_target(at);
+                    self.define(span, at, body);
+                }
+            }
             Some(Members::Outside) if is_attribute => self.outside(span),
             Some(Members::Unknown) if is_attribute => self.unknown(span, decl.name),
             expected => {

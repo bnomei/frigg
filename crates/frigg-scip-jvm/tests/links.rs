@@ -1062,6 +1062,48 @@ class Worker {
 }
 
 #[test]
+fn room_transactions_keep_an_imported_lazy_database_and_distinct_dao_calls() {
+    let schema = "package app
+import androidx.room3.RoomDatabase
+class Visit { interface Dao { suspend fun insert§visits(vararg rows: Visit) } }
+class Event { interface Dao { suspend fun insert§events(vararg rows: Event) } }
+interface Log { suspend fun insert§log(row: String) }
+abstract class Store : RoomDatabase() {
+  abstract fun visits§getVisits(): Visit.Dao
+  abstract fun events§getEvents(): Event.Dao
+  abstract fun log§getLog(): Log
+}
+object Provider {
+  private var factory: (() -> Store)? = null
+  internal val database§db by lazy { checkNotNull(factory) { \"not ready\" }.invoke() }
+}";
+    let use_store = "package app
+import androidx.room3.PooledConnection
+import androidx.room3.withReadTransaction
+import androidx.room3.withWriteTransaction
+import app.Provider.database
+fun PooledConnection.audit§audit() {}
+object Writer {
+  suspend fun write(visits: List<Visit>, events: List<Event>, other: Other) {
+    database§db.withWriteTransaction§- {
+      audit§audit()
+      database§db.visits§getVisits().insert§visits(*visits.toTypedArray())
+      database§db.events§getEvents().insert§events(*events.toTypedArray())
+      database§db.log§getLog().insert§log(\"done\")
+    }
+    database§db.withReadTransaction§- { database§db.visits§getVisits() }
+    other.withWriteTransaction§own { database§other }
+    unknown().withWriteTransaction { database§? }
+  }
+}
+class Other {
+  val database§other = 1
+  fun withWriteTransaction§own(block: Other.() -> Unit) { block() }
+}";
+    check(&[("app/Store.kt", schema), ("app/Writer.kt", use_store)]);
+}
+
+#[test]
 fn component_activity_resolves_package_functions_inside_nested_lambdas() {
     let ui = "package app
 import androidx.compose.runtime.Composable

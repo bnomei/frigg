@@ -516,9 +516,26 @@ impl FriggMcpServer {
                         ..resolved
                     });
                 }
-                if let Some((_, name)) = member {
+                // Without an outline or a precise link, retain the spelling for text
+                // recovery. A same-named symbol in another file is not a binding.
+                let unlinked_name = || {
+                    if anchor.stable_symbol_id.is_some()
+                        || !Self::unsupported_navigation_source(&anchor.path)
+                    {
+                        return None;
+                    }
+                    let text = snapshot.line_text(anchor.line)?;
+                    let offset = anchor.column?.checked_sub(1)?;
+                    let byte = *text.as_bytes().get(offset)?;
+                    (byte.is_ascii_alphanumeric() || byte == b'_')
+                        .then(|| Self::identifier_token_around_offset(text, offset))?
+                };
+                if let Some(name) = member
+                    .map(|(_, name)| name.to_owned())
+                    .or_else(unlinked_name)
+                {
                     return Ok(ResolvedNavigationTarget {
-                        symbol_query: name.to_owned(),
+                        symbol_query: name,
                         selection: NavigationTargetSelection::Unresolved(None),
                         resolution_source: "result_match",
                         precise_graph,

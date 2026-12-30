@@ -1277,10 +1277,10 @@ impl FriggMcpServer {
                         repository_id: Some(corpus.repository_id.clone()),
                         ..Default::default()
                     }),
-                    "check for a local declaration omitted from the outline",
+                    "check for a field or local declaration omitted from the outline",
                 ));
                 response.recovery.correction_hint = Some(
-                    "Outlines can omit locals. Try go_to_definition with symbol, then pass its target_ref as target to impact_bundle.".to_owned(),
+                    "Outlines can omit fields and locals. Try go_to_definition with symbol. For a shared name, use search_text with word=true and follow the intended occurrence’s target_ref.".to_owned(),
                 );
             }
             crate::mcp::routing_stats::record_zero_hit();
