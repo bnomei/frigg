@@ -880,7 +880,7 @@ impl Parse<'_> {
             end: last.position,
             totals,
         };
-        let parent = self
+        let tree = self
             .arena
             .push_parent(parent, trees.iter().map(|node| node.tree));
         self.scratch.extras.clear();
@@ -891,8 +891,7 @@ impl Parse<'_> {
                 .extend(extras.iter().map(|node| node.tree));
             self.count_work(self.scratch.extras.len());
         }
-        self.stack.truncate(run.base);
-        self.stack.push(self.arena, 0, parent, state);
+        self.stack.reduce(run.base, tree, state, parent);
         for &extra in &self.scratch.extras {
             self.stack.push(self.arena, 0, extra, state);
         }

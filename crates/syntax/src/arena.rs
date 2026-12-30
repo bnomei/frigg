@@ -109,6 +109,13 @@ pub(crate) struct Totals {
 }
 
 impl Totals {
+    /// Stack progress includes hidden nodes that hold skipped tokens.
+    #[inline]
+    pub(crate) fn with_root(mut self, symbol: Symbol, flags: u16) -> Self {
+        self.node_count += u32::from(flags & VISIBLE != 0 || symbol == BUILTIN_SYM_ERROR_REPEAT);
+        self
+    }
+
     #[inline]
     pub(crate) fn plus(self, other: Self) -> Self {
         Self {
@@ -307,8 +314,7 @@ impl Arena {
         }
     }
 
-    /// What the node adds to a stack. The node count measures progress, so it includes the hidden
-    /// nodes that hold skipped tokens.
+    /// What the node and its descendants add to a stack.
     #[inline]
     pub(crate) fn totals(&self, node: NodeId) -> Totals {
         let flags = self.flags(node);
@@ -318,12 +324,12 @@ impl Arena {
                 ..Totals::default()
             };
         }
-        let counts = flags & VISIBLE != 0 || self.symbol(node) == BUILTIN_SYM_ERROR_REPEAT;
         Totals {
             error_cost: self.error_cost(node),
-            node_count: self.visible_descendants(node) + u32::from(counts),
+            node_count: self.visible_descendants(node),
             dynamic_precedence: self.dynamic_precedence(node),
         }
+        .with_root(self.symbol(node), flags)
     }
 
     pub(crate) fn optional_totals(&self, node: NodeId) -> Totals {

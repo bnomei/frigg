@@ -6,7 +6,7 @@
 
 use frigg_syntax_tables::{BUILTIN_SYM_ERROR, StateId};
 
-use crate::arena::{Arena, NodeId, Renames, Totals, clear};
+use crate::arena::{Arena, EXTRA, NodeId, Parent, Renames, Totals, clear};
 use crate::language::{ERROR_COST_PER_RECOVERY, ERROR_STATE};
 use crate::moves::Moves;
 
@@ -412,6 +412,20 @@ impl Stack {
             totals = totals.plus(arena.totals(tree));
             is_extra = arena.is_extra(tree);
         }
+        self.push_node(version, tree, state, position, totals, is_extra);
+    }
+
+    #[inline]
+    fn push_node(
+        &mut self,
+        version: usize,
+        tree: NodeId,
+        state: StateId,
+        position: u32,
+        totals: Totals,
+        is_extra: bool,
+    ) {
+        let below = self.heads[version].node;
         self.heads[version].node = self.nodes.len() as u32;
         self.nodes.push(StackNode {
             below,
@@ -479,11 +493,21 @@ impl Stack {
         &self.nodes[*range.start() as usize..=*range.end() as usize]
     }
 
-    /// Takes the nodes above `base` off the only version, which had them all from a [`Run`].
+    /// Replace a contiguous run with its parent without reading the new node back from the arena.
     #[inline]
-    pub(crate) fn truncate(&mut self, base: u32) {
+    pub(crate) fn reduce(&mut self, base: u32, tree: NodeId, state: StateId, parent: Parent) {
+        let totals = parent.totals.with_root(parent.symbol, parent.flags);
+        let totals = self.nodes[base as usize].totals.plus(totals);
         self.nodes.truncate(base as usize + 1);
         self.heads[0].node = base;
+        self.push_node(
+            0,
+            tree,
+            state,
+            parent.end,
+            totals,
+            parent.flags & EXTRA != 0,
+        );
     }
 
     /// Frees the nodes that the only version does not use. Call this after a reduction that
