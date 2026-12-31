@@ -5003,6 +5003,7 @@ fn blood_escaped_quotes_and_delimiters_do_not_select_the_enclosing_function() {
     out.push("\"}")
 }
 fn send(s: str) { with_source(s, s) }
+fn ready(a: bool, b: bool) -> bool { a || b }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5015,6 +5016,15 @@ fn send(s: str) { with_source(s, s) }
             .0
             .matches;
         assert_eq!(hits.len(), 8);
+        let operator = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "|| b".into(),
+                ..Default::default()
+            })))
+            .expect("operator before a parameter")
+            .0
+            .matches
+            .remove(0);
         let cursor = |line, column| GoToDefinitionParams {
             path: Some("main.blood".into()),
             line: Some(line),
@@ -5027,8 +5037,8 @@ fn send(s: str) { with_source(s, s) }
                 .expect("resolve the selected byte")
                 .0
         };
-        for hit in hits {
-            let target = hit.target_ref.expect("quote target");
+        for hit in hits.into_iter().chain([operator]) {
+            let target = hit.target_ref.expect("token target");
             for params in [
                 cursor(hit.line, hit.column),
                 GoToDefinitionParams {
@@ -5039,7 +5049,7 @@ fn send(s: str) { with_source(s, s) }
                 let answer = definition(params);
                 assert!(answer.matches.is_empty(), "{}:{}", hit.line, hit.column);
                 assert_eq!(
-                    answer.target_selection.expect("quote").status,
+                    answer.target_selection.expect("token").status,
                     NavigationTargetSelectionStatus::Unresolved
                 );
             }
@@ -5048,11 +5058,11 @@ fn send(s: str) { with_source(s, s) }
                     target: Some(target),
                     ..Default::default()
                 })))
-                .expect("quote has no callers")
+                .expect("token has no callers")
                 .0;
             assert!(impact.incoming_calls.is_empty());
             assert_eq!(
-                impact.target_selection.expect("quote").status,
+                impact.target_selection.expect("token").status,
                 NavigationTargetSelectionStatus::Unresolved
             );
         }
@@ -9618,7 +9628,11 @@ fun readAlias(holder: Aliased) = holder.binding.sbEnable
                     .0
             )
         };
-        for (name, lines) in [(class, [2, 4, 10]), ("sbEnable", [6, 7, 15])] {
+        for (name, lines) in [
+            (class, [2, 4, 10]),
+            ("sbEnable", [6, 7, 15]),
+            (".sbEnable", [6, 7, 15]),
+        ] {
             let hits = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
                     query: name.into(),
@@ -9632,7 +9646,8 @@ fun readAlias(holder: Aliased) = holder.binding.sbEnable
                     .iter()
                     .find(|hit| hit.path == path && hit.line == line)
                     .expect("use");
-                for input in [cursor(path, line, name), json!({"target": hit.target_ref})] {
+                let token = name.trim_start_matches('.');
+                for input in [cursor(path, line, token), json!({"target": hit.target_ref})] {
                     let params = serde_json::from_value(input.clone()).expect("declaration params");
                     let decl = runtime
                         .block_on(server.find_declarations(Parameters(params)))

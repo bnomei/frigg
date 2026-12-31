@@ -725,6 +725,8 @@ impl FriggMcpServer {
         let offset = byte_offset_for_line_column(source, line, column)?;
         let boundary = |c: char| !c.is_alphanumeric() && !matches!(c, '.' | '_' | '$');
         let kotlin = path.ends_with(".kt");
+        // A copied `.field` hit starts on the separator, before the selected name.
+        let offset = offset + usize::from(kotlin && source.as_bytes().get(offset) == Some(&b'.'));
         let end = offset
             + source
                 .get(offset..)?
@@ -1145,6 +1147,19 @@ impl FriggMcpServer {
             }
             let source = read_text(&corpus.root, &file)?;
             let offset = byte_offset_for_line_column(&source, line, column)?;
+            // Legacy Roc recovery can extend a pattern across unrelated declarations.
+            if language == SymbolLanguage::Roc
+                && let Ok(target) = &resolved
+                && target.resolution_source == "location_enclosing_symbol"
+                && let NavigationTargetSelection::Resolved(item) = &target.selection
+                && source
+                    .get(offset..)?
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && let Some(name) = Self::identifier_token_around_offset(&source, offset)
+                && name != item.candidate.symbol.name
+            {
+                return Some(name);
+            }
             if language == SymbolLanguage::Blade {
                 let (before, after) = source.split_at_checked(offset)?;
                 if let Some(start) = Self::blade_component_column(before, after, column)
@@ -1244,14 +1259,17 @@ impl FriggMcpServer {
                     if language == SymbolLanguage::Blood && node.kind() == "path" {
                         return &source[node.byte_range()] == "_";
                     }
-                    // A delimiter without an indexed name is not a reference to the caller.
+                    // Unlinked delimiters and operators name neither the caller nor an operand.
                     if language == SymbolLanguage::Blood && !node.is_named() {
                         return matches!(node.kind(), "\"" | "{" | "}" | "move" | "mut" | "view")
-                            || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
-                                && node.parent().is_some_and(|parent| {
-                                    parent.kind().ends_with("_expr")
-                                        || parent.kind().ends_with("_statement")
-                                });
+                            || node.parent().is_some_and(|parent| {
+                                matches!(
+                                    parent.kind(),
+                                    "binary_expr" | "unary_expr" | "assignment_expr"
+                                ) || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
+                                    && (parent.kind().ends_with("_expr")
+                                        || parent.kind().ends_with("_statement"))
+                            });
                     }
                     // Interpolated strings also contain code. Only match the literal fragments.
                     matches!(
@@ -1330,16 +1348,17 @@ impl FriggMcpServer {
                         fragment
                     };
                     let literal = &source[fragment.byte_range()];
-                    if matches!(
-                        fragment.kind(),
-                        "{" | "}"
-                            | "number"
-                            | "boolean"
-                            | "char"
-                            | "escape_sequence"
-                            | "string_dollar"
-                            | "string_dollar_raw"
-                    ) {
+                    if !fragment.is_named() && !quoted
+                        || matches!(
+                            fragment.kind(),
+                            "number"
+                                | "boolean"
+                                | "char"
+                                | "escape_sequence"
+                                | "string_dollar"
+                                | "string_dollar_raw"
+                        )
+                    {
                         return Some(literal.to_owned());
                     }
                     // Skip leading punctuation in `--version`, but never cross into `$value`.

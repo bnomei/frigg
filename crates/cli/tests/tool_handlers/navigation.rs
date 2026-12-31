@@ -6322,12 +6322,14 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
         ("src/value.spec.ts", "greeting();\n"),
         ("tests-unit/comfy_test/folder_path_test.py", "greeting()\n"),
         ("tests-unit/other.py", "greeting()\n"),
+        ("testsuite/fixtures/options.h", "#pragma tool greeting\n"),
     ];
     for (path, source) in test_files {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("parent")).expect("test directory");
         fs::write(path, source).expect("test source");
     }
+    fs::write(root.join("src/testsuite.rs"), "fn greeting_helper() {}\n").expect("runtime source");
     fs::write(root.join("spec/helper.lua"), "greeting()\n").expect("non-test Lua helper");
     let server = server_for_workspace_root(&root).await;
     let impact = server

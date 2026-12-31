@@ -1287,11 +1287,13 @@ impl FriggMcpServer {
                 .then_some(true),
             ..Default::default()
         };
+        // Manifest components are declared in source, not in their XML registration.
+        let manifest = Path::new(&file).ends_with("AndroidManifest.xml");
         recovery.set_next_actions([
             canonical_next_action(
                 "search-name-in-source",
                 NextActionRole::VerifyExact,
-                0,
+                u16::from(manifest),
                 NextActionTarget::SearchText(SearchTextParams {
                     path_regex: Some(format!("^{}$", regex::escape(&file))),
                     ..search.clone()
@@ -1301,7 +1303,7 @@ impl FriggMcpServer {
             canonical_next_action(
                 "search-name-in-repository",
                 NextActionRole::VerifyExact,
-                1,
+                u16::from(!manifest),
                 NextActionTarget::SearchText(search),
                 "check other files for declarations or bindings with the same spelling",
             ),

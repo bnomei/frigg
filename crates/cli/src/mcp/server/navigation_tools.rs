@@ -15,7 +15,7 @@ mod references;
 // callers and the separate literal test search in an impact report.
 static TEST_MENTION_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
     let roots = [
-        r"(?:^|/)(?:tests?|__tests__|tests[-_][^/]+)/",
+        r"(?:^|/)(?:tests?|testsuite|__tests__|tests[-_][^/]+)/",
         crate::path_class::JVM_TEST_SOURCE_ROOT,
         r"(?:^|[/_])tests?\.(?:go|blood|goose|rs|rt|py)$",
         r"(?:^|/)test_[^/]+\.(?:py|rt)$",
