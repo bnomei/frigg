@@ -9092,6 +9092,27 @@ pass = \x -> List.map prepare (prepare x)
 }
 
 #[test]
+fn roc_legacy_record_fields_keep_each_recursive_call_but_not_a_passed_value() {
+    let source = r#"interface Tree exposes [fold] imports []
+fold = \xs ->
+    { xs, left: fold left, right: fold right, callback: fold }
+"#;
+    with_indexed_files(&[("Tree.roc", source)], |server| {
+        let answers = navigation_answers(server, &json!({"path":"Tree.roc","line":2,"column":1}));
+        for index in [4, 5] {
+            let mut sites = answers[index].1["matches"]
+                .as_array()
+                .expect("calls")
+                .iter()
+                .map(|hit| (hit["call_line"].as_u64(), hit["call_column"].as_u64()))
+                .collect::<Vec<_>>();
+            sites.sort_unstable();
+            assert_eq!(sites, [(Some(3), Some(17)), (Some(3), Some(35))]);
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_piped_list_keeps_both_calls_to_the_same_function() {
     let source = r#"interface Parser exposes [run] imports []
 run =

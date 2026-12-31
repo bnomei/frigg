@@ -550,7 +550,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             && (self.text.contains('!')
                 || self.text.contains("|>")
                 || self.retried_backpasses
-                || root.has_error() && self.text.contains('('))
+                || root.has_error() && self.text.contains(['(', '{']))
         {
             self.legacy_calls(root);
         }
@@ -822,6 +822,15 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             if node.k() == Kind::Operator && node.text(self.text) == "|>" {
                 last_pipe = Some(node);
+            }
+            if node.k() == Kind::Record && node.has_error() {
+                for name in crate::legacy_field_callees(node, self.text) {
+                    if !self.legacy_locals.contains(&at(name))
+                        && let Some(id) = self.recovered_callee(name)
+                    {
+                        calls.insert(at(name), Mention::Refer(id));
+                    }
+                }
             }
             // A surviving head may already have a lexical resolution. Fill only
             // open sites, and treat any earlier mention in the RHS as a possible

@@ -3885,13 +3885,22 @@ fn collect_legacy_roc_calls(
             "match_branch" | "bin_op_expr" | "variable_expr"
         ) || matches!(
             node.kind(),
-            "body_expression" | "match_expr" | "if_expr" | "operator_as_function_expr"
+            "body_expression"
+                | "match_expr"
+                | "if_expr"
+                | "operator_as_function_expr"
+                | "record_expr"
         ) && node.has_error()
             || node.is_error()
                 && node
                     .parent()
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
+        if block.kind() == "record_expr" {
+            callees
+                .extend(frigg_scip_roc::legacy_field_callees(block, source).map(call_name_range));
+            continue;
+        }
         if block.kind() == "operator_as_function_expr" {
             if let Some(names) = frigg_scip_roc::legacy_list_callees(block, None, source) {
                 callees.extend(names.into_iter().map(call_name_range));

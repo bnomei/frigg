@@ -4404,6 +4404,49 @@ fn legacy_operand(word: &str) -> bool {
         )
 }
 
+/// In `{ label: f x }` the argument can land beside the field or follow
+/// a missing operator inside it. Require the entire value to be `f x`.
+pub fn legacy_field_callees<'t>(record: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {
+    let mut rest = record.children().skip(1);
+    record.children().filter_map(move |field| {
+        let next = rest.next()?;
+        if field.k() != Kind::RecordField {
+            return None;
+        }
+        let body = field.part(Kind::Body)?;
+        let (head, arg, end) = if next.is_error() {
+            (body.part(Kind::Variable)?, next, rest.clone().next()?)
+        } else {
+            let mut parts = body.part(Kind::BinaryOperators)?.children();
+            let (head, op, arg) = (parts.next()?, parts.next()?, parts.next()?);
+            if op.k() != Kind::Operator
+                || !op.byte_range().is_empty()
+                || arg.k() != Kind::Variable
+                || parts.next().is_some()
+            {
+                return None;
+            }
+            (head, arg, next)
+        };
+        let name = head.part(Kind::Identifier)?;
+        let gap = source.get(head.end_byte()..arg.start_byte())?;
+        (matches!(end.text(source), "," | "}")
+            && head.k() == Kind::Variable
+            && !head.has_error()
+            && head.byte_range() == name.byte_range()
+            && head.start_byte() == body.start_byte()
+            && !gap.is_empty()
+            && gap.trim_matches([' ', '\t']).is_empty()
+            && source
+                .get(arg.end_byte()..end.start_byte())?
+                .trim()
+                .is_empty()
+            && legacy_operand(name.text(source))
+            && legacy_operand(arg.text(source)))
+        .then_some(name)
+    })
+}
+
 /// Return the call heads in `f [x, y]` or `f [g 'x', h 'y']`, outer first.
 /// Pass the preceding declaration when recovery splits the list from `f`.
 pub fn legacy_list_callees<'t>(
