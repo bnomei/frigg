@@ -911,7 +911,8 @@ impl FriggMcpServer {
             && !matches!(
                 language,
                 Some(
-                    SymbolLanguage::Lua
+                    SymbolLanguage::Goose
+                        | SymbolLanguage::Lua
                         | SymbolLanguage::Nim
                         | SymbolLanguage::Rust
                         | SymbolLanguage::Roc
@@ -968,10 +969,10 @@ impl FriggMcpServer {
             )]);
             return;
         }
-        // Preserve the written qualifier when several impls share a short name.
+        // Preserve the written qualifier when declarations share a short name.
         let qualified_path = || {
             static QUALIFIED: LazyLock<regex::Regex> = LazyLock::new(|| {
-                regex::Regex::new(r"\b(?:\w+::)+(\w+)\b").expect("Rust qualified name")
+                regex::Regex::new(r"\b(?:\w+::)+(\w+)\b").expect("qualified name")
             });
             let (line, column) = cursor?;
             let text =
@@ -1012,7 +1013,8 @@ impl FriggMcpServer {
             return;
         }
         if let Some(
-            language @ (SymbolLanguage::Lua
+            language @ (SymbolLanguage::Goose
+            | SymbolLanguage::Lua
             | SymbolLanguage::Nim
             | SymbolLanguage::Roc
             | SymbolLanguage::Rattle),
@@ -1026,7 +1028,7 @@ impl FriggMcpServer {
             {
                 return;
             }
-            let qualified = (language == SymbolLanguage::Rattle)
+            let qualified = matches!(language, SymbolLanguage::Goose | SymbolLanguage::Rattle)
                 .then(qualified_path)
                 .flatten();
             // An import alias need not appear in the declaration's canonical path.

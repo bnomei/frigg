@@ -3758,21 +3758,42 @@ fn rattle_contract_coverage_belongs_to_the_parameter_not_its_shadow() {
 }
 
 #[test]
-fn rattle_unresolved_paths_suggest_only_matching_owners_when_available() {
+fn goose_and_rattle_unresolved_paths_suggest_matching_owners_when_available() {
     let path = "example.rt";
     let source = "fn run() { Queue::pop(); Alias::pop(); }";
     let queue = "pub struct Queue; impl Queue { pub fn pop() {} }";
+    let wrapper = "namespace ui; fn pop() { backend::pop(); }";
+    let backend = "namespace backend; fn pop() {}";
     let files = [
         (path, source),
         ("first.rt", queue),
         ("second.rt", queue),
         ("other.rt", "pub fn pop() {}"),
         ("example.rs", queue),
+        ("ui.goose", wrapper),
+        ("posix.goose", backend),
+        ("windows.goose", backend),
     ];
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        for (offset, expected) in source.match_indices("pop").zip([2, 3]) {
-            let cursor = json!({"path":path, "line":1, "column":offset.0 + 1});
+        for (path, column, expected) in [
+            (
+                path,
+                column_of(source, 1, "pop"),
+                vec!["first.rt", "second.rt"],
+            ),
+            (
+                path,
+                source.rfind("pop").expect("alias") + 1,
+                vec!["first.rt", "other.rt", "second.rt"],
+            ),
+            (
+                "ui.goose",
+                wrapper.rfind("pop").expect("backend call") + 1,
+                vec!["posix.goose", "windows.goose"],
+            ),
+        ] {
+            let cursor = json!({"path":path, "line":1, "column":column});
             for (tool, answer) in navigation_answers(server, &cursor) {
                 if !matches!(tool, "go_to_definition" | "find_declarations") {
                     continue;
@@ -3786,8 +3807,9 @@ fn rattle_unresolved_paths_suggest_only_matching_owners_when_available() {
                     .block_on(server.search_symbol(Parameters(params)))
                     .expect("candidates")
                     .0;
-                assert_eq!(results.matches.len(), expected);
-                assert!(results.matches.iter().all(|m| m.path.ends_with(".rt")));
+                let mut paths: Vec<_> = results.matches.iter().map(|m| m.path.as_str()).collect();
+                paths.sort_unstable();
+                assert_eq!(paths, expected);
             }
         }
     });
