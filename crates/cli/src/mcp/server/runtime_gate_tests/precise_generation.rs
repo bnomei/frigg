@@ -8116,6 +8116,17 @@ fn roc_recovered_outline_stays_partial_through_its_last_page() {
             .map(|s| s.symbol.as_str())
             .collect();
         assert_eq!(names, ["read0", "read1", "read2", "read3", "read4", "byte"]);
+        // `take byte (stop ...)` passes `byte` as a value, not a callee.
+        let calls = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("Parser.roc".into()),
+                line: Some(23),
+                column: Some(1),
+                ..Default::default()
+            })))
+            .expect("incoming calls to byte")
+            .0;
+        assert!(calls.matches.is_empty());
     });
 }
 

@@ -2133,6 +2133,87 @@ pub(crate) fn lost_branch(
     Some((local.then_some(at), values))
 }
 
+/// In a legacy result record the parser can read `field: f x` as an
+/// annotation, or drop both words after the colon. Return the real colon
+/// and the same-line byte range of the head, not the field or argument.
+/// Pass the retried file root and original source, once per file.
+pub fn legacy_record_callees<'t>(
+    root: Node<'t>,
+    source: &str,
+) -> impl Iterator<Item = (Node<'t>, std::ops::Range<usize>)> {
+    let bare = |s: &str| {
+        s.starts_with(char::is_lowercase)
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !matches!(s, "is" | "then" | "else" | "if" | "when" | "and" | "or")
+    };
+    let mut end = 0;
+    let mut last_row = None;
+    root.descendants().filter_map(move |token| {
+        if token.is_missing() {
+            return None;
+        }
+        if token.kind() == "{" {
+            end = 0;
+            let parent = token.parent()?;
+            let outer = parent.parent()?;
+            // The brace can survive on its own between a tag and a series
+            // of file-level annotations. Never accept a type or pattern.
+            let split =
+                parent.is_error() && outer == root && parent.byte_range() == token.byte_range();
+            let record = parent.k() == Kind::Record
+                && parent.has_error()
+                && outer.k() == Kind::Body
+                && outer.parent() == Some(root);
+            let pos = token.start_position();
+            if !(split || record) || last_row.replace(pos.row) == Some(pos.row) {
+                return None;
+            }
+            let prefix = source.get(token.start_byte() - pos.column..token.start_byte())?;
+            let tag = prefix.trim();
+            if !prefix.starts_with([' ', '\t'])
+                || !(tag.is_empty() && record
+                    || tag.starts_with(char::is_uppercase)
+                        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                return None;
+            }
+            // Stop at the first brace, even on failure: no nested rescans.
+            let rest = source.get(token.end_byte()..)?;
+            let close = rest.find(['{', '}'])?;
+            let tail = rest[close..]
+                .strip_prefix('}')?
+                .trim_start_matches([' ', '\t', '\r']);
+            if (tail.is_empty() || tail.starts_with(['\n', '#']))
+                && !tail.trim_start().starts_with(['-', '=', '<'])
+                && rest[..close].bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || b.is_ascii_whitespace()
+                        || matches!(b, b'_' | b':' | b',')
+                })
+                && rest[..close]
+                    .split(',')
+                    .all(|field| field.matches(':').count() <= 1)
+            {
+                end = token.end_byte() + close;
+            }
+        }
+        if token.kind() != ":"
+            || token.end_byte() >= end
+            || !matches!(token.parent()?.k(), Kind::Annotation | Kind::Error)
+        {
+            return None;
+        }
+        let before = source.get(..token.start_byte())?;
+        let label = before.rsplit(['{', ',']).next()?.trim();
+        let field = source.get(token.end_byte()..end)?.split(',').next()?;
+        let rhs = field.trim_start_matches([' ', '\t']).trim_end();
+        let (head, arg) = rhs.split_once([' ', '\t'])?;
+        let start = token.end_byte() + field.len() - field.trim_start().len();
+        (bare(label) && bare(head) && bare(arg.trim_start_matches([' ', '\t'])))
+            .then_some((token, start..start + head.len()))
+    })
+}
+
 /// A damaged operand can leave the other stages of `value |> f |> g` intact.
 /// Only a variable immediately after a parsed pipe receives the argument.
 pub fn legacy_pipe_callees<'t>(expr: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {

@@ -26,8 +26,8 @@ use rustc_hash::FxHashSet;
 
 use facts::{Facts, Item};
 pub use lower::{
-    legacy_branch_callee, legacy_lambda, legacy_pipe_callees, legacy_record_declarations,
-    recover_legacy_backpasses, tag_name,
+    legacy_branch_callee, legacy_lambda, legacy_pipe_callees, legacy_record_callees,
+    legacy_record_declarations, recover_legacy_backpasses, tag_name,
 };
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
@@ -61,7 +61,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 41;
+    const VERSION: u64 = 42;
 
     type Facts = Facts;
     type Project = Project;
@@ -89,9 +89,10 @@ impl Language for Roc {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
-        // A recovered pipe may invoke a parameter, even with one file-level namesake.
+        // Pipes and broken record fields can invoke a local, even with one file-level namesake.
         !guess.before.ends_with(['@', '\\'])
             && !guess.before.trim_end().ends_with("|>")
+            && !guess.before.trim_end().ends_with(':')
             && !guess.written.ends_with('!')
             && !library::mentions(guess.name)
     }
@@ -216,6 +217,69 @@ fn write(root: Node<'_>, mut reader: Reader<'_, '_, '_>, out: &mut Writer<'_, Ro
         }
     }
     is_said.sort_unstable();
+    // In a damaged legacy body the grammar sometimes drops a word entirely
+    // or keeps an application head only as an annotation's type variable.
+    // Unlike `names`, these candidates have no identifier node. A matching
+    // declaration warrants an open site, never a link by spelling alone.
+    if reader.is_legacy
+        && (reader.retried_backpasses || root.is_error() && text.contains("<-"))
+        && reader
+            .budget
+            .spend(defined.len() + root.descendants().len() + text.len())
+    {
+        let values: FxHashSet<_> = defined
+            .iter()
+            .filter(|d| {
+                matches!(d.id, Id::Key(_))
+                    && matches!(d.kind, SymbolKind::Function | SymbolKind::Constant)
+                    && (d.at.0 == 0 || text.as_bytes()[d.at.0 as usize - 1] == b'\n')
+            })
+            .filter_map(|d| text.get(range(d.at)))
+            .collect();
+        let mut end = 0;
+        for node in root.descendants() {
+            if node.start_byte() < end || node.is_missing() {
+                continue;
+            }
+            if !matches!(
+                node.k(),
+                Kind::String | Kind::MultilineString | Kind::LineComment | Kind::DocComment
+            ) && node.children().next().is_some()
+            {
+                continue;
+            }
+            let start = end;
+            let annotation = node.k() == Kind::TypeVariable
+                && node
+                    .parent()
+                    .is_some_and(|p| p.k() == Kind::Annotation && p.start_position().column > 0);
+            let stop = if annotation || node.is_error() {
+                node.end_byte()
+            } else {
+                node.start_byte()
+            };
+            end = node.end_byte();
+            let Some(gap) = text.get(start..stop) else {
+                continue;
+            };
+            if gap.contains(['"', '#', '\''])
+                || gap.contains("<-")
+                || text[..start].ends_with(['"', '\''])
+            {
+                continue;
+            }
+            for (offset, word) in syntax::words(gap) {
+                let site = start + offset;
+                if values.contains(word)
+                    && !text[..site].ends_with('.')
+                    && !text[site + word.len()..].starts_with(':')
+                    && is_said.binary_search(&(site as u32)).is_err()
+                {
+                    out.open(site..site + word.len());
+                }
+            }
+        }
+    }
     let mut cut = std::mem::take(&mut reader.cut);
     cut.sort_unstable();
     let mut cut = cut.into_iter().peekable();

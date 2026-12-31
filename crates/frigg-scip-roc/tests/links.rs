@@ -991,6 +991,83 @@ byte = \input -> input
 }
 
 #[test]
+fn legacy_result_fields_recover_only_unshadowed_calls_and_keep_dropped_heads_open() {
+    let code = r#"interface Parser exposes [sequence] imports []
+sequence =
+    (item, _) <- scan input (stop "a")
+        |> begin (stop "b")
+        |> try
+    (list, _) <-
+        scan input (stop "d")
+        |> try
+    (body, _) <- scan node (stop "c")
+        |> map
+    Pair {
+        item: decode item,
+        list: decode list,
+        body: body,
+    }
+decode = \bytes -> bytes
+"#;
+    let path = "example/Parser.roc";
+    let copy = "docs/example/Parser.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        let target = format!("frigg roc . . {}/decode().", path.trim_end_matches(".roc"));
+        let sites: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|occ| doc.symbols[occ.symbol as usize] == target)
+            .map(|occ| {
+                (
+                    occ.place.start_line + 1,
+                    occ.place.start_column,
+                    occ.place.end_column,
+                    occ.is_definition,
+                )
+            })
+            .collect();
+        assert_eq!(
+            sites,
+            [(12, 14, 20, false), (13, 14, 20, false), (16, 0, 6, true)]
+        );
+    }
+    // The parser treats the first head as a type variable and drops the
+    // second one entirely. Neither can disappear when the proof fails.
+    for changed in [
+        code.replace("(item, _)", "(decode, _)"),
+        code.replace("decode = \\bytes -> bytes", "decode = 12"),
+        code.replace(": decode ", ": decode extra "),
+        format!("{code}decode = \\x -> 0\n"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let fields = names(&run, path, 12..=13);
+        assert!(!fields.contains("/decode"), "{fields}");
+        assert_eq!(fields.matches("?decode").count(), 2, "{fields}");
+    }
+    let partial = code.replace("decode list,", "decode list");
+    let run = resolve(&[(path, &partial)]);
+    assert!(names(&run, path, 13..=13).contains("?decode"));
+    let mixed = code.replace("decode list,", "decode list extra,");
+    let run = resolve(&[(path, &mixed)]);
+    assert!(names(&run, path, 12..=12).contains("/decode()."));
+    assert!(names(&run, path, 13..=13).contains("?decode"));
+    for decoy in ["\"decode list\"", "list, # decode list"] {
+        let changed = code.replace("decode list", decoy);
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 13..=13).contains("decode"));
+    }
+    for changed in [
+        code.replace("decode list", "Other.decode list"),
+        code.replace("    }\n", "    } -> v\n"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 13..=13).contains("/decode"));
+    }
+}
+
+#[test]
 fn legacy_continuations_capture_only_their_own_split_binding() {
     let explicit = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [start] to pf
 start = combine a b

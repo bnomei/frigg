@@ -141,6 +141,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub text: &'t str,
     is_app: bool,
     pub is_legacy: bool,
+    /// A whole-file error required masking tuple backpass prefixes.
+    pub retried_backpasses: bool,
     /// App-defined types keyed by their platform names.
     required: FxHashMap<Name, Ty>,
     pub table: Table,
@@ -200,6 +202,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             text,
             is_app: false,
             is_legacy: false,
+            retried_backpasses: false,
             required: FxHashMap::default(),
             table: Table::default(),
             place: Place::default(),
@@ -273,6 +276,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     /// The retry keeps the RHS and continuation but loses the binding. Until
     /// the next file declaration, a possible local must not link to a namesake.
     pub(crate) fn protect_backpasses(&mut self, root: Node<'t>) {
+        self.retried_backpasses = true;
         if !self
             .budget
             .spend(root.descendants().len() + self.text.len())
@@ -452,7 +456,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 _ => self.alone(node),
             }
         }
-        if self.is_legacy && (self.text.contains('!') || self.text.contains("|>")) {
+        if self.is_legacy
+            && (self.text.contains('!') || self.text.contains("|>") || self.retried_backpasses)
+        {
             self.legacy_calls(root);
         }
     }
@@ -523,7 +529,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         None
     }
 
-    /// Recover file-local calls in broken pipelines and legacy `f! arg` awaits.
+    /// Recover file-local calls in result records, broken pipelines and `f! arg` awaits.
     /// Only the latter require a `Task` result when the lambda is annotated.
     fn legacy_calls(&mut self, root: Node<'t>) {
         if !self
@@ -570,13 +576,20 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let mut pipes = FxHashSet::default();
         let mut start = 0;
         let mut seen = FxHashSet::default();
+        let mut fields = (self.retried_backpasses
+            && self
+                .budget
+                .spend(root.descendants().len() + self.text.len()))
+        .then(|| crate::legacy_record_callees(root, self.text).peekable());
+        let mut backpass = false;
         for node in root.descendants() {
             if !self.budget.spend(1) {
                 return;
             }
             if node.k() == Kind::Value && node.start_position().column == 0 {
                 start = node.start_byte();
-                seen.clear();
+                seen = FxHashSet::default();
+                backpass = false;
             }
             if node.k() == Kind::BinaryOperators && node.has_error() {
                 // Qualified calls need module lookup, never a same-file namesake.
@@ -589,39 +602,56 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                         .map(at),
                 );
             }
-            if node.k() != Kind::Identifier {
-                continue;
-            }
-            let written = node.text(self.text);
+            let field = fields
+                .as_mut()
+                .and_then(|fields| fields.next_if(|(colon, _)| *colon == node));
+            let site = match &field {
+                Some((_, span)) => (span.start as u32, span.end as u32),
+                None if node.k() == Kind::Identifier => at(node),
+                None => continue,
+            };
+            let written = &self.text[crate::range(site)];
             let awaited = written.strip_suffix('!');
             let name = match awaited {
                 Some(name) if !literal.contains(written) && legacy_application(node, self.text) => {
                     name
                 }
-                None if pipes.remove(&at(node)) => written,
+                None if field.is_some() || pipes.remove(&site) => written,
                 _ => continue,
             };
             // An earlier occurrence in this declaration could be a parameter or
             // local binding lost during recovery. Do not bypass that shadow.
-            let prefix = &self.text[start..node.start_byte()];
+            let Some(prefix) = self.text.get(start..site.0 as usize) else {
+                continue;
+            };
             if !self.budget.spend(1 + prefix.len() / 8) {
                 return;
             }
+            backpass |= fields.is_some()
+                && prefix.lines().any(|line| {
+                    line.trim_start().starts_with('(')
+                        && line
+                            .split_once("<-")
+                            .is_some_and(|(left, _)| left.trim_end().ends_with(')'))
+                });
             seen.extend(words(prefix).map(|(_, word)| word));
-            start = node.end_byte();
+            start = site.1 as usize;
             let question = Question::Value {
                 file: self.file,
                 around: None,
                 name: Name::of(name),
             };
-            if !seen.contains(name)
+            if (field.is_none() || backpass && !self.legacy_locals.contains(&site))
+                && !seen.contains(name)
                 && let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
                     self.view.ask(question)
                 && lambdas
                     .get(&key)
                     .is_some_and(|&awaitable| awaited.is_none() || awaitable)
             {
-                calls.insert(at(node), Mention::Refer(Id::Key(key)));
+                calls.insert(site, Mention::Refer(Id::Key(key)));
+            } else if field.is_some() {
+                calls.insert(site, Mention::Open);
             }
         }
         // Preserve every existing resolution, including a literal `f!` binding.

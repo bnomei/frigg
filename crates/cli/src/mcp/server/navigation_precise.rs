@@ -3239,18 +3239,35 @@ impl CallSources {
                 if let Ok(mut parser) = crate::languages::parser_for_path(language, path)
                     && let Some(tree) = parser.parse(&source.text)
                 {
-                    let nodes = tree.root_node().descendants();
+                    // Call classification must see the same application heads as the resolver.
+                    let legacy = language == SymbolLanguage::Roc
+                        && crate::languages::legacy_roc_header(tree.root_node(), &source.text);
+                    let recovered = if legacy {
+                        frigg_scip_roc::recover_legacy_backpasses(&tree, &source.text)
+                    } else {
+                        None
+                    };
+                    let root = recovered.as_ref().unwrap_or(&tree).root_node();
+                    let nodes = root.descendants();
                     if possible_constructor || roc_indirect {
                         // Both checks share parsed_path, regardless of which site comes first.
-                        if language == SymbolLanguage::Roc
-                            && crate::languages::legacy_roc_header(tree.root_node(), &source.text)
-                        {
+                        if legacy {
                             collect_legacy_roc_calls(
-                                tree.root_node(),
+                                root,
                                 &source.text,
                                 &mut self.callees,
                                 &mut self.uncertain_applications,
                             );
+                        }
+                        if recovered.is_some() {
+                            for (colon, span) in
+                                frigg_scip_roc::legacy_record_callees(root, &source.text)
+                            {
+                                let mut range = call_name_range(colon);
+                                range.start_column += span.start - colon.start_byte();
+                                range.end_column = range.start_column + span.len();
+                                self.callees.insert(range);
+                            }
                         }
                         for node in nodes {
                             if let Some(end) = constructor_pattern_end(node) {
@@ -3635,11 +3652,8 @@ fn collect_legacy_roc_calls(
     // A broken record update flattens the next functions into a block. Within
     // that block, `when f x`, `-> f { ... }` and `(f x y)` still have a head.
     for block in root.descendants().filter(|node| {
-        node.kind() == "match_branch"
-            || matches!(
-                node.kind(),
-                "body_expression" | "match_expr" | "bin_op_expr"
-            ) && node.has_error()
+        matches!(node.kind(), "match_branch" | "bin_op_expr")
+            || matches!(node.kind(), "body_expression" | "match_expr") && node.has_error()
             || node.is_error()
                 && node
                     .parent()
@@ -3653,6 +3667,9 @@ fn collect_legacy_roc_calls(
         }
         if block.kind() == "bin_op_expr" {
             callees.extend(frigg_scip_roc::legacy_pipe_callees(block, source).map(call_name_range));
+            if !block.has_error() {
+                continue;
+            }
         }
         let mut parts = block.named_children().peekable();
         // `when Mod.f x is` and `v = Mod.f x (\y -> ...)` can leave the
