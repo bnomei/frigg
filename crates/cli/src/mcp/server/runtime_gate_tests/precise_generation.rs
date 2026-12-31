@@ -9311,20 +9311,20 @@ repeat = \step ->
                 .as_array()
                 .expect("calls")
                 .iter()
-                .map(|row| (row["source_symbol"].clone(), row["call_line"].as_u64()))
+                .map(|row| json!([row["source_symbol"], row["target_symbol"], row["call_line"]]))
                 .collect::<Vec<_>>();
-            sites.sort_by_key(|row| row.1);
+            sites.sort_by_key(|row| row[2].as_u64());
             sites
         };
-        let retry = (json!("again"), Some(7));
-        let entry = (json!("run"), Some(12));
+        let retry = json!(["again", "again", 7]);
+        let entry = json!(["run", "again", 12]);
         assert_eq!(calls(4, 5, 4), [retry.clone(), entry.clone()]);
-        assert_eq!(calls(4, 5, 5), [retry]);
+        assert_eq!(calls(4, 5, 5), [json!(["again", "step", 5]), retry]);
         assert_eq!(calls(2, 1, 5), [entry]);
-        assert_eq!(calls(14, 5, 5), [(json!("advance"), Some(15))]);
-        assert_eq!(calls(13, 1, 5), [(json!("collect"), Some(16))]);
-        let inner = (json!("advance"), Some(21));
-        let outer = (json!("repeat"), Some(22));
+        assert_eq!(calls(14, 5, 5), [json!(["advance", "advance", 15])]);
+        assert_eq!(calls(13, 1, 5), [json!(["collect", "advance", 16])]);
+        let inner = json!(["advance", "advance", 21]);
+        let outer = json!(["repeat", "advance", 22]);
         assert_eq!(calls(18, 5, 4), [inner.clone(), outer.clone()]);
         assert_eq!(calls(18, 5, 5), [inner]);
         assert_eq!(calls(17, 1, 5), [outer]);

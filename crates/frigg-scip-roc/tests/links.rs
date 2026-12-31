@@ -808,6 +808,44 @@ token = \s -> s
 }
 
 #[test]
+fn legacy_split_pipelines_distinguish_a_stage_from_an_argument() {
+    let path = "Codec.roc";
+    let source = r#"interface Codec exposes [wrap, read] imports []
+encode = \item -> item
+decode = Decode.custom
+wrap = \num ->
+    Num.convert num |> encode
+read = Decode.custom
+    \bytes, @Format {} ->
+        Decode.with bytes decode format |> Decode.map convert
+"#;
+    let refs = |code: &str| names(&resolve(&[(path, code)]), path, 5..);
+    // An unrelated unfinished tuple can collapse the entire file into one
+    // error, leaving the stage and the passed value as separate siblings.
+    let collapsed = format!("{source}unfinished = (a, (b, (c, (d, (e, (f, (g, value\n");
+    for source in [source, &collapsed] {
+        let found = refs(source);
+        assert!(found.contains("Codec/encode()."), "{found}");
+        assert!(found.contains("Codec/decode."), "{found}");
+        assert!(!refs(&source.replace("\\num ->", "\\encode ->")).contains("Codec/encode()."));
+        assert!(!refs(&source.replace("|> encode", "|> Other.encode")).contains("Codec/encode()."));
+        let shadowed = refs(&source.replace("\\bytes,", "\\decode,"));
+        assert!(!shadowed.contains("Codec/decode."), "{shadowed}");
+        assert!(shadowed.contains(" 7:5"), "{shadowed}");
+        assert!(
+            !refs(&source.replace("bytes decode", "bytes Other.decode")).contains("Codec/decode.")
+        );
+    }
+    let duplicate = collapsed.replace("decode = Decode.custom", "decode = 1\ndecode = 2");
+    assert!(!refs(&duplicate).contains("Codec/decode."));
+    // Keep the preceding parse error: without it ordinary lookup is available.
+    let constant = collapsed.replace("|> encode", "|> decode");
+    let run = resolve(&[(path, &constant)]);
+    assert!(names(&run, path, 5..=5).ends_with(" ?decode"));
+    assert!(names(&run, path, 8..=8).contains("Codec/decode."));
+}
+
+#[test]
 fn legacy_pipes_keep_dropped_arguments_in_their_own_file() {
     let path = "template/rtl.roc";
     let copy = "docs/template/rtl.roc";
@@ -837,12 +875,18 @@ strip = \path ->
     getFileName path
     |> Str.replaceLast extension ""
 extension = ".rtl"
+getFileName = \path -> Path.display path
 "#;
     // The first `extension` has no identifier node. The other two do.
     let run = resolve(&[(path, code), (copy, code)]);
     for path in [path, copy] {
+        let module = path.trim_end_matches(".roc");
+        assert_eq!(
+            names(&run, path, 8..=8),
+            format!("8: {module}/getFileName(). ?p")
+        );
         let doc = &run.documents[path];
-        let target = format!("frigg roc . . {}/extension.", path.trim_end_matches(".roc"));
+        let target = format!("frigg roc . . {module}/extension.");
         let sites: Vec<_> = doc
             .occurrences
             .iter()
@@ -866,6 +910,24 @@ extension = ".rtl"
                 (25, 23, 32, false),
                 (26, 0, 9, true)
             ]
+        );
+    }
+    for changed in [
+        code.replace("_ ->", "getFileName ->"),
+        code.replace("invalid =", "getFileName ="),
+        code.replace("map paths \\p", "map paths \\getFileName"),
+        code.replace("getFileName p\n", "Other.getFileName p\n"),
+        code.replace("getFileName p\n", "getFileName p extra\n"),
+        code.replace(
+            "getFileName = \\path -> Path.display path",
+            "getFileName = 0",
+        ),
+        format!("{code}getFileName = 0\n"),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        assert!(
+            names(&run, path, 8..=8).contains("?getFileName"),
+            "{changed}"
         );
     }
     for changed in [
@@ -1139,6 +1201,58 @@ bytes = 0
         let run = resolve(&[(path, &changed)]);
         let refs = names(&run, path, 12..=12);
         assert!(!refs.contains(" 3:4") && !refs.contains(" 9:4"));
+    }
+}
+
+#[test]
+fn split_legacy_parameters_stay_with_the_outer_declaration_across_a_local_helper() {
+    let path = "Range.roc";
+    let source = r#"interface Range exposes [draw] imports []
+reject = \value, limit, high ->
+    rest = value % limit
+    value - rest > high - limit
+draw = \state, next, limit ->
+    retry : state -> (state, U32)
+    retry = \s ->
+        (t, n) = next s
+        if reject n limit Num.maxU32 then
+            retry t
+        else
+            (t, n % limit)
+    when limit is
+        0 -> (state, 0)
+        _ -> retry state
+expect
+    limit = 2
+    limit == 2
+"#;
+    let sites = |input: &str| {
+        let run = resolve(&[(path, input)]);
+        let doc = &run.documents[path];
+        doc.declarations
+            .iter()
+            .filter(|d| d.name == "limit" && d.kind == frigg_scip::SymbolKind::Parameter)
+            .map(|d| {
+                doc.occurrences
+                    .iter()
+                    .filter(|o| o.symbol == d.symbol)
+                    .map(|o| o.place.start_line + 1)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sites(source), [vec![2, 3, 4], vec![5, 9, 12, 13]]);
+    for shadow in [
+        source.replace("retry = \\s", "retry = \\limit"),
+        source.replace("(t, n) =", "(t, limit) ="),
+        source.replace("next, limit", "limit, limit"),
+        source.replace("n limit Num", "n Other.limit Num"),
+    ] {
+        assert!(
+            !sites(&shadow)
+                .iter()
+                .any(|s| s.contains(&5) && s.contains(&9))
+        );
     }
 }
 
@@ -1739,6 +1853,112 @@ byte = \input -> input
     let duplicate = code.replace("buf = 0", "byte = 0");
     let run = resolve(&[(path, &duplicate), (copy, &code)]);
     assert!(!names(&run, path, 8..=29).contains("/byte"));
+}
+
+#[test]
+fn legacy_backpasses_preserve_a_proven_sibling_export() {
+    let app = "template/rtl.roc";
+    let sibling = "template/Parser.roc";
+    let caller = r#"app "rtl" packages { pf: "https://example.org/pf" } imports [Parser, CodeGen] provides [main] to pf
+main = compile templates
+compile = \templates ->
+    templates
+    |> List.map \{ path, template } ->
+        name =
+            getFileName path
+            |> Str.replaceLast extension ""
+        { name, nodes: Parser.parse template }
+    |> CodeGen.generate
+getFileName = \path -> Path.display path
+"#;
+    let mut parser = String::from(
+        r#"interface Parser exposes [parse] imports []
+parse : Str -> Str
+parse = \input -> input
+Parser a : Str -> a
+"#,
+    );
+    // The wildcard backpasses collapse the whole sibling, including its intact prefix.
+    for i in 0..5 {
+        let _ = writeln!(
+            parser,
+            "read{i} =\n    (buf, _) <- take byte (stop \"}}\")\n        |> map\n    buf"
+        );
+    }
+    parser.push_str("expect\n    result = parse \"foo\"\n    result == \"foo\"\n");
+    let mut files = texts(&[
+        (app, caller),
+        (sibling, &parser),
+        ("docs/template/Parser.roc", &parser),
+        (
+            "template/CodeGen.roc",
+            "interface CodeGen exposes [generate] imports []\ngenerate = \\xs -> xs\n",
+        ),
+    ]);
+    let first = run(&Roc, &files, None);
+    assert_eq!(first.summary.unfinished, 0);
+    assert_eq!(names(&first, app, 7..=7), "7: template/rtl/getFileName().");
+    assert_eq!(
+        names(&first, app, 10..=10),
+        "10: template/CodeGen/generate()."
+    );
+    // This is a module export, not a member of the sibling's private Parser alias.
+    assert_eq!(
+        names(&first, app, 9..=9),
+        "9: ?Parser template/Parser/parse()."
+    );
+    for changed in [
+        parser.replace("[parse]", "[]"),
+        parser.replace("parse :", "other :"),
+        parser.replace("imports []", "imports [Other.{ parse }]"),
+        format!("{parser}parse = 0\n"),
+        format!("{parser}    (parse, _) <- take byte\n"),
+    ] {
+        files.insert(sibling.to_owned(), changed);
+        let next = run(&Roc, &files, Some(&first));
+        assert_eq!(next.documents, run(&Roc, &files, None).documents);
+        assert!(names(&next, app, 9..=9).ends_with(" ?parse"));
+    }
+}
+
+#[test]
+fn legacy_implements_records_reference_only_bare_file_values() {
+    let code = r#"interface Codec exposes [Codec] imports []
+Codec := {}
+    implements [
+        Writer { write: encode, alias: Other.encode, wrapped: encode(1), read: missing },
+        Reader { read: decode },
+    ]
+encode : U16 -> U16
+encode = \num -> num
+decode = Decode.custom
+write = 1
+"#;
+    let path = "app/Codec.roc";
+    let copy = "docs/app/Codec.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let module = path.trim_end_matches(".roc");
+        assert_eq!(
+            names(&run, path, 4..=5),
+            format!(
+                "4: ?Writer {module}/encode(). ?encode ?encode ?missing\n5: ?Reader {module}/decode."
+            )
+        );
+    }
+    for changed in [
+        code.replace("decode = Decode.custom", "decode : U16"),
+        code.replace("decode =", "    decode ="),
+        format!("{code}decode = 2\n"),
+        code.replace("implements", "register"),
+        code.replace(
+            "interface Codec exposes [Codec] imports []",
+            "module [Codec]",
+        ),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        assert_eq!(names(&run, path, 5..=5), "5: ?Reader ?decode", "{changed}");
+    }
 }
 
 #[test]

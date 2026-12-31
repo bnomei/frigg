@@ -4021,6 +4021,9 @@ fn collect_legacy_roc_calls(
             if !block.has_error() {
                 continue;
             }
+            if let Some(name) = frigg_scip_roc::legacy_callback_callee(block, source) {
+                callees.insert(call_name_range(name));
+            }
         }
         let mut parts = block.named_children().peekable();
         // `when Mod.f x is` and `v = Mod.f x (\y -> ...)` can leave the
@@ -4254,7 +4257,15 @@ fn collect_legacy_roc_calls(
                     && value.start_position().column > 0
                     && source[value.start_byte() - value.start_position().column..value.start_byte()]
                         .trim().is_empty()
-                    && (nested || head.is_some_and(|node| node.kind() == "variable_expr")))
+                    && (nested || head.is_some_and(|node| {
+                        // In `f x` followed by `|> g`, the parser can put `x`
+                        // in the pipeline and leave `f` in its own expression.
+                        let mut parts = node.named_children();
+                        node.kind() == "variable_expr"
+                            || node.kind() == "bin_op_expr"
+                                && parts.next().is_some_and(|arg| arg.kind() == "variable_expr")
+                                && parts.next().is_some_and(|op| &source[op.byte_range()] == "|>")
+                    })))
         {
             callees.insert(call_name_range(name));
         } else {

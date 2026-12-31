@@ -157,7 +157,7 @@ pub(crate) struct Reader<'v, 'p, 't> {
     broken: Vec<(u32, u32)>,
     /// Bare value spans keyed by the surviving `then` or assignment body.
     pub legacy_calls: FxHashMap<usize, Vec<At>>,
-    /// Variable spans already handled in a split legacy lambda. Some have no node.
+    /// Variable spans already handled by legacy recovery. Some have no node.
     pub legacy_locals: FxHashSet<At>,
     /// File values affected by a wildcard arm merged with the next declaration.
     wildcard_keys: FxHashSet<Key>,
@@ -413,9 +413,36 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             for group in steps.chunk_by(|_, next| next.node.start_position().column != 0) {
                 let nodes = group.iter().map(|step| step.node);
-                let Some(local) =
+                if let Some(values) =
+                    crate::lower::legacy_registrations(self.text, root, nodes.clone(), self.budget)
+                {
+                    for name in values {
+                        self.legacy_file_value(root, at(name));
+                    }
+                    continue;
+                }
+                let local = if let Some(pipe) =
+                    crate::lower::split_pipeline(self.text, root, nodes.clone(), self.budget)
+                {
+                    // A collapsed root cuts off ordinary lookup even for intact
+                    // expressions. Only the stage needs to be a lambda.
+                    if root.is_error() {
+                        for site in pipe.arguments {
+                            self.legacy_file_value(root, site);
+                        }
+                        if let Some(stage) = pipe.stage
+                            && let Some(id) = self.recovered_callee(stage)
+                            && self.legacy_locals.insert(at(stage))
+                        {
+                            self.say(at(stage), Mention::Refer(id));
+                        }
+                    }
+                    pipe.local
+                } else if let Some(local) =
                     crate::lower::split_lambda(self.text, nodes, self.budget, &mut legacy.open)
-                else {
+                {
+                    local
+                } else {
                     continue;
                 };
                 // Bind only the proven sites. A missing or ambiguous name must
@@ -685,6 +712,21 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.recovered_callee(name)
     }
 
+    /// Registrations and arguments pass values, not just lambdas. Require a
+    /// unique file assignment, not an import, annotation or lifted local.
+    fn legacy_file_value(&mut self, root: Node<'t>, site: At) {
+        let name = Name::of(&self.text[crate::range(site)]);
+        if let Some(Answer::Value(ValueAnswer::Declared { key, .. })) = self.value_answer(name)
+            && let Some(value) = self.own.get(&key).and_then(|own| own.value)
+            && value.parent() == Some(root)
+            && let Some(target) = single_name(value)
+            && target.start_position().column == 0
+            && self.legacy_locals.insert(site)
+        {
+            self.say(site, Mention::Refer(Id::Key(key)));
+        }
+    }
+
     /// A recovered call can escape its enclosing declaration. Check the caller's
     /// source for dropped parameters, locals and patterns before linking it.
     fn recovered_callee(&self, name: Node<'t>) -> Option<Id> {
@@ -923,7 +965,10 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             if node.k() == Kind::Record && node.has_error() {
                 for name in crate::legacy_field_callees(node, self.text) {
-                    if !self.legacy_locals.contains(&at(name))
+                    if name
+                        .parent()
+                        .is_some_and(|v| v.byte_range() == name.byte_range())
+                        && !self.legacy_locals.contains(&at(name))
                         && let Some(id) = self.recovered_callee(name)
                     {
                         calls.insert(at(name), Mention::Refer(id));
@@ -933,8 +978,15 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             // A surviving head may already have a lexical resolution. Fill only
             // open sites, and treat any earlier mention in the RHS as a possible
             // lost binding. The declaration's own name is outside that prefix.
-            if node.k() == Kind::Variable
-                && let Some(name) = crate::legacy_grouped_callee(node, self.text)
+            let head = match node.k() {
+                Kind::Variable => crate::legacy_grouped_callee(node, self.text),
+                Kind::BinaryOperators if node.has_error() => {
+                    crate::legacy_callback_callee(node, self.text)
+                        .filter(|name| assignments(name.text(self.text)) == Some(1))
+                }
+                _ => None,
+            };
+            if let Some(name) = head
                 && !self.legacy_locals.contains(&at(name))
                 && let Some(prefix) = self.value_prefix(name.start_byte())
                 && !words(prefix).any(|(_, word)| word == name.text(self.text))
