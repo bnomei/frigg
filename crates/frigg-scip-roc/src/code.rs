@@ -1373,6 +1373,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     fn read_pattern(&mut self, node: Node<'t>, ty: &Ty, kind: SymbolKind) {
         match node.k() {
+            // A lifted tuple pattern already has its branch-local symbols.
+            Kind::NamePattern if self.legacy_locals.contains(&at(node)) => {}
             Kind::NamePattern => {
                 if let Some(name) = node.part(Kind::Identifier) {
                     self.declare(name, ty, kind, false);

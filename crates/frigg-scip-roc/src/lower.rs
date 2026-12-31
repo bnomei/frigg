@@ -1093,6 +1093,13 @@ pub(crate) struct SplitLambda {
     pub uses: Vec<At>,
 }
 
+fn split_arrow<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Node<'t>)> {
+    let mut parts = node.part(Kind::BinaryOperators)?.parts();
+    let (left, op, right) = (parts.next()?, parts.next()?, parts.next()?);
+    (node.k() == Kind::Body && !node.has_error() && op.text(text) == "->" && parts.next().is_none())
+        .then_some((left, right))
+}
+
 /// Recovery turns the end of a legacy lambda head and its first local into
 /// file siblings: `last -> local`, then `=` or `= \` for a nested helper.
 /// The arrow is not a method call. Check the full head, including lost tokens.
@@ -1109,16 +1116,7 @@ pub(crate) fn split_lambda<'t>(
         return None;
     }
     let row = outer.start_position().row;
-    let arrow = |node: Node<'t>| {
-        let mut parts = node.part(Kind::BinaryOperators)?.parts();
-        let (left, op, right) = (parts.next()?, parts.next()?, parts.next()?);
-        (node.k() == Kind::Body
-            && !node.has_error()
-            && op.text(text) == "->"
-            && parts.next().is_none())
-        .then_some((left, right))
-    };
-    let (_, function) = arrow(parts.find(|node| node.end_position().row > row)?)?;
+    let (_, function) = split_arrow(parts.find(|node| node.end_position().row > row)?, text)?;
     let marker = parts.next()?;
     let indent = function.start_position().column;
     if function.k() != Kind::Variable
@@ -1141,7 +1139,7 @@ pub(crate) fn split_lambda<'t>(
     if marker.text(text) == "=" && marker.start_position().row == row + 1 {
         return split_continuation(text, args, function, budget);
     }
-    let (parameter, body) = arrow(parts.next()?)?;
+    let (parameter, body) = split_arrow(parts.next()?, text)?;
     let start = body.start_position();
     let word = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if !args.contains('@')
@@ -1542,18 +1540,23 @@ fn flat_arguments(line: &str, start: usize, binding: bool) -> Option<Vec<At>> {
 
 pub(crate) struct BranchLocal {
     pub name: At,
+    pub kind: SymbolKind,
     pub uses: Vec<At>,
 }
 
 /// In a split `\args ->` body the parser can lift a declaration to file
-/// scope, or keep only its `=` inside an unreadable `when`. Visit these two
-/// shapes in source order, never the blocks the reader can scope normally.
+/// scope, or keep only its `=` in an error. Visit these shapes in source
+/// order, never the blocks the reader can scope normally.
 fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal> {
     let mut locals = Vec::new();
     let mut split = false;
-    for part in root.parts() {
+    let mut parts = root.children();
+    while let Some(part) = parts.next() {
         if !budget.spend(1) {
             break;
+        }
+        if !part.is_named() || matches!(part.k(), Kind::LineComment | Kind::DocComment) {
+            continue;
         }
         if part.start_position().column == 0 {
             let head = text[part.start_byte()..].lines().next().unwrap_or_default();
@@ -1575,6 +1578,8 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
             && let Some(equal) = part.children().find(|token| token.text(text) == "=")
         {
             locals.extend(branch_local(text, equal, budget));
+        } else if let Some(bindings) = branch_tuple(text, part, parts.clone(), budget) {
+            locals.extend(bindings);
         } else if let Some(matched) = part.part(Kind::Match)
             && matched.has_error()
             && matched
@@ -1594,6 +1599,115 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
         }
     }
     locals
+}
+
+/// A branch's first `(a, b) = ...` can survive as a pattern or as the
+/// right operand of `->` followed by a stray `=`. Both have the same scope.
+fn branch_tuple<'t>(
+    text: &str,
+    part: Node<'t>,
+    mut rest: frigg_syntax::Children<'t>,
+    budget: &Budget,
+) -> Option<Vec<BranchLocal>> {
+    let tuple = match part.k() {
+        Kind::Value => part.part(Kind::DeclaredPattern)?.part(Kind::TuplePattern)?,
+        Kind::Body => {
+            let (_, tuple) = split_arrow(part, text)?;
+            let equal = rest.next()?;
+            (tuple.k() == Kind::Tuple
+                && equal.is_error()
+                && equal.text(text) == "="
+                && equal.start_position().row == tuple.end_position().row)
+                .then_some(tuple)?
+        }
+        _ => return None,
+    };
+    let pos = tuple.start_position();
+    let start = tuple.start_byte() - pos.column;
+    let previous = text[..start].lines().next_back()?;
+    if tuple.has_error()
+        || !budget.spend(previous.len() + pos.column + tuple.byte_range().len())
+        || !text[start..tuple.start_byte()].trim().is_empty()
+        || previous.len() - previous.trim_start().len() >= pos.column
+        || !previous.trim_end().ends_with(" ->")
+        || previous.contains(['#', '\\'])
+    {
+        return None;
+    }
+    let binding = |node, kind| BranchLocal {
+        name: at(node),
+        kind,
+        uses: Vec::new(),
+    };
+    let mut locals = Vec::new();
+    let mut names = FxHashMap::default();
+    for item in tuple.parts().filter(|item| item.k() != Kind::Wildcard) {
+        let name = item.part(Kind::Identifier)?;
+        if name.byte_range() != item.byte_range()
+            || !name.text(text).starts_with(char::is_lowercase)
+            || names.insert(name.text(text), locals.len()).is_some()
+        {
+            return None;
+        }
+        locals.push(binding(name, SymbolKind::Variable));
+    }
+
+    // Start only at an aligned expression following the initializer.
+    let last = part.end_position().row;
+    let mut initializing = true;
+    while let Some(mut body) = rest.next() {
+        let here = body.start_position();
+        if !budget.spend(1) || here.column < pos.column {
+            break;
+        }
+        if here.row <= last || initializing && here.column > pos.column {
+            continue;
+        }
+        initializing = false;
+        // A split `\arg -> ...` can capture the tuple, except where shadowed.
+        let lambda = body.is_error() && body.text(text) == "\\";
+        if lambda {
+            let Some((arg, result)) = rest.next().and_then(|node| split_arrow(node, text)) else {
+                break;
+            };
+            if arg.k() != Kind::Variable
+                || arg.start_byte() != body.end_byte()
+                || result.start_position().column <= pos.column
+            {
+                break;
+            }
+            if let Some(index) = names.get_mut(arg.text(text)) {
+                *index = locals.len();
+                locals.push(binding(arg, SymbolKind::Parameter));
+            }
+            body = result;
+        } else if body.k() != Kind::Body {
+            break;
+        }
+        if body.has_error()
+            || !budget.spend(2 * body.descendants().len())
+            || body.descendants().any(|site| {
+                matches!(
+                    site.k(),
+                    Kind::Lambda | Kind::Block | Kind::Match | Kind::For
+                ) || site.k() == Kind::Operator && site.text(text) == "->"
+                    || site.start_position().column < pos.column
+            })
+        {
+            break;
+        }
+        for site in body.descendants() {
+            if site.k() == Kind::Variable
+                && let Some(&index) = names.get(site.text(text))
+            {
+                locals[index].uses.push(at(site));
+            }
+        }
+        if lambda {
+            break;
+        }
+    }
+    Some(locals)
 }
 
 /// Only an immediately following, aligned application or tuple can use the
@@ -1652,6 +1766,7 @@ fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLo
     let from = (start + indent) as u32;
     let mut local = BranchLocal {
         name: (from, from + name.len() as u32),
+        kind: SymbolKind::Variable,
         uses: Vec::new(),
     };
     if spaces(next) != indent {

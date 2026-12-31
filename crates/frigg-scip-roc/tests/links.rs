@@ -1116,6 +1116,50 @@ changed = 0
 }
 
 #[test]
+fn legacy_split_tuple_bindings_belong_to_their_own_arm() {
+    let path = "Steps.roc";
+    let code = r#"interface Steps exposes [take] imports []
+take = \state ->
+    when symbol state 'x' is
+        Ok start ->
+            (value, rest) = parse start \byte -> byte != 'x'
+
+            symbol rest 'x'
+            |> Result.map \end ->
+                ((state, value), end)
+
+        Err _ ->
+            (value, rest) = parse value \byte -> byte != ' '
+
+            Ok ((state, value), rest)
+
+outside = (value, rest)
+value = 0
+symbol = |_, _| 0
+parse = |_, _| (0, 1)
+"#;
+    let run = resolve(&[(path, code)]);
+    // The first tuple is an expression before a stray `=`, the second a
+    // file-level pattern. Neither introduces module values or scopes its RHS.
+    assert_eq!(
+        names(&run, path, 5..=9),
+        "5: Steps/parse().\n7: Steps/symbol(). 5:20\n9: 5:13"
+    );
+    assert_eq!(
+        names(&run, path, 12..=14),
+        "12: Steps/parse(). Steps/value.\n14: 12:13 12:20"
+    );
+    assert_eq!(names(&run, path, 16..), "16: Steps/value.");
+
+    let shadow = code.replace("\\end ->", "\\value ->");
+    let run = resolve(&[(path, &shadow)]);
+    assert_eq!(names(&run, path, 8..=9), "9: 8:27");
+    let dedent = code.replace("            Ok ((", "        Ok ((");
+    let run = resolve(&[(path, &dedent)]);
+    assert_eq!(names(&run, path, 14..=14), "14: Steps/value.");
+}
+
+#[test]
 fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
     let code = r#"when prev is
     Ok Match ->

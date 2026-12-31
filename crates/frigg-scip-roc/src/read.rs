@@ -315,7 +315,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             for local in locals {
                 let id = Id::Local(self.symbol());
-                self.define_at(local.name, id, SymbolKind::Variable, None);
+                self.define_at(local.name, id, local.kind, None);
                 self.legacy_locals.insert(local.name);
                 for site in local.uses {
                     self.say(site, Mention::Refer(id));
