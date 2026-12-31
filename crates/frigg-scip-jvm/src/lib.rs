@@ -85,6 +85,7 @@ use std::borrow::Cow;
 
 use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 pub use lexer::ProtoMaps;
+pub use library::is_library_name;
 
 /// Joint Java and Kotlin resolver.
 #[derive(Debug, Clone, Copy, Default)]
@@ -243,7 +244,7 @@ fn read(path: &str, text: &str, budget: &Budget) -> Option<ast::Ast> {
 
 impl Language for Jvm {
     const NAME: &'static str = "jvm";
-    const VERSION: u64 = 42;
+    const VERSION: u64 = 43;
 
     type Facts = ast::Facts;
     type Project = project::Project;
@@ -270,7 +271,7 @@ impl Language for Jvm {
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
         // Common assertion and builder names are poor evidence of a project reference.
-        !["assertThat", "build"].contains(&guess.name) && !library::has(guess.name)
+        !["assertThat", "build"].contains(&guess.name) && !is_library_name(guess.name)
     }
 
     fn is_sure_of_outside(&self, _written: &str) -> bool {

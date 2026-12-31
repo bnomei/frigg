@@ -743,6 +743,7 @@ impl SymbolGraph {
         &self,
         repository_id: &str,
         target: &PreciseSymbolRecord,
+        require_hint: bool,
     ) -> Vec<PreciseOccurrenceRecord> {
         let Some(resolver) = resolver_of_symbol(&target.symbol) else {
             return Vec::new();
@@ -777,7 +778,10 @@ impl SymbolGraph {
         .then(|| frigg_scip::open_candidate_symbol(resolver.name(), &target.symbol));
         let marker = marker.and_then(|marker| precise.symbols.find(&marker));
         // Neither a callback nor a callable table is identified by name alone.
-        let unique = !dispatch && resolver.name() != "typescript" && !same_names.any(has_same_name);
+        let unique = !require_hint
+            && !dispatch
+            && resolver.name() != "typescript"
+            && !same_names.any(has_same_name);
         if !unique && marker.is_none() {
             return Vec::new();
         }

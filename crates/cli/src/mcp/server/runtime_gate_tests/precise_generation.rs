@@ -10864,6 +10864,56 @@ fun noScope() = loadFeed()
 }
 
 #[test]
+fn kotlin_imported_extension_is_only_a_hint_for_an_unknown_receiver() {
+    let extension = "package data
+import lib.Cursor
+fun <T> Cursor.map(block: (Cursor) -> T): List<T> = TODO()
+";
+    let usage = "package app
+import data.map
+import lib.Database
+interface Mapper { fun map(value: Int): String }
+fun read(db: Database, mapper: Mapper) = db.query().use { cursor ->
+    cursor.map {
+        mapper.map(1)
+    }
+    cursor.map(1, 2)
+}
+";
+    with_indexed_files(&[("Data.kt", extension), ("Use.kt", usage)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let definition = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("Use.kt".into()),
+                line: Some(6),
+                column: Some(column_of(usage, 6, ".map") + 1),
+                ..Default::default()
+            })))
+            .expect("unknown cursor type")
+            .0;
+        assert!(definition.matches.is_empty());
+        assert!(!definition.completeness.complete);
+        let actions = json!(definition.recovery.next_actions);
+        assert_eq!(actions[0]["tool"], "go_to_definition", "{actions}");
+        assert_eq!(actions[0]["arguments"]["path"], "Data.kt");
+        assert_eq!(actions[0]["arguments"]["line"], 3);
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("Data.kt".into()),
+                line: Some(3),
+                column: Some(column_of(extension, 3, "map")),
+                ..Default::default()
+            })))
+            .expect("possible callers")
+            .0;
+        assert!(!callers.completeness.complete);
+        assert_eq!(callers.matches.len(), 1);
+        assert_eq!(callers.matches[0].call_line, Some(6));
+        assert_eq!(callers.matches[0].precision.as_deref(), Some("heuristic"));
+    });
+}
+
+#[test]
 fn kotlin_member_extension_hint_stays_with_its_owner() {
     let files = [
         (

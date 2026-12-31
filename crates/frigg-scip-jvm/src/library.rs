@@ -99,7 +99,7 @@ pub(crate) const FILES: &[(&str, &str)] = files![
 ];
 
 /// Tests word presence, not whether the library declares the name.
-pub(crate) fn has(name: &str) -> bool {
+pub fn is_library_name(name: &str) -> bool {
     static WORDS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
         let is_end = |char: char| !(char.is_alphanumeric() || char == '_');
         let words = FILES.iter().flat_map(|(_, text)| text.split(is_end));

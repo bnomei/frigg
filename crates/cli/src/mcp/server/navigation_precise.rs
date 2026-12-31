@@ -4455,7 +4455,11 @@ impl FriggMcpServer {
             return Vec::new();
         }
         let mut sources = OccurrenceSources::default();
-        let mut places = graph.open_places_near(repository_id, target);
+        // Common library names need a resolver hint at the exact call site.
+        let require_hint = resolver.name() == "jvm"
+            && target.kind == "function"
+            && frigg_scip_jvm::is_library_name(&target.display_name);
+        let mut places = graph.open_places_near(repository_id, target, require_hint);
         // An unknown Kotlin receiver may supply a method with the same name as a
         // scalar property. Only filter guesses, never resolved `invoke` calls.
         let scalar = !places.is_empty()
@@ -4510,13 +4514,14 @@ impl FriggMcpServer {
                 if scalar && after.trim_start().starts_with(['(', '{']) {
                     return false;
                 }
-                resolver.can_guess(&Guess {
-                    symbol: &target.symbol,
-                    name: &target.display_name,
-                    before,
-                    written,
-                    after,
-                })
+                require_hint
+                    || resolver.can_guess(&Guess {
+                        symbol: &target.symbol,
+                        name: &target.display_name,
+                        before,
+                        written,
+                        after,
+                    })
             })
         });
         places

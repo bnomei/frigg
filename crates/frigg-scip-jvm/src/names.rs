@@ -2635,6 +2635,42 @@ impl<'p> Coder<'_, '_, 'p> {
             return Ty::Unknown;
         }
         if let Some(ty) = self.call_extension(receiver, &all, calling, Some(members.is_open)) {
+            // An exact import is evidence for a search hint even across modules, not
+            // a winner over an unknown member or implicit library extensions. Check
+            // after normal lookup so the hinted signature never types the call.
+            if receiver.is_unknown()
+                && ty.is_unknown()
+                && calling.has_receiver
+                && self.last == Link::Open
+                && !self.is_operator
+                && property_hint.is_none()
+                && self.local(name.name).is_none()
+                && all.members.is_empty()
+                && all.possible.is_empty()
+                && let [tier, later @ ..] = all.tiers.as_slice()
+                && tier.is_import
+                && !tier.is_open
+                && let [only] = tier.found.as_slice()
+                && only.info.is_top
+                && !only.info.is_std
+                && !only.info.flags.has(Flags::PRIVATE)
+                && only.info.kind == MemberKind::Method
+                && let Some(wanted) = only.types.and_then(|types| types.receiver.as_deref())
+                && !wanted.is_unknown()
+                && (calling.on != Null::Can || takes_null(only) == Likely::Yes)
+                && later.iter().all(|tier| {
+                    !tier.is_open
+                        && self.view.spend(tier.found.len())
+                        && tier
+                            .found
+                            .iter()
+                            .all(|other| other.info.is_std || other.key == only.key)
+                })
+                && self.view.spend(calling.steps())
+                && self.fits(only, calling) == Likely::Yes
+            {
+                self.sink.candidate(name.span, only.key);
+            }
             return ty;
         }
         if name.name == Name::of("invoke") && matches!(receiver, Ty::Function { .. }) {
