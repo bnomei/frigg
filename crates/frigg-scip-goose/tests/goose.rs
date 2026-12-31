@@ -573,6 +573,60 @@ fn step(c: Clock&, op: bool, n: i64, data: const u8[:]) -> protocol::Status { pr
 }
 
 #[test]
+fn generic_methods_can_share_an_argument_from_another_project_namespace() {
+    check(&[
+        ("model.goose", "namespace model;\nstruct State {}\n"),
+        (
+            "scan.goose",
+            "namespace scan;
+import model;
+import binary;
+struct Plain {}
+fn feed‹=plain›(p: Plain&, s: model::State&, data: const u8[:]) {}
+fn reset(p: Plain&, s: model::State&) {}
+fn inspect(p: Plain&, r: binary::Reader&) {}
+fn run<R>(reader: R&, data: const u8[:]) {
+    var s = model::State {};
+    reader.feed‹plain+wide+?plain+?wide›(s, data[1..]);
+}
+fn unused<R, T>(reader: R&, s: model::State&, data: T, r: binary::Reader&) {
+    reader.feed‹?›(s, data);
+    reader.reset‹?›(s);
+    reader.inspect‹?›(r);
+}
+",
+        ),
+        (
+            "fast.goose",
+            "namespace fast;
+import scan;
+struct Wide {}
+fn feed‹=wide›(w: Wide&, s: model::State&, data: const u8[:]) {}
+fn reset(w: Wide&, s: model::State) {}
+fn inspect(w: Wide&, r: binary::Reader&) {}
+struct Other {}
+struct State {}
+fn feed(o: Other&, s: State&, data: const u8[:]) {}
+",
+        ),
+        (
+            "main.goose",
+            "import fast;
+fn main() {
+    var p = scan::Plain {};
+    var w = fast::Wide {};
+    scan::run(p, \"abcd\");
+    scan::run(w, \"abcd\");
+    var s = model::State {};
+    p.feed‹plain›(s, \"abcd\");
+    w.feed‹wide›(s, \"abcd\");
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn generic_methods_can_share_a_protocol_through_the_result_alone() {
     check(&[
         (

@@ -2046,9 +2046,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             return None;
         }
         let own = Name::of(self.namespace);
-        let protocol_argument = call.arguments[1..].iter().any(
-            |arg| matches!(arg.target(), Type::Named(of) if !of.is_outside && of.namespace == own),
-        );
+        // Exact argument matches check declaration identity even across namespaces.
+        // A result alone has no such evidence, so keep it local to the generic body.
+        let protocol_argument = call.arguments[1..]
+            .iter()
+            .any(|arg| matches!(arg.target(), Type::Named(of) if !of.is_outside));
         let name = Name::of(name);
         let mut targets = Vec::new();
         let mut common = None;
@@ -2110,7 +2112,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 _ => return None,
             }
             // Check the protocol only after overload selection (§7.1). Without
-            // a local named type, accept a slice-and-scalar observer or a
+            // a named protocol type, accept a slice-and-scalar observer or a
             // predicate comparing two slices of the same type, not scalars alone.
             let shared = &parameters[1..];
             let is_slice = |p: &Parameter| matches!(&p.ty, Some(Type::List(list)) if list.kind == ListKind::Slice);
