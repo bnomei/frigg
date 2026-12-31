@@ -5134,7 +5134,7 @@ fn check() { try { send("ok")? } catch { Error { .. } => return } }
 fn execute(s: str) needs { Console } fails { Error } { send(s) }
 struct Pull { id: i32 }
 fn load(data: str) { decode<Vec<Pull>>(data) }
-fn tenths(v: i32) -> str { "${v/10}.${v%10}" }
+fn tenths(v: i32, unit: str) -> str { "${v/10}.${v%10} $v° $v$unit" }
 fn unpack() { let (_,_,next) = bounds(); use_next(next) }
 fn pick(value: i32) -> i32 { match value { _ => value } }
 "#;
@@ -5164,6 +5164,7 @@ fn pick(value: i32) -> i32 { match value { _ => value } }
             "> bool",
             "/10",
             "%10",
+            "°",
             "(_,_,next)",
             "= bounds",
             ") = bounds",
@@ -5232,6 +5233,9 @@ fn pick(value: i32) -> i32 { match value { _ => value } }
             (11, 36, (10, 8)),
             (12, column_of(source, 12, "v/"), (12, 11)),
             (12, column_of(source, 12, "v%"), (12, 11)),
+            (12, column_of(source, 12, "$v"), (12, 11)),
+            (12, column_of(source, 12, "v°"), (12, 11)),
+            (12, column_of(source, 12, "$unit"), (12, 19)),
             (
                 13,
                 column_of(source, 13, "next) }"),

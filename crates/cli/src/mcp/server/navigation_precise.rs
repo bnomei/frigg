@@ -424,9 +424,18 @@ impl FriggMcpServer {
     // The graph accepts a cursor just past a name, including the `}` of `${s}`.
     // Operators and argument delimiters belong to neither adjacent name.
     fn blood_separator_at(text: &str, column: usize) -> Option<&str> {
-        let rest = text.get(column.checked_sub(1)?..)?;
+        let (before, rest) = text.split_at_checked(column.checked_sub(1)?)?;
         if rest.starts_with("..") {
             return Some("..");
+        }
+        // Unbraced interpolation ends at the first non-identifier byte. The
+        // suffix of `$temp°C` is literal, while `$temp$unit` starts another name.
+        let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if !rest.starts_with(identifier) && !rest.starts_with('$') {
+            let prefix = before.trim_end_matches(identifier);
+            if prefix.len() < before.len() && prefix.ends_with('$') {
+                return rest.chars().next().map(|c| &rest[..c.len_utf8()]);
+            }
         }
         rest.get(..1)
             .filter(|token| "+-*/%<>=!&|^~?()[],:;".contains(*token))
@@ -466,8 +475,7 @@ impl FriggMcpServer {
                 return Vec::new();
             }
             // Direct cursors on `$name` and `${name}` use the same binding as text hits.
-            if found.is_empty()
-                && text.as_bytes().get(cursor.saturating_sub(1)) == Some(&b'$')
+            if text.as_bytes().get(cursor.saturating_sub(1)) == Some(&b'$')
                 && let Some((start, _)) = Self::member_name_at(&text, cursor, SymbolLanguage::Blood)
             {
                 found = graph.precise_symbols_at_location(repository_id, path, line, Some(start));
@@ -1407,7 +1415,11 @@ impl FriggMcpServer {
                         (quoted
                             || fragment.kind() == "string_content"
                                 && parent.kind() == "string"
-                                && fragment.end_byte() + 1 == parent.end_byte())
+                                && (fragment.end_byte() + 1 == parent.end_byte()
+                                    || parent.named_children().any(|part| {
+                                        part.end_byte() == fragment.start_byte()
+                                            && part.kind() == "interpolation_name"
+                                    })))
                         .then(|| literal.to_owned())
                     });
                 }
