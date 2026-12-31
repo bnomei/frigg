@@ -2364,6 +2364,36 @@ pub fn legacy_pipe_callees<'t>(expr: Node<'t>, source: &str) -> impl Iterator<It
     })
 }
 
+/// `|> Mod.f arg ""` can keep only `Mod.f` inside an error spanning
+/// `Mod.f arg`. Reparse that whole fragment, not the surrounding broken arm.
+pub(crate) fn legacy_pipe_arguments(
+    pipe: Node<'_>,
+    error: Node<'_>,
+    text: &str,
+    budget: &Budget,
+) -> Option<Vec<At>> {
+    let expr = error.parent()?;
+    let mut parts = error.children();
+    let head = parts.next()?;
+    if expr.k() != Kind::BinaryOperators
+        || pipe.parent() != Some(expr)
+        || pipe.end_position().row != error.end_position().row
+        || head.k() != Kind::Variable
+        || head.has_error()
+        || head.start_byte() != error.start_byte()
+        || head.end_byte() == error.end_byte()
+        || head.part(Kind::Module).is_none()
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    let gap = text.get(pipe.end_byte()..error.start_byte())?;
+    if !budget.spend(1 + gap.len() + error.byte_range().len()) || !gap.trim().is_empty() {
+        return None;
+    }
+    flat_arguments(error.text(text), error.start_byte(), false)
+}
+
 /// The identifier in a recovered `when` arm's `-> Module.value arg ...`.
 /// Recovery can put the application in an error before the body, or keep
 /// just the callee as the body and wrap the whole branch in an error.

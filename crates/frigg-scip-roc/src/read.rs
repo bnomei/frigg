@@ -534,7 +534,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         None
     }
 
-    /// Recover file-local calls in result records, broken pipelines and `f! arg` awaits.
+    /// Recover file-local names in result records, broken pipelines and `f! arg` awaits.
     /// Only the latter require a `Task` result when the lambda is annotated.
     fn legacy_calls(&mut self, root: Node<'t>) {
         if !self
@@ -543,7 +543,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         {
             return;
         }
-        // Require a same-file lambda. Its recovered value node may end at the
+        // Callees require a same-file lambda. Its recovered value node may end at the
         // first parameter, before the comma or arrow on the declaration line.
         let mut lambdas = FxHashMap::default();
         for (&key, own) in &self.own {
@@ -568,7 +568,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 lambdas.insert(key, awaitable);
             }
         }
-        if lambdas.is_empty() {
+        if lambdas.is_empty() && (!root.has_error() || !self.text.contains("|>")) {
             return;
         }
         let literal: FxHashSet<_> = self
@@ -579,6 +579,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             .collect();
         let mut calls = FxHashMap::default();
         let mut pipes = FxHashSet::default();
+        let mut last_pipe = None;
+        let mut owner_end = 0;
         let mut start = 0;
         let mut seen = FxHashSet::default();
         let mut fields = (self.retried_backpasses
@@ -593,6 +595,11 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             if node.k() == Kind::Value && node.start_position().column == 0 {
                 start = node.start_byte();
+                owner_end = if node.parent() == Some(root) && root.k() == Kind::File {
+                    node.end_byte()
+                } else {
+                    0
+                };
                 seen = FxHashSet::default();
                 backpass = false;
             }
@@ -607,17 +614,42 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                         .map(at),
                 );
             }
+            if node.k() == Kind::Operator && node.text(self.text) == "|>" {
+                last_pipe = Some(node);
+            }
             let field = fields
                 .as_mut()
                 .and_then(|fields| fields.next_if(|(colon, _)| *colon == node));
             let site = match &field {
                 Some((_, span)) => (span.start as u32, span.end as u32),
                 None if node.k() == Kind::Identifier => at(node),
+                None if node.is_error() => {
+                    let Some(args) = last_pipe.take().and_then(|pipe| {
+                        crate::lower::legacy_pipe_arguments(pipe, node, self.text, self.budget)
+                    }) else {
+                        continue;
+                    };
+                    // Keep uncertain sites visible even though `names` has no
+                    // nodes to visit. A trailing `!` can be outside the error.
+                    calls.extend(args.iter().map(|&site| (site, Mention::Open)));
+                    let [site] = args.as_slice() else {
+                        continue;
+                    };
+                    if node.end_byte() > owner_end
+                        || self.legacy_locals.contains(site)
+                        || !self.text[site.1 as usize..].starts_with([' ', '\t'])
+                    {
+                        continue;
+                    }
+                    *site
+                }
                 None => continue,
             };
             let written = &self.text[crate::range(site)];
             let awaited = written.strip_suffix('!');
             let name = match awaited {
+                None if node.is_error() => written,
+                Some(_) if node.is_error() => continue,
                 Some(name) if !literal.contains(written) && legacy_application(node, self.text) => {
                     name
                 }
@@ -646,13 +678,29 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 around: None,
                 name: Name::of(name),
             };
+            let valid_target = |key| {
+                if node.is_error() {
+                    // A dropped argument can refer to a constant too. Require
+                    // an intact declaration in this file, never a lifted local.
+                    self.own
+                        .get(&key)
+                        .and_then(|own| own.value)
+                        .is_some_and(|value| {
+                            value.parent() == Some(root)
+                                && value.start_position().column == 0
+                                && !value.has_error()
+                        })
+                } else {
+                    lambdas
+                        .get(&key)
+                        .is_some_and(|&awaitable| awaited.is_none() || awaitable)
+                }
+            };
             if (field.is_none() || backpass && !self.legacy_locals.contains(&site))
                 && !seen.contains(name)
                 && let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
                     self.view.ask(question)
-                && lambdas
-                    .get(&key)
-                    .is_some_and(|&awaitable| awaited.is_none() || awaitable)
+                && valid_target(key)
             {
                 calls.insert(site, Mention::Refer(Id::Key(key)));
             } else if field.is_some() {

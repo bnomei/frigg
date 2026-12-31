@@ -607,6 +607,103 @@ main = \entries, choice, ready, { firstEntry, partner, firstIndex, otherIndex } 
 }
 
 #[test]
+fn legacy_pipes_keep_dropped_arguments_in_their_own_file() {
+    let path = "template/rtl.roc";
+    let copy = "docs/template/rtl.roc";
+    let code = r#"app "rtl" packages { pf: "https://example.org/pf" } imports [pf.Arg] provides [main] to pf
+main =
+    when Arg.list! is
+        [_, "--help"] | [_, "-h"] -> Stdout.line "help"
+        _ ->
+            invalid =
+                List.map paths \p ->
+                    getFileName p
+                    |> Str.replaceLast extension "extension" # extension
+                |> List.dropIf valid
+            if !(List.isEmpty invalid) then
+                Stderr.line! "bad"
+                Task.err 1
+            else
+                templates =
+                    generate paths
+                Stdout.line "ok"
+
+keep = \paths ->
+    List.keepIf paths \p ->
+        Path.display p
+        |> Str.endsWith extension
+strip = \path ->
+    getFileName path
+    |> Str.replaceLast extension ""
+extension = ".rtl"
+"#;
+    // The first `extension` has no identifier node. The other two do.
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        let target = format!("frigg roc . . {}/extension.", path.trim_end_matches(".roc"));
+        let sites: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|occ| doc.symbols[occ.symbol as usize].ends_with("extension."))
+            .map(|occ| {
+                assert_eq!(doc.symbols[occ.symbol as usize], target);
+                let p = occ.place;
+                (
+                    p.start_line + 1,
+                    p.start_column,
+                    p.end_column,
+                    occ.is_definition,
+                )
+            })
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                (9, 39, 48, false),
+                (22, 24, 33, false),
+                (25, 23, 32, false),
+                (26, 0, 9, true)
+            ]
+        );
+    }
+    for changed in [
+        code.replace("map paths \\p", "map paths \\extension"),
+        code.replace("_ ->", "extension ->"),
+        code.replace("invalid =", "extension ="),
+        code.replace("replaceLast extension", "replaceLast extension!"),
+        code.replace("replaceLast extension", "replaceLast extension extra"),
+        code.replace("extension = \".rtl\"", ""),
+        format!("{code}extension = 1\n"),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        let line = names(&run, path, 9..=9);
+        assert!(
+            line.contains("?extension") && !line.contains("/extension"),
+            "{line}"
+        );
+    }
+    for decoy in [
+        "# |> Str.replaceLast extension",
+        "|> Str.replaceLast \"extension\"",
+    ] {
+        let changed = code.replace("|> Str.replaceLast extension", decoy);
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 9..=9).contains("extension"));
+    }
+    let qualified = code.replace("replaceLast extension", "replaceLast Other.extension");
+    let run = resolve(&[(path, &qualified)]);
+    assert!(!names(&run, path, 9..=9).contains("/extension"));
+    assert!(!Roc.can_guess(&Guess {
+        symbol: "frigg roc . . template/rtl/extension.",
+        name: "extension",
+        before: "    |> Str.replaceLast ",
+        written: "extension",
+        after: " \"\"",
+    }));
+}
+
+#[test]
 fn legacy_bang_calls_keep_the_written_span_and_the_same_file_definition() {
     let path = "app/main.roc";
     let app = r#"app "demo" packages { pf: "https://example.org/package" }

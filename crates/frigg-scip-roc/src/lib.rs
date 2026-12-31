@@ -61,7 +61,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 43;
+    const VERSION: u64 = 44;
 
     type Facts = Facts;
     type Project = Project;
@@ -89,9 +89,16 @@ impl Language for Roc {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
-        // Pipes and broken record fields can invoke a local, even with one file-level namesake.
+        // A broken pipe or record field can call or pass a shadowing local.
         !guess.before.ends_with(['@', '\\'])
             && !guess.before.trim_end().ends_with("|>")
+            && !guess.before.rsplit_once("|>").is_some_and(|(_, stage)| {
+                let stage = stage.trim_start();
+                stage.starts_with(char::is_uppercase)
+                    && stage.contains('.')
+                    && stage.ends_with([' ', '\t'])
+                    && !stage.contains(['(', '[', '{'])
+            })
             && !guess.before.trim_end().ends_with(':')
             && !guess.written.ends_with('!')
             && !library::mentions(guess.name)
