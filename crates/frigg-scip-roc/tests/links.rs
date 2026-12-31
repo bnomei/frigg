@@ -359,6 +359,29 @@ unpack = |@Box(value)|
 }
 
 #[test]
+fn an_annotated_first_binding_keeps_the_lambda_parameters_in_scope() {
+    let path = "Builder.roc";
+    let code = "module [bind]
+Parser a : a -> a
+Builder a := { parser : Parser a }
+set = |_, parser| @Builder({ parser })
+bind : Builder a, (Parser a -> Parser b) -> Builder b
+bind = |@Builder(builder), update|
+    next : Parser b
+    next = update(builder.parser)
+    set(@Builder(builder), next)
+";
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 7..),
+        "\
+7: 8:4 Builder/Parser# 5:38
+8: 6:27 6:17 Builder/Builder#parser.
+9: Builder/set(). Builder/Builder# 6:17 8:4"
+    );
+}
+
+#[test]
 fn a_closure_inside_an_opaque_constructor_captures_outer_parameters() {
     let run = resolve(&[(
         "M.roc",

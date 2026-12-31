@@ -407,11 +407,25 @@ impl Scanner {
             if valid(BLOCK_START) {
                 let start = lexer.position();
                 if sees(lexer, b'{') {
-                    lexer.advance_until(false, |b| matches!(b, b'}' | b'\n' | b'#'));
-                    if !sees(lexer, b'}') {
-                        return None;
-                    }
+                    // In `{ outer: { inner }, rest } = ...` only the outer brace
+                    // can be followed by the assignment that starts a block.
+                    let mut depth = 1usize;
+                    let mut quoted = false;
                     lexer.advance(false);
+                    while depth > 0 {
+                        lexer.advance_until(false, |b| {
+                            matches!(b, b'{' | b'}' | b'\n' | b'#' | b'"' | b'\\')
+                        });
+                        match u8::try_from(lexer.lookahead()) {
+                            Ok(b'"') => quoted = !quoted,
+                            Ok(b'\\') if quoted => lexer.advance(false),
+                            Ok(b'{' | b'}' | b'#') if quoted => {}
+                            Ok(b'{') => depth += 1,
+                            Ok(b'}') => depth -= 1,
+                            _ => return None,
+                        }
+                        lexer.advance(false);
+                    }
                 } else if type_name(lexer).is_empty() {
                     return None;
                 } else if sees(lexer, b'(') || sees(lexer, b'.') || sees(lexer, b'?') {
@@ -437,6 +451,11 @@ impl Scanner {
                     return None;
                 }
                 spaces(lexer);
+                // The first local can start with its type annotation.
+                if sees(lexer, b':') {
+                    lexer.advance(false);
+                    return (!sees(lexer, b':') && !sees(lexer, b'=')).then_some(BLOCK_START);
+                }
                 if !sees(lexer, b'=') {
                     return None;
                 }

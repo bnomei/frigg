@@ -289,6 +289,7 @@ fn roc_that_roc_accepts_parses_without_errors() {
         // Values and patterns.
         "a = (1,)\nb = (-1 + a)\nc = (-1, a)\nd = (|| 1)()\n",
         "{ a } = b\n{ c: { d } } = f(b)?\ng = |{ h } as i| i\n",
+        "f = |x|\n    { config: { a, b }, c } = read(x)\n    name = show(a, c)\n    (name, b)\n",
         "a = match b {\n    [\"-v\" as flag, .. as rest] => f(flag, rest)\n    _ => 1\n}\n",
     ];
     let mut parser = Parser::new(frigg_grammar_roc::LANGUAGE.into());
