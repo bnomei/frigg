@@ -1720,7 +1720,11 @@ impl RecoveryFields {
             });
         Self {
             error_code: Some("DISAMBIGUATION_REQUIRED".to_owned()),
-            message: Some("Multiple declarations match. Choose one before continuing.".to_owned()),
+            message: Some(if candidates.len() == 1 {
+                "Frigg found one possible declaration. Confirm it before continuing.".to_owned()
+            } else {
+                "Multiple declarations match. Choose one before continuing.".to_owned()
+            }),
             correction_hint: Some(
                 "Use the repository_id, path, line and column of one entry in target_selection.candidates. This is not a missing SCIP index."
                     .to_owned(),
