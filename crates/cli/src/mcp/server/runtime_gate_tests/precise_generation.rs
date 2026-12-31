@@ -9146,6 +9146,48 @@ fold = \xs ->
 }
 
 #[test]
+fn roc_legacy_templates_call_only_the_heads_of_evaluated_interpolations() {
+    let source = r#"interface Template exposes [emit] imports []
+render = \value -> value
+keep = \f, x -> x
+emit = \left, right ->
+    """
+    render left
+    \$(render right)
+    $(render) $(keep render left)
+    $(keep render (right))
+    $(render left) $(render right)
+    """
+"#;
+    with_indexed_files(&[("Template.roc", source)], |server| {
+        let at = |line| {
+            navigation_answers(
+                server,
+                &json!({"path":"Template.roc","line":line,"column":1}),
+            )
+        };
+        let render = at(2);
+        let emit = at(4);
+        let sites = [
+            ("render", 10, 7),
+            ("render", 10, 22),
+            ("keep", 8, 17),
+            ("keep", 9, 7),
+        ];
+        for (answer, expected) in [(&render[4].1, &sites[..2]), (&emit[5].1, &sites[..])] {
+            let calls = answer["matches"].as_array().expect("calls");
+            assert_eq!(calls.len(), expected.len());
+            for &(name, line, column) in expected {
+                assert!(calls.iter().any(|hit| hit["source_symbol"] == "emit"
+                    && hit["target_symbol"] == name
+                    && hit["call_line"] == line
+                    && hit["call_column"] == column));
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_boolean_calls_need_an_argument_and_an_unshadowed_target() {
     let source = r#"interface Checks exposes [accept] imports []
 accept = \item -> item == 0 || test item

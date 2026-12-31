@@ -3882,7 +3882,7 @@ fn collect_legacy_roc_calls(
     for block in root.descendants().filter(|node| {
         matches!(
             node.kind(),
-            "match_branch" | "bin_op_expr" | "variable_expr" | "record_expr"
+            "match_branch" | "bin_op_expr" | "variable_expr" | "record_expr" | "interpolation_char"
         ) || matches!(
             node.kind(),
             "body_expression" | "match_expr" | "if_expr" | "operator_as_function_expr"
@@ -3892,6 +3892,27 @@ fn collect_legacy_roc_calls(
                     .parent()
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
+        if block.kind() == "interpolation_char" {
+            // Legacy `$(f x y)` has one expression per term. Only the head is
+            // applied, even when `x` precedes parentheses in `$(f x (y))`.
+            let mut terms = block.named_children().filter(|n| !n.is_extra()).peekable();
+            if !block.has_error()
+                && source[block.byte_range()].starts_with("$(")
+                && let Some(head) = terms.next()
+                && head.kind() == "variable_expr"
+                && terms
+                    .peek()
+                    .is_some_and(|arg| head.end_byte() < arg.start_byte())
+                && let Some(name) = head.named_children().find(|n| n.kind() == "identifier")
+            {
+                callees.insert(call_name_range(name));
+                for arg in terms.filter(|n| n.kind() == "variable_expr") {
+                    let end = arg.end_position();
+                    non_call_ends.insert((end.row + 1, end.column + 1));
+                }
+            }
+            continue;
+        }
         if block.kind() == "record_expr" {
             if block.has_error() {
                 callees.extend(
