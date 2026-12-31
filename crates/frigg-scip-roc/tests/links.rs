@@ -556,6 +556,34 @@ check = (hidden, both, omitted)
 }
 
 #[test]
+fn a_module_can_qualify_its_own_exports_in_tests() {
+    let path = "ui/Form.roc";
+    let source = r#"module [combine, finish]
+combine = |a, b, f| f(a, b)
+finish = |data| data
+hidden = |data| data
+expect
+    { Form.combine <-
+        left: 1,
+        right: 2,
+    }
+    |> Form.finish
+expect Form.hidden(3) == 3
+"#;
+    let run = resolve(&[(path, source)]);
+    assert_eq!(names(&run, path, 6..=6), "6: ui/Form/combine().");
+    assert_eq!(names(&run, path, 10..=10), "10: ui/Form/finish().");
+    assert!(!names(&run, path, 11..).contains("ui/Form/hidden()."));
+
+    let imported = source.replace("combine =", "import Other as Form\ncombine =");
+    let run = resolve(&[
+        (path, &imported),
+        ("ui/Other.roc", "module [finish]\nfinish = |x| x\n"),
+    ]);
+    assert!(!names(&run, path, 7..).contains("ui/Form/"));
+}
+
+#[test]
 fn a_legacy_app_uses_its_imported_siblings_exposed_values() {
     let app = "examples/blog/server.roc";
     let sibling = "examples/blog/Pages.roc";

@@ -710,7 +710,18 @@ impl Project {
         if !budget.spend(path.len()) {
             return None;
         }
-        let target = self.files[file as usize].dotted.get(module).copied()??;
+        let source = &self.files[file as usize];
+        let target = match source.dotted.get(module) {
+            Some(target) => (*target)?,
+            // Inline tests can qualify a public value with their own module name.
+            None if space == Space::Value
+                && module == [source.stem]
+                && !self.imported.contains_key(&(file, source.stem)) =>
+            {
+                file
+            }
+            None => return None,
+        };
         self.export(target, space, *name)
     }
 
