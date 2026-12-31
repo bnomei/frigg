@@ -11,8 +11,8 @@ use crate::builtins;
 use crate::calls::{Call, Choice, Rival, choose, passed};
 use crate::facts::{list_kind, scalar};
 use crate::project::{
-    Answer, FileInfo, FunctionInfo, Import, Parameter, Question, Signature, Space, TypeParameter,
-    Within,
+    Answer, Argument, FileInfo, FunctionInfo, Import, Parameter, Question, Signature, Space,
+    TypeParameter, Within,
 };
 use crate::scopes::{Kind, Local, Nested, Scopes};
 use crate::syntax::{
@@ -100,8 +100,9 @@ struct Code<'a, 'v, 'w> {
     locals: Vec<usize>,
     /// Top-level generic functions by specialization scope.
     functions: FxHashMap<usize, Key>,
-    /// By declaration offset: argument position for `T` or `T&`, `None` if unannotated.
-    generic_parameters: FxHashMap<usize, Option<u32>>,
+    /// By declaration offset: value slot of a `T`/`T&` parameter, type slot of a
+    /// local constructed as `T { .. }`, or `None` for an unannotated parameter.
+    generic_parameters: FxHashMap<usize, Option<Argument>>,
     /// Runtime tags of unaliased enum locals, separate from their declared types.
     tags: FxHashMap<u32, Tag<'a>>,
     /// Static enum constraints by function, receiver binding and direct field.
@@ -775,7 +776,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             };
             let local = Local {
                 number: self.define_local(name, SymbolKind::TypeParameter, &Type::Unknown),
-                kind: Kind::TypeParameter,
+                kind: Kind::TypeParameter(number),
                 ty,
             };
             self.scopes.add(self.text(name), local.clone());
@@ -806,7 +807,9 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     ty.as_ref().map(Type::target),
                     None | Some(Type::Parameter(_))
                 ) {
-                    let position = ty.as_ref().map(|_| signature.parameters.len() as u32);
+                    let position = ty
+                        .as_ref()
+                        .map(|_| Argument::Value(signature.parameters.len() as u32));
                     self.generic_parameters.insert(name.start_byte(), position);
                 }
                 let inside = ty.as_ref().map_or(Type::Unknown, |ty| ty.with(&[]));
@@ -1021,9 +1024,22 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 (None, ty) => ty.stored(),
             };
             // Resolve the initializer before a same-named declaration shadows it.
-            let copy = (paired && written.is_none() && ty == Type::Unknown)
-                .then(|| self.receiver(nodes[position]))
-                .flatten();
+            let mut copy = None;
+            if paired && written.is_none() && ty == Type::Unknown {
+                let value = nodes[position];
+                copy = self.receiver(value);
+                if value.kind() == "struct_literal"
+                    && value.child_by_field_name("variant").is_none()
+                    && value.child_by_field_name("type_arguments").is_none()
+                    && let Some(target) = value.child_by_field_name("name")
+                    && target.kind() == "identifier"
+                    && let Some(parameter) = self.scopes.type_parameter(self.text(target))
+                    && let Kind::TypeParameter(index) = parameter.kind
+                {
+                    self.generic_parameters
+                        .insert(name.start_byte(), Some(Argument::Type(index)));
+                }
+            }
             self.variable(name, ty);
             if let Some((_, source)) = copy
                 && let Some(local) = self.local(name)
@@ -1488,6 +1504,10 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let Some(receiver) = self.receiver(base) else {
             return;
         };
+        // A reference constraint must not turn `T { .. }` into a precise owner.
+        if self.constructed(receiver) {
+            return;
+        }
         let mut owner = self.owners.entry(receiver).or_default();
         for field in path.into_iter().rev() {
             owner = owner.fields.entry(field).or_default();
@@ -1753,15 +1773,19 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         Some((scope, source))
     }
 
+    fn argument(&self, (_, number): Receiver) -> Option<Argument> {
+        *self.generic_parameters.get(&self.locals[number as usize])?
+    }
+
+    fn constructed(&self, receiver: Receiver) -> bool {
+        matches!(self.argument(receiver), Some(Argument::Type(_)))
+    }
+
     /// Observations belong to a particular parameter binding in this specialization.
     /// A miss is also a dependency: editing a caller can supply the first owner.
-    fn observed(&self, (scope, number): Receiver) -> Option<FxHashSet<Key>> {
-        let &function = self.functions.get(&scope)?;
-        let position = self
-            .generic_parameters
-            .get(&self.locals[number as usize])
-            .copied()
-            .flatten()?;
+    fn observed(&self, receiver: Receiver) -> Option<FxHashSet<Key>> {
+        let &function = self.functions.get(&receiver.0)?;
+        let position = self.argument(receiver)?;
         let Answer::Arguments(keys) = self.view.ask(Question::Arguments { function, position })?
         else {
             return None;
@@ -1872,6 +1896,14 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
         let of = self.value(value);
         let of = if has_gap(node) { Type::Unknown } else { of };
+        // Even a unique field name cannot establish which `T` was constructed.
+        if of == Type::Unknown
+            && let Some(receiver) = self.receiver(value)
+            && self.constructed(receiver)
+        {
+            self.pending_fields.push((receiver, node));
+            return Type::Unknown;
+        }
         self.member(&of, field)
     }
 
@@ -2023,7 +2055,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             .filter_map(|(i, arg)| {
                 let (_, number) = self.receiver(arg)?;
                 let position = self.generic_parameters.get(&self.locals[number as usize])?;
-                Some((i, position.is_none()))
+                (!matches!(position, Some(Argument::Type(_)))).then_some((i, position.is_none()))
             });
         let Some((position, untyped)) = generic.next() else {
             return false;
@@ -2096,25 +2128,25 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     /// all-namespace search supplies receiver types, not a merged overload set.
     fn generic_methods(
         &self,
-        function: Node<'a>,
+        binding: Receiver,
         name: &str,
         mut call: Call,
         all: &[Candidate<'_>],
     ) -> Option<Vec<Key>> {
-        let binding = self.receiver(function.child_by_field_name("value")?)?;
-        self.generic_parameters
-            .get(&self.locals[binding.1 as usize])?
-            .as_ref()?;
+        let position = self.argument(binding)?;
         if call.has_block || !call.types.is_empty() || builtins::is_function(name) {
             return None;
         }
-        // Forwarding evidence is bounded. One observed caller cannot rule out
-        // another implementation of the same protocol.
+        // Keep the shared-protocol fallback for value parameters only. A local
+        // constructed as `T { .. }` requires an actual explicit type argument.
         let name = Name::of(name);
-        self.method_targets(name, &mut call, all, None).or_else(|| {
-            let observed = self.observed(binding)?;
-            self.method_targets(name, &mut call, all, Some(&observed))
-        })
+        if matches!(position, Argument::Value(_))
+            && let Some(targets) = self.method_targets(name, &mut call, all, None)
+        {
+            return Some(targets);
+        }
+        let observed = self.observed(binding)?;
+        self.method_targets(name, &mut call, all, Some(&observed))
     }
 
     fn method_targets(
@@ -2322,7 +2354,16 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 let is_broken =
                     has_gap(node) || has_gap(function) || list.is_some_and(|list| list.has_error());
                 let can_choose = !is_broken && self.view.budget().spend(call.steps(&signatures));
-                let choice = if can_choose {
+                let binding =
+                    if receiver == Some(Type::Unknown) && !self.generic_parameters.is_empty() {
+                        function
+                            .child_by_field_name("value")
+                            .and_then(|value| self.receiver(value))
+                    } else {
+                        None
+                    };
+                // A lone method or generic wrapper is not a definite match for `T`.
+                let choice = if can_choose && !binding.is_some_and(|r| self.constructed(r)) {
                     choose(&call, &signatures, rival)
                 } else {
                     Choice::Unclear
@@ -2385,13 +2426,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                             self.say(name, all[index].target);
                         }
                     }
-                    Choice::Unclear
-                        if can_choose
-                            && call.has_receiver
-                            && !self.generic_parameters.is_empty()
-                            && self.view.budget().spend(call.steps(&signatures)) =>
-                    {
-                        if let Some(targets) = self.generic_methods(function, text, call, &all) {
+                    Choice::Unclear if can_choose => {
+                        if let Some(binding) = binding
+                            && self.view.budget().spend(call.steps(&signatures))
+                            && let Some(targets) = self.generic_methods(binding, text, call, &all)
+                        {
                             // Lookup proves which method each receiver would select,
                             // not which specializations the program instantiates.
                             if let Some(at) = self.reference_range(name) {

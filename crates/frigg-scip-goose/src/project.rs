@@ -23,12 +23,19 @@ stored! {
         Variable { file: Name, within: Within, name: Name },
         Functions { file: Name, within: Within, name: Name },
         /// Observed struct arguments to a generic parameter, not an exhaustive set.
-        Arguments { function: Key, position: u32 },
+        Arguments { function: Key, position: Argument },
         Member { of: Key, name: Name },
         /// Requires a unique member visible in every program containing the file.
         AnyMember { file: Name, is_variant: bool, name: Name },
         /// Repository-wide fallback; `None` searches every namespace.
         Declared { file: Name, space: Space, namespace: Option<Name>, name: Name },
+    }
+
+    /// In `run<A>(b)`, `A` and `b` occupy different slots even at position zero.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Argument {
+        Value(u32),
+        Type(u32),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -195,7 +202,7 @@ pub struct Project {
     types: Vec<TypeInfo>,
     variables: Vec<VariableInfo>,
     functions: Vec<FunctionInfo>,
-    arguments: FxHashMap<(Key, u32), Vec<Key>>,
+    arguments: FxHashMap<(Key, Argument), Vec<Key>>,
     /// Hashes of the written parameter lists, before type resolution.
     written: Vec<u64>,
     members: FxHashMap<(Key, Name), MemberInfo>,
@@ -693,7 +700,7 @@ impl Project {
                 }
                 let namespace = namespace_of(facts, item);
                 for edge in &function.forwarded {
-                    if !budget.spend(1 + edge.sources.len()) {
+                    if !budget.spend(1 + edge.sources.len() + edge.call.types.len()) {
                         return;
                     }
                     // Skip ordinary qualified calls before resolving their arguments.
@@ -707,6 +714,7 @@ impl Project {
                     let Some(Selected::Function {
                         callee,
                         types,
+                        explicit,
                         arguments,
                     }) = self.select(&edge.call, file, namespace, budget)
                     else {
@@ -714,6 +722,19 @@ impl Project {
                     };
                     if callee.is_outside {
                         continue;
+                    }
+                    // Use the written argument before inference. A value argument
+                    // can fill in an unresolved type, but cannot witness `T { .. }`.
+                    for (index, ty) in explicit.iter().enumerate() {
+                        if let Type::Named(of) = ty
+                            && !of.is_enum
+                            && !of.is_outside
+                            && !of.is_variable
+                            && of.arguments.is_empty()
+                            && !callee.signature.type_parameters[index].is_integer
+                        {
+                            pending.push(((callee.key, Argument::Type(index as u32)), of.key));
+                        }
                     }
                     for &(position, source) in &edge.sources {
                         let parameter = callee.signature.parameters.get(position as usize);
@@ -729,7 +750,7 @@ impl Project {
                         if arguments.get(position as usize).map(Type::target) != Some(bound) {
                             continue;
                         }
-                        let destination = (callee.key, position);
+                        let destination = (callee.key, Argument::Value(position));
                         match (source, bound) {
                             (_, Type::Named(of))
                                 if !of.is_enum && !of.is_outside && of.arguments.is_empty() =>
@@ -737,7 +758,7 @@ impl Project {
                                 pending.push((destination, of.key));
                             }
                             (Origin::Parameter(input), Type::Parameter(_)) => forwards
-                                .entry((caller.key, input))
+                                .entry((caller.key, Argument::Value(input)))
                                 .or_insert_with(Vec::new)
                                 .push(destination),
                             _ => {}
@@ -867,6 +888,7 @@ impl Project {
             Choice::One(position, types) if seen.all[position].1 => Some(Selected::Function {
                 callee: &self.functions[seen.all[position].0 as usize],
                 types,
+                explicit: call.types,
                 arguments: call.arguments,
             }),
             Choice::Nothing if is_built_in => built_in(),
@@ -1318,6 +1340,7 @@ enum Selected<'p> {
     Function {
         callee: &'p FunctionInfo,
         types: Vec<Type>,
+        explicit: Vec<Type>,
         arguments: Vec<Type>,
     },
     BuiltIn(Vec<Type>),

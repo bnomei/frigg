@@ -11,7 +11,8 @@ use crate::types::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Variable,
-    TypeParameter,
+    /// Position in the declaring item's type parameter list.
+    TypeParameter(u32),
     /// `const for` bindings carry the last block ID before entering the expansion.
     Constant(u32),
     Field(u32),
@@ -35,7 +36,7 @@ impl Kind {
     }
 
     pub fn is_type_parameter(self) -> bool {
-        matches!(self, Self::TypeParameter | Self::ExpandedType(_))
+        matches!(self, Self::TypeParameter(_) | Self::ExpandedType(_))
     }
 }
 

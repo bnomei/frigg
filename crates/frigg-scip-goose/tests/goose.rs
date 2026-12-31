@@ -663,6 +663,99 @@ fn main() { render::run<mock::Device>() { s => print(render::submit(s)); }; }
 }
 
 #[test]
+fn constructed_generic_receivers_use_the_selected_calls_explicit_type() {
+    let files = [
+        (
+            "api.goose",
+            "namespace api;
+struct Options {}
+fn close<S>(s: S&) {}
+fn run‹=options›<S, Use: fn(S&)>(options: Options = Options {}) {
+    var s = S { .. };
+    s.open‹first+second+?first+?second›(options);
+    defer { if s.active‹a+b+?a+?b› { s.close‹end_a+end_b+?end_a+?end_b›(); } }
+    { var s = devices::Other { .. }; s.close‹other›(); }
+    fn nested<S>() { var s = S { .. }; s.close‹?›(); }
+    Use(s);
+    s.close‹end_a+end_b+?end_a+?end_b›();
+}
+fn run‹=count›<S, Use: fn(S&)>(count: i64) {
+    let s = S { .. };
+    print(s.active‹c+?c›);
+    Use(s);
+}
+fn unused<S>() { var s = S { .. }; print(s.active‹?›); s.open‹?›(Options {}); }
+",
+        ),
+        (
+            "devices.goose",
+            "namespace devices;
+import api;
+struct First { active‹=a›: bool = false }
+struct Second { active‹=b›: bool = false }
+struct Other { active‹=c›: bool = false }
+fn open‹=first›(s: First&, options: api::Options) {}
+fn open(s: First&, options: bool) {}
+fn open‹=second›(s: Second&, options: api::Options) {}
+fn open(s: Other&, options: api::Options) {}
+fn close‹=end_a›(s: First&) {}
+fn close‹=end_b›(s: Second&) {}
+fn close‹=other›(s: Other&) {}
+fn forward<F: fn(First&)>(options: api::Options) { api::run‹options›<First>(options, F); }
+",
+        ),
+        (
+            "main.goose",
+            "import devices;
+fn unknown<T>(x: T) { api::run<devices::Other>(x) { s => print(s); }; }
+fn main() {
+    api::run‹options›<devices::Second>() { s => s.close‹end_b›(); };
+    api::run‹count›<devices::Other>(1) { s => s.close‹other›(); };
+}
+",
+        ),
+    ];
+    check(&files);
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    texts.insert(
+        "main.goose".into(),
+        texts["main.goose"].replace("devices::Second", "devices::First"),
+    );
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(before.documents["api.goose"], next.documents["api.goose"]);
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
+fn constructed_types_are_not_value_arguments_or_unique_name_guesses() {
+    check(&[(
+        "main.goose",
+        "struct A { active‹=a›: bool = true, id‹=first›: i64 = 1 }
+struct B { id‹=second›: i64 = 2 }
+fn close‹=close›(s: A&) {}
+fn visit<S, T>(arg: T&) {
+    var s = S { .. };
+    print(s.id‹first+?first›, arg.id‹second+?second›);
+    print(s.active‹a+?a›);
+    s.close‹close+?close›();
+}
+fn forward(arg: B&) { visit<A>(arg); }
+fn unused<S>() { var s = S { .. }; print(s.active‹?›); s.close‹?›(); }
+fn indirect<A>() { unused<A>(); }
+fn main() {
+    var arg = B { .. };
+    forward(arg);
+    fn unused<S>() {}
+    unused<A>();
+}
+",
+    )]);
+}
+
+#[test]
 fn constructed_locals_supply_receivers_only_to_the_selected_overload() {
     let files = [
         (

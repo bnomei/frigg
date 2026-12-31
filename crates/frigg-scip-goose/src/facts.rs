@@ -75,6 +75,7 @@ stored! {
     pub struct Forwarded {
         pub call: Called,
         /// Direct identifier arguments only, keyed by their position in this call.
+        /// Empty when the call supplies only explicit type evidence.
         pub sources: Vec<(u32, Origin)>,
     }
 
@@ -425,7 +426,8 @@ impl<'a> Reader<'a> {
             return (parameters, forwarded);
         };
         let can_forward = !node.has_error() && self.text(body).contains("::");
-        if parameters.is_empty() && inputs.is_empty() && !can_forward {
+        let can_specialize = !node.has_error() && self.text(body).contains('<');
+        if parameters.is_empty() && inputs.is_empty() && !can_forward && !can_specialize {
             return (parameters, forwarded);
         }
         let mut calls = vec![None::<Vec<Vec<Written>>>; parameters.len()];
@@ -461,10 +463,16 @@ impl<'a> Reader<'a> {
             };
             let qualified = function.kind() == "scoped_identifier";
             let in_block = call.start_byte() < block_end;
-            let relay =
-                !in_block && !inputs.is_empty() && (qualified || function.kind() == "identifier");
+            let named = qualified || function.kind() == "identifier";
+            let relay = !in_block && !inputs.is_empty() && named;
             let scoped = qualified && can_forward && (in_block || has_constructor);
-            if call.start_byte() >= nested_end && (relay || scoped) {
+            // `run<Device>() { ... }` needs no value argument to witness `Device`.
+            let explicit = named
+                && can_specialize
+                && entries(call, "type_arguments").any(|ty| {
+                    ty.kind() == "named_type" && ty.child_by_field_name("arguments").is_none()
+                });
+            if call.start_byte() >= nested_end && (relay || scoped || explicit) {
                 let variables = variables.get_or_insert_with(|| self.variables(node));
                 // Match the declaration itself, never just its name or generic type.
                 let args = entries(call, "arguments").enumerate();
@@ -475,7 +483,9 @@ impl<'a> Reader<'a> {
                         }
                         let binding = variables.get(self.text(arg), arg.start_byte(), self.budget);
                         let origin = match binding {
-                            Known::Call(_, Gives::Passed(_)) if in_block => Origin::Direct,
+                            Known::Call(_, Gives::Passed(_)) if scoped && in_block => {
+                                Origin::Direct
+                            }
                             Known::Constructed(_) if scoped && !in_block => Origin::Direct,
                             Known::Type(ty) if relay => {
                                 Origin::Parameter(*inputs.get(&ty.start_byte())?)
@@ -485,7 +495,7 @@ impl<'a> Reader<'a> {
                         Some((position as u32, origin))
                     })
                     .collect::<Vec<_>>();
-                if !sources.is_empty()
+                if (explicit || !sources.is_empty())
                     && let Written::Call { call, .. } = self.of_value(call, variables, 0)
                     && self.budget.spend(forwarded.len())
                 {
