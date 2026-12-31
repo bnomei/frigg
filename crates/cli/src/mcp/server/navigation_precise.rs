@@ -3347,7 +3347,8 @@ impl CallSources {
                                 &mut self.uncertain_applications,
                             );
                         }
-                        if recovered.is_some() {
+                        // Only whole-file retries masked tuple backpass bindings.
+                        if recovered.is_some() && tree.root_node().is_error() {
                             for (colon, span) in
                                 frigg_scip_roc::legacy_record_callees(root, &source.text)
                             {

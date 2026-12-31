@@ -17,14 +17,19 @@ pub(crate) fn declare(module: &str, text: &str, budget: &Budget) -> Option<Facts
     declare_tree(module, text, &mut tree, budget).map(|(facts, _)| facts)
 }
 
-/// Retry a legacy module only when its entire root collapsed into an error.
-/// A wildcard in `(name, _) <- f arg` forces a pattern parse, which can swallow
-/// all subsequent declarations. Mask just the indented binding prefix, keeping
-/// the argument expressions and all source coordinates. Never retry a parser
-/// cutoff or rewrite arrows from comments, strings or record builders.
+/// Retry a legacy backpass or its explicit continuation when recovery swallowed
+/// file declarations. Keep all source coordinates and never retry a parser cutoff.
 pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
     let root = tree.root_node();
-    if tree.parser_gave_up() || !root.is_error() || !text.contains("<-") {
+    if tree.parser_gave_up() {
+        return None;
+    }
+    if root.k() == Kind::File && root.has_error() && text.contains(") \\") {
+        return recover_explicit_backpass(root, text);
+    }
+    // A wildcard in `(name, _) <- f arg` can collapse the whole module.
+    // Mask just the indented binding prefix, keeping the argument expressions.
+    if !root.is_error() || !text.contains("<-") {
         return None;
     }
     let mut masked = None;
@@ -82,6 +87,76 @@ pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
     (retry.root_node().k() == Kind::File).then_some(retry)
 }
 
+/// In `bind (task x) \arg ->`, the parser can put the real `)` and `\` in
+/// one error, then consume the rest of the file looking for a closing `)`.
+/// Retry as `|arg | ` so the parameter stays a binding at its original offset.
+fn recover_explicit_backpass(root: Node<'_>, text: &str) -> Option<Tree> {
+    let tail = root.parts().last()?;
+    let start = tail.start_byte();
+    let pos = tail.start_position();
+    let bind = text.get(start - pos.column..start)?;
+    if !matches!(tail.k(), Kind::Body | Kind::Error)
+        || !tail.has_error()
+        || !tail.text(text).starts_with('(')
+        || !bind.starts_with(' ')
+        || !bind.ends_with(' ')
+    {
+        return None;
+    }
+    let mut nodes = tail.descendants();
+    let close = nodes.find(|node| node.kind() == ")")?;
+    let slash = nodes.next()?;
+    let error = close.parent().filter(Node::is_error)?;
+    let arrow = nodes.find(|node| node.kind() == "->")?;
+    let param = text
+        .get(slash.end_byte()..arrow.start_byte())?
+        .strip_suffix(' ')?;
+    if close.is_missing()
+        || slash.parent() != Some(error)
+        || slash.text(text) != "\\"
+        || text.get(close.end_byte()..slash.start_byte())? != " "
+        || arrow.start_position().row != pos.row
+        || arrow.text(text) != "->"
+        || !param.starts_with(char::is_lowercase)
+        || !param
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || !flat_arguments(bind, 0, false)?.is_empty()
+        || flat_arguments(text.get(start + 1..close.start_byte())?, 0, false)?.is_empty()
+    {
+        return None;
+    }
+    // Require an actual assignment lost inside the error. The retry must
+    // restore its column-zero name without promoting any indented bindings.
+    let equal = nodes.find(|node| node.kind() == "=")?;
+    let dedent = equal.start_byte() - equal.start_position().column;
+    let mut lines = text.get(arrow.end_byte()..dedent)?.trim_end().lines();
+    if equal.is_missing()
+        || !equal.parent()?.is_error()
+        || !lines.next()?.trim().is_empty()
+        || !lines.next()?.starts_with(' ')
+        || lines.next().is_some()
+    {
+        return None;
+    }
+    let mut masked = text.to_owned();
+    masked.replace_range(slash.byte_range(), "|");
+    masked.replace_range(arrow.byte_range(), "| ");
+    let retry = parse(&masked)?;
+    let file = retry.root_node();
+    let restored = {
+        let mut values = file
+            .parts()
+            .filter(|node| node.k() == Kind::Value && node.start_byte() > start);
+        let name = single_name(values.next()?)?;
+        file.k() == Kind::File
+            && name.start_byte() == dedent
+            && name.text(text) == text.get(dedent..equal.start_byte())?.trim_end()
+            && values.all(|node| node.start_position().column == 0)
+    };
+    restored.then_some(retry)
+}
+
 /// Sites without a usable syntax node. Only the file declarations go into facts.
 pub(crate) struct Legacy {
     pub locals: Vec<BranchLocal>,
@@ -128,20 +203,19 @@ pub(crate) fn declare_tree(
     // Keep the original uncertainty for project-wide lookups: a retry can
     // recover known declarations without ruling out other possible bindings.
     facts.broken = broken_words(text, root, recovered, budget);
-    let mut masked = false;
+    let collapsed = root.is_error();
     if lower.legacy
-        && root.is_error()
+        && (collapsed || text.contains(") \\"))
         && budget.spend(root.descendants().len() + text.len())
         && let Some(retry) = recover_legacy_backpasses(tree, text)
     {
         *tree = retry;
-        masked = true;
     }
     let root = tree.root_node();
     let items = lower.items(root);
     facts.items.extend(items);
     facts.is_cut = lower.is_cut;
-    if masked && budget.spend(facts.items.len()) {
+    if collapsed && !root.is_error() && budget.spend(facts.items.len()) {
         // Recovery can also lift a nested binding or a record field into the file.
         facts.items.retain(|item| {
             let start = item.ident().mark.start as usize;

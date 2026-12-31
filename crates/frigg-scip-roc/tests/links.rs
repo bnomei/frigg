@@ -1548,6 +1548,72 @@ right = 1
 }
 
 #[test]
+fn legacy_continuation_keeps_the_following_declarations_and_passed_handler() {
+    let code = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [main] to pf
+log = \msg, val -> combine "x" msg
+combine = \dest, msg ->
+    left = Str.toUtf8 msg
+    Task.await (Read.file dest) \existingBytes ->
+        Write.file dest (List.concat left existingBytes)
+
+main =
+    Task.onErr
+        (log "value" 42)
+        handleErr
+
+handleErr = \err ->
+    Stdout.line "error""#;
+    let path = "logger/main.roc";
+    let copy = "docs/logger/main.roc";
+    let crlf = code.replace('\n', "\r\n");
+    let run = resolve(&[(path, code), (copy, &crlf)]);
+    for path in [path, copy] {
+        let module = path.trim_end_matches(".roc");
+        assert!(names(&run, path, 2..=2).ends_with(&format!(" {module}/combine().")));
+        assert!(names(&run, path, 6..=6).ends_with(" 4:4 5:33"));
+        assert_eq!(
+            names(&run, path, 11..=11),
+            format!("11: {module}/handleErr().")
+        );
+        let doc = &run.documents[path];
+        let sites = doc.occurrences.iter().filter(|occ| {
+            let symbol = &doc.symbols[occ.symbol as usize];
+            symbol.ends_with("/handleErr().") || occ.is_definition && symbol.ends_with("/main.")
+        });
+        let places = sites.map(|occ| {
+            let p = occ.place;
+            (
+                p.start_line + 1,
+                p.start_column,
+                p.end_column,
+                occ.is_definition,
+            )
+        });
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [(8, 0, 4, true), (11, 8, 17, false), (13, 0, 9, true)]
+        );
+    }
+
+    let (before, after) = code.split_once("main =").expect("main declaration");
+    for changed in [
+        format!("{before}        \"\"\"\nmain ={after}\n        \"\"\"\n"),
+        code.replace("main =", "# main =")
+            .replace("handleErr =", "# handleErr ="),
+        code.replace("handleErr =", "    handleErr ="),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        assert!(
+            !run.documents[path]
+                .symbols
+                .iter()
+                .any(|s| s.contains("/handleErr")),
+            "{changed}"
+        );
+    }
+}
+
+#[test]
 fn legacy_then_arguments_use_their_own_when_branch() {
     let code = r#"view =
     when elem.op is

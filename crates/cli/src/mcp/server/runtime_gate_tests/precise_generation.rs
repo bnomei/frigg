@@ -8900,6 +8900,77 @@ shadow = \skip -> { data: Str.toUtf8 x } |> skip
 }
 
 #[test]
+fn roc_legacy_continuation_keeps_the_outline_and_passes_the_handler_without_calling_it() {
+    use crate::mcp::types::DocumentSymbolsParams;
+
+    let source = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [main] to pf
+log = \msg, val -> appendToFile "x" msg
+appendToFile = \path, msg ->
+    newBytes = Str.toUtf8 msg
+    Task.await (File.readBytes path) \existingBytes ->
+        File.writeBytes path (List.concat newBytes existingBytes)
+
+main =
+    Task.onErr
+        (log "value" 42)
+        handleErr
+
+handleErr = \err ->
+    Stdout.line "error"
+"#;
+    let files = [
+        ("logger/main.roc", source),
+        ("docs/logger/main.roc", source),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (path, _) in files {
+            let outline = runtime
+                .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                    path: path.into(),
+                    ..Default::default()
+                })))
+                .expect("outline after continuation")
+                .0;
+            let symbols = outline.symbols.iter().map(|s| {
+                (
+                    s.symbol.as_str(),
+                    s.kind.as_str(),
+                    s.line,
+                    s.column,
+                    s.end_line,
+                )
+            });
+            assert_eq!(
+                symbols.collect::<Vec<_>>(),
+                [
+                    ("log", "function", 2, 1, Some(2)),
+                    ("appendToFile", "function", 3, 1, Some(6)),
+                    ("main", "const", 8, 1, Some(11)),
+                    ("handleErr", "function", 13, 1, Some(14)),
+                ]
+            );
+            let query = json!({"path":path,"line":11,"column":9});
+            let answers: BTreeMap<_, _> = navigation_answers(server, &query).into_iter().collect();
+            let definition = &answers["go_to_definition"];
+            assert_eq!(definition["mode"], "precise");
+            let hits = definition["matches"]
+                .as_array()
+                .expect("handler definition");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["path"], path);
+            assert_eq!(hits[0]["line"], 13);
+            assert_eq!(hits[0]["column"], 1);
+            assert_eq!(
+                answers["incoming_calls"]["matches"],
+                json!([]),
+                "handler is an argument"
+            );
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_backpasses_call_the_head_and_keep_the_indented_owner() {
     let steps = r#"interface Steps exposes [run, action] imports []
 run = \label, callback, next -> next (callback label)
