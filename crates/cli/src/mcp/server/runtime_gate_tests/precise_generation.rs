@@ -9214,6 +9214,8 @@ action = \value -> value
 job =
     first <- Steps.run "build" Steps.action
     second <- Steps.run "test" Steps.action
+    (item, tail) <- Steps.run "combine" Steps.action
+    (body, _) <- Steps.run "package" Steps.action
     _ <- Steps.run "release" Steps.action
     second
 other = Steps.run
@@ -9223,8 +9225,8 @@ other = Steps.run
         let run = navigation_answers(server, &json!({"path":"Steps.roc","line":2,"column":1}));
         for result in [&run[4].1, &job[5].1] {
             let calls = result["matches"].as_array().expect("step calls");
-            assert_eq!(calls.len(), 3, "{result}");
-            for (call, site) in calls.iter().zip(3..=5) {
+            assert_eq!(calls.len(), 5, "{result}");
+            for (call, site) in calls.iter().zip(3..=7) {
                 assert_eq!(call["source_symbol"], "job");
                 assert_eq!(call["target_symbol"], "run");
                 assert_eq!(call["call_line"], site);

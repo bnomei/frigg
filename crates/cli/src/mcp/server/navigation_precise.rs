@@ -3877,8 +3877,7 @@ fn collect_legacy_roc_calls(
             let prefix = &source[start - block.start_position().column..start];
             // Recovery can leave just the callee in an arm or guard, with its
             // argument in a sibling error or in the slot for `then`.
-            let backpass = prefix.trim_end().ends_with("<-")
-                && crate::languages::legacy_roc_backpass(prefix) == Some("");
+            let backpass = crate::languages::legacy_roc_backpass(prefix);
             let branch = prefix.trim_end().ends_with("->")
                 && block
                     .parent()

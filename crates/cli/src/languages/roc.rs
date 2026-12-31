@@ -28,17 +28,31 @@ pub(crate) fn legacy_roc_header(root: Node<'_>, source: &str) -> bool {
     )
 }
 
-/// Legacy `name <- f x` can parse as `name < -f` with `x` in a separate node.
-/// Require spaces around the arrow so a comparison with a negative stays one.
-pub(crate) fn legacy_roc_backpass(line: &str) -> Option<&str> {
-    let (left, right) = line.split_once("<-")?;
-    let name = left.trim();
-    (left.starts_with([' ', '\t'])
-        && left.ends_with([' ', '\t'])
-        && right.starts_with([' ', '\t'])
-        && (name == "_" || name.starts_with(char::is_lowercase))
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-    .then(|| right.trim_start_matches([' ', '\t']))
+/// A retry can mask `(item, _) <-` or parse `item <- f` as `item < -f`.
+/// Only accept an indented binding and a spaced arrow immediately before the callee.
+pub(crate) fn legacy_roc_backpass(prefix: &str) -> bool {
+    let Some(left) = prefix.trim_end_matches([' ', '\t']).strip_suffix("<-") else {
+        return false;
+    };
+    if !prefix.ends_with([' ', '\t'])
+        || !left.starts_with([' ', '\t'])
+        || !left.ends_with([' ', '\t'])
+    {
+        return false;
+    }
+    let binding = |name: &str| {
+        name == "_"
+            || name.starts_with(char::is_lowercase)
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let pattern = left.trim();
+    binding(pattern)
+        || pattern
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .is_some_and(|tuple| {
+                tuple.contains(',') && tuple.split(',').map(str::trim).all(binding)
+            })
 }
 
 /// Recovery can end a value at the first word of its indented body.
