@@ -10796,6 +10796,60 @@ fun create(search: Search) = Screen(search = search)
 }
 
 #[test]
+fn kotlin_resolved_operators_are_calls_in_both_directions() {
+    let path = "src/main/kotlin/Store.kt";
+    let source = "class Store {
+    operator fun get(index: Int): Int = 1
+    operator fun set(index: Int, value: Int) {}
+    operator fun contains(item: Int) = false
+}
+fun copy(store: Store, array: IntArray) {
+    store[1] = store[2]
+    array[0] = array[1]
+    if (1 in store) return
+    val reader = store::get
+}
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some(path.into()),
+                line: Some(6),
+                column: Some(5),
+                ..Default::default()
+            })))
+            .expect("calls in copy")
+            .0;
+        assert_eq!(outgoing.matches.len(), 3);
+        for (name, declaration, line, token) in [
+            ("get", 2, 7, "[2]"),
+            ("set", 3, 7, "[1]"),
+            ("contains", 4, 9, "in "),
+        ] {
+            let column = column_of(source, line, token);
+            assert!(outgoing.matches.iter().any(|call| {
+                call.target_symbol == name
+                    && call.call_line == Some(line)
+                    && call.call_column == Some(column)
+            }));
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(path.into()),
+                    line: Some(declaration),
+                    column: Some(column_of(source, declaration, name)),
+                    ..Default::default()
+                })))
+                .expect("operator callers")
+                .0;
+            assert_eq!(incoming.matches.len(), 1);
+            assert_eq!(incoming.matches[0].call_line, Some(line));
+            assert_eq!(incoming.matches[0].call_column, Some(column));
+        }
+    });
+}
+
+#[test]
 fn kotlin_delegate_operators_offer_property_search_without_inventing_calls() {
     let path = "src/main/kotlin/Preferences.kt";
     let source = "import kotlin.properties.ReadWriteProperty

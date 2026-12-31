@@ -3108,10 +3108,37 @@ impl CallSources {
                             == Some(callee.display_name.as_str())
                 })
             }
-            Some(SymbolLanguage::Kotlin) => {
-                matches!(source.text_at(range), Some("(" | "{"))
-                    && target.is_some_and(|method| method.display_name == "invoke")
-            }
+            Some(SymbolLanguage::Kotlin) => target.is_some_and(|method| {
+                // The JVM index resolves the overload at the operator itself. A
+                // reference to the same method by name (e.g. store::get) isn't a call.
+                method.symbol == occurrence.symbol
+                    && matches!(
+                        method.kind.as_str(),
+                        "method" | "function" | "static_method"
+                    )
+                    && matches!(
+                        (source.text_at(range), method.display_name.as_str()),
+                        (Some("(" | "{"), "invoke")
+                            | (Some("["), "get" | "set")
+                            | (Some("in" | "!in"), "contains")
+                            | (Some("<" | "<=" | ">" | ">="), "compareTo")
+                            | (Some("!"), "not")
+                            | (Some("++"), "inc")
+                            | (Some("--"), "dec")
+                            | (Some("+"), "plus" | "unaryPlus")
+                            | (Some("-"), "minus" | "unaryMinus")
+                            | (Some("*"), "times")
+                            | (Some("/"), "div")
+                            | (Some("%"), "rem")
+                            | (Some(".."), "rangeTo")
+                            | (Some("..<"), "rangeUntil")
+                            | (Some("+="), "plusAssign" | "plus")
+                            | (Some("-="), "minusAssign" | "minus")
+                            | (Some("*="), "timesAssign" | "times")
+                            | (Some("/="), "divAssign" | "div")
+                            | (Some("%="), "remAssign" | "rem")
+                    )
+            }),
             Some(SymbolLanguage::Nim) => {
                 // With no target we're counting unresolved calls, not adding edges.
                 source.text_at(range) == Some("[")
