@@ -513,8 +513,8 @@ impl SymbolGraph {
         Some(precise.to_record(repository_id, path, found))
     }
 
-    /// A JVM hint names a possible callee at one open site, never a resolved reference.
-    pub(crate) fn jvm_call_hint(
+    /// The resolver can suggest a declaration without ruling out an inherited member.
+    pub(crate) fn jvm_declaration_hint(
         &self,
         repository_id: &str,
         path: &str,
@@ -540,7 +540,7 @@ impl SymbolGraph {
             .filter_map(|id| part.symbol_record(repository_id, id))
             .filter(|item| {
                 item.display_name == name
-                    && matches!(item.kind.as_str(), "method" | "function")
+                    && matches!(item.kind.as_str(), "method" | "function" | "property")
                     && frigg_scip::open_candidate_symbol("jvm", &item.symbol) == marker
             });
         let candidate = candidates.next()?;
@@ -727,8 +727,10 @@ impl SymbolGraph {
         }
         let dispatch = resolver.name() == "lua" && target.display_name == "__call";
         let marker = (dispatch
-            || matches!(resolver.name(), "jvm" | "typescript")
-                && matches!(target.kind.as_str(), "function" | "method"))
+            || matches!(
+                (resolver.name(), target.kind.as_str()),
+                ("jvm" | "typescript", "function" | "method") | ("jvm", "property")
+            ))
         .then(|| frigg_scip::open_candidate_symbol(resolver.name(), &target.symbol));
         let marker = marker.and_then(|marker| precise.symbols.find(&marker));
         // Neither a callback nor a callable table is identified by name alone.

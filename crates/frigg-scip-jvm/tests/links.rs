@@ -2353,6 +2353,60 @@ class MailTo {
 }
 
 #[test]
+fn a_library_base_can_hide_a_unique_kotlin_package_constant() {
+    let intents = r#"package app
+import android.content.Intent
+internal const val ACTION = "ACTION§_"
+const val OWN = "own"
+const val RIVAL = "one"
+private const val HIDDEN = "hidden"
+@JvmField val FIELD = "field"
+fun first() = Intent().apply { action = ACTION§? }
+fun second() = Intent().apply { action = ACTION§? }"#;
+    let service = r#"package app
+import android.app.Service
+import android.content.Intent
+const val RIVAL = "two"
+class Handler : Service() {
+  val OWN§own = "mine"
+  fun handle(intent: Intent) {
+    when (intent.action) {
+      ACTION§? -> OWN§own
+      RIVAL§? -> FIELD§?
+      HIDDEN -> "ACTION§_"
+      else -> TAG§?
+    }
+  }
+  fun shadow(ACTION§local: String) = ACTION§local
+}
+private const val TAG = "Handler""#;
+    let files = [("Intents.kt", intents), ("Handler.kt", service)];
+    check(&files);
+
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let intents = &run.documents["Intents.kt"];
+    let target = intents
+        .declarations
+        .iter()
+        .find(|d| d.name == "ACTION")
+        .expect("package constant");
+    let symbol = &intents.symbols[target.symbol as usize];
+    let hint = frigg_scip::open_candidate_symbol(Jvm::NAME, symbol);
+    let doc = &run.documents["Handler.kt"];
+    let hints = doc.occurrences.iter().filter_map(|o| {
+        let s = &doc.symbols[o.symbol as usize];
+        assert_ne!(s, symbol);
+        s.starts_with("frigg open jvm guess ").then(|| {
+            let p = o.place;
+            assert_eq!(p.start_column, p.end_column);
+            (p.start_line + 1, p.start_column + 1, s)
+        })
+    });
+    assert_eq!(hints.collect::<Vec<_>>(), [(9, 7, &hint)]);
+}
+
+#[test]
 fn a_library_receiver_can_hide_a_package_function_with_matching_named_arguments() {
     let cards = "package ui
 class Result { fun consume() {} }

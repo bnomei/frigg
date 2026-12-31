@@ -506,7 +506,18 @@ impl<'a, 'p> Engine<'a, 'p> {
             _ => None,
         };
         let here = guard(&self.branches);
+        let mut type_depth = None;
         for entry in entries.iter().rev() {
+            // A definite type hides outer scopes, not other types in its own scope.
+            if let Some(depth) = type_depth {
+                if entry.depth != depth {
+                    break;
+                }
+                match &entry.binding {
+                    Binding::Decl(decl) if matches!(decl.meaning, Meaning::Type(_)) => {}
+                    _ => continue,
+                }
+            }
             // Exclude mutually exclusive `when` branches.
             if !entry.branches.is_empty()
                 && budget.spend(self.branches.len())
@@ -557,10 +568,16 @@ impl<'a, 'p> Engine<'a, 'p> {
                     }
                     if !decl.is_overloadable() && !all && !is_maybe {
                         found.exists = true;
-                        return found;
+                        if !matches!(decl.meaning, Meaning::Type(_)) {
+                            return found;
+                        }
+                        type_depth = Some(entry.depth);
                     }
                 }
             }
+        }
+        if type_depth.is_some() {
+            return found;
         }
         if self.is_outline {
             let before = self.before;

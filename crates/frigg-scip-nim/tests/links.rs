@@ -1074,6 +1074,23 @@ when defined(js):
 }
 
 #[test]
+fn duplicate_types_in_one_section_do_not_resolve_by_order() {
+    let code = "\
+type
+  TNode* = object
+  PNode* = ptr TNode
+  TNode* = object
+  PNode* = ptr T_Node
+proc local() =
+  type
+    Link = ptr TNode
+    TNode = object
+";
+    let run = resolve(&[("nodes.nim", code)]);
+    assert_eq!(names(&run, "nodes.nim", ..), "3: ?Tnode\n5: ?Tnode\n8: 9:4");
+}
+
+#[test]
 fn incompatible_types_follow_their_when_arm_and_repeated_guard() {
     let code = "\
 import std/xmltree

@@ -551,6 +551,20 @@ impl<'p> Coder<'_, '_, 'p> {
                     return On::Open;
                 }
                 self.trust(tier);
+                // An unindexed library member can shadow even a unique package constant.
+                // Hint at the declaration without resolving the name or inferring its type.
+                if self.doubt == Doubt::Library
+                    && found.info.kind == MemberKind::Property
+                    && found.info.flags.has(Flags::CONST)
+                    && !found.info.flags.has(Flags::VAR)
+                    && !found.info.flags.has(Flags::PRIVATE)
+                    && found.info.is_top
+                    && !found.info.is_std
+                    && !found.is_far
+                    && found.info.package == self.view.keys.package
+                {
+                    self.sink.candidate(name.span, found.key);
+                }
                 return On::Value(self.link_value(name, &found, None));
             }
             if tier.is_open {

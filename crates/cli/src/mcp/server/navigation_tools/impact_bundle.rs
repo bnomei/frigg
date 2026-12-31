@@ -823,9 +823,22 @@ impl FriggMcpServer {
             let ids = symbols.map(|symbol| symbol.repository_id.as_str());
             self.announce_if_not_indexed(&mut recovery, ids, false);
         }
-        if test_response.is_some() {
+        if let Some(tests) = &test_response {
             recovery.correction_hint.get_or_insert_with(|| {
-                "test_mention searches test paths only and includes substrings. Use search_text with word=true for whole names or to check inline tests in other files.".to_owned()
+                let guidance = "test_mention searches test paths only and includes substrings. Use search_text with word=true for whole names or to check inline tests in other files.";
+                if tests.matches.is_empty() {
+                    return guidance.to_owned();
+                }
+                let overlaps = tests.matches.iter().filter(|hit| {
+                    references_response.matches.iter().any(|reference| {
+                        reference.line == hit.line
+                            && reference.column == hit.column
+                            && reference.path == hit.path
+                            && reference.repository_id == hit.repository_id
+                            && matches!(reference.precision.as_deref(), Some("precise" | "precise_partial"))
+                    })
+                }).count();
+                format!("Test mentions at precise reference locations on this page: {overlaps}/{}. {guidance}", tests.matches.len())
             });
         }
         self.validate_recovery_actions(&mut recovery);

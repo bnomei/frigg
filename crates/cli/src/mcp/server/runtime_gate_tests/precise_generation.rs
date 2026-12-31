@@ -7926,6 +7926,66 @@ fn roc_parenthesized_field_is_called_only_in_callee_position() {
 }
 
 #[test]
+fn roc_tuple_impact_coordinates_select_the_binding_inside_the_pattern() {
+    let source = r#"interface Steps exposes [take] imports []
+take = \state ->
+    when symbol state 'x' is
+        Ok start ->
+            (value, rest) = parse start \byte -> byte != 'x'
+
+            symbol rest 'x'
+            |> Result.map \end ->
+                ((state, value), end)
+
+        Err _ ->
+            (value, rest) = parse state \byte -> byte != ' '
+
+            Ok ((state, value), rest)
+"#;
+    with_indexed_files(&[("Steps.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "value".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("tuple bindings and uses")
+            .0;
+        let usage = hits
+            .matches
+            .iter()
+            .find(|hit| hit.line == 14)
+            .expect("second arm");
+        let impact = runtime
+            .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                target: usage.target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("impact of the second binding")
+            .0;
+        let binding = &impact.symbols[0];
+        assert_eq!(
+            (binding.line, binding.column),
+            (12, Some(column_of(source, 12, "value")))
+        );
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some(binding.path.clone()),
+                line: Some(binding.line),
+                column: binding.column,
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("follow the displayed location")
+            .0;
+        assert_eq!(references.matches.len(), 1);
+        assert_eq!(references.matches[0].line, usage.line);
+    });
+}
+
+#[test]
 fn roc_legacy_record_update_keeps_lost_lambda_names_and_outlines_in_their_file() {
     use crate::mcp::types::DocumentSymbolsParams;
 
@@ -10312,6 +10372,61 @@ class Presenter {
         assert_eq!(target["path"], files[0].0);
         assert_eq!(target["line"], 4);
         assert_eq!(target["column"], column_of(files[0].1, 4, "addresses"));
+    });
+}
+
+#[test]
+fn kotlin_package_constant_is_a_hint_when_a_base_class_is_missing() {
+    let constants = "package app\ninternal const val MARK_READ = \"MARK_READ\"\n";
+    let service = "package app
+import android.app.Service
+class Mail : Service() {
+    fun act(action: String) = when (action) {
+        MARK_READ -> true
+        else -> false
+    }
+}";
+    let files = [
+        ("Actions.kt", constants),
+        ("Mail.kt", service),
+        ("Other.kt", "package other\nconst val MARK_READ = 1\n"),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let usage = column_of(service, 5, "MARK_READ");
+        let definition = column_of(constants, 2, "MARK_READ");
+        let answer = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("Mail.kt".into()),
+                line: Some(5),
+                column: Some(usage),
+                ..Default::default()
+            })))
+            .expect("inspect the possible package constant")
+            .0;
+        assert!(answer.matches.is_empty());
+        let actions = json!(answer.recovery.next_actions);
+        assert_eq!(actions[0]["tool"], "go_to_definition", "{actions}");
+        let target = &actions[0]["arguments"];
+        assert_eq!(target["path"], "Actions.kt");
+        assert_eq!(target["line"], 2);
+        assert_eq!(target["column"], definition);
+        let references = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some("Actions.kt".into()),
+                line: Some(2),
+                column: Some(definition),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("possible constant uses")
+            .0;
+        assert!(!references.completeness.complete);
+        assert_eq!(references.matches.len(), 1);
+        let row = &references.matches[0];
+        assert_eq!(row.path, "Mail.kt");
+        assert_eq!(row.line, 5);
+        assert_eq!(row.precision.as_deref(), Some("heuristic"));
     });
 }
 

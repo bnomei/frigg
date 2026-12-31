@@ -1088,20 +1088,25 @@ impl FriggMcpServer {
         }
         if jvm {
             if let (Some(graph), Some(at)) = (graph, cursor)
-                && let Some(hint) =
-                    graph.jvm_call_hint(&corpus.repository_id, &file, at, &selection.symbol_query)
+                && let Some(hint) = graph.jvm_declaration_hint(
+                    &corpus.repository_id,
+                    &file,
+                    at,
+                    &selection.symbol_query,
+                )
             {
                 let name = &selection.symbol_query;
                 *recovery = RecoveryFields::unresolved_name(name);
                 recovery.message = Some(format!(
-                    "`{name}` has a possible target in scope, but Frigg cannot confirm this call."
+                    "Frigg found a possible declaration of `{name}` in scope but cannot confirm the link."
                 ));
                 recovery.correction_hint = Some(
-                    "Check the receiver and arguments against the suggested declaration.".into(),
+                    "Check the receiver and any arguments against the suggested declaration."
+                        .into(),
                 );
                 recovery.related_tools = vec!["go_to_definition".into()];
                 recovery.set_next_actions([canonical_next_action(
-                    "inspect-possible-callee",
+                    "inspect-possible-declaration",
                     NextActionRole::Inspect,
                     0,
                     NextActionTarget::GoToDefinition(GoToDefinitionParams {
@@ -1111,7 +1116,7 @@ impl FriggMcpServer {
                         column: Some(hint.range.start_column),
                         ..Default::default()
                     }),
-                    "inspect the possible callee without assuming the call resolves to it",
+                    "inspect the suggested declaration before relying on it",
                 )]);
                 return;
             }

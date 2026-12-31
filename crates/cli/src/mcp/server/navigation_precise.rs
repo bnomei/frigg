@@ -1782,7 +1782,15 @@ impl FriggMcpServer {
         let in_line = symbols[start..end].iter().rev();
         let symbol = in_line
             .map(|position| &corpus.symbols[*position])
-            .find(|symbol| symbol.name == name);
+            .find(|symbol| symbol.name == name)?;
+        // Roc outlines start at the whole pattern. Its opening delimiter cannot
+        // be used to navigate back to the first binding in a tuple or record.
+        if symbol.language == SymbolLanguage::Roc
+            && precise_target.kind == "variable"
+            && symbol.span.start_column != definition.range.start_column
+        {
+            return None;
+        }
         // A parameter can share its function's name and line, but occurs later.
         let is_first_in_line = || {
             let repository_id = &corpus.repository_id;
@@ -1796,7 +1804,7 @@ impl FriggMcpServer {
                 })
                 .is_none_or(|first| first.range.start_column >= definition.range.start_column)
         };
-        symbol.filter(|_| is_first_in_line())
+        is_first_in_line().then_some(symbol)
     }
 
     /// With a file hint, consider occurrences in that file and definitions in its language.

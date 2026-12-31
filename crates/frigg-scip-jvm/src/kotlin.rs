@@ -845,8 +845,7 @@ impl<'s> Reader<'s> {
                 "private" => Flags::PRIVATE,
                 "protected" => Flags::PROTECTED,
                 "public" => Flags::PUBLIC,
-                "const" => Flags::JVM_FIELD,
-                "lateinit" => Flags::JVM_FIELD,
+                "const" => Flags::CONST,
                 "vararg" => Flags::VARARGS,
                 _ => continue,
             };
@@ -919,7 +918,6 @@ impl<'s> Reader<'s> {
             }
             match name {
                 "JvmStatic" => modifiers.flags.add(Flags::JVM_STATIC),
-                "JvmField" => modifiers.flags.add(Flags::JVM_FIELD),
                 "JvmOverloads" => modifiers.has_jvm_overloads = true,
                 "LowPriorityInOverloadResolution" => modifiers.flags.add(Flags::LAST),
                 _ => {}

@@ -187,9 +187,10 @@ impl Flags {
     pub(crate) const VAR: Self = Self(1 << 10);
     /// Kotlin property or interface delegation with `by`.
     pub(crate) const DELEGATED: Self = Self(1 << 11);
-    /// Kotlin code that Java sees as a static method or as a field.
+    /// Kotlin code that Java sees as a static method.
     pub(crate) const JVM_STATIC: Self = Self(1 << 12);
-    pub(crate) const JVM_FIELD: Self = Self(1 << 13);
+    /// Kotlin `const`, distinct from `lateinit` and `@JvmField`.
+    pub(crate) const CONST: Self = Self(1 << 13);
     /// Declared by a parameter of the primary constructor, or by a component of a record.
     pub(crate) const FROM_PARAMETER: Self = Self(1 << 14);
     pub(crate) const PRIMARY: Self = Self(1 << 15);
