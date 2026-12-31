@@ -81,9 +81,10 @@ Select the declaration by path, kind and owner. Prefer its `target_ref` over a b
 
 - For a broad change use `impact_bundle(target=...)`. In `sections`, distinguish whether the section ran, how trustworthy it is and whether it is complete. An unresolved target can leave every section unrun. Follow each relevant `proof_targets[].action_id` to its `next_actions` entry.
 - For one relationship use the corresponding navigation tool directly. Pass `include_definition=false` to count other references. If `incoming_calls` is empty, check `find_references` for callbacks passed to schedulers and handlers registered elsewhere.
+- In Blood, brace constructions and matching patterns are references, not direct calls. Use `find_references` on the variant and read the surrounding expression to tell construction from a pattern such as `is .Mouse { .. }`.
 - For an `extern` or exported function, use `search_text` on the literal linking name. Check bindings and build scripts even when the graph shows no callers.
 - Follow an alias and its function separately. An alias can have only test callers while production code calls the function. For interfaces, inspect the implementation selected by the runtime wiring. Compare implementation paths with `list_files` under the package root to separate shipped classes from test doubles.
-- `include_test_mentions=true` finds substrings in test paths. Check whole names with `search_text` and `word=true`. Read the test and its annotations for skipped cases or expected failures such as `@pytest.mark.xfail` before claiming coverage.
+- `include_test_mentions=true` finds substrings in test paths. For inline tests in runtime files, check `incoming_calls` or use `search_text` with `word=true`. Read the test and its annotations for skipped cases or expected failures such as `@pytest.mark.xfail` before claiming coverage.
 - Check outgoing calls separately. Even after source confirmation, the tool’s `trust=provisional` describes the graph edge.
 
 For structural questions inspect a representative file at a line **and** column first. Validate the query against that example and a nearby counterexample before widening scope. If available, `include_follow_up_structural=true` requests a replayable suggestion. Use text or symbol search for ordinary names.
