@@ -344,6 +344,29 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let mut escaped = Vec::new();
         self.is_legacy = legacy.is_some();
         self.collect(root, [].into(), &mut steps);
+        if root.has_error()
+            && self.text.contains("implements")
+            && (self.is_legacy || header.is_some_and(|h| h.kind == HeaderKind::Module))
+            && self.budget.spend(steps.len())
+        {
+            for group in steps.chunk_by(|_, next| next.node.start_position().column != 0) {
+                // In modules, only attach an inline list to its nominal declaration.
+                if !self.is_legacy
+                    && !matches!(group, [ty, _, list]
+                    if ty.node.end_position().row == list.node.end_position().row)
+                {
+                    continue;
+                }
+                let nodes = group.iter().map(|step| step.node);
+                if let Some(values) =
+                    crate::lower::legacy_registrations(self.text, root, nodes, self.budget)
+                {
+                    for name in values {
+                        self.legacy_file_value(root, at(name));
+                    }
+                }
+            }
+        }
         if let Some(mut legacy) = legacy
             && root.has_error()
             && self.budget.spend(
@@ -413,14 +436,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             for group in steps.chunk_by(|_, next| next.node.start_position().column != 0) {
                 let nodes = group.iter().map(|step| step.node);
-                if let Some(values) =
-                    crate::lower::legacy_registrations(self.text, root, nodes.clone(), self.budget)
-                {
-                    for name in values {
-                        self.legacy_file_value(root, at(name));
-                    }
-                    continue;
-                }
                 let local = if let Some(pipe) =
                     crate::lower::split_pipeline(self.text, root, nodes.clone(), self.budget)
                 {

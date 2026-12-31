@@ -1583,12 +1583,13 @@ pub(crate) fn declarations<'t>(
         // A legacy `where a implements Ability, ...` becomes an error and
         // several expressions. Visit those names, but don't let them detach
         // a file-level function annotation from the matching value below.
-        if legacy
-            && around.k() == Kind::File
+        if around.k() == Kind::File
             && part.k() == Kind::Annotation
             && part.start_position().column == 0
             && part.part(Kind::FunctionType).is_some()
-            && parts.peek().is_some_and(|next| next.is_error())
+            && parts
+                .peek()
+                .is_some_and(|next| next.is_error() && (legacy || next.text(text) == "where"))
             && let Some((tail, rest)) = text[part.end_byte()..].split_once('\n')
             && budget.spend(1 + tail.len())
             && tail.split_whitespace().next() == Some("where")
@@ -2677,9 +2678,17 @@ pub(crate) fn legacy_registrations<'t>(
         return None;
     }
     let body = group.next()?;
-    let list = body.part(Kind::List)?;
-    if body.k() != Kind::Body
-        || body.parent() != Some(root)
+    // With a derived ability first, `[Eq, Inspect { ... }]` can parse as a pattern.
+    let (list, tag_kind, record_kind) = match body.k() {
+        Kind::Body => (body.part(Kind::List)?, Kind::TagValue, Kind::Record),
+        Kind::Error => (
+            body.part(Kind::DeclaredPattern)?.part(Kind::ListPattern)?,
+            Kind::TagPattern,
+            Kind::RecordPattern,
+        ),
+        _ => return None,
+    };
+    if body.parent() != Some(root)
         || list.byte_range() != body.byte_range()
         || !budget.spend(body.end_byte() - ty.end_byte())
         || text.get(ty.end_byte()..list.start_byte())?.trim() != "implements"
@@ -2691,33 +2700,43 @@ pub(crate) fn legacy_registrations<'t>(
     parts.next_if(|part| part.text(text) == "[")?;
     while parts.peek()?.text(text) != "]" {
         let ability = parts.next()?;
-        let record = parts.next()?;
-        if !ability.is_error()
-            || ability.part(Kind::Module)?.byte_range() != ability.byte_range()
-            || record.k() != Kind::Record
-            || record.has_error()
-            || record.field("builder").is_some()
-        {
-            return None;
-        }
-        for field in record.parts() {
-            if field.k() != Kind::RecordField {
+        if ability.is_error() {
+            let record = parts.next()?;
+            if ability.part(Kind::Module)?.byte_range() != ability.byte_range()
+                || record.k() != record_kind
+                || record.has_error()
+                || record.field("builder").is_some()
+            {
                 return None;
             }
-            if let Some(rhs) = field.part(Kind::Body)
-                && let Some(value) = rhs.part(Kind::Variable)
-                && let Some(name) = value.part(Kind::Identifier)
-                && name.byte_range() == rhs.byte_range()
-                && legacy_operand(name.text(text))
-            {
-                values.push(name);
+            for field in record.parts() {
+                let value = match field.k() {
+                    Kind::RecordField => field.part(Kind::Body).and_then(|rhs| {
+                        rhs.part(Kind::Variable)
+                            .filter(|var| var.byte_range() == rhs.byte_range())
+                    }),
+                    Kind::RecordFieldPattern => field.part(Kind::NamePattern),
+                    _ => return None,
+                };
+                if let Some(value) = value
+                    && let Some(name) = value.part(Kind::Identifier)
+                    && name.byte_range() == value.byte_range()
+                    && legacy_operand(name.text(text))
+                {
+                    values.push(name);
+                }
             }
+        } else if ability.k() != tag_kind
+            || ability.has_error()
+            || !capital_name(ability.text(text))
+        {
+            return None;
         }
         if parts.next_if(|part| part.text(text) == ",").is_none() {
             break;
         }
     }
-    (parts.next()?.text(text) == "]").then_some(values)
+    (parts.next()?.text(text) == "]" && parts.next().is_none()).then_some(values)
 }
 
 /// A damaged `then` can leave `else f` at the end of a lifted assignment

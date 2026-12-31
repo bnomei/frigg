@@ -342,6 +342,23 @@ ambiguous = @Repeated(1)
 }
 
 #[test]
+fn a_final_when_expression_keeps_the_subject_and_each_branch_in_scope() {
+    let source = "module [unpack]
+Box := [A U8, B U8]
+when = 1
+unpack = |@Box(value)|
+    when value is
+        A(a) -> a
+        B(b) -> b
+";
+    let run = resolve(&[("Box.roc", source)]);
+    assert_eq!(
+        names(&run, "Box.roc", 5..),
+        "5: 4:15\n6: Box/Box#A. 6:10\n7: Box/Box#B. 7:10"
+    );
+}
+
+#[test]
 fn a_closure_inside_an_opaque_constructor_captures_outer_parameters() {
     let run = resolve(&[(
         "M.roc",
@@ -1958,6 +1975,48 @@ write = 1
     ] {
         let run = resolve(&[(path, &changed), (copy, code)]);
         assert_eq!(names(&run, path, 5..=5), "5: ?Reader ?decode", "{changed}");
+    }
+}
+
+#[test]
+fn inline_implements_list_patterns_reference_the_registered_file_value() {
+    let path = "package/Arg.roc";
+    let code = r#"module [Arg]
+Arg := [Unix (List U8), Windows (List U16)] implements [Eq, Inspect { to_inspector: arg_inspector }]
+
+arg_inspector : Arg -> Inspector f where f implements InspectFormatter
+arg_inspector = |arg| Inspect.str(display(arg))
+"#;
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    for (row, column) in [(2, 85), (4, 1), (5, 1)] {
+        let mut sites = doc
+            .occurrences
+            .iter()
+            .filter(|occ| occ.place.start_line + 1 == row && occ.place.start_column + 1 == column);
+        let site = sites.next().expect("arg_inspector");
+        assert!(sites.next().is_none());
+        assert_eq!(site.is_definition, row == 5);
+        assert_eq!(site.place.end_column - site.place.start_column, 13);
+        assert_eq!(
+            doc.symbols[site.symbol as usize],
+            "frigg roc . . package/Arg/arg_inspector()."
+        );
+    }
+
+    // Keep a unique, ordinarily annotated assignment in the syntax controls.
+    let plain = code.replace(" where f implements InspectFormatter", "");
+    for changed in [
+        plain.replace("implements", "register"),
+        plain.replace(": arg_inspector }", ": Other.arg_inspector }"),
+        plain.replace(": arg_inspector }", ": arg_inspector(1) }"),
+        format!("{code}arg_inspector = 0\n"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(
+            !names(&run, path, 2..=2).contains("/arg_inspector"),
+            "{changed}"
+        );
     }
 }
 

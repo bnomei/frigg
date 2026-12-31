@@ -397,13 +397,17 @@ module.exports = grammar({
     match_expr: ($) =>
       choice(
         seq($._match_start, "{", repeat1(field("branch", $.match_branch)), "}"),
-        seq(
-          alias("when", $.match),
-          $._expr_inner,
-          "is",
-          $._indent,
-          sep1(field("branch", alias($._when_branch, $.match_branch)), $._newline),
-          $._dedent,
+        // A complete match wins over `when` as a name followed by loose expressions.
+        prec.dynamic(
+          1,
+          seq(
+            alias("when", $.match),
+            $._expr_inner,
+            "is",
+            $._indent,
+            sep1(field("branch", alias($._when_branch, $.match_branch)), $._newline),
+            $._dedent,
+          ),
         ),
       ),
 
