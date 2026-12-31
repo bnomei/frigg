@@ -1109,10 +1109,14 @@ impl<'a> Lower<'a> {
     }
 
     fn rest(&self, node: Node<'_>) -> Rest {
-        let Some(spread) = node.part(Kind::SpreadType) else {
-            return Rest::Nothing;
+        let variable = match node.part(Kind::SpreadType) {
+            Some(spread) => spread.parts().next(),
+            None => match node.part(Kind::TypeVariable) {
+                Some(row) => Some(row),
+                None => return Rest::Nothing,
+            },
         };
-        match spread.parts().next() {
+        match variable {
             Some(name) if !name.text(self.text).starts_with('_') => Rest::Variable(self.name(name)),
             _ => Rest::Anything,
         }

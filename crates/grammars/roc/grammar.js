@@ -952,8 +952,14 @@ module.exports = grammar({
         choice(alias($.record_function_type, $.function_type), $._type_annotation),
       ),
 
-    // `{ name : Str }*` permits additional fields, like `{ name : Str, .. }`.
-    record_type: ($) => seq("{", optional($._record_type_fields), "}", optional(alias(imm("*"), $.spread_type))),
+    // `{}row` is one type argument. `{} row` is two.
+    record_type: ($) =>
+      seq(
+        "{",
+        optional($._record_type_fields),
+        "}",
+        optional(choice(alias(imm("*"), $.spread_type), alias(imm(TYPE_VARIABLE), $.bound_variable))),
+      ),
 
     // Isolate recursive field annotations from each surrounding type context.
     _record_type_fields: ($) => sep1_tail(choice($.record_field_type, $.spread_type), ","),

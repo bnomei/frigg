@@ -1652,6 +1652,22 @@ describe = |input| "Missing $(label(input))"
 }
 
 #[test]
+fn a_record_row_variable_keeps_the_exported_signature_with_its_body() {
+    let api = "module [make]\nmake : Str -> Builder Str {}row Next\nmake = |s| s\n";
+    let client = "import Api\nimport Other\nrun = Api.make(\"hi\")\n";
+    let run = resolve(&[
+        ("Api.roc", api),
+        ("Other.roc", "module [make]\nmake = |s| s\n"),
+        ("Client.roc", client),
+    ]);
+    assert_eq!(names(&run, "Client.roc", 3..), "3: Api/make().");
+    assert_eq!(
+        names(&run, "Api.roc", 1..=2),
+        "1: Api/make().\n2: Api/make()."
+    );
+}
+
+#[test]
 fn a_piped_projection_reads_the_field_and_passes_its_type_to_the_next_stage() {
     let path = "Label.roc";
     let code = r#"module [describe]
