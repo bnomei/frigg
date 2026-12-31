@@ -119,6 +119,11 @@ impl<'p> Coder<'_, '_, 'p> {
                 reach = value.reach();
                 value.ty
             }
+            On::OpenProperty(_) => {
+                is_unbound = false;
+                null = Null::Unknown;
+                Ty::Unknown
+            }
             On::Builtin(builtin) => view.type_with(&Meaning::Builtin(builtin), Args::NONE),
             On::Outside(path) => Ty::Outside(path, Args::NONE),
             On::Package(_) | On::Open => Ty::Unknown,

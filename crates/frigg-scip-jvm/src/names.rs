@@ -491,10 +491,9 @@ impl<'p> Coder<'_, '_, 'p> {
                     self.not_found(name, true);
                     return On::Open;
                 }
-                // In a callback under an unknown receiver, a private val may be
-                // shadowed. Hint only at the enclosing class's own typed qualifier;
-                // leave the name open and the rest of the chain untyped.
-                if self.doubt == Doubt::Full
+                // A callback can have a receiver even when only its shape is known.
+                // An unknown or library receiver may shadow the class's private val.
+                if self.doubt >= Doubt::Library
                     && is_type_allowed
                     && !self.is_operator
                     && let Some(class) = level.class
@@ -511,12 +510,15 @@ impl<'p> Coder<'_, '_, 'p> {
                     && members.found.len() == 1
                     && tiers.is_empty()
                     && self.local(name.name).is_none()
-                    && self.levels.last().is_some_and(|inner| inner.is_possible)
                     && self.levels[index + 1..].iter().all(|inner| {
-                        !inner.is_written && inner.ty.is_unknown() && inner.proto.is_none()
+                        !inner.is_written
+                            && inner.proto.is_none()
+                            && (inner.ty.is_unknown() || self.view.is_foreign(&inner.ty))
                     })
                 {
+                    self.say(name.span, Link::Open);
                     self.sink.candidate(name.span, found.key);
+                    return On::OpenProperty(found.key);
                 }
                 return On::Value(self.link_value(name, &found, this.stable.as_ref()));
             }
@@ -913,7 +915,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 self.say(name.span, Link::Outside);
                 On::Outside(path.iter().copied().chain([name.name]).collect())
             }
-            On::Open => {
+            On::Open | On::OpenProperty(_) => {
                 let value = Value::default();
                 On::Value(self.value_field(&value, name))
             }
@@ -2463,7 +2465,14 @@ impl<'p> Coder<'_, '_, 'p> {
                 calling.on = value.null;
                 calling.is_on_foreign = matches!(value.ty, Ty::Outside(..));
                 calling.stable = value.stable.clone();
-                let ty = self.call_through(&value.ty, value.reach(), &calling);
+                let ty = self.call_through(&value.ty, value.reach(), &calling, None);
+                On::Value(self.result(ty))
+            }
+            On::OpenProperty(key) => {
+                if call.is_safe {
+                    calling.on = Null::Never;
+                }
+                let ty = self.call_through(&Ty::Unknown, Reach::Object, &calling, Some(key));
                 On::Value(self.result(ty))
             }
             On::Class(class) => {
@@ -2524,10 +2533,16 @@ impl<'p> Coder<'_, '_, 'p> {
     }
 
     pub(super) fn call_method(&mut self, receiver: &Ty, calling: &Calling) -> Ty {
-        self.call_through(receiver, Reach::Object, calling)
+        self.call_through(receiver, Reach::Object, calling, None)
     }
 
-    fn call_through(&mut self, receiver: &Ty, reach: Reach, calling: &Calling) -> Ty {
+    fn call_through(
+        &mut self,
+        receiver: &Ty,
+        reach: Reach,
+        calling: &Calling,
+        property_hint: Option<Key>,
+    ) -> Ty {
         let name = calling.name;
         if *receiver == Ty::Nothing {
             self.not_found(name, true);
@@ -2681,6 +2696,44 @@ impl<'p> Coder<'_, '_, 'p> {
             || self.is_doubtful(&all, usize::MAX, &[], could_fit);
         // Reject impossible guesses here: SCIP method suffixes encode overload order, not arity.
         self.not_found_with_arity(name, is_open, Some(calling.count()));
+        // Only after ordinary lookup failed, try the hinted property's declared type.
+        // Argument types can be unknown, but every parameter must be named and fit.
+        // Never apply this method's signature to the arguments or the result.
+        if let Some(property) = property_hint
+            && self.last == Link::Open
+            && all.members.is_empty()
+            && all.possible.is_empty()
+            && all.tiers.is_empty()
+            && self.local(name.name).is_none()
+            && !calling.passed.is_empty()
+            && self.view.spend(calling.steps())
+            && calling.passed.iter().all(|arg| {
+                arg.name.is_some() && !arg.is_spread && matches!(arg.what, What::Value(_))
+            })
+            && let Some((_, Some(signature))) = self.view.member(property)
+            && signature.null == Null::Never
+            && let Some(ty) = &signature.ty
+            && let Some(class) = self.view.declared_class(ty)
+        {
+            let members = self.members_behind(ty, name.name, Reach::Object);
+            if members.more() == More::Nothing
+                && let [only] = members.found.as_slice()
+                && only.info.owner == Some(class)
+                && only.info.name == name.name
+                && only.info.kind == MemberKind::Method
+                && only.info.language == Language::Kotlin
+                && !only.is_doubtful
+                && only.info.parameters.is_empty()
+                && only.info.values.len() == calling.count()
+                && !only.info.values.iter().any(|p| p.is_vararg || p.is_context)
+                && let Some(types) = only.types
+                && types.receiver.is_none()
+                && types.values.iter().all(Ty::is_complete)
+                && self.fits(only, calling) != Likely::No
+            {
+                self.sink.candidate(name.span, only.key);
+            }
+        }
         self.loose(calling);
         Ty::Unknown
     }

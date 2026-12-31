@@ -2438,6 +2438,89 @@ fun app.Model.observe§observe(handle: (app.Effect) -> Unit) {}";
 }
 
 #[test]
+fn a_shadowable_private_val_only_hints_at_the_first_unambiguous_named_call() {
+    use frigg_scip::SymbolKind;
+
+    let api = "package api
+interface Exporter {
+  suspend fun export(source: Int, destination: Int): Receipt
+  fun save(data: String)
+  fun save(data: Int)
+}
+class Receipt { fun consume(id: Int) {} }";
+    // A project `launch` leaves the imported extension's receiver shape but not its type.
+    let screen = "package ui
+import api.Exporter
+import kotlinx.coroutines.launch
+class Other { fun launch() {}; fun export§other(source: Int, destination: Int) {} }
+fun render(block: suspend lib.Scope.() -> Unit) {}
+class Screen {
+  private val service: Exporter by inject()
+  private var mutable: Exporter = make()
+  fun send(owner: lib.Owner, other: Other) {
+    owner.lifecycleScope.launch {
+      service§?.export§?(source§? = owner.src(), destination§? = owner.dst()).consume§?(id = 1)
+      service§?.export§?(wrong = 1, destination = 2)
+      service§?.export§?(source = 1)
+      service§?.export§?(source = 1, destination = false)
+      service§?.export§?(1, 2)
+      service§?.save§?(data = owner.src())
+      mutable§?.export§?(source = 1, destination = 2)
+      val service§local = other
+      service§local.export§other(source = 1, destination = 2)
+    }
+    render {
+      service§?.export§?(destination = 2, source = 1)
+    }
+  }
+}";
+    let files = [("Screen.kt", screen), ("Api.kt", api)];
+    check(&files);
+
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let target = |path: &str, name: &str, kind| {
+        let doc = &run.documents[path];
+        let declaration = doc
+            .declarations
+            .iter()
+            .find(|d| d.name == name && d.kind == kind)
+            .expect(name);
+        &doc.symbols[declaration.symbol as usize]
+    };
+    let property = target("Screen.kt", "service", SymbolKind::Property);
+    let method = target("Api.kt", "export", SymbolKind::Method);
+    let result = target("Api.kt", "consume", SymbolKind::Method);
+    let doc = &run.documents["Screen.kt"];
+    let sites = doc.occurrences.iter().filter(|o| !o.is_definition);
+    let hints = sites.filter_map(|o| {
+        let symbol = &doc.symbols[o.symbol as usize];
+        assert!(![property, method, result].contains(&symbol));
+        symbol.starts_with("frigg open jvm guess ").then(|| {
+            let p = o.place;
+            assert_eq!(p.start_column, p.end_column);
+            (p.start_line + 1, p.start_column + 1, symbol)
+        })
+    });
+    let receiver = frigg_scip::open_candidate_symbol(Jvm::NAME, property);
+    let call = frigg_scip::open_candidate_symbol(Jvm::NAME, method);
+    assert_eq!(
+        hints.collect::<Vec<_>>(),
+        [
+            (11, 7, &receiver),
+            (11, 15, &call),
+            (12, 7, &receiver),
+            (13, 7, &receiver),
+            (14, 7, &receiver),
+            (15, 7, &receiver),
+            (16, 7, &receiver),
+            (22, 7, &receiver),
+            (22, 15, &call),
+        ]
+    );
+}
+
+#[test]
 fn a_library_base_can_hide_a_unique_kotlin_package_constant() {
     let intents = r#"package app
 import android.content.Intent

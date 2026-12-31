@@ -152,6 +152,8 @@ pub(super) enum On {
     Package(Vec<Name>),
     /// External qualifier.
     Outside(Path),
+    /// An untyped value. Only an immediately following call may use the property as a hint.
+    OpenProperty(Key),
     Open,
 }
 
@@ -1305,6 +1307,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 let resource = match &on {
                     On::Outside(path) => from_app(path),
                     On::Open
+                    | On::OpenProperty(_)
                     | On::Value(Value {
                         ty: Ty::Unknown, ..
                     }) => match &code.exprs[parent.at()] {
