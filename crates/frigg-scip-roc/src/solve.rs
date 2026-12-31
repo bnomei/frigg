@@ -1033,6 +1033,18 @@ impl Reader<'_, '_, '_> {
                 }
             }
             Ty::Unknown => self.unclear.extend(site),
+            Ty::Record(record) => {
+                // `record.f(x)` invokes the stored function with `x`, not `record, x`.
+                if let (Some(site), Ty::Function(call)) = (site, used)
+                    && let [_, args @ ..] = call.parameters.as_slice()
+                    && let Some(field) = find(&record.fields, name, |field| field.name)
+                    && let Ty::Function(callback) = self.known(&field.ty)
+                {
+                    self.mean_id(site, field.id);
+                    self.join_all(&callback.parameters, args);
+                    self.join(&callback.result, &call.result);
+                }
+            }
             Ty::Rigid(number) => {
                 let methods = &self.rigids[*number as usize].methods;
                 if !self.budget.spend(methods.len()) {

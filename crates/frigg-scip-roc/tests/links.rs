@@ -4324,6 +4324,24 @@ text = "a"
 }
 
 #[test]
+fn a_record_callback_takes_the_written_arguments_without_the_receiver() {
+    let path = "Client.roc";
+    let code = r#"module [run]
+Input : { text : Str }
+Output : { value : Str }
+Parser : Input -> Output
+Config := { parse : Parser }
+run : Config -> Str
+run = |@Config(cfg)| cfg.parse({ text: "hello" }).value
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 7..),
+        "7: Client/Config# 7:15 Client/Config#parse. Client/Input#text. Client/Output#value."
+    );
+}
+
+#[test]
 fn methods_fields_and_tags_belong_to_the_type_of_the_value() {
     let run = resolve(&[(
         "main.roc",
