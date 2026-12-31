@@ -1899,6 +1899,267 @@ pub(crate) struct BranchLocal {
     pub uses: Vec<At>,
 }
 
+/// A legacy `else` can end halfway through a record initializer, or swallow
+/// the next function. Follow aligned statements in the source, but require a
+/// real declaration or `when` at each step. Keep the original binding sites:
+/// the ordinary walk still owns their local symbols and types.
+pub(crate) fn record_results(
+    text: &str,
+    root: Node<'_>,
+    budget: &Budget,
+    locals: &mut Vec<BranchLocal>,
+) -> Vec<(At, At)> {
+    let mut links = Vec::new();
+    let mut statements = FxHashMap::default();
+    let mut starts = Vec::new();
+    if !budget.spend(2 * root.descendants().len()) {
+        return links;
+    }
+    for node in root.descendants() {
+        if node.k() == Kind::Block
+            && node.has_error()
+            && let Some(arm) = node.parent().filter(|p| p.k() == Kind::Else)
+            && let Some(first) = node.parts().next().filter(|part| part.k() == Kind::Value)
+            && first.start_position().column > arm.start_position().column
+            && first.start_position().row > arm.start_position().row
+            && node.parts().any(|part| {
+                part.k() == Kind::Value
+                    && part.start_position().column == first.start_position().column
+                    && part.part(Kind::DeclaredPattern).is_some_and(|left| {
+                        !left.has_error() && left.part(Kind::RecordPattern).is_some()
+                    })
+            })
+        {
+            starts.push(first);
+        }
+        if matches!(node.k(), Kind::Value | Kind::Match) {
+            statements.insert(node.start_byte(), node);
+        }
+    }
+    for first in starts {
+        let indent = first.start_position().column;
+        let mut offset = first.start_byte() - indent;
+        let mut bindings = FxHashMap::default();
+        for line in text[offset..].split_inclusive('\n') {
+            if !budget.spend(1 + line.len()) {
+                return links;
+            }
+            let start = offset + indent;
+            offset += line.len();
+            let code = line.trim_start_matches(' ');
+            let depth = line.len() - code.len();
+            if code.trim().is_empty() || code.starts_with('#') || depth > indent {
+                continue;
+            }
+            if depth < indent {
+                break;
+            }
+            let Some(&node) = statements.get(&start) else {
+                break;
+            };
+            let mut mention = |site: At| {
+                let word = &text[crate::range(site)];
+                if let Some(&name) = bindings.get(word) {
+                    links.push((site, name));
+                }
+            };
+            if node.k() == Kind::Match {
+                // An arm pattern can lose its tag or its payload to an error.
+                // Reject any name in the entire head, not just the parsed pattern.
+                if !code.starts_with("when ") || !code.trim_end().ends_with(" is") {
+                    break;
+                }
+                let mut row = node.start_position().row;
+                let mut column = None;
+                for branch in node.fields("branch") {
+                    if !budget.spend(1) {
+                        return links;
+                    }
+                    let Some(body) = branch.field("expr") else {
+                        break;
+                    };
+                    let pos = branch.start_position();
+                    let head = &text[branch.start_byte() - pos.column..body.start_byte()];
+                    let depth = head.len() - head.trim_start().len();
+                    if pos.row != row + 1
+                        || pos.row != body.end_position().row
+                        || !budget.spend(head.len() + body.byte_range().len())
+                        || depth <= indent
+                        || column
+                            .replace(depth)
+                            .is_some_and(|previous| previous != depth)
+                    {
+                        break;
+                    }
+                    row = pos.row;
+                    if let Some((pattern, tag)) = head.split_once("->")
+                        && !pattern.contains(['#', '\\', '"', '\''])
+                        && tag.trim().chars().all(char::is_alphanumeric)
+                    {
+                        let shadowed: FxHashSet<_> = words(pattern).map(|(_, name)| name).collect();
+                        record_values(body, text, 0, budget, |site| {
+                            if !shadowed.contains(&text[crate::range(site)]) {
+                                mention(site);
+                            }
+                        });
+                    }
+                }
+                break;
+            }
+            let Some(left) = node.part(Kind::DeclaredPattern) else {
+                break;
+            };
+            if left.has_error()
+                || left.start_byte() != start
+                || left.end_byte() > offset
+                || left.part(Kind::RecordPattern).is_none()
+                    && left.part(Kind::NamePattern).is_none()
+                || !node
+                    .parent()
+                    .is_some_and(|parent| parent.k() == Kind::Block)
+            {
+                break;
+            }
+            let Some(rhs) = text[left.end_byte()..offset].trim_start().strip_prefix('=') else {
+                break;
+            };
+            if rhs.trim().is_empty() {
+                if left.part(Kind::RecordPattern).is_some() {
+                    locals.extend(record_helper(text, node, budget));
+                }
+            } else if words(rhs).any(|(_, word)| bindings.contains_key(word))
+                && let Some(tree) = parse(rhs)
+            {
+                // A split call may put the callee in an error or the argument
+                // outside the declaration. Reparse the complete RHS alone.
+                record_values(tree.root_node(), rhs, offset - rhs.len(), budget, mention);
+            }
+            for name in declared_names(left, budget) {
+                let word = name.text(text);
+                if word.starts_with(char::is_lowercase) {
+                    bindings.insert(word, at(name));
+                }
+            }
+        }
+    }
+    links
+}
+
+/// Only expressions without inner scopes. In `(Tag x)` the grammar sometimes
+/// invents a missing dot; an actual `Tag.x` is never a lexical use of `x`.
+fn record_values(
+    node: Node<'_>,
+    text: &str,
+    base: usize,
+    budget: &Budget,
+    mut mention: impl FnMut(At),
+) {
+    if !budget.spend(2 * node.descendants().len())
+        || node.text(text).contains(['\\', '#', '"', '\'', '=', '|'])
+        || node.text(text).contains("->")
+        || node.text(text).contains("<-")
+        || node.descendants().any(|part| {
+            matches!(
+                part.k(),
+                Kind::Lambda | Kind::Match | Kind::For | Kind::Value | Kind::Var
+            )
+        })
+    {
+        return;
+    }
+    // A broken sibling field does not invalidate a clean field expression.
+    // Do not make this assumption about arbitrary fragments of an error.
+    let mut clean_end = if node.has_error() { 0 } else { node.end_byte() };
+    for part in node.descendants() {
+        if part.k() == Kind::RecordField && !part.has_error() {
+            clean_end = clean_end.max(part.end_byte());
+        }
+        let name = if part.end_byte() <= clean_end
+            && !part.has_error()
+            && (part.k() == Kind::Variable
+                || part.k() == Kind::RecordField && part.parts().count() == 1)
+        {
+            part
+        } else if part.k() == Kind::Parenthesized
+            && part.has_error()
+            && let Some(value) = part
+                .part(Kind::Body)
+                .and_then(|body| body.part(Kind::Variable))
+            && let Some(tag) = value
+                .part(Kind::Module)
+                .or_else(|| part.part(Kind::Error)?.part(Kind::Module))
+            && let Some(arg) = value.part(Kind::Identifier)
+            && text[part.start_byte()..tag.start_byte()].trim() == "("
+            && tag.end_byte() < arg.start_byte()
+            && text[tag.end_byte()..arg.start_byte()].trim().is_empty()
+            && text[arg.end_byte()..part.end_byte()].trim() == ")"
+        {
+            arg
+        } else if part.k() == Kind::Annotation
+            && !part.has_error()
+            && let Some(error) = part.parent().filter(Node::is_error)
+            && text[error.start_byte()..part.start_byte()].trim() == "&"
+            && let Some(value) = part.part(Kind::TypeVariable)
+            && value.end_byte() == error.end_byte()
+            && let Some(block) = error.parent().filter(|parent| parent.k() == Kind::Block)
+            && let Some(receiver) = block.part(Kind::Variable)
+            && receiver.end_byte() <= error.start_byte()
+            && text[receiver.end_byte()..error.start_byte()]
+                .trim()
+                .is_empty()
+            && text[error.end_byte()..block.end_byte()].trim() == "}"
+        {
+            // `{ base & field: x }` recovers as a block and an annotation.
+            value
+        } else {
+            continue;
+        };
+        mention((
+            (base + name.start_byte()) as u32,
+            (base + name.end_byte()) as u32,
+        ));
+    }
+}
+
+/// `helper = Module.make a b` followed immediately by `helper input` can
+/// survive only as an error inside the enclosing record assignment.
+fn record_helper(text: &str, binding: Node<'_>, budget: &Budget) -> Option<BranchLocal> {
+    let error = binding.part(Kind::Error)?;
+    let name = error.part(Kind::Variable)?;
+    let pos = name.start_position();
+    if name.start_byte() != error.start_byte()
+        || pos.row != binding.start_position().row + 1
+        || pos.column <= binding.start_position().column
+        || !text[name.start_byte() - pos.column..name.start_byte()]
+            .trim()
+            .is_empty()
+        || !name.text(text).starts_with(char::is_lowercase)
+        || name.part(Kind::Identifier)?.byte_range() != name.byte_range()
+        || !error.children().any(|token| token.text(text) == "=")
+    {
+        return None;
+    }
+    binding_call(text, name.start_byte(), binding.end_byte(), budget)?;
+    let (_, rest) = text[binding.end_byte()..].split_once('\n')?;
+    let start = text.len() - rest.len();
+    let line = rest.lines().next()?;
+    if !budget.spend(1 + line.len()) || line.len() - line.trim_start().len() != pos.column {
+        return None;
+    }
+    let call = line.trim_start();
+    if !call.strip_prefix(name.text(text))?.starts_with([' ', '\t'])
+        || flat_arguments(call, start + pos.column, false)?.is_empty()
+    {
+        return None;
+    }
+    let site = (start + pos.column) as u32;
+    Some(BranchLocal {
+        name: at(name),
+        kind: SymbolKind::Variable,
+        uses: vec![(site, site + name.byte_range().len() as u32)],
+    })
+}
+
 /// In a split `\args ->` body the parser can lift a declaration to file
 /// scope, or keep only its `=` in an error. Visit these shapes in source
 /// order, never the blocks the reader can scope normally.

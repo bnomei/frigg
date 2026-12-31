@@ -1612,6 +1612,107 @@ changed = 0
 }
 
 #[test]
+fn legacy_record_results_keep_their_own_branch_bindings() {
+    let path = "Draws.roc";
+    let code = r#"interface Draws exposes [choose, step] imports []
+start = \world, flag ->
+    when flag is
+        Ok { first, next } ->
+            visited = visit world first
+            { world &
+                seed: next,
+                value: visited,
+            }
+
+choose = \{ items, seed }, id ->
+    count = List.len items
+    if count < 2 then
+        Err Empty
+    else
+        limit = Num.toU32 (count - 1)
+        draw = Random.u32 0 limit
+        { state: next, value: raw } = draw seed
+        index = Num.toU64 (raw)
+        found = List.find items (\item -> item.id == id)
+        when found is
+            Err Missing -> Err (RequestedItemMissing next)
+            Ok (i, item) -> Ok { next, pair: { i, item, index } }
+
+step = \world, id ->
+    { time, events, seed } = world
+    if time > stop then
+        world
+    else
+        { state: middle, value: delay } =
+            generate = Random.u32 lo hi
+            generate seed
+        event = { time: time + delay, kind: Arrive (id + 1) }
+        draw = Random.u32 0 1
+        { state: next, value: bit } = draw middle
+        state =
+            if bit == 0 then
+                Sick
+            else
+                Healthy
+        patient = { id, state }
+        changed = { world & seed: next }
+        arrive changed patient
+
+outside = next
+"#;
+    // The first update swallows both functions; the second `else` ends in
+    // the middle of `generate seed`. Each occurrence still needs one owner.
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    let position = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+    for (site, expected) in [
+        ((16, 8), &[(17, 28)][..]),
+        ((17, 8), &[(18, 38)][..]),
+        ((18, 17), &[(22, 53), (23, 33)][..]),
+        ((18, 30), &[(19, 27)][..]),
+        ((19, 8), &[(23, 56)][..]),
+        ((30, 17), &[(35, 43)][..]),
+        ((30, 32), &[(33, 31)][..]),
+        ((31, 12), &[(32, 12)][..]),
+        ((34, 8), &[(35, 38)][..]),
+        ((35, 17), &[(42, 34)][..]),
+        ((35, 30), &[(37, 15)][..]),
+    ] {
+        let binding = doc
+            .occurrences
+            .iter()
+            .find(|o| o.is_definition && position(o) == site)
+            .expect("a local binding");
+        assert!(doc.symbols[binding.symbol as usize].starts_with("local "));
+        let refs: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|o| !o.is_definition && o.symbol == binding.symbol)
+            .map(position)
+            .collect();
+        assert_eq!(refs, expected, "references to {site:?}");
+    }
+    let shadow = code
+        .replace("Err Missing", "Err next")
+        .replace("Ok (i, item)", "Ok (i, next)");
+    let run = resolve(&[(path, &shadow)]);
+    assert!(!names(&run, path, 22..=23).contains(" 18:17"));
+    for changed in [
+        code.replace("seed: next }", "seed: value.next }"),
+        code.replace("seed: next }", "seed: \\next -> next }"),
+        code.replace("        changed =", "    changed ="),
+        code.replace("state: next, value: bit", "state: other, value: bit"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 42..=42);
+        assert!(
+            !refs.contains(" 18:17") && !refs.contains(" 35:17"),
+            "{refs}"
+        );
+    }
+}
+
+#[test]
 fn legacy_split_tuple_bindings_belong_to_their_own_arm() {
     let path = "Steps.roc";
     let code = r#"interface Steps exposes [take] imports []
