@@ -134,8 +134,12 @@ module.exports = grammar({
   // supertypes: ($) => [$._module_elem, $._pattern, $._expr_inner],
 
   rules: {
-    file: ($) => choice(seq($._header, repeat($._module_elem)), repeat1($._module_elem)),
-    //TODO i could make a different version of this for when the module is an interface
+    // Legacy interfaces use space-separated calls inside `expect`. A modern
+    // header lets us parse the whole block without splitting those calls.
+    file: ($) => choice(
+      seq($._header, repeat(choice($._module_elem, alias($._expect_block, $.expect)))),
+      repeat1($._module_elem),
+    ),
     _module_elem: ($) =>
       choice(
         $.annotation_type_def,
@@ -152,6 +156,11 @@ module.exports = grammar({
       ),
 
     expect: ($) => prec(1, seq(choice("expect", EXPECT_EFFECT), field("body", $.expr_body))),
+
+    _expect_block: ($) => seq(
+      choice("expect", EXPECT_EFFECT),
+      field("body", alias($._indented_block, $.body_expression)),
+    ),
 
     // Module annotations are siblings; blocks retain the legacy combined node
     // until statement boundaries can be represented without extra GLR states.

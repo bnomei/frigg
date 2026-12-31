@@ -2969,6 +2969,26 @@ outside = (key, count, limit)
 }
 
 #[test]
+fn module_expects_keep_destructured_and_repeated_bindings_local() {
+    let path = "Steps.roc";
+    let code = "module [value]
+value = 1
+expect
+    { value } = { value: 2 }
+    result = value
+    result == 2
+expect
+    result = value
+    result == 1
+";
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 5..),
+        "5: 4:6\n6: 5:4\n8: Steps/value.\n9: 8:4"
+    );
+}
+
+#[test]
 fn split_legacy_expects_keep_their_own_bindings() {
     let path = "Steps.roc";
     let code = r#"interface Steps exposes [x, step] imports []
