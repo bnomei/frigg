@@ -22,6 +22,8 @@ stored! {
         /// A variable outside of functions.
         Variable { file: Name, within: Within, name: Name },
         Functions { file: Name, within: Within, name: Name },
+        /// Observed struct arguments to a generic parameter, not an exhaustive set.
+        Arguments { function: Key, position: u32 },
         Member { of: Key, name: Name },
         /// Requires a unique member visible in every program containing the file.
         AnyMember { file: Name, is_variant: bool, name: Name },
@@ -59,6 +61,7 @@ written! {
         Type(&'p TypeInfo),
         Variable(&'p VariableInfo),
         Functions(Rc<Functions<'p>>),
+        Arguments(&'p [Key]),
         Member(&'p MemberInfo),
         /// Possible project target without a unique declaration.
         Unclear,
@@ -192,6 +195,7 @@ pub struct Project {
     types: Vec<TypeInfo>,
     variables: Vec<VariableInfo>,
     functions: Vec<FunctionInfo>,
+    arguments: FxHashMap<(Key, u32), Vec<Key>>,
     /// Hashes of the written parameter lists, before type resolution.
     written: Vec<u64>,
     members: FxHashMap<(Key, Name), MemberInfo>,
@@ -258,6 +262,7 @@ impl Project {
             types: Vec::new(),
             variables: Vec::new(),
             functions: Vec::new(),
+            arguments: FxHashMap::default(),
             written: Vec::new(),
             members: FxHashMap::default(),
             members_by_name: FxHashMap::default(),
@@ -658,6 +663,59 @@ impl Project {
                 break;
             }
         }
+        // Only after callback inference: `run<S>() { s => api::use(s) }` supplies
+        // evidence about the chosen overload, never a constraint on its signature.
+        let mut arguments = FxHashMap::default();
+        for (file, facts) in known() {
+            for item in &facts.items {
+                if !budget.spend(1) {
+                    return;
+                }
+                let ItemKind::Function(function) = &item.kind else {
+                    continue;
+                };
+                let namespace = namespace_of(facts, item);
+                for call in &function.forwarded {
+                    if !budget.spend(1) {
+                        return;
+                    }
+                    let Some(Selected::Function(callee, types)) =
+                        self.select(call, file, namespace, budget)
+                    else {
+                        continue;
+                    };
+                    if callee.is_outside {
+                        continue;
+                    }
+                    let parameters = callee.signature.parameters.iter();
+                    for (position, (parameter, argument)) in
+                        parameters.zip(&call.arguments).enumerate()
+                    {
+                        if matches!(
+                            argument,
+                            Spelled::Call {
+                                gives: Gives::Passed(_),
+                                ..
+                            }
+                        ) && let Some(Type::Parameter(n)) =
+                            parameter.ty.as_ref().map(Type::target)
+                            && let Some(Type::Named(of)) = types.get(*n as usize).map(Type::target)
+                            && !of.is_enum
+                            && !of.is_outside
+                            && of.arguments.is_empty()
+                        {
+                            let all = arguments
+                                .entry((callee.key, position as u32))
+                                .or_insert_with(Vec::new);
+                            if budget.spend(all.len()) && !all.contains(&of.key) {
+                                all.push(of.key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.arguments = arguments;
     }
 
     fn add_types(&mut self) {
@@ -701,15 +759,13 @@ impl Project {
         }
     }
 
-    /// Resolves a positional result of a call or an argument passed to its block.
-    fn given(
+    fn select(
         &self,
         call: &Called,
-        gives: Gives,
         file: FileNumber,
         namespace: &str,
         budget: &Budget,
-    ) -> Type {
+    ) -> Option<Selected<'_>> {
         let all = |types: &[Spelled]| {
             let types = types
                 .iter()
@@ -726,15 +782,15 @@ impl Project {
             has_receiver: call.has_receiver,
         };
         if call.has_receiver && !within.look_at(&call.arguments[0]) {
-            return Type::Unknown;
+            return None;
         }
         let seen = self.see(Space::Functions, file, within, name, budget);
-        let built_in = || match gives {
-            Gives::Result(position) => builtins::results(name, &call.types, &call.arguments)
-                .into_iter()
-                .nth(position as usize)
-                .unwrap_or(Type::Unknown),
-            Gives::Passed(_) => Type::Unknown,
+        let built_in = || {
+            Some(Selected::BuiltIn(builtins::results(
+                name,
+                &call.types,
+                &call.arguments,
+            )))
         };
         if is_built_in && (seen.all.is_empty() || call.is_of_array(name)) {
             return built_in();
@@ -745,7 +801,7 @@ impl Project {
             .map(|(number, _)| &self.functions[*number as usize].signature);
         let signatures = signatures.collect::<Vec<_>>();
         if seen.has_more(self.programs.unknown(file)) || !budget.spend(call.steps(&signatures)) {
-            return Type::Unknown;
+            return None;
         }
         let rival = if is_built_in {
             Rival::BuiltIn
@@ -754,7 +810,26 @@ impl Project {
         };
         match choose(&call, &signatures, rival) {
             Choice::One(position, types) if seen.all[position].1 => {
-                let signature = signatures[position];
+                let function = &self.functions[seen.all[position].0 as usize];
+                Some(Selected::Function(function, types))
+            }
+            Choice::Nothing if is_built_in => built_in(),
+            _ => None,
+        }
+    }
+
+    /// Resolves a positional result of a call or an argument passed to its block.
+    fn given(
+        &self,
+        call: &Called,
+        gives: Gives,
+        file: FileNumber,
+        namespace: &str,
+        budget: &Budget,
+    ) -> Type {
+        match self.select(call, file, namespace, budget) {
+            Some(Selected::Function(function, types)) => {
+                let signature = &function.signature;
                 match gives {
                     Gives::Result(position) => {
                         let result = signature.results.get(position as usize);
@@ -769,8 +844,14 @@ impl Project {
                     }
                 }
             }
-            Choice::Nothing if is_built_in => built_in(),
-            _ => Type::Unknown,
+            Some(Selected::BuiltIn(results)) => match gives {
+                Gives::Result(position) => results
+                    .into_iter()
+                    .nth(position as usize)
+                    .unwrap_or(Type::Unknown),
+                Gives::Passed(_) => Type::Unknown,
+            },
+            None => Type::Unknown,
         }
     }
 
@@ -1098,6 +1179,9 @@ impl Project {
                     has_more: seen.has_more(unknown) || of_packages || of_missing,
                 })))
             }
+            Question::Arguments { function, position } => Some(Answer::Arguments(
+                self.arguments.get(&(*function, *position))?,
+            )),
             Question::Member { of, name } => self.members.get(&(*of, *name)).map(Answer::Member),
             Question::Declared {
                 file,
@@ -1162,6 +1246,11 @@ impl Project {
             }
         }
     }
+}
+
+enum Selected<'p> {
+    Function(&'p FunctionInfo, Vec<Type>),
+    BuiltIn(Vec<Type>),
 }
 
 impl Signature {

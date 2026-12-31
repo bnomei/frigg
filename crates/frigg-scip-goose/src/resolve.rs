@@ -45,6 +45,7 @@ pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Write
         end: usize::MAX,
         said: FxHashSet::default(),
         locals: Vec::new(),
+        functions: FxHashMap::default(),
         generic_parameters: FxHashMap::default(),
         tags: FxHashMap::default(),
         enum_fields: FxHashMap::default(),
@@ -97,8 +98,10 @@ struct Code<'a, 'v, 'w> {
     said: FxHashSet<usize>,
     /// Declaration offsets indexed by local symbol number.
     locals: Vec<usize>,
-    /// By declaration offset: `true` for an unannotated parameter, `false` for `T` or `T&`.
-    generic_parameters: FxHashMap<usize, bool>,
+    /// Top-level generic functions by specialization scope.
+    functions: FxHashMap<usize, Key>,
+    /// By declaration offset: argument position for `T` or `T&`, `None` if unannotated.
+    generic_parameters: FxHashMap<usize, Option<u32>>,
     /// Runtime tags of unaliased enum locals, separate from their declared types.
     tags: FxHashMap<u32, Tag<'a>>,
     /// Static enum constraints by function, receiver binding and direct field.
@@ -325,6 +328,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     _ if is_type && position > 0 => SymbolKind::Field,
                     _ => kind,
                 };
+                if kind == SymbolKind::Function
+                    && item.child_by_field_name("type_parameters").is_some()
+                {
+                    self.functions.insert(item.start_byte(), declared.key);
+                }
                 let name = split_name(name).1;
                 self.said.insert(name.start_byte());
                 let definition = Definition {
@@ -798,8 +806,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     ty.as_ref().map(Type::target),
                     None | Some(Type::Parameter(_))
                 ) {
-                    self.generic_parameters
-                        .insert(name.start_byte(), ty.is_none());
+                    let position = ty.as_ref().map(|_| signature.parameters.len() as u32);
+                    self.generic_parameters.insert(name.start_byte(), position);
                 }
                 let inside = ty.as_ref().map_or(Type::Unknown, |ty| ty.with(&[]));
                 parameters.push((name, inside));
@@ -1755,7 +1763,21 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             let mut owner = owners.get(&receiver);
             let mut ty = None::<Type>;
-            while (owner.is_some() || ty.is_some())
+            // Caller evidence never overrides local constraints or supplies a precise
+            // type. Follow each observed owner's declared fields independently.
+            let mut possible = FxHashSet::default();
+            if owner.is_none_or(|owner| owner.ty.is_none())
+                && let Some(&function) = self.functions.get(&receiver.0)
+                && let Some(&Some(position)) = self
+                    .generic_parameters
+                    .get(&self.locals[receiver.1 as usize])
+                && let Some(Answer::Arguments(keys)) =
+                    self.view.ask(Question::Arguments { function, position })
+                && self.view.budget().spend(keys.len())
+            {
+                possible.extend(keys.iter().copied());
+            }
+            while (owner.is_some() || ty.is_some() || !possible.is_empty())
                 && self.view.budget().spend(1)
                 && let Some(field) = node.child_by_field_name("field")
                 && !self.said.contains(&field.start_byte())
@@ -1773,6 +1795,32 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         break;
                     }
                     ty = Some(self.member(of, field));
+                } else if !possible.is_empty() {
+                    let name = Name::of(self.text(field));
+                    for of in std::mem::take(&mut possible) {
+                        let Some(Answer::Member(member)) =
+                            self.view.ask(Question::Member { of, name })
+                        else {
+                            continue;
+                        };
+                        if member.is_outside
+                            || owner
+                                .and_then(|o| o.ty.as_ref())
+                                .is_some_and(|expected| !expected.is_same(member.ty.target()))
+                        {
+                            continue;
+                        }
+                        if let Some(at) = self.reference_range(field) {
+                            self.out.refer(at.clone(), member.key);
+                            self.out.open_candidate(at.start, member.key);
+                        }
+                        if let Type::Named(next) = member.ty.target()
+                            && !next.is_enum
+                            && !next.is_outside
+                        {
+                            possible.insert(next.key);
+                        }
+                    }
                 }
                 let Some(next) = node.parent().filter(|n| n.kind() == "field_expression") else {
                     break;
@@ -1961,8 +2009,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             .enumerate()
             .filter_map(|(i, arg)| {
                 let (_, number) = self.receiver(arg)?;
-                let untyped = self.generic_parameters.get(&self.locals[number as usize])?;
-                Some((i, *untyped))
+                let position = self.generic_parameters.get(&self.locals[number as usize])?;
+                Some((i, position.is_none()))
             });
         let Some((position, untyped)) = generic.next() else {
             return false;
@@ -2041,8 +2089,10 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         all: &[Candidate<'_>],
     ) -> Option<Vec<Key>> {
         let (_, number) = self.receiver(function.child_by_field_name("value")?)?;
-        let untyped = self.generic_parameters.get(&self.locals[number as usize])?;
-        if *untyped || call.has_block || !call.types.is_empty() || builtins::is_function(name) {
+        self.generic_parameters
+            .get(&self.locals[number as usize])?
+            .as_ref()?;
+        if call.has_block || !call.types.is_empty() || builtins::is_function(name) {
             return None;
         }
         let own = Name::of(self.namespace);

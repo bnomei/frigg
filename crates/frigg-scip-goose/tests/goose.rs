@@ -1330,6 +1330,63 @@ fn main() {}
 }
 
 #[test]
+fn a_forwarded_block_parameter_supplies_possible_generic_field_owners() {
+    let files = [
+        (
+            "api.goose",
+            "namespace api;
+enum Color { Basic, TrueColor }
+struct Options { profile‹=profile›: Color = Color.Basic }
+struct Presentation { profile‹=other›: Color = Color.Basic }
+fn run<T, F: fn(T&) -> bool>() -> bool { var s = T { .. }; F(s) }
+fn upgrade<T>(s‹=s›: T&, p: Presentation) -> bool {
+    let current = s‹s›.options‹options+?options›.profile‹profile+?profile›;
+    s‹s›.options‹options+?options›.profile‹profile+?profile› = Color.TrueColor;
+    fn nested<U>(s: U&) { print(s.options‹?›.profile‹?›); }
+    return current == p.profile‹other›;
+}
+fn unused<T>(s: T&) { print(s.options‹?›.profile‹?›); }
+",
+        ),
+        (
+            "backend.goose",
+            "namespace backend;
+import api;
+struct Session { options‹=options›: api::Options = api::Options { .. } }
+struct Model { options‹=unrelated›: api::Presentation = api::Presentation { .. } }
+struct Other { options‹=same›: api::Options = api::Options { .. } }
+",
+        ),
+        (
+            "main.goose",
+            "import backend;
+import missing;
+fn main() {
+    assert(api::run<backend::Session>() { session =>
+        let p = api::Presentation { .. };
+        api::upgrade(session, p);
+        api::upgrade(session, p) || session.options‹options›.profile‹profile› == api::Color.TrueColor
+    });
+}
+",
+        ),
+    ];
+    check(&files);
+    // Only the caller changes. The old possible references must disappear.
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    texts.insert(
+        "main.goose".into(),
+        texts["main.goose"].replace("backend::Session", "backend::Model"),
+    );
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(before.documents["api.goose"], next.documents["api.goose"]);
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
 fn a_reference_to_a_field_fixes_only_the_rest_of_the_chain() {
     check(&[
         (

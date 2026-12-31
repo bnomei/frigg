@@ -1554,12 +1554,16 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         graph: &SymbolGraph,
         symbols: &[crate::graph::PreciseSymbolRecord],
+        cursor: (&str, usize, Option<usize>),
     ) -> Option<ResolvedNavigationTarget> {
-        if symbols.len() < 2 {
-            return None;
-        }
-        let first = &symbols[0];
-        if !matches!(first.kind.as_str(), "property" | "function" | "method") {
+        let first = symbols.first()?;
+        let possible_field = first.kind == "field"
+            && first.symbol.starts_with("frigg goose ")
+            && graph.possible_goose_field_at(first, cursor);
+        if !possible_field
+            && (symbols.len() < 2
+                || !matches!(first.kind.as_str(), "property" | "function" | "method"))
+        {
             return None;
         }
         let peers = symbols
@@ -1581,7 +1585,7 @@ impl FriggMcpServer {
         });
         let mut candidates = candidates.collect::<Vec<_>>();
         let count = candidates.len();
-        if count < 2 {
+        if count == 0 || (count == 1 && !possible_field) {
             return None;
         }
         candidates.truncate(Self::MAX_LISTED_CANDIDATES);
@@ -1610,7 +1614,8 @@ impl FriggMcpServer {
         let graph = Arc::clone(&precise_graph.graph);
         let symbols = Self::precise_symbols_at(&graph, corpus, &path, line, Some(column));
         let repository_id = &corpus.repository_id;
-        let choices = Self::shared_reference_choices(corpus, &graph, &symbols);
+        let choices =
+            Self::shared_reference_choices(corpus, &graph, &symbols, (&path, line, Some(column)));
         let (precise_target, definition) = symbols.into_iter().find_map(|symbol| {
             // Nim shares a SCIP identity between a forward declaration and its body.
             // A cursor on either declaration must keep that site's own outline span.

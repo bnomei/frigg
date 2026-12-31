@@ -170,7 +170,9 @@ impl SymbolGraph {
         target: Option<&PreciseSymbolRecord>,
     ) -> impl Fn(&PreciseOccurrenceRecord) -> bool + use<'g> {
         let marker = target.and_then(|target| {
-            if target.kind != "function" || !target.symbol.starts_with("frigg goose ") {
+            if !matches!(target.kind.as_str(), "function" | "field")
+                || !target.symbol.starts_with("frigg goose ")
+            {
                 return None;
             }
             let name = frigg_scip::open_candidate_symbol("goose", &target.symbol);
@@ -196,6 +198,19 @@ impl SymbolGraph {
                     })
                     .is_ok()
         }
+    }
+
+    /// Even a single observed instantiation doesn't prove a generic field's owner.
+    pub(crate) fn possible_goose_field_at(
+        &self,
+        target: &PreciseSymbolRecord,
+        (path, line, column): (&str, usize, Option<usize>),
+    ) -> bool {
+        let id = &target.repository_id;
+        self.occurrence_at(id, path, line, column)
+            .is_some_and(|(part, site)| {
+                self.possible_goose_references(Some(target))(&part.to_record(id, path, site))
+            })
     }
 
     /// Only the exact callee range can redirect the binding's outgoing edge.
@@ -353,7 +368,7 @@ impl SymbolGraph {
                     (
                         Some("property"),
                         Some(SymbolLanguage::TypeScript | SymbolLanguage::Kotlin)
-                    ) | (Some("function"), Some(SymbolLanguage::Goose))
+                    ) | (Some("function" | "field"), Some(SymbolLanguage::Goose))
                         | (Some("method"), Some(SymbolLanguage::Roc))
                 );
             let occurrences = precise.occurrences_in(path);
@@ -710,7 +725,7 @@ impl SymbolGraph {
         }
         // Goose marks possible generic specializations alongside their links, not
         // with an open name that would also affect unrelated overloads.
-        if resolver.name() == "goose" && target.kind == "function" {
+        if resolver.name() == "goose" && matches!(target.kind.as_str(), "function" | "field") {
             open += count(frigg_scip::open_candidate_symbol(
                 resolver.name(),
                 &target.symbol,

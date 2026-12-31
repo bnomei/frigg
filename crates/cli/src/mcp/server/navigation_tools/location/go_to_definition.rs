@@ -381,7 +381,12 @@ impl FriggMcpServer {
             {
                 targets.retain(|target| crate::graph::is_local_symbol(&target.symbol));
             }
-            choices = Self::shared_reference_choices(corpus, &precise_graph.graph, &targets);
+            choices = Self::shared_reference_choices(
+                corpus,
+                &precise_graph.graph,
+                &targets,
+                (&path, line, column),
+            );
             if choices.is_some() {
                 return None;
             }

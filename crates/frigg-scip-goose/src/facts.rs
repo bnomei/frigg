@@ -68,6 +68,8 @@ stored! {
         pub parameters: Vec<Parameter>,
         /// Empty for implicit results and coroutine declarations.
         pub results: Vec<Written>,
+        /// Calls forwarding a trailing block parameter to a project function.
+        pub forwarded: Vec<Called>,
     }
 
     pub struct TypeParameter {
@@ -353,14 +355,16 @@ impl<'a> Reader<'a> {
         });
         // Calling a coroutine does not produce its declared results directly.
         let results = all(node, "result").filter(|_| !is_coroutine);
+        let (type_parameters, forwarded) = self.callbacks(node);
         Function {
             parameters: parameters.collect(),
             results: results.map(|ty| self.written(Some(ty))).collect(),
-            type_parameters: self.type_parameters(node),
+            type_parameters,
+            forwarded,
         }
     }
 
-    fn type_parameters(&self, node: Node<'_>) -> Vec<TypeParameter> {
+    fn callbacks(&self, node: Node<'_>) -> (Vec<TypeParameter>, Vec<Called>) {
         let parameters = entries(node, "type_parameters");
         let mut parameters = parameters
             .filter(|parameter| parameter.child_by_field_name("name").is_some())
@@ -381,25 +385,53 @@ impl<'a> Reader<'a> {
                 }
             })
             .collect::<Vec<_>>();
-        let Some(body) = node
-            .child_by_field_name("body")
-            .filter(|_| !parameters.is_empty())
-        else {
-            return parameters;
+        let mut forwarded = Vec::new();
+        let Some(body) = node.child_by_field_name("body") else {
+            return (parameters, forwarded);
         };
+        let can_forward = !node.has_error() && self.text(body).contains("::");
+        if parameters.is_empty() && !can_forward {
+            return (parameters, forwarded);
+        }
         let mut calls = vec![None::<Vec<Vec<Written>>>; parameters.len()];
         let mut is_unclear = vec![false; parameters.len()];
         let mut variables = None;
+        let mut block_end = 0;
         for call in body.descendants() {
             if !self.budget.spend(1) {
                 break;
             }
-            let function = call
-                .child_by_field_name("function")
-                .filter(|_| call.kind() == "call_expression");
-            let Some(function) = function.filter(|function| function.kind() == "identifier") else {
+            if can_forward && call.kind() == "function_value" {
+                block_end = block_end.max(call.end_byte());
+            }
+            if call.kind() != "call_expression" {
+                continue;
+            }
+            let Some(function) = call.child_by_field_name("function") else {
                 continue;
             };
+            // Only qualified calls bypass local shadowing of the callee. Resolve the
+            // block argument by binding, not by its spelling or type-argument order.
+            if call.start_byte() < block_end && function.kind() == "scoped_identifier" {
+                let variables = variables.get_or_insert_with(|| self.variables(node));
+                let passed = entries(call, "arguments").any(|arg| {
+                    arg.kind() == "identifier"
+                        && matches!(
+                            variables.get(self.text(arg), arg.start_byte(), self.budget),
+                            Known::Call(_, Gives::Passed(_))
+                        )
+                });
+                if passed
+                    && let Written::Call { call, .. } = self.of_value(call, variables, 0)
+                    && self.budget.spend(forwarded.len())
+                    && !forwarded.contains(&call)
+                {
+                    forwarded.push(*call);
+                }
+            }
+            if function.kind() != "identifier" {
+                continue;
+            }
             let name = self.text(function);
             let Some(number) = self.type_parameters.iter().position(|one| *one == name) else {
                 continue;
@@ -420,7 +452,7 @@ impl<'a> Reader<'a> {
                 parameters[number].receives = types.filter(|_| !is_unclear[number]);
             }
         }
-        parameters
+        (parameters, forwarded)
     }
 
     fn variables(&self, function: Node<'a>) -> Variables<'a> {

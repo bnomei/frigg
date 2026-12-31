@@ -4232,6 +4232,47 @@ fn main() { var b = B {}; protocol::run(b); }
 }
 
 #[test]
+fn goose_forwarded_fields_require_confirmation_even_with_one_known_owner() {
+    let files = [
+        (
+            "api.goose",
+            "namespace api;
+fn run<T, F: fn(T&) -> bool>() -> bool { var s = T { .. }; F(s) }
+fn read<T>(s: T&) -> bool { return s.ready; }
+",
+        ),
+        (
+            "main.goose",
+            "import api;
+struct Session { ready: bool = true }
+struct Other { ready: bool = false }
+fn main() { assert(api::run<Session>() { s => api::read(s) && s.ready }); }
+",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let generic = json!({"path":"api.goose", "line":3, "column":39});
+        for (tool, answer) in navigation_answers(server, &generic) {
+            assert_eq!(answer["matches"], json!([]), "{tool}: {answer}");
+            let choices = &answer["target_selection"];
+            assert_eq!(choices["candidate_count"], 1, "{tool}: {answer}");
+            assert_eq!(choices["candidates"][0]["line"], 2, "{tool}: {answer}");
+            assert_eq!(
+                answer["completeness"]["complete"], false,
+                "{tool}: {answer}"
+            );
+        }
+        let field = json!({"path":"main.goose", "line":2, "column":18, "include_definition":false});
+        let refs = &navigation_answers(server, &field)[2].1;
+        assert_eq!(refs["mode"], "precise_partial");
+        assert_eq!(refs["matches"][0]["path"], "api.goose");
+        assert_eq!(refs["matches"][0]["precision"], "heuristic");
+        assert_eq!(refs["matches"][1]["path"], "main.goose");
+        assert_eq!(refs["matches"][1]["precision"], "precise");
+    });
+}
+
+#[test]
 fn goose_observer_specializations_are_possible_calls_not_definite_uses() {
     let source = r#"struct Pause {}
 struct ResetCut {}
