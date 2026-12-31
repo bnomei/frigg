@@ -3296,7 +3296,7 @@ impl CallSources {
                         || suffix.is_empty()
                         || suffix.starts_with([' ', '\t', '#', '\\', ')', ',', ']', '}', '|'])
                 });
-        // `Variant(x)` can construct or destructure.
+        // `Variant(x)` can construct, destructure or apply a Roc type.
         let possible_constructor = matches!(
             language,
             Some(
@@ -3311,7 +3311,8 @@ impl CallSources {
                 matches!(
                     target.kind.as_str(),
                     "struct" | "enum_member" | "constructor" | "unknown"
-                ) || (language == Some(SymbolLanguage::Roc) && target.kind == "enum")
+                ) || (language == Some(SymbolLanguage::Roc)
+                    && matches!(target.kind.as_str(), "enum" | "type_alias"))
             });
         if let Some(language) = language
             && (language == SymbolLanguage::TypeScript
@@ -3392,7 +3393,7 @@ impl CallSources {
                             }
                         }
                         for node in nodes {
-                            if let Some(end) = constructor_pattern_end(node) {
+                            if let Some(end) = non_call_name_end(node) {
                                 self.non_call_ends.insert(end);
                             } else if language == SymbolLanguage::Roc {
                                 if node.kind() == "bin_op_expr" {
@@ -4341,14 +4342,18 @@ fn roc_indirect_callee(node: frigg_syntax::Node<'_>) -> Option<frigg_syntax::Nod
         .find(|part| part.kind() == "identifier")
 }
 
-/// Match the last name of the destructured path, before any Rust turbofish.
-fn constructor_pattern_end(node: frigg_syntax::Node<'_>) -> Option<(usize, usize)> {
+/// Match the end of the name, before pattern arguments or type parameters.
+fn non_call_name_end(node: frigg_syntax::Node<'_>) -> Option<(usize, usize)> {
     let name = match node.kind() {
         "tuple_struct_pattern" => {
             let path = node.child_by_field_name("type")?;
             path.child_by_field_name("type").unwrap_or(path)
         }
         "tag_pattern" => node.named_children().find(|child| child.kind() == "tag")?,
+        // Legacy Roc can recover `result: Ok (f (x, y))` as a broken type.
+        "apply_type" if !node.has_error() => node
+            .named_children()
+            .find(|child| child.kind() == "concrete_type")?,
         _ => return None,
     };
     let end = name.end_position();

@@ -8289,22 +8289,32 @@ fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
 }
 
 #[test]
-fn roc_opaque_union_parameters_are_references_but_not_constructors() {
-    let source = "module [repack]\nPacket := [Data U8, Empty]\nrepack = |@Packet(x)| @Packet(x)\n";
+fn roc_opaque_union_types_and_patterns_are_references_but_not_constructors() {
+    let source = "module [repack]\nPacket a := [Data a, Empty]\n\
+                  repack : Packet (List U8) -> Packet (Items(U8))\n\
+                  repack = |@Packet(x)| @Packet(x)\n\
+                  Items a : List a\n";
     with_indexed_files(&[("Packet.roc", source)], |server| {
         let packet = navigation_answers(
             server,
             &json!({"path":"Packet.roc", "line":2, "column":1, "include_definition":false}),
         );
         let refs = packet[2].1["matches"].as_array().expect("wrapper uses");
-        assert_eq!(refs.len(), 2);
+        assert_eq!(refs.len(), 4);
         let repack =
-            navigation_answers(server, &json!({"path":"Packet.roc", "line":3, "column":1}));
+            navigation_answers(server, &json!({"path":"Packet.roc", "line":4, "column":1}));
         for answer in [&packet[4].1, &repack[5].1] {
             let calls = answer["matches"].as_array().expect("wrapper calls");
             assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["call_line"], 4);
             assert_eq!(calls[0]["call_column"], 24);
         }
+        let items = navigation_answers(
+            server,
+            &json!({"path":"Packet.roc", "line":5, "column":1, "include_definition":false}),
+        );
+        assert_eq!(items[2].1["matches"][0]["line"], 3);
+        assert_eq!(items[4].1["matches"], json!([]));
     });
 }
 
@@ -8771,6 +8781,17 @@ other = \(a, b) -> b
         let call = &callers.matches[0];
         assert_eq!((call.source_symbol.as_str(), call.line), ("decode", 3));
         assert_eq!((call.call_line, call.call_column), (Some(6), Some(41)));
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some(path.into()),
+                line: Some(3),
+                column: Some(1),
+                ..Default::default()
+            })))
+            .expect("decoder calls")
+            .0;
+        assert_eq!(outgoing.matches[0].target_symbol, "make");
+        assert!(!outgoing.completeness.complete);
     });
 }
 
