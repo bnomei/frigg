@@ -7363,6 +7363,108 @@ fn tsx_search_tag_targets_resolve_to_the_component() {
 }
 
 #[test]
+fn python_unknown_receivers_offer_same_file_fields_only_as_candidates() {
+    let source = "class PageLinks:
+    def __init__(self):
+        self.ids = set()
+        self.references = []
+        self.name = ''
+        self.slug = ''
+def check_links(pages):
+    for target, page in pages.items():
+        for reference in page.references:
+            if reference not in pages[target].ids:
+                print(page.name, page.slug, page.owner, 'page.ids')
+";
+    let other = "class Other:
+    def __init__(self):
+        self.slug = ''
+        self.owner = ''
+";
+    let path = "pages.py";
+    with_indexed_files(&[(path, source), ("other.py", other)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "references|ids|name|slug|owner".into(),
+                    pattern_type: Some(crate::mcp::types::SearchPatternType::Regex),
+                    ..Default::default()
+                })),
+            )
+            .expect("search for attributes")
+            .0;
+        for (name, line, declaration) in [
+            ("references", 9, Some(4)),
+            ("ids", 10, Some(3)),
+            ("name", 11, None),  // common built-in attribute
+            ("slug", 11, None),  // two classes declare it
+            ("owner", 11, None), // declared only in another file
+            ("ids", 11, None),   // string literal
+        ] {
+            let column = column_of(source, line, name);
+            let hit = hits
+                .matches
+                .iter()
+                .find(|hit| hit.path == path && hit.line == line && hit.column == column)
+                .expect("attribute hit");
+            if let Some(at) = declaration {
+                let refs = runtime
+                    .block_on(server.find_references(Parameters(FindReferencesParams {
+                        path: Some(path.into()),
+                        line: Some(at),
+                        column: Some(column_of(source, at, name)),
+                        ..Default::default()
+                    })))
+                    .expect("reverse lookup")
+                    .0;
+                assert!(refs.matches.iter().any(|row| row.path == path
+                    && row.line == line
+                    && row.column == column
+                    && row.precision.as_deref() == Some("heuristic")));
+            }
+            for params in [
+                GoToDefinitionParams {
+                    path: Some(path.into()),
+                    line: Some(line),
+                    column: Some(column),
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    target: hit.target_ref.clone(),
+                    ..Default::default()
+                },
+            ] {
+                let answer = runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("definition lookup")
+                    .0;
+                assert!(answer.matches.is_empty() && !answer.completeness.complete);
+                let selection = answer.target_selection.expect("selection");
+                assert_eq!(selection.symbol_query, name);
+                assert!(selection.selected_stable_symbol_id.is_none());
+                let Some(at) = declaration else {
+                    assert!(selection.candidates.is_empty(), "{name} at {line}");
+                    continue;
+                };
+                assert_eq!(answer.mode, NavigationMode::UnavailableNoPrecise);
+                assert_eq!(
+                    answer.recovery.error_code.as_deref(),
+                    Some("DISAMBIGUATION_REQUIRED")
+                );
+                assert_eq!(selection.candidates.len(), 1);
+                let field = &selection.candidates[0];
+                assert_eq!(field.container.as_deref(), Some("PageLinks"));
+                assert_eq!(field.symbol, name);
+                assert_eq!(field.kind, "field");
+                assert_eq!(field.path, path);
+                assert_eq!((field.line, field.column), (at, Some(14)));
+            }
+        }
+    });
+}
+
+#[test]
 fn python_literals_do_not_borrow_references_from_interpolations() {
     let source = "passed = 3\ndef report(values):\n    print(f'{passed} passed {values[0]:{passed}.1f}')  # passed\n";
     with_indexed_files(&[("summary.py", source)], |server| {

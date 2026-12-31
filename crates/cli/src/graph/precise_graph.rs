@@ -758,6 +758,47 @@ impl SymbolGraph {
         Some(count)
     }
 
+    fn nonlocal_symbols_named<'a>(
+        part: &'a PreciseRepository,
+        repository_id: &'a str,
+        name: &'a str,
+    ) -> impl Iterator<Item = PreciseSymbolRecord> + 'a {
+        part.symbols_maybe_named(name)
+            .filter_map(move |symbol| part.symbol_record(repository_id, symbol))
+            .filter(move |item| item.display_name == name && !is_local_symbol(&item.symbol))
+    }
+
+    /// Invert the reference guess only in the definition's own file. No need to
+    /// enumerate nearby files or read other occurrences to check this one site.
+    pub(crate) fn python_field_hint(
+        &self,
+        site: &PreciseOccurrenceRecord,
+        name: &str,
+        line: &str,
+    ) -> Option<PreciseOccurrenceRecord> {
+        let id = &site.repository_id;
+        let part = self.part_with_file(id, &site.path)?;
+        let mut named = Self::nonlocal_symbols_named(part, id, name);
+        let field = named.next()?;
+        let resolver = resolver_of_symbol(&field.symbol)?;
+        if field.kind != "field"
+            || named.next().is_some()
+            || resolver.name() != "python"
+            || site.symbol != resolver.open_symbol(name)
+            || !resolver.can_guess(&frigg_scip::Guess {
+                symbol: &field.symbol,
+                name,
+                before: line.get(..site.range.start_column - 1)?,
+                written: name,
+                after: line.get(site.range.end_column - 1..)?,
+            })
+        {
+            return None;
+        }
+        let definition = self.precise_definition_occurrence_for_symbol(id, &field.symbol)?;
+        (definition.path == site.path).then_some(definition)
+    }
+
     /// The proximity fallback needs a unique name across the part. A resolver may instead
     /// identify a candidate at a specific open site using its lexical scope.
     pub(crate) fn open_places_near(
@@ -777,16 +818,6 @@ impl SymbolGraph {
         };
         let open = resolver.open_symbol(&target.display_name);
         let open = precise.positions_of(&open);
-        let has_same_name = |symbol| {
-            precise
-                .symbol_record(repository_id, symbol)
-                .is_some_and(|other| {
-                    other.display_name == target.display_name
-                        && other.symbol != target.symbol
-                        && !is_local_symbol(&other.symbol)
-                })
-        };
-        let mut same_names = precise.symbols_maybe_named(&target.display_name);
         if open.is_empty() {
             return Vec::new();
         }
@@ -802,7 +833,8 @@ impl SymbolGraph {
         let unique = !require_hint
             && !dispatch
             && resolver.name() != "typescript"
-            && !same_names.any(has_same_name);
+            && !Self::nonlocal_symbols_named(precise, repository_id, &target.display_name)
+                .any(|other| other.symbol != target.symbol);
         if !unique && marker.is_none() {
             return Vec::new();
         }

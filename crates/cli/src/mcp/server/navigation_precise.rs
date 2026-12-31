@@ -1122,7 +1122,8 @@ impl FriggMcpServer {
             Ok("location_enclosing_symbol") | Err(_) => false,
             Ok(_) => return resolved,
         };
-        let open_name = || {
+        let mut possible_field = None;
+        let mut open_name = || {
             let path = Self::requested_location_path_for_corpus(corpus, path);
             let graph = &precise_graph?.graph;
             let file = corpus.root.join(&path);
@@ -1134,7 +1135,24 @@ impl FriggMcpServer {
                 {
                     return Some(separator.to_owned());
                 }
-                return source.word_at(&found.range).map(str::to_owned);
+                let name = source.word_at(&found.range)?;
+                // An unknown receiver cannot establish a binding, even for a unique field.
+                if SymbolLanguage::Python.matches_path(&file)
+                    && let Some(site) =
+                        graph.python_field_hint(&found, name, source.line(line - 1)?)
+                    && let Some(index) = Self::unique_coordinate_symbol_index(
+                        corpus,
+                        &path,
+                        site.range.start_line,
+                        Some(site.range.start_column),
+                    )
+                    && let field = &corpus.symbols[index]
+                    && field.kind == SymbolKind::Field
+                    && field.name == name
+                {
+                    possible_field = Some(Self::symbol_candidate(corpus, field.clone(), 0));
+                }
+                return Some(name.to_owned());
             }
             if resolved
                 .as_ref()
@@ -1452,7 +1470,16 @@ impl FriggMcpServer {
         match name {
             Some(symbol_query) => Ok(ResolvedNavigationTarget {
                 symbol_query,
-                selection: NavigationTargetSelection::Unresolved(self_type),
+                selection: match possible_field {
+                    Some(field) => NavigationTargetSelection::DisambiguationRequired(
+                        DisambiguationRequiredSymbolTarget {
+                            candidates: vec![field],
+                            candidate_count: 1,
+                            selected_rank_candidate_count: 1,
+                        },
+                    ),
+                    None => NavigationTargetSelection::Unresolved(self_type),
+                },
                 resolution_source: "location_token",
                 precise_graph: None,
             }),
