@@ -3856,12 +3856,21 @@ fn collect_legacy_roc_calls(
         matches!(
             node.kind(),
             "match_branch" | "bin_op_expr" | "variable_expr"
-        ) || matches!(node.kind(), "body_expression" | "match_expr" | "if_expr") && node.has_error()
+        ) || matches!(
+            node.kind(),
+            "body_expression" | "match_expr" | "if_expr" | "operator_as_function_expr"
+        ) && node.has_error()
             || node.is_error()
                 && node
                     .parent()
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
+        if block.kind() == "operator_as_function_expr" {
+            if let Some(names) = frigg_scip_roc::legacy_list_callees(block, source) {
+                callees.extend(names.into_iter().map(call_name_range));
+            }
+            continue;
+        }
         if block.kind() == "if_expr" {
             let mut spend = |n| {
                 let available = remaining >= n;

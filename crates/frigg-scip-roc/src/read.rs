@@ -778,6 +778,34 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 seen = FxHashSet::default();
                 backpass = false;
             }
+            if node.k() == Kind::OperatorFunction
+                && node.has_error()
+                && self
+                    .budget
+                    .spend(node.descendants().len() + node.byte_range().len())
+                && let Some(names) = crate::legacy_list_callees(node, self.text)
+                && let Some(prefix) = self.value_prefix(node.start_byte())
+            {
+                // The whole application escaped its scope. Earlier `(f "...")`
+                // calls are not binders, but keep other possible shadows open.
+                let mut shadowed = FxHashSet::default();
+                for (offset, word) in words(prefix) {
+                    let rest = &prefix[offset + word.len()..];
+                    if !prefix[..offset].ends_with('(')
+                        || !rest.trim_start_matches([' ', '\t']).starts_with('"')
+                    {
+                        shadowed.insert(word);
+                    }
+                }
+                for name in names {
+                    if !shadowed.contains(name.text(self.text))
+                        && !self.legacy_locals.contains(&at(name))
+                        && let Some(id) = self.recovered_callee(name)
+                    {
+                        calls.insert(at(name), Mention::Refer(id));
+                    }
+                }
+            }
             if node.k() == Kind::BinaryOperators && node.has_error() {
                 // Qualified calls need module lookup, never a same-file namesake.
                 pipes.extend(

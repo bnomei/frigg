@@ -4248,6 +4248,95 @@ pub fn legacy_record_callees<'t>(
     })
 }
 
+/// The parser can treat `(f [g "a", h "b"])` followed by a pipe as an
+/// operator in parentheses. Require the real closing delimiter *inside* the
+/// error, and a complete application in every list slot. Return the original
+/// identifier nodes, outer callee first, never names from an actual pattern.
+pub fn legacy_list_callees<'t>(expr: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
+    if expr.k() != Kind::OperatorFunction
+        || expr.parent()?.k() != Kind::Body
+        || expr.parent()?.parent()?.k() != Kind::File
+    {
+        return None;
+    }
+    let bare = |s: &str| {
+        simple_name(s)
+            && !matches!(
+                s,
+                "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
+            )
+    };
+    // The opening parenthesis follows an argument, not `when ... is`.
+    let start = expr.start_byte();
+    let prefix = source.get(start - expr.start_position().column..start)?;
+    if !prefix.ends_with([' ', '\t']) || !bare(prefix.split_whitespace().next_back()?) {
+        return None;
+    }
+    let mut parts = expr.children();
+    let (open, error, pipe) = (parts.next()?, parts.next()?, parts.next()?);
+    if open.text(source) != "("
+        || !error.is_error()
+        || pipe.k() != Kind::OperatorName
+        || pipe.text(source) != "|>"
+        || !parts.next()?.is_missing()
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    let name = |pattern: Node<'t>| {
+        let id = pattern.part(Kind::Identifier)?;
+        (pattern.k() == Kind::NamePattern
+            && !pattern.has_error()
+            && id.byte_range() == pattern.byte_range()
+            && bare(id.text(source)))
+        .then_some(id)
+    };
+    // Recovery can drop entire words between consecutive children.
+    let gap = |left: Node<'_>, right: Node<'_>, required: bool| {
+        source
+            .get(left.end_byte()..right.start_byte())
+            .is_some_and(|s| (!required || !s.is_empty()) && s.trim().is_empty())
+    };
+    let mut call = error.children();
+    let outer = name(call.next()?)?;
+    let (list, close) = (call.next()?, call.next()?);
+    if list.k() != Kind::ListPattern
+        || close.text(source) != ")"
+        || call.next().is_some()
+        || open.start_position().row != close.end_position().row
+        || !gap(open, outer, false)
+        || !gap(outer, list, true)
+        || !gap(list, close, false)
+        || !gap(close, pipe, true)
+    {
+        return None;
+    }
+    let mut items = list.children();
+    let mut before = items.next().filter(|n| n.text(source) == "[")?;
+    let mut names = vec![outer];
+    loop {
+        let (head, arg, after) = (items.next()?, items.next()?, items.next()?);
+        let inner = name(head.part(Kind::NamePattern)?)?;
+        if !head.is_error()
+            || head.byte_range() != inner.byte_range()
+            || arg.k() != Kind::Const
+            || arg.has_error()
+            || arg.part(Kind::String)?.byte_range() != arg.byte_range()
+            || !gap(before, inner, false)
+            || !gap(inner, arg, true)
+            || !gap(arg, after, false)
+        {
+            return None;
+        }
+        names.push(inner);
+        match after.text(source) {
+            "," => before = after,
+            "]" if items.next().is_none() => return Some(names),
+            _ => return None,
+        }
+    }
+}
+
 /// In `(f x)` or `(f x y)` recovery can leave only the final argument in the
 /// expression body, with the head parsed as a pattern and `x` missing from the tree.
 pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -4266,12 +4355,24 @@ pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| matches!(b, b' ' | b'\t')))
     };
     if let Some(literal) = head.next() {
-        if literal.k() != Kind::String
-            || literal.has_error()
+        if literal.has_error()
             || !gap(name, literal)
             || literal.end_byte() != error.end_byte()
             || head.next().is_some()
         {
+            return None;
+        }
+        // In `(f "x" |> g y)` the error can contain `f` and `"x" |> g`.
+        if literal.k() == Kind::BinaryOperators {
+            let mut parts = literal.parts();
+            if parts.next()?.k() != Kind::Const
+                || parts.next()?.text(source) != "|>"
+                || parts.next()?.k() != Kind::Variable
+                || parts.next().is_some()
+            {
+                return None;
+            }
+        } else if literal.k() != Kind::String {
             return None;
         }
     } else if value.k() != Kind::NamePattern {
@@ -4364,17 +4465,29 @@ fn legacy_tuple_callee<'t>(annotation: Node<'t>, source: &str) -> Option<Node<'t
 }
 
 /// A damaged operand can leave the other stages of `value |> f |> g` intact.
-/// Only a variable immediately after a parsed pipe receives the argument.
+/// In `|> f .0`, `f` receives the accessor. In `|> f.0`, the field is called.
 pub fn legacy_pipe_callees<'t>(expr: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {
     let mut piped = false;
     expr.parts().filter_map(move |part| {
-        let callee = piped && part.k() == Kind::Variable && !part.has_error();
+        let stage = piped;
         piped = part.k() == Kind::Operator && part.text(source) == "|>";
-        if callee {
-            part.part(Kind::Identifier)
-        } else {
-            None
+        if !stage || part.has_error() {
+            return None;
         }
+        let callee = if part.k() == Kind::TupleAccess {
+            let target = part.field("target")?;
+            let index = part.field("index")?;
+            let space = source
+                .get(target.end_byte()..index.start_byte())?
+                .strip_suffix('.')?;
+            if space.is_empty() || !space.trim_matches([' ', '\t']).is_empty() {
+                return None;
+            }
+            target
+        } else {
+            part
+        };
+        (callee.k() == Kind::Variable).then(|| callee.part(Kind::Identifier))?
     })
 }
 
@@ -4622,7 +4735,14 @@ pub(crate) fn cuts<'t>(
                 }
                 Kind::MatchBranch => callees.extend(legacy_branch_callee(node, text)),
                 Kind::Annotation => callees.extend(legacy_tuple_callee(node, text)),
-                Kind::Error => callees.extend(legacy_parenthesized_callee(node, text)),
+                Kind::Error => {
+                    if let Some(head) = legacy_parenthesized_callee(node, text) {
+                        callees.push(head);
+                        if let Some(pipe) = node.part(Kind::BinaryOperators) {
+                            callees.extend(legacy_pipe_callees(pipe, text));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

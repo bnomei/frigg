@@ -8990,6 +8990,37 @@ pass = \x -> List.map prepare (prepare x)
 }
 
 #[test]
+fn roc_legacy_piped_list_keeps_both_calls_to_the_same_function() {
+    let source = r#"interface Parser exposes [run] imports []
+run =
+    (x, y) <- get field (choose [decode "a", decode "b"])
+        |> finish
+    x
+choose = \items -> items
+decode = \s -> s
+"#;
+    with_indexed_files(&[("Parser.roc", source)], |server| {
+        let at =
+            |line| navigation_answers(server, &json!({"path":"Parser.roc","line":line,"column":1}));
+        let run = at(2);
+        let decode = at(7);
+        let outgoing = run[5].1["matches"].as_array().expect("outgoing");
+        let incoming = decode[4].1["matches"].as_array().expect("incoming");
+        assert_eq!(incoming.len(), 2);
+        assert!(outgoing.iter().any(|hit| hit["target_symbol"] == "choose"));
+        let list = source.lines().nth(2).expect("list application");
+        for (offset, _) in list.match_indices("decode") {
+            for calls in [incoming, outgoing] {
+                assert!(calls.iter().any(|hit| hit["source_symbol"] == "run"
+                    && hit["target_symbol"] == "decode"
+                    && hit["call_line"] == 3
+                    && hit["call_column"] == offset + 1));
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_tuple_arguments_are_references_not_calls() {
     let source = r#"interface Window exposes [run] imports []
 run = \items ->

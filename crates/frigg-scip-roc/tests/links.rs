@@ -760,6 +760,33 @@ send = \body -> Task.ok body
 }
 
 #[test]
+fn legacy_pipes_pass_a_spaced_tuple_accessor_to_the_stage() {
+    let code = r#"interface Demo exposes [run] imports []
+run =
+    parse (token "x" |> endWith space)
+    |> project .1
+project = \parser, fn -> parser
+endWith = \p, ending -> p
+token = \s -> s
+"#;
+    let run = resolve(&[("Demo.roc", code)]);
+    let head = names(&run, "Demo.roc", 3..=3);
+    assert!(
+        head.contains("Demo/token().") && head.contains("Demo/endWith()."),
+        "{head}"
+    );
+    let stage = |text: &str| names(&resolve(&[("Demo.roc", text)]), "Demo.roc", 4..=4);
+    assert_eq!(stage(code), "4: Demo/project().");
+    for changed in [
+        code.replace("project .1", "project.1"),
+        code.replace("project .1", "Other.project .1"),
+        code.replace("run =", "run = \\project ->"),
+    ] {
+        assert!(!stage(&changed).contains("Demo/project()."), "{changed}");
+    }
+}
+
+#[test]
 fn legacy_pipes_keep_dropped_arguments_in_their_own_file() {
     let path = "template/rtl.roc";
     let copy = "docs/template/rtl.roc";
@@ -1932,6 +1959,50 @@ handleErr = \err ->
                 .symbols
                 .iter()
                 .any(|s| s.contains("/handleErr")),
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn legacy_piped_list_applications_keep_each_unshadowed_callee() {
+    let code = r#"interface Case exposes [run] imports []
+run =
+    (x, y) <- get field (choose [decode "left", decode "right"])
+        |> finish
+    x
+choose = \items -> items
+decode = \s -> s
+"#;
+    let calls = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 3..=3)
+    };
+    assert_eq!(
+        calls(code),
+        "3: Case/choose(). Case/decode(). Case/decode()."
+    );
+    for changed in [
+        code.replace("run =", "run = \\decode ->"),
+        code.replace("run =", "run = |decode|"),
+        code.replace("(x, y)", "(x, decode)"),
+        code.replace("decode = \\s -> s", "decode = 0"),
+    ] {
+        assert!(
+            calls(&changed).ends_with(" Case/choose(). ?decode ?decode"),
+            "{changed}"
+        );
+    }
+    let outer = code.replace("run =", "run = \\choose ->");
+    assert!(calls(&outer).ends_with(" ?choose Case/decode(). Case/decode()."));
+    for changed in [
+        code.replace("|> finish", "-> finish"),
+        code.replace("get field", "when field is"),
+        code.replace("choose [", "choose extra ["),
+        code.replace("decode \"left\"", "decode extra \"left\""),
+    ] {
+        assert!(
+            calls(&changed).ends_with(" ?choose ?decode ?decode"),
             "{changed}"
         );
     }
