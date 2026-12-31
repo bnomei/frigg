@@ -1617,6 +1617,18 @@ join = |data, sep| Str.join_with(data, sep)
 }
 
 #[test]
+fn interpolated_calls_resolve_functions_with_open_record_parameters() {
+    let path = "Label.roc";
+    let code = r#"module [describe]
+label : { name : Str }* -> Str
+label = |item| item.name
+describe = |input| "Missing $(label(input))"
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(names(&run, path, 4..), "4: Label/label(). 4:12");
+}
+
+#[test]
 fn a_legacy_record_update_cannot_swallow_the_following_functions() {
     let code = r#"app "sim" packages { pf: "https://example.org/sim" } imports [] provides [main] to pf
 main = \w, p ->
