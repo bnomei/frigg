@@ -1409,13 +1409,14 @@ impl FriggMcpServer {
                         offset.saturating_sub(fragment.start_byte()),
                     )
                     .or_else(|| {
-                        // Literal suffixes such as the percent in `${n}%` have no
-                        // identifier. Punctuation before an interpolation can select its body.
+                        // Don't scan through an escape like `\n` for an identifier.
+                        // Punctuation before an interpolation can select its body.
                         let parent = fragment.parent()?;
                         (quoted
                             || fragment.kind() == "string_content"
                                 && parent.kind() == "string"
                                 && (fragment.end_byte() + 1 == parent.end_byte()
+                                    || source.as_bytes().get(fragment.end_byte()) == Some(&b'\\')
                                     || parent.named_children().any(|part| {
                                         part.end_byte() == fragment.start_byte()
                                             && part.kind() == "interpolation_name"

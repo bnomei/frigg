@@ -5137,6 +5137,7 @@ fn load(data: str) { decode<Vec<Pull>>(data) }
 fn tenths(v: i32, unit: str) -> str { "${v/10}.${v%10} $v° $v$unit" }
 fn unpack() { let (_,_,next) = bounds(); use_next(next) }
 fn pick(value: i32) -> i32 { match value { _ => value } }
+fn banner(n: i32) -> str { "█▀▀▄\n" }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5151,10 +5152,11 @@ fn pick(value: i32) -> i32 { match value { _ => value } }
                 .matches
         };
         let mut tokens = hits("\"");
-        assert_eq!(tokens.len(), 12);
+        assert_eq!(tokens.len(), 14);
         tokens.extend(hits("i32").into_iter().filter(|hit| hit.line == 12));
         tokens.extend(hits("str").into_iter().filter(|hit| hit.line == 12));
         for query in [
+            "█▀▀▄",
             "|| b",
             "?",
             "..",
