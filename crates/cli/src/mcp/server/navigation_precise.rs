@@ -3220,9 +3220,9 @@ impl CallSources {
         {
             return false;
         }
-        // Only a resolved function or method can turn Go's `f[T]()` into an instantiated call.
-        // A variable, parameter or field in `handlers[i]()` is the collection, not the callee.
-        let go_instantiation = language == Some(SymbolLanguage::Go)
+        // Check the callee in the tree: `[` can index a collection in Go, and
+        // `<` can start a comparison instead of type arguments in Goose.
+        let instantiation = matches!(language, Some(SymbolLanguage::Go | SymbolLanguage::Goose))
             && !looks_called
             && target.is_some_and(|target| {
                 matches!(target.kind.as_str(), "function" | "method")
@@ -3232,7 +3232,14 @@ impl CallSources {
             && source
                 .line(range.end_line.saturating_sub(1))
                 .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
-                .is_some_and(|suffix| suffix.trim_start().starts_with(['[', '/']));
+                .is_some_and(|suffix| {
+                    let open = if language == Some(SymbolLanguage::Go) {
+                        '['
+                    } else {
+                        '<'
+                    };
+                    suffix.trim_start().starts_with([open, '/'])
+                });
         // Nim's `x.T` converts like `T(x)`. A qualified type or routine still needs
         // a value receiver or explicit arguments; a field read is never a call.
         let nim_callee_candidate = language == Some(SymbolLanguage::Nim)
@@ -3285,7 +3292,7 @@ impl CallSources {
             && (language == SymbolLanguage::TypeScript
                 || kotlin_lambda
                 || lua_indirect
-                || go_instantiation
+                || instantiation
                 || nim_callee_candidate
                 || roc_indirect
                 || possible_constructor)
@@ -3376,7 +3383,22 @@ impl CallSources {
                             };
                             Some(call_name_range(name))
                         }));
-                    } else if go_instantiation {
+                    } else if instantiation && language == SymbolLanguage::Goose {
+                        self.callees.extend(nodes.filter_map(|call| {
+                            if call.kind() != "call_expression" {
+                                return None;
+                            }
+                            call.child_by_field_name("type_arguments")?;
+                            let function = call.child_by_field_name("function")?;
+                            let name = match function.kind() {
+                                "identifier" => function,
+                                "scoped_identifier" => function.child_by_field_name("name")?,
+                                "field_expression" => function.child_by_field_name("field")?,
+                                _ => return None,
+                            };
+                            Some(call_name_range(name))
+                        }));
+                    } else if instantiation {
                         self.callees
                             .extend(nodes.filter_map(go_instantiated_callee));
                     } else if nim_callee_candidate {

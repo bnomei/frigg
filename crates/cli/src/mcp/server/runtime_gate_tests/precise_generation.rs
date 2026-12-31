@@ -4365,6 +4365,32 @@ fn main() { var p = Pause {}; var c = ResetCut {}; publish(c, p); }
 }
 
 #[test]
+fn goose_calls_with_type_arguments_link_only_the_invoked_name() {
+    let source = "namespace math;
+fn pick<T>(item: T) -> T { return item; }
+fn demo(n: i32) {
+    let callback = pick;
+    let first = pick<i32>(n);
+    let second = math::pick<i32>(n);
+}
+";
+    with_indexed_files(&[("math.goose", source)], |server| {
+        for (line, direction) in [(2, "incoming_calls"), (3, "outgoing_calls")] {
+            let query = json!({"path":"math.goose", "line":line, "column":4});
+            let answers: BTreeMap<_, _> = navigation_answers(server, &query).into_iter().collect();
+            let calls = answers[direction]["matches"]
+                .as_array()
+                .expect("call sites");
+            let sites: Vec<_> = calls
+                .iter()
+                .map(|row| (&row["call_line"], &row["call_column"]))
+                .collect();
+            assert_eq!(sites, [(&json!(5), &json!(17)), (&json!(6), &json!(24))]);
+        }
+    });
+}
+
+#[test]
 fn generic_goose_arguments_keep_only_compatible_overloads() {
     let source = "struct Box<T> { value: T }
 fn size(box: Box<bool>) -> u32 { return 1; }
