@@ -1942,6 +1942,7 @@ impl FriggMcpServer {
         mut response: DocumentSymbolsResponse,
         params: &DocumentSymbolsParams,
         resume_offset: usize,
+        partial: bool,
         continuation_binding: Option<ContinuationBinding>,
     ) -> DocumentSymbolsResponse {
         let total_symbols = response.total_symbols;
@@ -1960,14 +1961,17 @@ impl FriggMcpServer {
         response.completeness = ResultCompleteness::try_new(
             ResultUnit::DocumentSymbol,
             response.returned,
-            Some(total_symbols),
-            !truncated,
+            (!partial).then_some(total_symbols),
+            !truncated && !partial,
             truncated,
             truncated
                 .then_some(ResultTruncationReason::PageLimit)
                 .into_iter()
                 .collect(),
-            Vec::new(),
+            partial
+                .then_some(ResultIncompleteReason::DiagnosticCoverage)
+                .into_iter()
+                .collect(),
             continuation,
         )
         .expect("document symbol pagination has internally consistent completeness");

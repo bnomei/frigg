@@ -2371,6 +2371,73 @@ class MailTo {
 }
 
 #[test]
+fn unknown_lambda_receivers_only_hint_at_a_private_property_of_the_innermost_class() {
+    let screen = "package app
+import api.observe§observe
+class Screen {
+  private val model§own: Model by inject()
+  val exposed: Model by inject()
+  private var mutable: Model = Model()
+  private val inferred = Model()
+  private val rival: Model by inject()
+  private fun rival() {}
+  fun bind(source: lib.Source, theme: lib.Theme, other: Other) {
+    source.view().apply {
+      setContent {
+        theme.WithTheme {
+          model§?.observe§? { effect -> effect.consume§?() }
+          exposed§?.read§?()
+          mutable§?.read§?()
+          inferred§?.read§?()
+          rival§?.read§?()
+          other.model§other.read§read()
+          val model§local = Model()
+          model§local.read§read()
+        }
+      }
+    }
+    model§own.observe§observe { effect -> effect.consume§consume() }
+    other.apply { model§other.read§read() }
+  }
+  inner class Nested {
+    fun bind(source: lib.Source) { source.view().apply { setContent { model§?.read§?() } } }
+  }
+}";
+    let models = "package app
+class Model { fun read§read() {} }
+class Effect { fun consume§consume() {} }
+class Other { val model§other = Model() }";
+    let api = "package api
+fun app.Model.observe§observe(handle: (app.Effect) -> Unit) {}";
+    let files = [("Screen.kt", screen), ("Model.kt", models), ("Api.kt", api)];
+    check(&files);
+
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let doc = &run.documents["Screen.kt"];
+    let target = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "model" && d.kind == frigg_scip::SymbolKind::Property)
+        .expect("private property");
+    let hint = frigg_scip::open_candidate_symbol(Jvm::NAME, &doc.symbols[target.symbol as usize]);
+    let sites = doc.occurrences.iter().filter(|o| !o.is_definition);
+    assert_eq!(
+        sites.clone().filter(|o| o.symbol == target.symbol).count(),
+        1
+    );
+    let hints = sites.filter_map(|o| {
+        let symbol = &doc.symbols[o.symbol as usize];
+        symbol.starts_with("frigg open jvm guess ").then(|| {
+            let p = o.place;
+            assert_eq!(p.start_column, p.end_column);
+            (p.start_line + 1, p.start_column + 1, symbol)
+        })
+    });
+    assert_eq!(hints.collect::<Vec<_>>(), [(14, 11, &hint)]);
+}
+
+#[test]
 fn a_library_base_can_hide_a_unique_kotlin_package_constant() {
     let intents = r#"package app
 import android.content.Intent

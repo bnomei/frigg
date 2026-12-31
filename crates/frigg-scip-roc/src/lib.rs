@@ -26,7 +26,8 @@ use rustc_hash::FxHashSet;
 
 use facts::{Facts, Item};
 pub use lower::{
-    legacy_branch_callee, legacy_lambda, legacy_pipe_callees, legacy_record_declarations, tag_name,
+    legacy_branch_callee, legacy_lambda, legacy_pipe_callees, legacy_record_declarations,
+    recover_legacy_backpasses, tag_name,
 };
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
@@ -60,7 +61,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 40;
+    const VERSION: u64 = 41;
 
     type Facts = Facts;
     type Project = Project;
@@ -118,14 +119,15 @@ impl Language for Roc {
     }
 
     fn resolve(&self, path: &str, text: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
-        let Some(tree) = syntax::parse(text) else {
+        let Some(mut tree) = syntax::parse(text) else {
             return;
         };
-        let root = tree.root_node();
+        let collapsed = tree.root_node().is_error();
         let file = Name::of(path);
         let mut reader = Reader::new(view, file, text);
         let name = module_name(path);
-        let facts = lower::declare_tree(name, text, &tree, view.budget());
+        let facts = lower::declare_tree(name, text, &mut tree, view.budget());
+        let root = tree.root_node();
         if let (Some((mut facts, legacy)), Some(Answer::File(answer))) =
             (facts, view.ask(Question::File(file)))
         {
@@ -145,6 +147,9 @@ impl Language for Roc {
                 _ => false,
             });
             reader.module = is_module.then(|| Name::of(name));
+            if collapsed && !root.is_error() {
+                reader.protect_backpasses(root);
+            }
             reader.read(root, &facts, legacy);
         }
         write(root, reader, out);

@@ -13,15 +13,80 @@ use crate::syntax::{Kind, NodeExt, parse, words};
 
 /// Returns `None` if parsing fails or extraction exhausts the work budget.
 pub(crate) fn declare(module: &str, text: &str, budget: &Budget) -> Option<Facts> {
-    let tree = parse(text)?;
-    declare_tree(module, text, &tree, budget).map(|(facts, _)| facts)
+    let mut tree = parse(text)?;
+    declare_tree(module, text, &mut tree, budget).map(|(facts, _)| facts)
+}
+
+/// Retry a legacy module only when its entire root collapsed into an error.
+/// A wildcard in `(name, _) <- f arg` forces a pattern parse, which can swallow
+/// all subsequent declarations. Mask just the indented binding prefix, keeping
+/// the argument expressions and all source coordinates. Never retry a parser
+/// cutoff or rewrite arrows from comments, strings or record builders.
+pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
+    let root = tree.root_node();
+    if tree.parser_gave_up() || !root.is_error() || !text.contains("<-") {
+        return None;
+    }
+    let mut masked = None;
+    let mut literal_end = 0;
+    let mut last_line = None;
+    for node in root.descendants() {
+        if node.start_byte() < literal_end {
+            continue;
+        }
+        if matches!(
+            node.k(),
+            Kind::String | Kind::MultilineString | Kind::LineComment | Kind::DocComment
+        ) {
+            literal_end = node.end_byte();
+            continue;
+        }
+        if node.kind() != "<" || node.is_missing() || !node.parent().is_some_and(|p| p.is_error()) {
+            continue;
+        }
+        let pos = node.start_position();
+        if last_line.replace(pos.row) == Some(pos.row) {
+            continue;
+        }
+        let start = node.start_byte() - pos.column;
+        let prefix = text.get(start..node.start_byte())?;
+        let Some((name, wildcard)) = prefix
+            .trim()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once(','))
+        else {
+            continue;
+        };
+        let name = name.trim();
+        let Some(rest) = text.get(node.start_byte()..)?.strip_prefix("<-") else {
+            continue;
+        };
+        let rhs = rest.trim_start_matches([' ', '\t', '\r']);
+        if prefix.starts_with([' ', '\t'])
+            && wildcard.trim() == "_"
+            && name.starts_with(char::is_lowercase)
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && rest.starts_with([' ', '\t', '\r', '\n'])
+            && !rhs.is_empty()
+            && !rhs.starts_with('#')
+            && rhs
+                .strip_prefix('\n')
+                .is_none_or(|next| next.starts_with([' ', '\t']))
+        {
+            let bytes = masked.get_or_insert_with(|| text.as_bytes().to_vec());
+            bytes[start..node.start_byte() + 2].fill(b' ');
+        }
+    }
+    let retry = parse(std::str::from_utf8(&masked?).ok()?)?;
+    (retry.root_node().k() == Kind::File).then_some(retry)
 }
 
 /// A recovered header enables legacy module syntax and may have split locals.
 pub(crate) fn declare_tree(
     module: &str,
     text: &str,
-    tree: &Tree,
+    tree: &mut Tree,
     budget: &Budget,
 ) -> Option<(Facts, Option<Vec<BranchLocal>>)> {
     let mut lower = Lower::new(text, budget);
@@ -53,10 +118,29 @@ pub(crate) fn declare_tree(
         recovered = end;
         lower.legacy = true;
     }
+    // Keep the original uncertainty for project-wide lookups: a retry can
+    // recover known declarations without ruling out other possible bindings.
     facts.broken = broken_words(text, root, recovered, budget);
+    let mut masked = false;
+    if lower.legacy
+        && root.is_error()
+        && budget.spend(root.descendants().len() + text.len())
+        && let Some(retry) = recover_legacy_backpasses(tree, text)
+    {
+        *tree = retry;
+        masked = true;
+    }
+    let root = tree.root_node();
     let items = lower.items(root);
     facts.items.extend(items);
     facts.is_cut = lower.is_cut;
+    if masked && budget.spend(facts.items.len()) {
+        // Recovery can also lift a nested binding or a record field into the file.
+        facts.items.retain(|item| {
+            let start = item.ident().mark.start as usize;
+            start == 0 || text.as_bytes()[start - 1] == b'\n'
+        });
+    }
     let legacy = (recovered != 0).then(|| branch_locals(text, root, budget));
     if let Some(locals) = &legacy
         && !locals.is_empty()

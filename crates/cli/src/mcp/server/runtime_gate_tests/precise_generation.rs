@@ -5058,6 +5058,7 @@ fn check() { try { send("ok")? } catch { Error { .. } => return } }
 fn execute(s: str) needs { Console } fails { Error } { send(s) }
 struct Pull { id: i32 }
 fn load(data: str) { decode<Vec<Pull>>(data) }
+fn tenths(v: i32) -> str { "${v/10}.${v%10}" }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5072,8 +5073,10 @@ fn load(data: str) { decode<Vec<Pull>>(data) }
                 .matches
         };
         let mut tokens = hits("\"");
-        assert_eq!(tokens.len(), 10);
-        for query in ["|| b", "?", "..", "needs", "fails", "->", "> bool"] {
+        assert_eq!(tokens.len(), 12);
+        for query in [
+            "|| b", "?", "..", "needs", "fails", "->", "> bool", "/10", "%10",
+        ] {
             tokens.push(hits(query).remove(0));
         }
         for angle in ["<", ">"] {
@@ -5123,7 +5126,13 @@ fn load(data: str) { decode<Vec<Pull>>(data) }
                 NavigationTargetSelectionStatus::Unresolved
             );
         }
-        for (line, column, declaration) in [(3, 14, (1, 30)), (6, 19, (1, 8)), (11, 36, (10, 8))] {
+        for (line, column, declaration) in [
+            (3, 14, (1, 30)),
+            (6, 19, (1, 8)),
+            (11, 36, (10, 8)),
+            (12, column_of(source, 12, "v/"), (12, 11)),
+            (12, column_of(source, 12, "v%"), (12, 11)),
+        ] {
             let answer = definition(cursor(line, column));
             assert_eq!(answer.mode, NavigationMode::Precise);
             assert_eq!(
@@ -8043,6 +8052,54 @@ take = \state ->
             .0;
         assert_eq!(references.matches.len(), 1);
         assert_eq!(references.matches[0].line, usage.line);
+    });
+}
+
+#[test]
+fn roc_recovered_outline_stays_partial_through_its_last_page() {
+    use crate::mcp::types::{DocumentSymbolsParams, ResultIncompleteReason};
+
+    let mut source = String::from("interface Parser exposes [read0] imports []\n");
+    for n in 0..5 {
+        source.push_str(&format!(
+            "read{n} =\n    (buf, _) <- take byte (stop \"}}\")\n        |> map\n    buf\n"
+        ));
+    }
+    source.push_str("byte : Parser U8\nbyte = \\input -> input\n");
+    with_indexed_files(&[("Parser.roc", &source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let page = |continuation| {
+            runtime
+                .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                    path: "Parser.roc".into(),
+                    limit: Some(4),
+                    continuation,
+                    ..Default::default()
+                })))
+                .expect("recovered outline")
+                .0
+        };
+        let first = page(None);
+        assert!(first.truncated);
+        let last = page(Some(
+            first.completeness.continuation.clone().expect("next page"),
+        ));
+        assert!(!last.truncated);
+        for page in [&first, &last] {
+            assert!(!page.completeness.complete);
+            assert_eq!(page.completeness.total, None);
+            assert_eq!(
+                page.completeness.incomplete_reasons,
+                [ResultIncompleteReason::DiagnosticCoverage]
+            );
+        }
+        let names: Vec<_> = first
+            .symbols
+            .iter()
+            .chain(&last.symbols)
+            .map(|s| s.symbol.as_str())
+            .collect();
+        assert_eq!(names, ["read0", "read1", "read2", "read3", "read4", "byte"]);
     });
 }
 

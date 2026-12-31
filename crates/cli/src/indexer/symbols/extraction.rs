@@ -224,6 +224,13 @@ fn collect_symbols_from_tree(
     }
     let legacy_roc = language == SymbolLanguage::Roc
         && crate::languages::legacy_roc_header(tree.root_node(), source);
+    // Keep the original tree for diagnostics; only the symbol walk uses the retry.
+    let recovered = if legacy_roc {
+        frigg_scip_roc::recover_legacy_backpasses(tree, source)
+    } else {
+        None
+    };
+    let tree = recovered.as_ref().unwrap_or(tree);
     let readers = symbol_readers(language, path)?;
     let mut python_bindings = HashMap::new();
     for node in tree.root_node().descendants() {
@@ -238,7 +245,7 @@ fn collect_symbols_from_tree(
                     let mut span = source_span(token);
                     span.start_byte -= span.start_column - 1;
                     span.start_column = 1;
-                    crate::languages::extend_roc_lambda(source, name, &mut span);
+                    crate::languages::extend_roc_lambda(source, name, &mut span, false);
                     push(SymbolKind::Function, name.to_owned(), span);
                 }
             }
@@ -284,7 +291,12 @@ fn collect_symbols_from_tree(
             } else {
                 let mut span = source_span(node);
                 if legacy_roc && node.kind() == "value_declaration" {
-                    crate::languages::extend_roc_lambda(source, &name, &mut span);
+                    crate::languages::extend_roc_lambda(
+                        source,
+                        &name,
+                        &mut span,
+                        recovered.is_some(),
+                    );
                 }
                 push(kind, name, span);
             }

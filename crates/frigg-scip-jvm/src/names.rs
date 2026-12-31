@@ -478,9 +478,9 @@ impl<'p> Coder<'_, '_, 'p> {
         for index in (0..self.levels.len()).rev() {
             let level = self.levels[index].clone();
             let this = self.this_at(index);
-            let (found, statics) = self.members_at(index, name.name);
+            let (members, statics) = self.members_at(index, name.name);
             let is_static_here = level.is_static_here(is_static_only);
-            if !is_static_here && let Some(found) = self.value_among(&found.found, name.name) {
+            if !is_static_here && let Some(found) = self.value_among(&members.found, name.name) {
                 let is_value = |coder: &Self, other: &Candidate<'p>| {
                     is_value(other.info.kind) && coder.accepts(other, &this.ty) != Likely::No
                 };
@@ -490,6 +490,33 @@ impl<'p> Coder<'_, '_, 'p> {
                 {
                     self.not_found(name, true);
                     return On::Open;
+                }
+                // In a callback under an unknown receiver, a private val may be
+                // shadowed. Hint only at the enclosing class's own typed qualifier;
+                // leave the name open and the rest of the chain untyped.
+                if self.doubt == Doubt::Full
+                    && is_type_allowed
+                    && !self.is_operator
+                    && let Some(class) = level.class
+                    && found.info.owner == Some(class)
+                    && found.info.name == name.name
+                    && found.info.kind == MemberKind::Property
+                    && found.info.flags.has(Flags::PRIVATE)
+                    && !found.info.flags.has(Flags::VAR)
+                    && let Some(ty) = found.types.and_then(|types| types.ty.as_ref())
+                    && ty.is_complete()
+                    && !found.is_doubtful
+                    && !found.is_far
+                    && !members.is_unknown
+                    && members.found.len() == 1
+                    && tiers.is_empty()
+                    && self.local(name.name).is_none()
+                    && self.levels.last().is_some_and(|inner| inner.is_possible)
+                    && self.levels[index + 1..].iter().all(|inner| {
+                        !inner.is_written && inner.ty.is_unknown() && inner.proto.is_none()
+                    })
+                {
+                    self.sink.candidate(name.span, found.key);
                 }
                 return On::Value(self.link_value(name, &found, this.stable.as_ref()));
             }
@@ -502,7 +529,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 return On::Open;
             }
             let doubt = self.doubt;
-            if found.is_open && !level.is_possible {
+            if members.is_open && !level.is_possible {
                 self.doubt = self.doubt.max(self.doubt_in(&this.ty));
             }
             if let Some(class) = level.class
@@ -536,7 +563,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 return On::Value(self.link_value(name, &found, this.stable.as_ref()));
             }
             is_static_only |= self.hides_outer(index);
-            self.doubt = self.doubt.max(self.doubt_of(index, found.is_open));
+            self.doubt = self.doubt.max(self.doubt_of(index, members.is_open));
         }
         for tier in tiers.iter() {
             let plain = tier.found.iter().filter(|found| {

@@ -924,6 +924,73 @@ again = \w, p ->
 }
 
 #[test]
+fn legacy_tuple_backpasses_keep_later_definitions_and_their_arguments_in_each_copy() {
+    let path = "example/Parser.roc";
+    let copy = "docs/example/Parser.roc";
+    let mut code = String::from(
+        r#"interface Parser exposes [read0] imports []
+buf = 0
+# (buf, _) <- take byte
+sample = """
+    (buf, _) <- take byte
+fake = byte
+    """
+"#,
+    );
+    // Repeated wildcard tuples can leave the entire module under one ERROR.
+    for i in 0..5 {
+        let _ = writeln!(
+            code,
+            "read{i} =\n    (buf, _) <- take byte (stop \"}}\")\n        |> map\n    buf"
+        );
+    }
+    code.push_str(
+        r#"text =
+    byte
+    |> map
+byte : Parser U8
+byte = \input -> input
+"#,
+    );
+    let run = resolve(&[(path, &code), (copy, &code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        let module = path.trim_end_matches(".roc");
+        let symbol = format!("frigg roc . . {module}/byte().");
+        let sites: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|occ| doc.symbols[occ.symbol as usize] == symbol)
+            .map(|occ| {
+                (
+                    occ.place.start_line + 1,
+                    occ.place.start_column,
+                    occ.is_definition,
+                )
+            })
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                (9, 21, false),
+                (13, 21, false),
+                (17, 21, false),
+                (21, 21, false),
+                (25, 21, false),
+                (29, 4, false),
+                (31, 0, false),
+                (32, 0, true)
+            ]
+        );
+        assert!(!doc.symbols.iter().any(|name| name.contains("/fake")));
+        assert!(!names(&run, path, 8..=27).contains("/buf."));
+    }
+    let duplicate = code.replace("buf = 0", "byte = 0");
+    let run = resolve(&[(path, &duplicate), (copy, &code)]);
+    assert!(!names(&run, path, 8..=29).contains("/byte"));
+}
+
+#[test]
 fn legacy_continuations_capture_only_their_own_split_binding() {
     let explicit = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [start] to pf
 start = combine a b

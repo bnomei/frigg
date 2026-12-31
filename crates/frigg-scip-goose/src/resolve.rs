@@ -2025,14 +2025,10 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         if *untyped || call.has_block || !call.types.is_empty() || builtins::is_function(name) {
             return None;
         }
-        // Require a protocol type supplied by this body, not just the same
-        // method name and some common scalar arguments.
         let own = Name::of(self.namespace);
-        if !call.arguments[1..].iter().any(
+        let protocol_argument = call.arguments[1..].iter().any(
             |arg| matches!(arg.target(), Type::Named(of) if !of.is_outside && of.namespace == own),
-        ) {
-            return None;
-        }
+        );
         let name = Name::of(name);
         let mut targets = Vec::new();
         let mut common = None;
@@ -2092,6 +2088,14 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 Choice::One(index, _) if visible.all[index].function.key == method.key => {}
                 Choice::One(..) | Choice::Nothing => continue,
                 _ => return None,
+            }
+            // A common result can identify the generic body's protocol when no
+            // argument does. It must not select or exclude overloads (§7.1).
+            if !protocol_argument
+                && !matches!(signature.results.as_slice(), [Type::Named(result)]
+                    if !result.is_outside && result.namespace == own && result.arguments.is_empty())
+            {
+                return None;
             }
             let contract = (&parameters[1..], &signature.results);
             if common

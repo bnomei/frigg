@@ -270,6 +270,48 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         words
     }
 
+    /// The retry keeps the RHS and continuation but loses the binding. Until
+    /// the next file declaration, a possible local must not link to a namesake.
+    pub(crate) fn protect_backpasses(&mut self, root: Node<'t>) {
+        if !self
+            .budget
+            .spend(root.descendants().len() + self.text.len())
+        {
+            return;
+        }
+        let mut lines = self.text.lines().enumerate().peekable();
+        let mut shadowed = FxHashSet::default();
+        for node in root.descendants() {
+            if !matches!(node.k(), Kind::Variable | Kind::MultilineString) {
+                continue;
+            }
+            let row = node.start_position().row;
+            while let Some((_, line)) = lines.next_if(|(i, _)| *i <= row) {
+                if line.is_empty() || line.trim_start().starts_with('#') {
+                    continue;
+                }
+                if !line.starts_with([' ', '\t']) {
+                    shadowed = FxHashSet::default();
+                } else if let Some((left, right)) =
+                    line.split_once("<-").or_else(|| line.split_once('='))
+                    && !right.starts_with('=')
+                    && !left.contains(['#', '"', '\''])
+                {
+                    shadowed.extend(words(left).map(|(_, name)| name));
+                }
+            }
+            if node.k() == Kind::MultilineString {
+                let last = node.end_position().row;
+                while lines.next_if(|(i, _)| *i <= last).is_some() {}
+                continue;
+            }
+            if shadowed.contains(node.text(self.text)) {
+                self.legacy_locals.insert(at(node));
+                self.say(at(node), Mention::Open);
+            }
+        }
+    }
+
     pub(crate) fn read(
         &mut self,
         root: Node<'t>,

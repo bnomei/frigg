@@ -541,6 +541,60 @@ fn step(c: Clock&, op: bool, n: i64, data: const u8[:]) -> protocol::Status { pr
 }
 
 #[test]
+fn generic_methods_can_share_a_protocol_through_the_result_alone() {
+    check(&[
+        (
+            "protocol.goose",
+            "namespace protocol;
+enum Status { Ok, Error }
+fn read<S>(s: S&, out: u8[>..]&) -> Status {
+    var scratch: u8[>..] = [];
+    if s.pull‹files+fixture+?files+?fixture›(scratch) != Status.Ok { return Status.Error; }
+    s.pull‹files+fixture+?files+?fixture›(out)
+}
+fn unused<S>(s: S&) {
+    s.tally‹?›(0);
+    s.remote‹?›(0);
+    s.mixed‹?›(0);
+}
+",
+        ),
+        (
+            "store.goose",
+            "namespace store;
+import protocol;
+enum State { Ok }
+struct Files {}
+fn pull‹=files›(f: Files&, buf: u8[>..]&) -> protocol::Status { protocol::Status.Ok }
+fn pull(f: Files&, n: i64) -> protocol::Status { protocol::Status.Ok }
+fn tally(f: Files&, n: i64) -> i64 { n }
+fn remote(f: Files&, n: i64) -> State { State.Ok }
+fn mixed(f: Files&, n: i64) -> protocol::Status { protocol::Status.Ok }
+",
+        ),
+        (
+            "main.goose",
+            "import store;
+struct Fixture { files: store::Files }
+fn pull‹=fixture›(s: Fixture&, bytes: u8[>..]&) -> protocol::Status {
+    store::pull‹files›(s.files, bytes)
+}
+fn tally(s: Fixture&, n: i64) -> i64 { n }
+fn remote(s: Fixture&, n: i64) -> store::State { store::State.Ok }
+fn mixed(s: Fixture&, n: i64) -> protocol::Status { protocol::Status.Ok }
+struct Other {}
+fn mixed(o: Other&, n: i64) -> bool { false }
+fn main() {
+    var s = Fixture { files: store::Files {} };
+    var out: u8[>..] = [];
+    print(protocol::read(s, out), protocol::read(s.files, out));
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn an_unannotated_parameter_dispatches_across_visible_nominal_overloads() {
     check(&[
         (

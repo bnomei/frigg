@@ -29,8 +29,9 @@ pub(crate) fn legacy_roc_header(root: Node<'_>, source: &str) -> bool {
 }
 
 /// A recovered `name = \arg ->` often ends at the first word of the body.
+/// The same happens to `name =` when recovering a block of backpasses.
 /// Include its indented continuation, but never the following top-level value.
-pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan) {
+pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan, backpasses: bool) {
     if span.start_column != 1 {
         return;
     }
@@ -42,7 +43,8 @@ pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan)
     else {
         return;
     };
-    if left.trim_end() != name || !body.trim_start().starts_with('\\') || !body.contains("->") {
+    let lambda = body.trim_start().starts_with('\\') && body.contains("->");
+    if left.trim_end() != name || !(lambda || backpasses && body.trim().is_empty()) {
         return;
     }
     let mut start = span.start_byte;

@@ -119,12 +119,19 @@ impl FriggMcpServer {
                         .map_err(|error| Self::invalid_params(error.message.clone(), Some(json!({ "continuation": error }))))?,
                     None => params_for_blocking.resume_from.unwrap_or(0),
                 };
-                let mut symbols = extract_symbols_from_source(language, &absolute_path, &source)
-                    .map_err(Self::map_frigg_error)?;
-                crate::indexer::assign_symbol_identity_path(
-                    &mut symbols,
-                    Path::new(&display_path),
-                );
+                let (symbols, tree) = extract_symbols_and_tree(
+                    language,
+                    &absolute_path,
+                    Some(Path::new(&display_path)),
+                    &source,
+                ).map_err(Self::map_frigg_error)?;
+                // A legacy Roc retry recovers real declarations, not proof that
+                // every declaration survived the original whole-file error.
+                let partial = tree.is_some_and(|tree| {
+                    language == SymbolLanguage::Roc && (tree.parser_gave_up()
+                        || tree.root_node().is_error()
+                            && crate::languages::legacy_roc_header(tree.root_node(), &source))
+                });
 
                 let follow_up_file = if params_for_blocking.include_follow_up_structural == Some(true) {
                     StructuralFollowUpFile::parse(language, &absolute_path, source.clone()).ok()
@@ -210,6 +217,7 @@ impl FriggMcpServer {
                     },
                     &params_for_blocking,
                     resume_offset,
+                    partial,
                     Some(ContinuationBinding {
                         tool: "document_symbols",
                         request_digest,
