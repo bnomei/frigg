@@ -3267,7 +3267,12 @@ impl CallSources {
         // `Variant(x)` can construct or destructure.
         let possible_constructor = matches!(
             language,
-            Some(SymbolLanguage::Rust | SymbolLanguage::Rattle | SymbolLanguage::Roc)
+            Some(
+                SymbolLanguage::Rust
+                    | SymbolLanguage::Rattle
+                    | SymbolLanguage::Roc
+                    | SymbolLanguage::Blood
+            )
         ) && looks_called
             && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
             && target.is_none_or(|target| {
@@ -3304,7 +3309,28 @@ impl CallSources {
                     };
                     let root = recovered.as_ref().unwrap_or(&tree).root_node();
                     let nodes = root.descendants();
-                    if possible_constructor || roc_indirect {
+                    if language == SymbolLanguage::Blood {
+                        // Blood parses destructuring as calls. In preorder, the pattern
+                        // ends before the arm guard, result or binding initializer.
+                        let mut pattern_end = 0;
+                        for node in nodes {
+                            if node.field_name() == Some("pattern") {
+                                pattern_end = node.end_byte();
+                            } else if node.kind() == "is"
+                                && let Some(test) =
+                                    node.parent().filter(|n| n.kind() == "binary_expr")
+                            {
+                                pattern_end = test.end_byte();
+                            }
+                            if node.start_byte() < pattern_end
+                                && matches!(node.kind(), "call_expr" | "generic_call_expr")
+                                && let Some(name) = node.child_by_field_name("function")
+                            {
+                                let end = name.end_position();
+                                self.pattern_ends.insert((end.row + 1, end.column + 1));
+                            }
+                        }
+                    } else if possible_constructor || roc_indirect {
                         // Both checks share parsed_path, regardless of which site comes first.
                         if legacy {
                             collect_legacy_roc_calls(

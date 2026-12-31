@@ -4801,6 +4801,37 @@ pub service Fake { fn text() -> str = "not_native"; }
 }
 
 #[test]
+fn blood_variant_patterns_are_references_but_only_constructors_are_calls() {
+    let source = r#"namespace demo
+enum Color { Index(u8), Other }
+fn map(c: Color) -> Color {
+    match c {
+        .Index(i) if i > 0 => .Index(i)
+        _ => Color.Index(0)
+    }
+}
+fn indexed(c: Color) -> bool { c is .Index(_) }
+"#;
+    with_indexed_files(&[("colors.blood", source)], |server| {
+        let query =
+            json!({"path":"colors.blood", "line":2, "column":14, "include_definition":false});
+        let answers = navigation_answers(server, &query);
+        let refs = answers[2].1["matches"].as_array().expect("variant uses");
+        assert_eq!(refs.len(), 4, "{refs:?}");
+        let caller = json!({"path":"colors.blood", "line":3, "column":4});
+        let outgoing = navigation_answers(server, &caller);
+        for answer in [&answers[4].1, &outgoing[5].1] {
+            let calls = answer["matches"].as_array().expect("constructor calls");
+            let sites = calls
+                .iter()
+                .map(|row| (&row["call_line"], &row["call_column"]))
+                .collect::<Vec<_>>();
+            assert_eq!(sites, [(&json!(5), &json!(32)), (&json!(6), &json!(20))]);
+        }
+    });
+}
+
+#[test]
 fn blood_test_titles_own_their_outgoing_calls() {
     let source = r#"namespace demo
 fn check() {}
