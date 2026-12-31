@@ -9037,6 +9037,12 @@ collect = \first, last ->
     advance = \current ->
         advance current
     advance first
+repeat = \step ->
+    advance = \item, values ->
+        when step item is
+            Stop -> values
+            More m -> advance m.rest (List.append values m.val)
+    \input -> advance input []
 "#;
     with_indexed_files(&[("Retry.roc", source)], |server| {
         let calls = |line, column, tool: usize| {
@@ -9060,6 +9066,11 @@ collect = \first, last ->
         assert_eq!(calls(2, 1, 5), [entry]);
         assert_eq!(calls(14, 5, 5), [(json!("advance"), Some(15))]);
         assert_eq!(calls(13, 1, 5), [(json!("collect"), Some(16))]);
+        let inner = (json!("advance"), Some(21));
+        let outer = (json!("repeat"), Some(22));
+        assert_eq!(calls(18, 5, 4), [inner.clone(), outer.clone()]);
+        assert_eq!(calls(18, 5, 5), [inner]);
+        assert_eq!(calls(17, 1, 5), [outer]);
     });
 }
 

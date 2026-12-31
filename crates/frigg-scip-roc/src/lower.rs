@@ -1484,6 +1484,19 @@ pub(crate) fn declarations<'t>(
     let mut annotation_end = 0;
     std::iter::from_fn(move || {
         let part = parts.next()?;
+        // A damaged tuple pattern can span a signature, the entire next
+        // lambda head and several statements. Only its RHS is an expression.
+        if legacy
+            && part.k() == Kind::Value
+            && part.has_error()
+            && let Some(left) = part.part(Kind::DeclaredPattern)
+            && left.has_error()
+            && budget.spend(left.byte_range().len())
+            && let Some(body) = part.field("body")
+            && legacy_swallowed_lambda(left, text)
+        {
+            return Some((body, None, false));
+        }
         // A legacy `where a implements Ability, ...` becomes an error and
         // several expressions. Visit those names, but don't let them detach
         // a file-level function annotation from the matching value below.
@@ -1582,7 +1595,15 @@ fn split_head<'s, 't>(
         return None;
     }
     let row = outer.start_position().row;
-    let (_, function) = split_arrow(parts.find(|node| node.end_position().row > row)?, text)?;
+    // With just one parameter, `arg -> local` is the outer value's body
+    // rather than a separate file sibling after a comma.
+    let embedded = outer.end_position().row > row;
+    let body = if embedded {
+        outer.field("body")?
+    } else {
+        parts.find(|node| node.end_position().row > row)?
+    };
+    let (_, function) = split_arrow(body, text)?;
     let marker = parts.next()?;
     let indent = function.start_position().column;
     if function.k() != Kind::Variable
@@ -1602,23 +1623,50 @@ fn split_head<'s, 't>(
         .trim_start()
         .strip_prefix('\\')?
         .strip_suffix("->")?;
+    // Do not extend the distinct continuation and wrapper recoveries.
+    if embedded && (marker.text(text) == "=" || args.contains('@')) {
+        return None;
+    }
     Some((args, function, marker))
 }
 
-/// Bare local function names recovered from a legacy file, for outline spans.
-/// The value declaration for the outer function ends before this identifier.
-pub fn legacy_local_lambdas<'t>(root: Node<'t>, text: &str) -> impl Iterator<Item = Node<'t>> {
+fn helper_heads<'t>(
+    root: Node<'t>,
+    text: &str,
+) -> impl Iterator<Item = (Node<'t>, usize, frigg_syntax::Children<'t>)> {
     let mut parts = root.children();
     std::iter::from_fn(move || {
         while let Some(outer) = parts.next() {
-            if let Some((args, name, marker)) =
-                split_head(text, outer, &mut parts.clone(), |_| true)
-                && let Some((_, true)) = helper_head(text, args, name, marker, |_| true)
+            let mut tail = parts.clone();
+            if let Some((args, name, marker)) = split_head(text, outer, &mut tail, |_| true)
+                && let Some((depth, true)) = helper_head(text, args, name, marker, |_| true)
             {
-                return Some(name);
+                return Some((name, depth, tail));
             }
         }
         None
+    })
+}
+
+/// Bare local function names recovered from a legacy file, for outline spans.
+pub fn legacy_local_lambdas<'t>(root: Node<'t>, text: &str) -> impl Iterator<Item = Node<'t>> {
+    helper_heads(root, text).map(|(name, _, _)| name)
+}
+
+/// Proven callee byte ranges for [`legacy_local_lambdas`], in source order.
+/// Pass the same recovered legacy file root as for the outline.
+pub fn legacy_local_calls(
+    root: Node<'_>,
+    text: &str,
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    helper_heads(root, text).flat_map(move |(name, depth, tail)| {
+        let parts = tail
+            .filter(|n| n.is_named() && !matches!(n.k(), Kind::LineComment | Kind::DocComment))
+            .take_while(|n| n.start_position().column != 0);
+        helper_calls(text, name, depth, parts, |_| true, &mut Vec::new())
+            .unwrap_or_default()
+            .into_iter()
+            .map(crate::range)
     })
 }
 
@@ -1659,22 +1707,33 @@ fn simple_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Require a bare callee at the start of a line and arguments in sibling
-/// expressions. Stop at the first enclosing statement, even if the parser
-/// has swallowed the dedent into a larger expression.
+/// Require a bare callee at the start of an expression and arguments in
+/// sibling nodes. Stop at the first enclosing statement, even if the parser
+/// swallowed the dedent into a larger expression.
 fn helper_calls<'t>(
     text: &str,
     function: Node<'t>,
     body_indent: usize,
     parts: impl Iterator<Item = Node<'t>>,
-    budget: &Budget,
+    spend: impl Fn(usize) -> bool,
     open: &mut Vec<At>,
 ) -> Option<Vec<At>> {
     let name = function.text(text);
     let indent = function.start_position().column;
     let mut parts = parts.peekable();
-    let mut call = |start: usize, code: &str| {
-        let rest = code.strip_prefix(name)?;
+    let keyword = |word: &str| {
+        matches!(
+            word,
+            "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
+        )
+    };
+    let mut call = |line: usize, code: &str, aligned: bool, arm: bool, open: &mut Vec<At>| {
+        let stop = line + code.len();
+        let rhs = code
+            .split_once("->")
+            .map_or(code, |(_, rhs)| rhs.trim_start());
+        let start = stop - rhs.len();
+        let rest = rhs.strip_prefix(name)?;
         if !rest.starts_with([' ', '\t'])
             || rest.contains(['=', '\\'])
             || rest.contains("->")
@@ -1683,11 +1742,44 @@ fn helper_calls<'t>(
             return None;
         }
         let end = start + name.len();
-        while parts.next_if(|n| n.end_byte() < end).is_some() {}
+        let mut prefix = None;
+        while let Some(part) = parts.next_if(|n| n.end_byte() < end) {
+            prefix = Some(part);
+        }
+        if aligned
+            && line == start
+            && let Some(error) = parts.peek().filter(|n| n.is_error())
+        {
+            // A multiline tuple in the last match arm can swallow the aligned
+            // result, leaving only its final empty list as punctuation.
+            if error.end_byte() != stop || !spend(error.descendants().len()) {
+                return None;
+            }
+            let mut tokens = error.children();
+            if tokens.next()?.text(text) != "->" || tokens.next()?.text(text) != "(" {
+                return None;
+            }
+            let (tuple, left, right) = (tokens.next()?, tokens.next()?, tokens.next()?);
+            let application = code.strip_suffix("[]")?;
+            if tuple.part(Kind::Tuple).is_none()
+                || !tuple.text(text).ends_with(')')
+                || !text.get(tuple.end_byte()..start)?.trim().is_empty()
+                || left.text(text) != "["
+                || right.text(text) != "]"
+                || left.start_byte() != stop - 2
+                || tokens.next().is_some()
+                || !application.ends_with([' ', '\t'])
+                || application.split_whitespace().any(keyword)
+            {
+                return None;
+            }
+            flat_arguments(application, start, Kind::Variable)?;
+            return Some(((start as u32, end as u32), false));
+        }
         // The head can be the final word of a recovered `if` or `arg -> ...`.
         // A surviving lexical block still owns its own variables.
         let head = parts.next_if(|n| n.k() == Kind::Body && n.end_byte() == end)?;
-        if !budget.spend(head.descendants().len()) {
+        if !spend(head.descendants().len()) {
             return None;
         }
         let var = head
@@ -1699,7 +1791,34 @@ fn helper_calls<'t>(
         ) {
             return None;
         }
-        let stop = start + code.len();
+        // The arrow belongs to either a one-payload tag arm or an aligned
+        // returned lambda. Its binder can shadow the helper at this call.
+        let mut ambiguous = false;
+        if line != start {
+            let prefix = prefix?;
+            let (arg, callee) = split_arrow(head, text)?;
+            let before = text.get(line..arg.start_byte())?;
+            let valid = if aligned {
+                before == "\\"
+                    && prefix.is_error()
+                    && prefix.end_byte() == arg.start_byte()
+                    && prefix.text(text).trim() == "\\"
+            } else {
+                arm && prefix.start_byte() == line
+                    && prefix.part(Kind::TagValue).is_some()
+                    && !prefix.has_error()
+                    && prefix.text(text) == before.trim_end()
+            };
+            if valid && arg.k() == Kind::Variable && arg.text(text) == name {
+                // The payload or parameter itself is not a file reference either.
+                open.push(at(arg));
+            }
+            ambiguous = !valid
+                || callee != var
+                || arg.k() != Kind::Variable
+                || !simple_name(arg.text(text))
+                || arg.text(text) == name;
+        }
         let mut previous = end;
         while let Some(arg) = parts.next_if(|n| n.start_byte() < stop) {
             let gap = text.get(previous..arg.start_byte())?;
@@ -1709,28 +1828,27 @@ fn helper_calls<'t>(
                 || !matches!(
                     arg.parts().next()?.k(),
                     Kind::Variable
+                        | Kind::FieldAccess
                         | Kind::Const
                         | Kind::List
                         | Kind::Parenthesized
                         | Kind::TagValue
                 )
-                || matches!(
-                    arg.text(text),
-                    "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
-                )
+                || keyword(arg.text(text))
             {
                 return None;
             }
             previous = arg.end_byte();
         }
-        (previous > end && previous == stop).then(|| at(var))
+        (previous > end && previous == stop).then(|| (at(var), ambiguous))
     };
     let mut uses = Vec::new();
     let mut shadow = false;
+    let mut parents = Vec::new();
     let (_, body) = text.get(function.end_byte()..)?.split_once('\n')?;
     let mut offset = text.len() - body.len();
     for line in body.split_inclusive('\n') {
-        if !budget.spend(1 + line.len()) {
+        if !spend(1 + line.len()) {
             return None;
         }
         let code = line.trim_start_matches(' ');
@@ -1749,8 +1867,17 @@ fn helper_calls<'t>(
         if depth != indent && depth < body_indent {
             break;
         }
-        if let Some(site) = call(start, code) {
-            if shadow && depth > indent {
+        // Remember only the nearest less-indented statement, without
+        // rescanning all earlier arms for each inline result.
+        while parents.pop_if(|(level, _)| *level >= depth).is_some() {}
+        let arm = parents.last().is_some_and(|&(_, matched)| matched);
+        let matched = code
+            .strip_prefix("when ")
+            .and_then(|s| s.strip_suffix(" is"))
+            .is_some_and(|s| !s.trim().is_empty());
+        parents.push((depth, matched));
+        if let Some((site, ambiguous)) = call(start, code, depth == indent, arm, open) {
+            if ambiguous || shadow && depth > indent {
                 open.push(site);
             } else {
                 uses.push(site);
@@ -1782,7 +1909,7 @@ pub(crate) fn split_lambda<'t>(
     }
     if !args.contains('@') {
         let (depth, valid) = helper_head(text, args, function, marker, |n| budget.spend(n))?;
-        let mut uses = helper_calls(text, function, depth, parts, budget, open)?;
+        let mut uses = helper_calls(text, function, depth, parts, |n| budget.spend(n), open)?;
         let mut bindings = Vec::new();
         if valid {
             bindings.push((at(function), SymbolKind::Function));
@@ -2230,6 +2357,32 @@ pub(crate) fn record_results(
         {
             starts.push(first);
         }
+        // A malformed tuple can still end in a valid indented record binding.
+        if node.k() == Kind::DeclaredPattern
+            && node.has_error()
+            && budget.spend(node.byte_range().len())
+            && legacy_swallowed_lambda(node, text)
+            && let Some(record) = node
+                .part(Kind::TuplePattern)
+                .and_then(|tuple| tuple.parts().last())
+            && record.k() == Kind::RecordPattern
+            && !record.has_error()
+            && record.end_byte() == node.end_byte()
+            && record.start_position().column > 0
+            && text[record.start_byte() - record.start_position().column..record.start_byte()]
+                .trim()
+                .is_empty()
+        {
+            locals.extend(
+                declared_names(record, budget)
+                    .into_iter()
+                    .map(|name| BranchLocal {
+                        name: at(name),
+                        kind: SymbolKind::Variable,
+                        uses: Vec::new(),
+                    }),
+            );
+        }
         if matches!(node.k(), Kind::Value | Kind::Match) {
             statements.insert(node.start_byte(), node);
         }
@@ -2508,6 +2661,137 @@ fn record_helper(text: &str, binding: Node<'_>, budget: &Budget) -> Option<Branc
     })
 }
 
+/// A function signature and its matching definition cannot be a tuple binding.
+pub fn legacy_swallowed_lambda(left: Node<'_>, text: &str) -> bool {
+    if !left.has_error()
+        || left.start_position().row == left.end_position().row
+        || left.part(Kind::TuplePattern).is_none()
+    {
+        return false;
+    }
+    let start = left.start_byte() - left.start_position().column;
+    let mut lines = text[start..left.end_byte()].lines();
+    let Some((name, ty)) = lines.next().and_then(|line| line.split_once(':')) else {
+        return false;
+    };
+    let name = name.trim_end();
+    simple_name(name)
+        && ty.contains("->")
+        && lines
+            .next()
+            .and_then(|line| line.strip_prefix(name))
+            .is_some_and(legacy_lambda)
+}
+
+fn capital_name(s: &str) -> bool {
+    s.starts_with(char::is_uppercase) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// The inner argument in `f = \x -> M.run \input, @Format {} ->`.
+fn callback_parameter(head: &str) -> Option<(usize, &str)> {
+    let (name, rhs) = head.split_once('=')?;
+    let (args, call) = rhs.trim_start().strip_prefix('\\')?.split_once("->")?;
+    let (callee, callback) = call.split_once('\\')?;
+    let (module, method) = callee.trim().split_once('.')?;
+    let (param, tag) = callback.trim_end().strip_suffix("->")?.split_once(", @")?;
+    let tag = tag.trim().strip_suffix("{}")?.trim_end();
+    (simple_name(name.trim_end())
+        && args
+            .split(',')
+            .all(|arg| simple_name(arg.trim()) && arg.trim() != param)
+        && capital_name(module)
+        && simple_name(method)
+        && simple_name(param)
+        && capital_name(tag))
+    .then_some((head.len() - callback.len(), param))
+}
+
+/// A callback can survive only as separate file expressions. Follow a bare
+/// argument at the callback's indentation, never a nested helper's scope.
+fn callback_locals(text: &str, root: Node<'_>, budget: &Budget, locals: &mut Vec<BranchLocal>) {
+    if !root.has_error()
+        || !text.contains(", @")
+        || !budget.spend(root.descendants().len() + text.len())
+    {
+        return;
+    }
+    let mut tokens = root
+        .descendants()
+        .filter(|n| {
+            (n.is_error() && n.text(text) == "\\")
+                || matches!(n.k(), Kind::Variable | Kind::NamePattern) && !n.has_error()
+        })
+        .peekable();
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut offset = 0;
+    while let Some(line) = lines.next() {
+        offset += line.len();
+        let Some((col, param)) = callback_parameter(line) else {
+            continue;
+        };
+        let start = offset - line.len() + col;
+        while tokens.next_if(|v| v.start_byte() < start - 1).is_some() {}
+        if tokens
+            .next_if(|v| v.end_byte() == start && v.is_error())
+            .is_none()
+        {
+            continue;
+        }
+        let mut local = BranchLocal {
+            name: (start as u32, (start + param.len()) as u32),
+            kind: SymbolKind::Parameter,
+            uses: Vec::new(),
+        };
+        let mut indent = None;
+        while let Some(line) = lines.next_if(|line| line.starts_with(' ') || line.trim().is_empty())
+        {
+            let begin = offset;
+            offset += line.len();
+            let code = line.trim();
+            if code.is_empty() || code.starts_with('#') {
+                continue;
+            }
+            let depth = line.len() - line.trim_start().len();
+            let level = *indent.get_or_insert(depth);
+            if depth < level {
+                break;
+            }
+            if depth > level {
+                continue;
+            }
+            let Some((pos, _)) = words(line).find(|(_, word)| *word == param) else {
+                continue;
+            };
+            let site = begin + pos;
+            let before = line[..pos].trim();
+            let debug = before == "dbg" && line[pos..].trim_end() == param;
+            if !(debug
+                || before.split_once('=').is_some_and(|(lhs, callee)| {
+                    let callee = callee.trim();
+                    lhs.trim().starts_with('{')
+                        && lhs.trim().ends_with('}')
+                        && (simple_name(callee)
+                            || callee.split_once('.').is_some_and(|(module, method)| {
+                                capital_name(module) && simple_name(method)
+                            }))
+                }))
+            {
+                break;
+            }
+            while tokens.next_if(|v| v.start_byte() < site).is_some() {}
+            let Some(value) = tokens.next_if(|v| {
+                v.start_byte() == site
+                    && v.text(text) == param
+                    && (debug || v.k() == Kind::Variable)
+            }) else {
+                break;
+            };
+            local.uses.push(at(value));
+        }
+        locals.push(local);
+    }
+}
+
 /// In a split lambda or `expect` body the parser can lift a declaration to file
 /// scope, or keep only its `=` in an error. Visit these shapes in source
 /// order, never the blocks the reader can scope normally.
@@ -2518,6 +2802,7 @@ fn branch_locals(
     open: &mut Vec<At>,
 ) -> Vec<BranchLocal> {
     let mut locals = Vec::new();
+    callback_locals(text, root, budget, &mut locals);
     let mut split = false;
     let mut parts = root.children();
     while let Some(part) = parts.next() {

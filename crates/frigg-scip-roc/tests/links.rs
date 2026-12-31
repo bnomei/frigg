@@ -1095,6 +1095,67 @@ bytes = 0
 }
 
 #[test]
+fn a_legacy_callback_parameter_is_not_redeclared_by_dbg() {
+    let code = r#"interface Wire exposes [read] imports []
+first = \x ->
+        { value, rest } = Stream.run x reader
+        when value is
+            Ok item -> apply rest item
+            Err e -> { result: Err e, rest: rest }
+read : a, (a, U64 -> [Next (Parser a), End]), (a -> Result b Failure) -> Parser b
+read = \seed, step, finish -> Stream.wrap \input, @Wire {} ->
+        dbg input
+        walk = \bytes, state, i ->
+            when step state i is
+                Next reader ->
+                    { value: parsed, rest: more } = Stream.run bytes reader
+                    walk more parsed (i + 1)
+                End -> { value: state, rest: bytes }
+        { value, rest } = walk input seed 0
+        finish value
+"#;
+    let path = "Wire.roc";
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    let param = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "input")
+        .expect("callback argument");
+    assert_eq!(param.kind, frigg_scip::SymbolKind::Parameter);
+    let sites: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|o| o.symbol == param.symbol)
+        .map(|o| {
+            (
+                o.place.start_line + 1,
+                o.place.start_column + 1,
+                o.is_definition,
+            )
+        })
+        .collect();
+    assert_eq!(sites, [(8, 44, true), (9, 13, false), (16, 32, false)]);
+    for name in ["parsed", "more"] {
+        let declaration = doc
+            .declarations
+            .iter()
+            .find(|d| d.name == name)
+            .expect("record binding");
+        assert!(doc.symbols[declaration.symbol as usize].starts_with("local "));
+    }
+    for changed in [
+        code.replace("dbg input", "dbg input\n        input = other"),
+        code.replace("walk input seed", "walk other.input seed"),
+        code.replace("walk input seed", "record.walk input seed"),
+        code.replace("walk input seed", "walk \"input\" seed"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 16..).contains(" 8:43"), "{changed}");
+    }
+}
+
+#[test]
 fn split_legacy_helpers_keep_the_recursive_and_enclosing_calls_local() {
     let code = r#"interface Steps exposes [collect] imports []
 collect = \seed, next, limit ->
@@ -1166,6 +1227,134 @@ walk = 0
     }
 }
 
+fn split_helper_calls(source: &str) -> Vec<std::ops::Range<usize>> {
+    let tree = frigg_syntax::Parser::new(frigg_grammar_roc::LANGUAGE.into())
+        .parse(source)
+        .expect("Roc tree");
+    let retry = frigg_scip_roc::recover_legacy_tree(&tree, source);
+    let root = retry.as_ref().unwrap_or(&tree).root_node();
+    frigg_scip_roc::legacy_local_calls(root, source).collect()
+}
+
+#[test]
+fn split_legacy_helpers_in_tag_arms_and_returned_lambdas_stay_distinct() {
+    let mut code = String::from(
+        r#"interface Steps exposes [repeat] imports []
+repeat = \step ->
+    walk = \item, values ->
+        when step item is
+            Stop -> values
+            More m -> walk m.rest (List.append values m.val)
+
+    \input -> walk input []
+again = \step, done ->
+    walk = \item, values ->
+        when done item is
+            Stop -> values
+            More _ ->
+                when step item is
+                    Break -> values
+                    More m -> walk m.rest (List.append values m.val)
+
+    \input -> walk input []
+outside = walk
+walk = 0
+"#,
+    );
+    // Force a whole-file backpass retry. A proven site must not also be open.
+    for i in 0..5 {
+        let _ = writeln!(
+            code,
+            "read{i} =\n    (buf, _) <- take byte (stop \"}}\")\n        |> map\n    buf"
+        );
+    }
+    let path = "Steps.roc";
+    let run = resolve(&[(path, &code)]);
+    let doc = &run.documents[path];
+    let mut previous = None;
+    for (line, calls) in [(3, [(6, 22), (8, 14)]), (10, [(16, 30), (18, 14)])] {
+        let mut symbol = None;
+        for (row, col) in [(line, 4), calls[0], calls[1]] {
+            let mut at = doc
+                .occurrences
+                .iter()
+                .filter(|o| o.place.start_line + 1 == row && o.place.start_column == col);
+            let occurrence = at.next().expect("helper site");
+            assert!(at.next().is_none());
+            assert_eq!(occurrence.is_definition, row == line);
+            assert!(doc.symbols[occurrence.symbol as usize].starts_with("local "));
+            assert_eq!(*symbol.get_or_insert(occurrence.symbol), occurrence.symbol);
+        }
+        assert_ne!(symbol, previous);
+        previous = symbol;
+    }
+    assert!(names(&run, path, 19..=19).ends_with("Steps/walk."));
+    let expected: Vec<_> = code
+        .match_indices("walk ")
+        .filter(|(i, _)| !code[*i..].starts_with("walk ="))
+        .map(|(i, _)| i..i + 4)
+        .collect();
+    assert_eq!(split_helper_calls(&code), expected);
+
+    for (from, to, line) in [
+        ("More m ->", "More walk ->", 6),
+        ("More m ->", "More (walk, m) ->", 6),
+        ("\\input ->", "\\walk ->", 8),
+    ] {
+        let changed = code.replacen(from, to, 1);
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, line..=line);
+        assert!(refs.contains(" ?walk") && !refs.contains(" 3:4"), "{refs}");
+        assert_eq!(split_helper_calls(&changed).len(), 3);
+    }
+}
+
+#[test]
+fn split_legacy_helper_after_a_guard_and_an_erroneous_tuple_requires_an_aligned_application() {
+    let code = r#"interface Steps exposes [take] imports []
+take = \seed, keep ->
+    walk = \cur, items ->
+        when pull cur is
+            More (item, rest) if keep item ->
+                walk rest (List.append items item)
+            More _ | Done ->
+                (
+                    Value.decode (Bytes.read items) "",
+                    cur,
+                )
+    walk seed []
+"#;
+    let path = "Steps.roc";
+    let run = resolve(&[(path, code)]);
+    assert!(names(&run, path, 5..=5).contains(" 5:18"));
+    for line in [6, 12] {
+        assert!(names(&run, path, line..=line).contains(" 3:4"));
+    }
+    let inner = code.find("walk rest").expect("guarded call");
+    let outer = code.find("walk seed").expect("aligned call");
+    let (inner, outer) = (inner..inner + 4, outer..outer + 4);
+    assert_eq!(split_helper_calls(code), [inner.clone(), outer.clone()]);
+    let shadow = code.replace("(item, rest)", "(walk, rest)");
+    assert_eq!(split_helper_calls(&shadow), [outer]);
+    for result in [
+        "  walk seed []",
+        "    other = 0\n    walk seed []",
+        "    Other.walk seed []",
+        "    # walk seed []",
+        "    \"walk seed []\"",
+        "    walk seed as alias []",
+    ] {
+        let changed = code.replace("    walk seed []", result);
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 12..).contains(" 3:4"), "{changed}");
+        assert_eq!(
+            split_helper_calls(&changed),
+            std::slice::from_ref(&inner),
+            "{changed}"
+        );
+    }
+}
+
 #[test]
 fn split_legacy_helper_spans_require_two_plain_unambiguous_heads() {
     let code = r#"interface Steps exposes [start] imports []
@@ -1185,6 +1374,9 @@ run = 0
     };
     let start = code.find("run =").expect("helper name");
     assert_eq!(spans(code), [(start, start + 3)]);
+    let single = code.replace("seed, limit", "seed");
+    let start = single.find("run =").expect("helper in outer body");
+    assert_eq!(spans(&single), [(start, start + 3)]);
     for changed in [
         code.replace("seed, limit", "seed, run"),
         code.replace("item, acc", "run, acc"),
@@ -1192,6 +1384,7 @@ run = 0
         code.replace("item, acc", "{ item }, acc"),
     ] {
         assert!(spans(&changed).is_empty());
+        assert!(split_helper_calls(&changed).is_empty());
         let run = resolve(&[("Steps.roc", &changed)]);
         let refs = names(&run, "Steps.roc", 4..=5);
         assert!(

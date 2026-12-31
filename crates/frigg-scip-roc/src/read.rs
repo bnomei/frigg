@@ -278,8 +278,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
 
     /// The retry keeps the RHS and continuation but loses the binding. Until
     /// the next file declaration, a possible local must not link to a namesake.
-    pub(crate) fn protect_backpasses(&mut self, root: Node<'t>) {
-        self.retried_backpasses = true;
+    fn protect_backpasses(&mut self, root: Node<'t>) {
         if !self
             .budget
             .spend(root.descendants().len() + self.text.len())
@@ -312,8 +311,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 while lines.next_if(|(i, _)| *i <= last).is_some() {}
                 continue;
             }
-            if shadowed.contains(node.text(self.text)) {
-                self.legacy_locals.insert(at(node));
+            if shadowed.contains(node.text(self.text)) && self.legacy_locals.insert(at(node)) {
                 self.say(at(node), Mention::Open);
             }
         }
@@ -439,6 +437,10 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.say(site, Mention::Open);
                 }
             }
+        }
+        // Do not add a second, open occurrence to a proven split binding or call.
+        if self.retried_backpasses {
+            self.protect_backpasses(root);
         }
         let mut imports = 0;
         let mut steps = steps.into_iter().peekable();

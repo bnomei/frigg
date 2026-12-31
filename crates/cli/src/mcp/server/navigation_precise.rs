@@ -3344,6 +3344,16 @@ impl CallSources {
                                 &mut self.callees,
                                 &mut self.uncertain_applications,
                             );
+                            for span in frigg_scip_roc::legacy_local_calls(root, &source.text) {
+                                let line = source.line_starts.partition_point(|&s| s <= span.start);
+                                let base = source.line_starts[line - 1];
+                                self.callees.insert(PreciseRange {
+                                    start_line: line,
+                                    start_column: span.start - base + 1,
+                                    end_line: line,
+                                    end_column: span.end - base + 1,
+                                });
+                            }
                         }
                         // Only whole-file retries masked tuple backpass bindings.
                         if recovered.is_some() && tree.root_node().is_error() {

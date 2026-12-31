@@ -330,14 +330,18 @@ fn collect_symbols_from_tree(
                     && let Some(left) = declaration
                         .named_children()
                         .find(|n| n.kind() == "decl_left")
-                    && left.start_position().column == 0
                 {
-                    if node != declaration {
+                    if frigg_scip_roc::legacy_swallowed_lambda(left, source) {
                         continue;
                     }
-                    span.start_byte = left.start_byte();
-                    span.start_line = left.start_position().row + 1;
-                    span.start_column = 1;
+                    if left.start_position().column == 0 {
+                        if node != declaration {
+                            continue;
+                        }
+                        span.start_byte = left.start_byte();
+                        span.start_line = left.start_position().row + 1;
+                        span.start_column = 1;
+                    }
                 }
                 if legacy_roc && node.kind() == "value_declaration" {
                     if crate::languages::extend_roc_value(source, &name, &mut span) {
