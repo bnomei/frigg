@@ -5076,6 +5076,8 @@ fn pick(value: i32) -> i32 { match value { _ => value } }
         };
         let mut tokens = hits("\"");
         assert_eq!(tokens.len(), 12);
+        tokens.extend(hits("i32").into_iter().filter(|hit| hit.line == 12));
+        tokens.extend(hits("str").into_iter().filter(|hit| hit.line == 12));
         for query in [
             "|| b",
             "?",

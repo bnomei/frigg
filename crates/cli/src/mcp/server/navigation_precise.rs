@@ -1353,6 +1353,7 @@ impl FriggMcpServer {
                                 "line_comment"
                                     | "doc_comment"
                                     | "implicit_variant"
+                                    | "scalar_type"
                                     | "number"
                                     | "boolean"
                                     | "char"
