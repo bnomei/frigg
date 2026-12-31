@@ -3167,8 +3167,8 @@ pub fn legacy_record_callees<'t>(
     })
 }
 
-/// In `(f "label" value)` the grammar can leave only `value` in the expression
-/// body and parse `f` as a pattern. Require both arguments and real delimiters.
+/// In `(f x)` or `(f x y)` recovery can leave only the final argument in the
+/// expression body, with the head parsed as a pattern and `x` missing from the tree.
 pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<Node<'t>> {
     let call = error.parent().filter(|n| n.k() == Kind::Parenthesized)?;
     let mut parts = call.children();
@@ -3179,12 +3179,35 @@ pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<
     let mut head = error.children();
     let value = head.next()?;
     let name = value.part(Kind::Identifier)?;
-    let literal = head.next()?;
     let gap = |left: Node<'_>, right: Node<'_>| {
         source
             .get(left.end_byte()..right.start_byte())
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| matches!(b, b' ' | b'\t')))
     };
+    if let Some(literal) = head.next() {
+        if literal.k() != Kind::String
+            || literal.has_error()
+            || !gap(name, literal)
+            || literal.end_byte() != error.end_byte()
+            || head.next().is_some()
+        {
+            return None;
+        }
+    } else if value.k() != Kind::NamePattern {
+        // A surviving variable already goes through lexical resolution, which
+        // can see arm bindings that file-level recovery must not overwrite.
+        return None;
+    } else if name.end_byte() != error.end_byte() {
+        let tail = source.get(name.end_byte()..error.end_byte())?;
+        let arg = tail.trim_start_matches([' ', '\t']);
+        if arg.len() == tail.len()
+            || !arg.starts_with(char::is_lowercase)
+            || !arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || matches!(arg, "is" | "then" | "else" | "and" | "or" | "as")
+        {
+            return None;
+        }
+    }
     (call.start_position().row == call.end_position().row
         && open.text(source) == "("
         && close.text(source) == ")"
@@ -3194,12 +3217,7 @@ pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<
         && name.start_byte() == error.start_byte()
         && name.text(source).starts_with(char::is_lowercase)
         && !name.text(source).ends_with('!')
-        && gap(name, literal)
-        && literal.k() == Kind::String
-        && !literal.has_error()
-        && literal.end_byte() == error.end_byte()
-        && head.next().is_none()
-        && gap(literal, body)
+        && gap(error, body)
         && body.k() == Kind::Body
         && !body.has_error())
     .then_some(name)

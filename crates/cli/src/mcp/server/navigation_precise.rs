@@ -4062,12 +4062,22 @@ fn collect_legacy_roc_calls(
         {
             continue;
         }
+        // In `finish (build x y)`, the recovered inner call also proves that
+        // the expression at the start of the line has an argument.
+        let head = arg.named_children().next();
+        let nested = head.is_some_and(|node| {
+            node.kind() == "parenthesized_expr"
+                && node.named_children().next().is_some_and(|error| {
+                    frigg_scip_roc::legacy_parenthesized_callee(error, source).is_some()
+                })
+        });
         if space.contains('\n') {
             if arg.start_position().column > value.start_position().column {
                 uncertain.insert(call_name_range(name));
             }
         } else if (!arg.has_error()
-            || arg.named_children().next().is_some_and(|head| {
+            || nested
+            || head.is_some_and(|head| {
                 record_argument(head)
                     || head.kind() == "bin_op_expr"
                         && head.named_children().next().is_some_and(record_argument)
@@ -4081,7 +4091,7 @@ fn collect_legacy_roc_calls(
                     && value.start_position().column > 0
                     && source[value.start_byte() - value.start_position().column..value.start_byte()]
                         .trim().is_empty()
-                    && arg.named_children().next().is_some_and(|node| node.kind() == "variable_expr"))
+                    && (nested || head.is_some_and(|node| node.kind() == "variable_expr")))
         {
             callees.insert(call_name_range(name));
         } else {

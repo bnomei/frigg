@@ -8900,6 +8900,52 @@ shadow = \skip -> { data: Str.toUtf8 x } |> skip
 }
 
 #[test]
+fn roc_legacy_nested_calls_preserve_the_line_head_and_each_application() {
+    let source = r#"interface Compare exposes [compare] imports []
+compare = \x, y ->
+    left = List.prepend (prepare x) first
+    right = List.prepend (prepare y) first
+    finish (combine left right) left right (List.len x) (List.len y)
+prepare = \items -> items
+combine = \a, b -> (a, b)
+finish = \table, a, b, i, j -> table
+pass = \x -> List.map prepare (prepare x)
+"#;
+    with_indexed_files(&[("Compare.roc", source)], |server| {
+        let outgoing = |line| {
+            let answers = navigation_answers(
+                server,
+                &json!({"path":"Compare.roc","line":line,"column":1}),
+            );
+            let mut calls = answers[5].1["matches"]
+                .as_array()
+                .expect("calls")
+                .iter()
+                .map(|row| {
+                    (
+                        row["call_line"].as_u64(),
+                        row["call_column"].as_u64(),
+                        row["target_symbol"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            calls.sort_by_key(|row| (row.0, row.1));
+            calls
+        };
+        assert_eq!(
+            outgoing(2),
+            [
+                (Some(3), Some(26), json!("prepare")),
+                (Some(4), Some(27), json!("prepare")),
+                (Some(5), Some(5), json!("finish")),
+                (Some(5), Some(13), json!("combine")),
+            ]
+        );
+        assert_eq!(outgoing(9), [(Some(9), Some(32), json!("prepare"))]);
+    });
+}
+
+#[test]
 fn roc_legacy_continuation_keeps_the_outline_and_passes_the_handler_without_calling_it() {
     use crate::mcp::types::DocumentSymbolsParams;
 
