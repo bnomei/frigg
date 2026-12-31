@@ -2027,6 +2027,25 @@ pub(crate) fn record_results(
                 if left.part(Kind::RecordPattern).is_some() {
                     locals.extend(record_helper(text, node, budget));
                 }
+                // A legacy match can lose the arguments of its subject to an error.
+                // Only the header runs before the arms introduce new bindings.
+                if let Some(nested) = node.field("body").and_then(|body| body.part(Kind::Match))
+                    && nested.has_error()
+                    && nested.start_position().column > indent
+                    && nested.start_position().row == node.start_position().row + 1
+                    && let Some(header) = nested.text(text).lines().next()
+                    && budget.spend(header.len())
+                    && let Some(subject) = header
+                        .trim_end()
+                        .strip_prefix("when ")
+                        .and_then(|s| s.strip_suffix(" is"))
+                    && let Some(args) =
+                        flat_arguments(subject, nested.start_byte() + "when ".len(), false)
+                {
+                    for site in args {
+                        mention(site);
+                    }
+                }
             } else if words(rhs).any(|(_, word)| bindings.contains_key(word))
                 && let Some(tree) = parse(rhs)
             {
@@ -3130,6 +3149,126 @@ pub fn legacy_branch_callee<'t>(branch: Node<'t>, source: &str) -> Option<Node<'
     .then_some(name)
 }
 
+/// An earlier infix expression can swallow a file-level `f = \xs,` in an
+/// error, but keep `{ a, b } -> when ...` as its next three operands. Bind
+/// only that lambda's parameters, never the enclosing expression's locals.
+fn record_parameters(text: &str, matched: Node<'_>, budget: &Budget) -> Option<Vec<BranchLocal>> {
+    let expr = matched.parent()?;
+    let pos = matched.start_position();
+    if expr.k() != Kind::BinaryOperators
+        || pos.column == 0
+        || matched.part(Kind::MatchWord)?.text(text) != "when"
+    {
+        return None;
+    }
+    let mut parts = expr.parts().take_while(|_| budget.spend(1));
+    let error = parts.find(|part| part.is_error() && part.end_position().row + 1 == pos.row)?;
+    let (record, arrow) = (parts.next()?, parts.next()?);
+    if record.k() != Kind::Record
+        || record.has_error()
+        || arrow.k() != Kind::Operator
+        || arrow.text(text) != "->"
+        || arrow.end_position().row + 1 != pos.row
+        || parts.next()? != matched
+    {
+        return None;
+    }
+    let mut head = error.children().take_while(|_| budget.spend(1));
+    let name = head.find(|part| {
+        part.start_position().column == 0 && part.start_position().row + 1 == pos.row
+    })?;
+    let (equal, slash, first, comma) = (head.next()?, head.next()?, head.next()?, head.next()?);
+    if !budget.spend(matched.end_byte() - name.start_byte())
+        || name.k() != Kind::Variable
+        || name.part(Kind::Identifier)?.byte_range() != name.byte_range()
+        || equal.text(text) != "="
+        || slash.text(text) != "\\"
+        || comma.text(text) != ","
+        || first.k() != Kind::Variable
+        || first.has_error()
+        || head.next().is_some()
+        || !text[name.end_byte()..equal.start_byte()].trim().is_empty()
+        || text[slash.end_byte()..comma.start_byte()].trim() != first.text(text)
+        || !legacy_lambda_head(&text[equal.start_byte()..matched.end_byte()], true)
+        || !text[arrow.end_byte()..matched.start_byte()]
+            .trim()
+            .is_empty()
+    {
+        return None;
+    }
+    let (mut locals, mut names) = pattern_bindings(text, record)?;
+    names.insert(first.text(text), locals.len());
+    for local in &mut locals {
+        local.kind = SymbolKind::Parameter;
+    }
+    locals.push(BranchLocal {
+        name: at(first),
+        kind: SymbolKind::Parameter,
+        uses: Vec::new(),
+    });
+    let mut mention = |site| {
+        if let Some(&index) = names.get(&text[crate::range(site)]) {
+            locals[index].uses.push(site);
+        }
+    };
+    let subject = matched.part(Kind::Tuple)?;
+    if subject.has_error() || subject.end_position().row != pos.row {
+        return None;
+    }
+    record_values(subject, text, 0, budget, &mut mention);
+    let mut indent = None;
+    let arms = matched
+        .parts()
+        .filter(|part| matches!(part.k(), Kind::MatchBranch | Kind::Error));
+    for (i, arm) in arms.enumerate() {
+        let here = arm.start_position();
+        if here.row != pos.row + i + 1
+            || arm.end_position().row != here.row
+            || here.column <= pos.column
+            || indent
+                .replace(here.column)
+                .is_some_and(|col| col != here.column)
+        {
+            break;
+        }
+        let branch = if arm.is_error() {
+            arm.part(Kind::MatchBranch)?
+        } else {
+            arm
+        };
+        let pattern = branch.field("pattern")?;
+        if pattern.has_error()
+            || words(pattern.text(text)).any(|(_, word)| names.contains_key(word))
+        {
+            continue;
+        }
+        if !arm.has_error() && pattern.k() == Kind::Wildcard {
+            record_values(branch.field("expr")?, text, 0, budget, &mut mention);
+            continue;
+        }
+        // The first error can end before the update, the second can wrap
+        // the whole arm. Leave module lookup to the ordinary callee pass.
+        let Some(callee) = legacy_branch_callee(branch, text) else {
+            continue;
+        };
+        let start = callee.parent()?.start_byte();
+        let Some((call, update)) = text[start..arm.end_byte()].split_once('{') else {
+            continue;
+        };
+        let Some(args) = flat_arguments(call, start, false) else {
+            continue;
+        };
+        for site in args {
+            mention(site);
+        }
+        if let Some((base, _)) = update.split_once('&') {
+            let offset = start + call.len() + 1 + base.len() - base.trim_start().len();
+            mention((offset as u32, (offset + base.trim().len()) as u32));
+        }
+    }
+    Some(locals)
+}
+
 /// A missing delimiter can merge unrelated scopes into one statement. After a parse
 /// error, earlier declarations are unreliable until that statement ends. Each pair
 /// records a byte offset and the active cutoff there (zero for no cutoff).
@@ -3138,7 +3277,7 @@ pub(crate) fn cuts<'t>(
     root: Node<'t>,
     budget: &Budget,
     calls: &mut FxHashMap<usize, Vec<At>>,
-    mut branch_callees: Option<&mut Vec<Node<'t>>>,
+    mut legacy: Option<(&mut Vec<Node<'t>>, &mut Vec<BranchLocal>)>,
 ) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     if !root.has_error() {
@@ -3162,8 +3301,13 @@ pub(crate) fn cuts<'t>(
         if is_statement || node.k() == Kind::MatchBranch {
             around.push((node.end_byte(), before));
         }
-        if let Some(callees) = &mut branch_callees {
+        if let Some((callees, locals)) = &mut legacy {
             match node.k() {
+                Kind::Match if node.has_error() => {
+                    if let Some(parameters) = record_parameters(text, node, budget) {
+                        locals.extend(parameters);
+                    }
+                }
                 Kind::MatchBranch => callees.extend(legacy_branch_callee(node, text)),
                 Kind::Annotation => callees.extend(legacy_tuple_callee(node, text)),
                 _ => {}

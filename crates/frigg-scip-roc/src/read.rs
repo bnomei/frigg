@@ -323,7 +323,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         &mut self,
         root: Node<'t>,
         facts: &Facts,
-        legacy: Option<crate::lower::Legacy>,
+        mut legacy: Option<crate::lower::Legacy>,
     ) {
         let header = facts.header.as_ref();
         self.is_app = header.is_some_and(|header| header.kind == HeaderKind::App);
@@ -337,7 +337,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             root,
             self.budget,
             &mut self.legacy_calls,
-            legacy.as_ref().map(|_| &mut branch_callees),
+            legacy
+                .as_mut()
+                .map(|legacy| (&mut branch_callees, &mut legacy.locals)),
         );
         let mut steps = Vec::new();
         let mut record_uses = Vec::new();

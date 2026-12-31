@@ -607,6 +607,78 @@ main = \entries, choice, ready, { firstEntry, partner, firstIndex, otherIndex } 
 }
 
 #[test]
+fn legacy_when_calls_belong_to_the_swallowed_record_lambda() {
+    let path = "Sim.roc";
+    let code = r#"interface Sim exposes [apply] imports [Queue]
+prior = \xs ->
+    if done then
+        xs
+    else
+        otherIndex = 1
+        found = Queue.find xs (\item -> item.id == id)
+        when found is
+            Err Missing -> Err (NotPresent otherIndex)
+            Ok item -> Ok { item, otherIndex }
+
+apply = \entries, { firstEntryIdx, firstEntry, otherIndex, partner } ->
+    when (firstEntry.state, partner.state) is
+        (Healthy, Sick) | (Healthy, Infected) -> Queue.setAt entries firstEntryIdx { firstEntry & state: Infected }
+        (Sick, Healthy) | (Infected, Healthy) -> Queue.setAt entries otherIndex { partner & state: Infected }
+        _ -> entries
+
+outside = otherIndex
+"#;
+    let queue = "interface Queue exposes [setAt] imports []\nsetAt = \\xs, i, value -> xs\n";
+    let run = resolve(&[(path, code), ("Queue.roc", queue)]);
+    let doc = &run.documents[path];
+    let position = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+    for (column, expected) in [
+        (9, &[(14, 61), (15, 61), (16, 13)][..]),
+        (20, &[(14, 69)][..]),
+        (35, &[(13, 10), (14, 85)][..]),
+        (47, &[(15, 69)][..]),
+        (59, &[(13, 28), (15, 82)][..]),
+    ] {
+        let binding = doc
+            .occurrences
+            .iter()
+            .find(|o| o.is_definition && position(o) == (12, column))
+            .expect("a parameter");
+        assert!(
+            doc.declarations
+                .iter()
+                .any(|d| d.symbol == binding.symbol && d.kind == frigg_scip::SymbolKind::Parameter)
+        );
+        let refs: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|o| !o.is_definition && o.symbol == binding.symbol)
+            .map(position)
+            .collect();
+        assert_eq!(refs, expected, "parameter at 12:{column}");
+    }
+    for line in [14, 15] {
+        assert_eq!(
+            names(&run, path, line..=line)
+                .matches("Queue/setAt().")
+                .count(),
+            1
+        );
+    }
+    for changed in [
+        code.replace("entries otherIndex {", "entries row.otherIndex {"),
+        code.replace(
+            "(Sick, Healthy) | (Infected, Healthy)",
+            "(otherIndex, Healthy)",
+        ),
+        code.replace("firstEntry, otherIndex,", "firstEntry, entries,"),
+    ] {
+        let run = resolve(&[(path, &changed), ("Queue.roc", queue)]);
+        assert!(!names(&run, path, 15..=15).contains(" 12:47"));
+    }
+}
+
+#[test]
 fn legacy_wildcard_results_and_the_following_values_stay_in_their_own_file() {
     let code = r#"app "route" packages { pf: "https://example.org/pf" } imports [Pages] provides [main] to pf
 main = \req ->
@@ -1700,6 +1772,20 @@ outside = next
             .collect();
         assert_eq!(refs, expected, "references to {site:?}");
     }
+    let nested = code.replace(
+        "        found =",
+        "        chosen =
+            when Queue.getAt items index is
+                Ok item -> item
+                Err Missing -> crash \"missing\"
+        found =",
+    );
+    let run = resolve(&[(path, &nested)]);
+    assert!(names(&run, path, 21..=21).contains(" 19:8"));
+    assert!(names(&run, path, 27..=27).contains(" 19:8"));
+    let qualified = nested.replace("items index is", "items other.index is");
+    let run = resolve(&[(path, &qualified)]);
+    assert!(!names(&run, path, 21..=21).contains(" 19:8"));
     // The parser inserts a dot in `(MissingEntry nextState)`. Its argument
     // and the next arm's record pun still bind two different variables.
     let arms = code
