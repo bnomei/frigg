@@ -1257,6 +1257,55 @@ byte = \input -> input
 }
 
 #[test]
+fn legacy_tuple_calls_in_branch_records_are_not_type_variables() {
+    let code = r#"interface Codec exposes [read] imports []
+pack = \(a, b) -> a
+read = Decode.custom
+    \bytes ->
+        when bytes is
+            [a, b, ..] -> { value: Good (pack (a, b)), rest: bytes }
+            _ -> { value: Bad Short, rest: bytes }
+next = Decode.custom
+    \bytes ->
+        when bytes is
+            [a, b, ..] ->
+                { value: Good (join (a, b)), rest: bytes }
+            _ -> { value: Bad Short, rest: bytes }
+join = \(a, b) -> b
+"#;
+    let path = "app/Codec.roc";
+    let copy = "docs/app/Codec.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        for (name, line, column) in [("pack", 6, 42), ("join", 12, 32)] {
+            let target = format!("frigg roc . . {}/{name}().", path.trim_end_matches(".roc"));
+            let uses = doc
+                .occurrences
+                .iter()
+                .filter(|occ| !occ.is_definition && doc.symbols[occ.symbol as usize] == target);
+            let sites = uses.map(|occ| (occ.place.start_line + 1, occ.place.start_column + 1));
+            assert_eq!(sites.collect::<Vec<_>>(), [(line, column)]);
+        }
+    }
+    for changed in [
+        code.replace("\\bytes ->", "\\bytes, pack ->"),
+        code.replace("[a, b, ..]", "[pack, b, ..]"),
+        code.replace("pack =", "other ="),
+        code.replace("pack = \\(a, b) -> a", "pack = 1"),
+        format!("{code}pack = \\x -> x\n"),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        let arm = names(&run, path, 6..=6);
+        assert!(arm.ends_with("?pack"), "{arm}");
+        assert!(names(&run, path, 12..=12).contains("app/Codec/join()."));
+    }
+    let qualified = code.replace("Good (pack", "Good (Other.pack");
+    let run = resolve(&[(path, &qualified)]);
+    assert!(!names(&run, path, 6..=6).contains("/pack"));
+}
+
+#[test]
 fn legacy_result_fields_recover_only_unshadowed_calls_and_keep_dropped_heads_open() {
     let code = r#"interface Parser exposes [sequence] imports []
 sequence =

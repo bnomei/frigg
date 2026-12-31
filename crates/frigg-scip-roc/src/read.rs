@@ -331,13 +331,13 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             self.define(&package.name, SymbolKind::Package);
         }
         self.define_items(&facts.items, false);
-        let mut qualified = Vec::new();
+        let mut branch_callees = Vec::new();
         self.broken = cuts(
             self.text,
             root,
             self.budget,
             &mut self.legacy_calls,
-            legacy.as_ref().map(|_| &mut qualified),
+            legacy.as_ref().map(|_| &mut branch_callees),
         );
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
@@ -379,9 +379,15 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.say(annotation, Mention::Refer(id));
                 }
             }
-            // The enclosing match may itself be unreadable. Only an explicit
-            // module export is independent of the missing lexical scope.
-            for name in qualified {
+            for name in branch_callees {
+                if name.k() == Kind::TypeVariable {
+                    let target = self
+                        .tuple_callee(name)
+                        .map_or(Mention::Open, Mention::Refer);
+                    self.say(at(name), target);
+                    continue;
+                }
+                // An explicit module export is independent of the missing lexical scope.
                 let Some(module) = name.parent().and_then(|path| path.part(Kind::Module)) else {
                     continue;
                 };
@@ -544,9 +550,36 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         .then_some(Id::Key(key))
     }
 
-    /// Source from the parameters of the enclosing file lambda to this
-    /// expression. A dedent ends the scope even inside a malformed block.
+    /// The field was attached to a *later* declaration. Check the caller's
+    /// source instead, including any dropped parameters, locals and pattern.
+    fn tuple_callee(&self, name: Node<'t>) -> Option<Id> {
+        let prefix = self.value_prefix(name.start_byte())?;
+        let written = name.text(self.text);
+        if words(prefix).any(|(_, word)| word == written) {
+            return None;
+        }
+        let Answer::Value(ValueAnswer::Declared { key, .. }) =
+            self.value_answer(self.name(name))?
+        else {
+            return None;
+        };
+        // The target too may start at another arm's field. Only its actual
+        // declaration name must be at column zero, not the enclosing node.
+        let target = single_name(self.own.get(&key)?.value?)?;
+        let rest = self.text.get(target.end_byte()..)?;
+        (target.start_position().column == 0
+            && self.budget.spend(1 + rest.find('\n').unwrap_or(rest.len()))
+            && crate::legacy_lambda(rest))
+        .then_some(Id::Key(key))
+    }
+
     fn split_prefix(&self, end: usize) -> Option<&str> {
+        self.value_prefix(end)?.trim_start().strip_prefix('\\')
+    }
+
+    /// Source from the enclosing file assignment to this expression. A
+    /// dedent ends the scope even inside a malformed block.
+    fn value_prefix(&self, end: usize) -> Option<&str> {
         let mut start = end;
         for line in self.text[..end].split_inclusive('\n').rev() {
             if !self.budget.spend(1 + line.len() / 8) {
@@ -560,7 +593,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 return None;
             }
             let (_, rhs) = self.text[start..end].split_once('=')?;
-            return rhs.trim_start().strip_prefix('\\');
+            return Some(rhs);
         }
         None
     }

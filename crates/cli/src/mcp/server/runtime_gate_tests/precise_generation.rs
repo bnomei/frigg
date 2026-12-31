@@ -8280,6 +8280,55 @@ format = \input ->
 }
 
 #[test]
+fn roc_legacy_tuple_call_stays_with_the_decoder_before_the_next_declaration() {
+    use crate::mcp::types::DocumentSymbolsParams;
+
+    let source = r#"interface Wire exposes [decode] imports []
+make = \(a, b) -> a
+decode = Reader.run
+    \bytes, @Wire {} ->
+        when bytes is
+            [a, b, ..] -> { result: Ok (make (a, b)), rest: List.dropFirst bytes 2 }
+            _ -> { result: Err Short, rest: bytes }
+
+other = \(a, b) -> b
+"#;
+    let path = "Wire.roc";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let outline = runtime
+            .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                path: path.into(),
+                ..Default::default()
+            })))
+            .expect("outline")
+            .0;
+        assert!(!outline.symbols.iter().any(|row| row.symbol == "result"));
+        for (name, start, end) in [("decode", 3, 7), ("other", 9, 9)] {
+            let row = outline
+                .symbols
+                .iter()
+                .find(|row| row.symbol == name)
+                .expect("decoder declaration");
+            assert_eq!((row.line, row.column, row.end_line), (start, 1, Some(end)));
+        }
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(path.into()),
+                line: Some(2),
+                column: Some(1),
+                ..Default::default()
+            })))
+            .expect("callers")
+            .0;
+        assert_eq!(callers.matches.len(), 1);
+        let call = &callers.matches[0];
+        assert_eq!((call.source_symbol.as_str(), call.line), ("decode", 3));
+        assert_eq!((call.call_line, call.call_column), (Some(6), Some(41)));
+    });
+}
+
+#[test]
 fn roc_wildcard_arm_preserves_the_next_outline_and_both_files_references() {
     use crate::mcp::types::{DocumentSymbolsParams, SearchSymbolPathClass};
 

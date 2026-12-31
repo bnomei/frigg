@@ -309,6 +309,30 @@ fn collect_symbols_from_tree(
                 }
             } else {
                 let mut span = source_span(node);
+                // A broken record field can become a type annotation on the next
+                // top-level declaration. Only the dedented binding owns a symbol.
+                if legacy_roc
+                    && node.has_error()
+                    && span.start_column > 1
+                    && let Some(declaration) = match node.kind() {
+                        "value_declaration" => Some(node),
+                        "annotation_type_def" => {
+                            node.parent().filter(|n| n.kind() == "value_declaration")
+                        }
+                        _ => None,
+                    }
+                    && let Some(left) = declaration
+                        .named_children()
+                        .find(|n| n.kind() == "decl_left")
+                    && left.start_position().column == 0
+                {
+                    if node != declaration {
+                        continue;
+                    }
+                    span.start_byte = left.start_byte();
+                    span.start_line = left.start_position().row + 1;
+                    span.start_column = 1;
+                }
                 if legacy_roc && node.kind() == "value_declaration" {
                     crate::languages::extend_roc_lambda(
                         source,

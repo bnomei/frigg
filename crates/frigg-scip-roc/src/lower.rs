@@ -1068,16 +1068,8 @@ pub fn legacy_wildcard_declaration<'t, 's>(
     {
         return None;
     }
-    // The closest less-indented line must introduce these arms. In particular
-    // a wildcard in a lambda or an unfinished record is not a file boundary.
-    let header = text[..line].lines().rev().find(|line| {
-        let code = line.trim_start();
-        !code.is_empty() && !code.starts_with('#') && line.len() - code.len() < arm.column
-    })?;
-    let subject = header.trim().strip_prefix("when ")?.strip_suffix(" is")?;
-    if subject.trim().is_empty() || subject.contains('#') {
-        return None;
-    }
+    // A wildcard in a lambda or an unfinished record is not a file boundary.
+    legacy_when_subject(&text[..line], arm.column)?;
     let offset = end - gap.trim_start().len();
     Some(WildcardDeclaration {
         equal,
@@ -1085,6 +1077,16 @@ pub fn legacy_wildcard_declaration<'t, 's>(
         is_function: is_lambda(node) || legacy_lambda(&text[equal.start_byte()..]),
         result: (offset as u32, (offset + result.len()) as u32),
     })
+}
+
+/// The closest less-indented line must introduce the split match arms.
+fn legacy_when_subject(before: &str, indent: usize) -> Option<&str> {
+    let header = before.lines().rev().find(|line| {
+        let code = line.trim_start();
+        !code.is_empty() && !code.starts_with('#') && line.len() - code.len() < indent
+    })?;
+    let subject = header.trim().strip_prefix("when ")?.strip_suffix(" is")?;
+    (!subject.trim().is_empty() && !subject.contains('#')).then_some(subject)
 }
 
 /// A broken legacy arm can consume the next file declaration, losing both
@@ -1259,7 +1261,8 @@ pub fn legacy_record_declarations<'t, 's>(
     })
 }
 
-/// Check the source after a file-level name when `f = \a, b ->` parses only through `a`.
+/// Check the source after a file-level name when `f = \a, b ->` or
+/// `f = \(a, b) ->` parses only through `a`.
 pub fn legacy_lambda(rest: &str) -> bool {
     legacy_lambda_head(rest, false)
 }
@@ -1275,6 +1278,12 @@ fn legacy_lambda_head(rest: &str, allow_records: bool) -> bool {
     else {
         return false;
     };
+    let args = args.trim();
+    let args = args
+        .strip_prefix('(')
+        .and_then(|args| args.strip_suffix(')'))
+        .filter(|args| args.contains(','))
+        .unwrap_or(args);
     let has_code = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
     let mut seen = FxHashSet::default();
     let mut record = false;
@@ -2450,6 +2459,65 @@ pub fn legacy_record_callees<'t>(
     })
 }
 
+/// Recovery can attach `field: Tag (f (x, y))` to the next declaration
+/// as a type annotation. Only a match arm proves that `f` is a call here.
+fn legacy_tuple_callee<'t>(annotation: Node<'t>, source: &str) -> Option<Node<'t>> {
+    if !annotation.has_error() {
+        return None;
+    }
+    let mut outer = annotation.parent()?;
+    if outer.k() == Kind::Value && outer.start_byte() == annotation.start_byte() {
+        outer = outer.parent()?;
+    }
+    if !outer.is_error() || annotation.start_position().column == 0 {
+        return None;
+    }
+    let label = annotation
+        .part(Kind::AnnotatedName)?
+        .part(Kind::Identifier)?;
+    let app = annotation
+        .part(Kind::FunctionType)?
+        .fields("param")
+        .next()?;
+    let tag = app.part(Kind::ConcreteType)?;
+    let call = app
+        .part(Kind::TypeArgument)?
+        .part(Kind::ParenthesizedType)?;
+    let error = call.part(Kind::Error)?;
+    let name = error.part(Kind::TypeVariable)?;
+    let tuple = call.part(Kind::TupleType)?;
+    let gap = source.get(name.end_byte()..tuple.start_byte())?;
+    if label.start_byte() != annotation.start_byte()
+        || source.get(label.end_byte()..tag.start_byte())?.trim() != ":"
+        || name.byte_range() != error.byte_range()
+        || !name.text(source).starts_with(char::is_lowercase)
+        || tuple.has_error()
+        || gap.is_empty()
+        || !gap.trim().is_empty()
+        || annotation.start_position().row != call.end_position().row
+        || source.get(tag.end_byte()..name.start_byte())?.trim() != "("
+        || source.get(tuple.end_byte()..call.end_byte())?.trim() != ")"
+        || !source
+            .get(call.end_byte()..)?
+            .trim_start()
+            .starts_with([',', '}'])
+    {
+        return None;
+    }
+    // A function type can have the same damaged argument. Require an
+    // indented match arm introducing this record, not a type or a pattern.
+    let before = source
+        .get(..annotation.start_byte())?
+        .trim_end()
+        .strip_suffix('{')?
+        .trim_end()
+        .strip_suffix("->")?;
+    let (before, pattern) = before.rsplit_once('\n')?;
+    let indent = pattern.len() - pattern.trim_start().len();
+    legacy_when_subject(before, indent)?;
+    (!pattern.trim().is_empty() && !pattern.contains(['#', '\\'])).then_some(name)
+}
+
 /// A damaged operand can leave the other stages of `value |> f |> g` intact.
 /// Only a variable immediately after a parsed pipe receives the argument.
 pub fn legacy_pipe_callees<'t>(expr: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {
@@ -2556,7 +2624,7 @@ pub(crate) fn cuts<'t>(
     root: Node<'t>,
     budget: &Budget,
     calls: &mut FxHashMap<usize, Vec<At>>,
-    mut qualified: Option<&mut Vec<Node<'t>>>,
+    mut branch_callees: Option<&mut Vec<Node<'t>>>,
 ) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     if !root.has_error() {
@@ -2580,10 +2648,12 @@ pub(crate) fn cuts<'t>(
         if is_statement || node.k() == Kind::MatchBranch {
             around.push((node.end_byte(), before));
         }
-        if node.k() == Kind::MatchBranch
-            && let Some(callees) = &mut qualified
-        {
-            callees.extend(legacy_branch_callee(node, text));
+        if let Some(callees) = &mut branch_callees {
+            match node.k() {
+                Kind::MatchBranch => callees.extend(legacy_branch_callee(node, text)),
+                Kind::Annotation => callees.extend(legacy_tuple_callee(node, text)),
+                _ => {}
+            }
         }
         if node.is_error()
             && let Some((_, before)) = around.last_mut()

@@ -28,23 +28,25 @@ pub(crate) fn legacy_roc_header(root: Node<'_>, source: &str) -> bool {
     )
 }
 
-/// A recovered `name = \arg ->` often ends at the first word of the body.
-/// The same happens to `name =` when recovering a block of backpasses.
+/// Recovery can end a value before its lambda body or a callback on the next line.
 /// Include its indented continuation, but never the following top-level value.
 pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan, backpasses: bool) {
     if span.start_column != 1 {
         return;
     }
     let declaration = &source[span.start_byte..];
-    let Some((left, body)) = declaration
-        .lines()
-        .next()
-        .and_then(|line| line.split_once('='))
-    else {
+    let mut lines = declaration.lines();
+    let Some((left, body)) = lines.next().and_then(|line| line.split_once('=')) else {
         return;
     };
-    let lambda = body.trim_start().starts_with('\\') && body.contains("->");
-    if left.trim_end() != name || !(lambda || backpasses && body.trim().is_empty()) {
+    let lambda = |line: &str| line.trim_start().starts_with('\\') && line.contains("->");
+    if left.trim_end() != name
+        || !(lambda(body)
+            || backpasses && body.trim().is_empty()
+            || lines
+                .next()
+                .is_some_and(|line| line.starts_with([' ', '\t']) && lambda(line)))
+    {
         return;
     }
     let mut start = span.start_byte;
