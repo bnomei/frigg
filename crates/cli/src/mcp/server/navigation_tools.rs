@@ -20,6 +20,7 @@ static TEST_MENTION_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
         r"(?:^|[/_])tests?\.(?:go|blood|goose|rs|rt|py)$",
         r"(?:^|/)test_[^/]+\.(?:py|rt)$",
         r"_spec\.lua$",
+        r"_test\.sh$",
         r"\.(?:test|spec)\.[cm]?[jt]sx?$",
     ];
     regex::Regex::new(&roots.join("|")).expect("valid test path regex")

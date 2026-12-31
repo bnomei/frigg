@@ -83,6 +83,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         || (go_source && (normalized.ends_with("_test.go") || components.contains(&"testdata")))
         || (rust_runtime && src_index.is_none() && components.contains(&"fixtures"))
         || normalized.ends_with("_spec.lua")
+        || normalized.ends_with("_test.sh")
         || rust_tests
         || python_test
         || is_jvm_test_source(normalized)
