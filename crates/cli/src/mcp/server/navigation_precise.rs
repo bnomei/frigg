@@ -3875,6 +3875,12 @@ fn collect_legacy_roc_calls(
             }
             continue;
         }
+        if block.is_error()
+            && let Some(name) = frigg_scip_roc::legacy_parenthesized_callee(block, source)
+        {
+            callees.insert(call_name_range(name));
+            continue;
+        }
         if block.kind() == "bin_op_expr" {
             callees.extend(frigg_scip_roc::legacy_pipe_callees(block, source).map(call_name_range));
             if !block.has_error() {

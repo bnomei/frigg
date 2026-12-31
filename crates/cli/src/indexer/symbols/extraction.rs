@@ -247,7 +247,7 @@ fn collect_symbols_from_tree(
             let mut span = source_span(token);
             span.start_byte -= span.start_column - 1;
             span.start_column = 1;
-            crate::languages::extend_roc_lambda(source, name, &mut span, false);
+            crate::languages::extend_roc_value(source, name, &mut span);
             push(SymbolKind::Function, name.to_owned(), span);
         }
         for node in root.named_children() {
@@ -259,7 +259,7 @@ fn collect_symbols_from_tree(
                 span.start_line = equal.row + 1;
                 span.start_column = 1;
                 let kind = if split.is_function {
-                    crate::languages::extend_roc_lambda(source, split.name, &mut span, false);
+                    crate::languages::extend_roc_value(source, split.name, &mut span);
                     SymbolKind::Function
                 } else {
                     SymbolKind::Const
@@ -335,12 +335,7 @@ fn collect_symbols_from_tree(
                 }
                 if legacy_roc
                     && node.kind() == "value_declaration"
-                    && crate::languages::extend_roc_lambda(
-                        source,
-                        &name,
-                        &mut span,
-                        recovered.is_some(),
-                    )
+                    && crate::languages::extend_roc_value(source, &name, &mut span)
                 {
                     kind = SymbolKind::Function;
                 }

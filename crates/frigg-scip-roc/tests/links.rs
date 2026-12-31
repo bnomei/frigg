@@ -1571,6 +1571,7 @@ handleErr = \err ->
         let module = path.trim_end_matches(".roc");
         assert!(names(&run, path, 2..=2).ends_with(&format!(" {module}/combine().")));
         assert!(names(&run, path, 6..=6).ends_with(" 4:4 5:33"));
+        assert_eq!(names(&run, path, 10..=10), format!("10: {module}/log()."));
         assert_eq!(
             names(&run, path, 11..=11),
             format!("11: {module}/handleErr().")
@@ -1593,6 +1594,21 @@ handleErr = \err ->
             places.collect::<Vec<_>>(),
             [(8, 0, 4, true), (11, 8, 17, false), (13, 0, 9, true)]
         );
+    }
+
+    let repeated = code.replace("    Task.onErr", "    log \"first\"\n    Task.onErr");
+    let run = resolve(&[(path, &repeated)]);
+    for line in [9, 11] {
+        assert_eq!(
+            names(&run, path, line..=line),
+            format!("{line}: logger/main/log().")
+        );
+    }
+    for shadow in ["main = \\log ->", "main =\n    log = other"] {
+        let changed = code.replace("main =", shadow);
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 9..);
+        assert!(!refs.contains("/log()."), "{shadow}: {refs}");
     }
 
     let (before, after) = code.split_once("main =").expect("main declaration");

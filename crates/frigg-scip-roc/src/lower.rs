@@ -3167,6 +3167,44 @@ pub fn legacy_record_callees<'t>(
     })
 }
 
+/// In `(f "label" value)` the grammar can leave only `value` in the expression
+/// body and parse `f` as a pattern. Require both arguments and real delimiters.
+pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let call = error.parent().filter(|n| n.k() == Kind::Parenthesized)?;
+    let mut parts = call.children();
+    let open = parts.next()?;
+    parts.next().filter(|n| *n == error && n.is_error())?;
+    let body = parts.next()?;
+    let close = parts.next()?;
+    let mut head = error.children();
+    let value = head.next()?;
+    let name = value.part(Kind::Identifier)?;
+    let literal = head.next()?;
+    let gap = |left: Node<'_>, right: Node<'_>| {
+        source
+            .get(left.end_byte()..right.start_byte())
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| matches!(b, b' ' | b'\t')))
+    };
+    (call.start_position().row == call.end_position().row
+        && open.text(source) == "("
+        && close.text(source) == ")"
+        && parts.next().is_none()
+        && matches!(value.k(), Kind::Variable | Kind::NamePattern)
+        && name.byte_range() == value.byte_range()
+        && name.start_byte() == error.start_byte()
+        && name.text(source).starts_with(char::is_lowercase)
+        && !name.text(source).ends_with('!')
+        && gap(name, literal)
+        && literal.k() == Kind::String
+        && !literal.has_error()
+        && literal.end_byte() == error.end_byte()
+        && head.next().is_none()
+        && gap(literal, body)
+        && body.k() == Kind::Body
+        && !body.has_error())
+    .then_some(name)
+}
+
 /// Recovery can attach `field: Tag (f (x, y))` to the next declaration
 /// as a type annotation. Only a match arm proves that `f` is a call here.
 fn legacy_tuple_callee<'t>(annotation: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -3485,6 +3523,7 @@ pub(crate) fn cuts<'t>(
                 }
                 Kind::MatchBranch => callees.extend(legacy_branch_callee(node, text)),
                 Kind::Annotation => callees.extend(legacy_tuple_callee(node, text)),
+                Kind::Error => callees.extend(legacy_parenthesized_callee(node, text)),
                 _ => {}
             }
         }

@@ -8966,7 +8966,37 @@ handleErr = \err ->
                 json!([]),
                 "handler is an argument"
             );
+            let main = navigation_answers(server, &json!({"path":path,"line":8,"column":1}));
+            let log = navigation_answers(server, &json!({"path":path,"line":10,"column":10}));
+            for result in [&main[5].1, &log[4].1] {
+                let calls = result["matches"].as_array().expect("logger calls");
+                assert_eq!(calls.len(), 1, "{result}");
+                assert_eq!(calls[0]["source_symbol"], "main");
+                assert_eq!(calls[0]["target_symbol"], "log");
+                assert_eq!(calls[0]["call_path"], path);
+                assert_eq!(calls[0]["call_line"], 10);
+                assert_eq!(calls[0]["call_column"], 10);
+            }
         }
+    });
+}
+
+#[test]
+fn roc_legacy_value_owns_the_nested_call_after_its_first_expression() {
+    let source = r#"interface Demo exposes [job] imports [Task]
+log = \msg, val -> val
+job =
+    log "first"
+    Task.onErr
+        (log "second" 42)
+        handler
+handler = \err -> log "other" err
+"#;
+    with_indexed_files(&[("Demo.roc", source)], |server| {
+        let job = navigation_answers(server, &json!({"path":"Demo.roc","line":3,"column":1}));
+        let calls = job[5].1["matches"].as_array().expect("outgoing calls");
+        let lines: Vec<_> = calls.iter().map(|c| &c["call_line"]).collect();
+        assert_eq!(lines, [&json!(4), &json!(6)]);
     });
 }
 

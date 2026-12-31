@@ -383,17 +383,14 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 }
             }
             for name in branch_callees {
-                if name.k() == Kind::TypeVariable {
+                let Some(module) = name.parent().and_then(|path| path.part(Kind::Module)) else {
                     let target = self
-                        .tuple_callee(name)
+                        .recovered_callee(name)
                         .map_or(Mention::Open, Mention::Refer);
                     self.say(at(name), target);
                     continue;
-                }
-                // An explicit module export is independent of the missing lexical scope.
-                let Some(module) = name.parent().and_then(|path| path.part(Kind::Module)) else {
-                    continue;
                 };
+                // An explicit module export is independent of the missing lexical scope.
                 let question = Question::DottedValue {
                     file: self.file,
                     path: vec![self.name(module), self.name(name)],
@@ -602,12 +599,14 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         .then_some(Id::Key(key))
     }
 
-    /// The field was attached to a *later* declaration. Check the caller's
-    /// source instead, including any dropped parameters, locals and pattern.
-    fn tuple_callee(&self, name: Node<'t>) -> Option<Id> {
+    /// A recovered call can escape its enclosing declaration. Check the caller's
+    /// source for dropped parameters, locals and patterns before linking it.
+    fn recovered_callee(&self, name: Node<'t>) -> Option<Id> {
         let prefix = self.value_prefix(name.start_byte())?;
         let written = name.text(self.text);
-        if words(prefix).any(|(_, word)| word == written) {
+        if words(prefix).any(|(_, word)| word == written)
+            && (name.k() == Kind::TypeVariable || self.legacy_binding_before(at(name)))
+        {
             return None;
         }
         let Answer::Value(ValueAnswer::Declared { key, .. }) =
@@ -1578,6 +1577,18 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     }
 
     fn legacy_shadowed(&self, key: Key, name: Name, site: At) -> bool {
+        // In `main =` followed by `local = ...`, the parser may take `local`
+        // as the entire result of main and leave the assignment in an error.
+        if let Some(rhs) = self.text[site.1 as usize..]
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix('=')
+            && !rhs.starts_with(['=', '>'])
+            && let Some((_, indent)) = self.text[..site.0 as usize].rsplit_once('\n')
+            && !indent.is_empty()
+            && indent.trim().is_empty()
+        {
+            return true;
+        }
         // The last parameter may parse as a bare variable before `->`.
         // Neither it nor its uses may fall through to a file declaration.
         if let Some(prefix) = self.split_prefix(site.1 as usize)
@@ -1586,9 +1597,10 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         {
             return true;
         }
-        if !self.wildcard_keys.contains(&key) {
-            return false;
-        }
+        self.wildcard_keys.contains(&key) && self.legacy_binding_before(site)
+    }
+
+    fn legacy_binding_before(&self, site: At) -> bool {
         // Split arms look like file expressions. Check enclosing bindings up to
         // the file declaration, skipping deeper blocks and earlier sibling arms.
         let name = &self.text[crate::range(site)];

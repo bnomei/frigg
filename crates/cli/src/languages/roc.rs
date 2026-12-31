@@ -41,15 +41,10 @@ pub(crate) fn legacy_roc_backpass(line: &str) -> Option<&str> {
     .then(|| right.trim_start_matches([' ', '\t']))
 }
 
-/// Recovery can end a value before its lambda body, callback or backpass chain.
+/// Recovery can end a value at the first word of its indented body.
 /// Include its indented continuation, but never the following top-level value.
 /// Return true only if the value itself is a lambda, not a call taking one.
-pub(crate) fn extend_roc_lambda(
-    source: &str,
-    name: &str,
-    span: &mut SourceSpan,
-    backpasses: bool,
-) -> bool {
+pub(crate) fn extend_roc_value(source: &str, name: &str, span: &mut SourceSpan) -> bool {
     if span.start_column != 1 {
         return false;
     }
@@ -62,8 +57,7 @@ pub(crate) fn extend_roc_lambda(
     let direct = lambda(body);
     let next = lines.next().unwrap_or_default();
     let next_lambda = next.starts_with([' ', '\t']) && lambda(next);
-    let backpass = body.trim().is_empty() && (backpasses || legacy_roc_backpass(next).is_some());
-    if left.trim_end() != name || !(direct || next_lambda || backpass) {
+    if left.trim_end() != name || !(direct || next_lambda || body.trim().is_empty()) {
         return false;
     }
     let mut start = span.start_byte;
