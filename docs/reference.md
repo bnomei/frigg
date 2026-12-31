@@ -711,11 +711,13 @@ Useful SCIP starting points:
 
 ### Rattle
 
-Use `rattle` or `rt` to filter `.rt` files. `search_symbol` accepts qualified names such as `ledger::Book::post`. Navigation follows program modules, imports, aliases and local scopes. Across crates, Frigg reads literal `rattle_library` and `rattle_binary` targets and local dependency labels from `BUILD.bazel` or `BUILD`. It never runs Bazel. Computed dependencies and ambiguous imports can leave a name unresolved.
+Use `rattle` or `rt` to filter `.rt` files. `search_symbol` accepts qualified names such as `ledger::Book::post`. Navigation follows program modules, imports, aliases and local scopes.
+
+Across crates, Frigg reads literal `rattle_library` and `rattle_binary` targets and local dependency labels from `BUILD.bazel` or `BUILD`. For rules loaded from `//bazel:rules.bzl`, it follows the default `//library/core` dependency unless a library sets `uses_core = False`. Frigg never runs Bazel. Computed dependencies and ambiguous imports can leave a name unresolved.
 
 If a module is a symlink, Frigg resolves its children relative to the link and indexes the source once. The link and its target must both pass the repository’s filters, and the target must be an indexed `.rt` file inside the repository.
 
-`find_references` includes direct parameter reads in `requires`, `ensures`, `total_if`, `panics_only_if`, `canceled` and `always io`. A binding in the function body can shadow the parameter without taking ownership of those reads. When a proof introduces a scope Frigg cannot resolve, the parameter’s references can be partial. Use `search_text` to check the proof. Frigg neither checks proofs nor indexes standalone AnTT symbols.
+`find_references` includes direct parameter reads in `requires`, `ensures`, `total_if`, `panics_only_if`, `canceled` and `always io`. In `(text : List ℕ) × Valid extension text`, `text` is a proof variable and `extension` can refer to a function parameter. A binding in the function body cannot take ownership of those reads. When a proof introduces a scope Frigg cannot resolve, the parameter’s references can be partial. Use `search_text` to check the proof. Frigg neither checks proofs nor indexes standalone AnTT symbols.
 
 Use `inspect_syntax_tree` to see the boundary between a contract and executable code. For example, `search_structural` with `language: "rattle"` and `(contract_clause body: (proof_block) @condition)` finds the proof blocks of contracts. `(prove_statement) @proof` finds inline proofs. `(call_expression) @call` finds program calls without treating proof text as calls.
 

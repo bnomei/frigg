@@ -51,8 +51,9 @@ pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
         let Some(tree) = parser.parse(text.as_ref()) else {
             continue;
         };
+        let mut local_rules = BTreeSet::new();
         for statement in tree.root_node().named_children() {
-            if let Some((root, rule)) = rule(dir, text, statement)
+            if let Some((root, rule)) = read_statement(dir, text, statement, &mut local_rules)
                 && paths.contains(root.as_str())
             {
                 // A single file can have several build variants. Only use edges
@@ -156,16 +157,21 @@ pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
     workspace
 }
 
-fn rule<'a>(directory: &'a str, text: &'a str, statement: Node<'_>) -> Option<(String, Rule<'a>)> {
+fn read_statement<'a>(
+    directory: &'a str,
+    text: &'a str,
+    statement: Node<'_>,
+    local_rules: &mut BTreeSet<&'a str>,
+) -> Option<(String, Rule<'a>)> {
     if statement.kind() != "expression_statement" || statement.has_error() {
         return None;
     }
     let call = statement.named_children().next()?;
-    let library = match text.get(call.child_by_field_name("function")?.byte_range())? {
-        "rattle_library" => true,
-        "rattle_binary" => false,
-        _ => return None,
-    };
+    let function = text.get(call.child_by_field_name("function")?.byte_range())?;
+    let mut args = call
+        .child_by_field_name("arguments")?
+        .named_children()
+        .filter(|arg| !arg.is_extra());
     let literal = |node: Node<'_>| {
         let value = text.get(node.byte_range())?;
         if node.kind() != "string" || !value.starts_with(['\'', '"']) || value.len() < 2 {
@@ -174,23 +180,46 @@ fn rule<'a>(directory: &'a str, text: &'a str, statement: Node<'_>) -> Option<(S
         let value = value.get(1..value.len() - 1)?;
         (!value.contains(['\'', '"', '\\'])).then_some(value)
     };
+    let library = match function {
+        "load" => {
+            // Label("//library/core") in the macro belongs to the defining repository.
+            if literal(args.next()?) == Some("//bazel:rules.bzl") {
+                local_rules.extend(args.filter_map(literal));
+            }
+            return None;
+        }
+        "rattle_library" => true,
+        "rattle_binary" => false,
+        _ => return None,
+    };
+    let mut uses_core = local_rules.contains(function);
     let mut name = None;
     let mut root = if library { "src/lib.rt" } else { "src/main.rt" };
     let mut deps = Vec::new();
-    for arg in call
-        .child_by_field_name("arguments")?
-        .named_children()
-        .filter(|arg| !arg.is_extra())
-    {
+    for arg in args {
         let value = arg.child_by_field_name("value")?;
         match text.get(arg.child_by_field_name("name")?.byte_range())? {
             "name" => name = literal(value)?.split('.').next(),
             "root" => root = literal(value)?,
+            "uses_core" => uses_core &= library && value.kind() == "true",
             "deps" | "test_deps" if value.kind() == "list" => {
-                deps.extend(value.named_children().filter_map(literal));
+                for item in value.named_children().filter(|item| !item.is_extra()) {
+                    match literal(item) {
+                        Some(label) if label.starts_with("//") || label.starts_with(':') => {
+                            deps.push(label)
+                        }
+                        // An unknown dependency may also be named `core`.
+                        _ => uses_core = false,
+                    }
+                }
             }
+            "deps" | "test_deps" => uses_core = false,
             _ => {}
         }
+    }
+    // Apply the rule default before intersecting variants and resolving label conflicts.
+    if uses_core {
+        deps.push("//library/core");
     }
     Some((
         join(directory, root),

@@ -223,6 +223,60 @@ fn clause_labels_projections_binders_and_comments_are_not_parameter_reads() {
 }
 
 #[test]
+fn dependent_products_read_outer_arguments_but_not_proof_names_or_fields() {
+    let source = "fn gives() {}
+fn edit(extension: u8, now: u8, text: u8)
+    ensures edits { (text : List ℕ) × gives(extension) text × specs.now text }
+    panics_only_if {
+        ((text : List ℕ) × S-AsOsStr.gives extension text × ¬ (Lacks 47 text))
+        ⊎ allows (record { now = extension }) panic
+        ⊎ drops extension text
+    }
+{ (extension, now, text); }";
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let body = references(&index, "lib.rt", 8);
+    assert_eq!(body.len(), 3);
+    for line in [2, 4, 5] {
+        assert_eq!(references(&index, "lib.rt", line), [body[0]]);
+    }
+    assert_eq!(references(&index, "lib.rt", 6), [body[0], body[2]]);
+    // No partial-coverage marker on the parameters.
+    assert!(
+        references(&index, "lib.rt", 1)
+            .iter()
+            .all(|s| !s.starts_with(OPEN_PREFIX))
+    );
+}
+
+#[test]
+fn product_binders_shadow_only_later_components_of_the_same_sequence() {
+    let source = "fn check(x: u8, y: u8)
+    ensures { (x : Sized x) × (y : Sized x) × Holds x y → Check x y }
+    requires { (λ y. («x» : ℕ) × P x y → Q x y) y }
+    requires { (x : ℕ) → P x y }
+    requires { (i : ℕ) × let z = x in P z y }
+    requires { (i : ) × P x y }
+    requires { P x y × (i : ℕ) × }
+    requires { (i : ℕ) × P x ⊎ Q y }
+    requires { record { field : Pair x y } }
+    requires { P (i : ℕ) × Q x y }
+{ (x, y); }";
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let body = references(&index, "lib.rt", 10);
+    assert_eq!(body.len(), 2);
+    assert_eq!(references(&index, "lib.rt", 1), [body[0], body[0], body[1]]);
+    assert_eq!(references(&index, "lib.rt", 2), body);
+    for line in 3..=9 {
+        assert_eq!(
+            references(&index, "lib.rt", line),
+            ["frigg open rattle . x.", "frigg open rattle . y."]
+        );
+    }
+}
+
+#[test]
 fn possible_contract_reads_stay_open_without_proof_scope_or_a_unique_parameter() {
     let source = "fn pick(x: u8, y: u8)
     requires { let value = x in value < y }
@@ -372,6 +426,84 @@ fn only_explicit_local_bazel_edges_connect_crates() {
     let separate = run(&Rattle, &files, Some(&linked));
     assert!(references(&separate, path, 1)[0].starts_with(OPEN_PREFIX));
     assert_eq!(separate.documents, run(&Rattle, &files, None).documents);
+}
+
+#[test]
+fn local_rattle_rules_supply_core_for_qualified_calls_through_reexports() {
+    let build = "nested/alloc/BUILD.bazel";
+    let caller = "nested/alloc/src/vec/drain.rt";
+    let slice = "nested/library/core/src/slice.rt";
+    let rules = "//bazel:rules.bzl";
+    let library = |from: &str, name: &str, options: &str| {
+        format!("load('{from}', 'rattle_library')\nrattle_library(name = '{name}', {options})")
+    };
+    let source = "use core::slice;\nfn cut(range: u8) {\nlet range = slice::range(range);\n}";
+    let mut files = Texts::from([
+        ("nested/MODULE.bazel".into(), "module(name = 'demo')".into()),
+        (
+            "nested/library/core/BUILD.bazel".into(),
+            library(rules, "core", "uses_core = False"),
+        ),
+        (
+            "nested/library/core/src/lib.rt".into(),
+            "pub mod slice;".into(),
+        ),
+        (slice.into(), "mod parts; pub use parts::{range};".into()),
+        (
+            frigg_scip_rattle::source_link("nested/library/core/src/slice/parts.rt"),
+            "shared/parts.rt".into(),
+        ),
+        (
+            "shared/parts.rt".into(),
+            "pub fn range(n: u8) -> u8 { n }".into(),
+        ),
+        (build.into(), library(rules, "alloc", "")),
+        ("nested/alloc/src/lib.rt".into(), "mod vec;".into()),
+        (
+            frigg_scip_rattle::source_link("nested/alloc/src/vec.rt"),
+            "shared/vec.rt".into(),
+        ),
+        ("shared/vec.rt".into(), "mod drain;".into()),
+        (caller.into(), source.into()),
+        ("nested/alloc/src/loose.rt".into(), source.into()),
+    ]);
+    let linked = run(&Rattle, &files, None);
+    let range = "frigg rattle core . lib/slice/parts/range().";
+    assert_eq!(references(&linked, slice, 0).last(), Some(&range));
+    let calls = references(&linked, caller, 2);
+    assert_eq!(calls[..2], ["frigg rattle core . lib/slice/", range]);
+    assert!(calls[2].starts_with("local "));
+    let open = "frigg open rattle . range.";
+    assert_eq!(references(&linked, "nested/alloc/src/loose.rt", 2)[1], open);
+
+    for (from, options, expected) in [
+        (rules, "uses_core = True", range),
+        (rules, "uses_core = False", open),
+        (rules, "uses_core = False, deps = ['//library/core']", range),
+        (rules, "uses_core = flag()", open),
+        (rules, "deps = ['//other:core']", open),
+        (rules, "deps = computed()", open),
+        ("@rattle//bazel:rules.bzl", "", open),
+    ] {
+        files.insert(build.into(), library(from, "alloc", options));
+        let edited = run(&Rattle, &files, Some(&linked));
+        assert_eq!(
+            references(&edited, caller, 2)[1],
+            expected,
+            "{from} {options}"
+        );
+        assert_eq!(edited.documents, run(&Rattle, &files, None).documents);
+    }
+
+    files.insert(build.into(), library(rules, "alloc", ""));
+    files.insert(
+        slice.into(),
+        "mod parts; mod other { pub fn range() {} } pub use parts::range; pub use other::range;"
+            .into(),
+    );
+    let ambiguous = run(&Rattle, &files, Some(&linked));
+    assert_eq!(references(&ambiguous, caller, 2)[..2], [calls[0], open]);
+    assert_eq!(ambiguous.documents, run(&Rattle, &files, None).documents);
 }
 
 #[test]

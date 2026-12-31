@@ -125,6 +125,17 @@ impl Body<'_, '_> {
     }
 }
 
+#[derive(Default)]
+struct Group<'a> {
+    open: &'a str,
+    /// Number of shadows to retain when leaving the group.
+    outer: usize,
+    /// A product ends at `→`, but a surrounding lambda does not.
+    product: Option<usize>,
+    /// A possible `(name : type)` does not bind inside its own type.
+    typed: Option<&'a str>,
+}
+
 /// Only recognize simple binder lists and their lexical extent. If a clause
 /// needs proof-specific scope rules, keep possible argument reads open instead.
 fn reads(
@@ -137,33 +148,77 @@ fn reads(
     let start = out.len();
     let mut words = words(text).peekable();
     let mut groups = Vec::new();
+    let mut group = Group::default();
     let mut binding = None;
     let mut shadowed = FxHashSet::default();
     let mut bindings = Vec::new();
     let mut field = false;
+    let mut previous = "";
+    let mut product_head = false;
+    let starts_name =
+        |s: &str| s.starts_with(|c: char| matches!(c, '_' | '«') || c.is_alphabetic());
     while let Some((at, word)) = words.next() {
+        let after = std::mem::replace(&mut previous, word);
+        let first = std::mem::take(&mut product_head);
         let qualified = std::mem::take(&mut field);
         let binder = binding == Some(groups.len());
         match word {
-            "λ" | "∀" | "∃" => binding = Some(groups.len()),
+            "λ" | "∀" | "∃" => {
+                group.product = None;
+                binding = Some(groups.len());
+            }
             "." | "," if binder => binding = None,
             "." | "::" => field = true,
             "(" | "[" | "{" | "⦃" => {
                 certain &= !binder;
-                groups.push(word);
+                // Only at the start of a component, not after an operand or projection.
+                product_head = word == "("
+                    && !qualified
+                    && matches!(after, "" | "(" | "[" | "×" | "→" | "=" | "," | ".");
+                groups.push(group);
+                group = Group {
+                    open: word,
+                    outer: bindings.len(),
+                    ..Group::default()
+                };
             }
-            ")" | "]" | "}" | "⦄" | "," | ";" => {
-                while let Some(&(depth, name)) = bindings.last()
-                    && depth == groups.len()
-                {
+            "×" if group.product.is_some() => {
+                certain &= !matches!(
+                    words.peek(),
+                    None | Some((_, ")" | "]" | "}" | "⦄" | "," | ";" | "×" | "→"))
+                );
+            }
+            ")" | "]" | "}" | "⦄" | "," | ";" | "→" | "⊎" => {
+                let product = group.product.take();
+                let keep = if matches!(word, "→" | "⊎") {
+                    // AnTT requires parentheses around a dependent product beside `⊎`.
+                    certain &= word == "→" || product.is_none();
+                    product.unwrap_or(bindings.len())
+                } else {
+                    group.outer
+                };
+                for name in bindings.drain(keep..) {
                     shadowed.remove(name);
-                    bindings.pop();
                 }
-                if !matches!(word, "," | ";") {
-                    certain &= matches!(
-                        (groups.pop(), word),
-                        (Some("("), ")") | (Some("["), "]") | (Some("{"), "}") | (Some("⦃"), "⦄")
-                    );
+                if matches!(word, "," | ";" | "→" | "⊎") {
+                    certain &= group.typed.is_none();
+                    continue;
+                }
+                certain &= matches!(
+                    (group.open, word),
+                    ("(", ")") | ("[", "]") | ("{", "}") | ("⦃", "⦄")
+                );
+                let typed = group.typed;
+                group = groups.pop().unwrap_or_default();
+                if let Some(name) = typed {
+                    certain &= matches!(words.peek(), Some((_, "×")));
+                    if !certain {
+                        continue;
+                    }
+                    group.product.get_or_insert(bindings.len());
+                    if parameter(name).is_some() && shadowed.insert(name) {
+                        bindings.push(name);
+                    }
                 }
             }
             "let" | "elim" | "do" | "where" | "coe" | "hcom" | "com" | "fcoe" | "tcoe"
@@ -175,6 +230,13 @@ fn reads(
                     Some(name) => (at + '«'.len_utf8(), name),
                     None => (at, word),
                 };
+                if first && starts_name(word) && words.next_if(|&(_, w)| w == ":").is_some() {
+                    certain &= words
+                        .peek()
+                        .is_some_and(|&(_, ty)| ty == "(" || starts_name(ty));
+                    group.typed = Some(word);
+                    continue;
+                }
                 if shadowed.contains(word) {
                     continue;
                 }
@@ -183,7 +245,7 @@ fn reads(
                 };
                 if binder {
                     shadowed.insert(word);
-                    bindings.push((groups.len(), word));
+                    bindings.push(word);
                 } else if !matches!(words.peek(), Some((_, "=" | ":" | "↦" | "←"))) {
                     let start = base + at as u32;
                     let end = start + word.len() as u32;
