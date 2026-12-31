@@ -341,6 +341,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         );
         let mut steps = Vec::new();
         let mut block_uses = Vec::new();
+        let mut escaped = Vec::new();
         self.is_legacy = legacy.is_some();
         self.collect(root, [].into(), &mut steps);
         if let Some(mut legacy) = legacy
@@ -431,6 +432,13 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.say(site, id.map_or(Mention::Open, Mention::Refer));
                     self.legacy_locals.insert(site);
                 }
+            }
+            // A split `when` has file-level subject and arm nodes. Reserve
+            // proven uses before a module namesake can claim them, but keep
+            // the lexical reader's ID for the binding inside the block.
+            if self.budget.spend(2 * legacy.escaped.len()) {
+                escaped = legacy.escaped;
+                escaped.retain(|(site, _)| self.legacy_locals.insert(*site));
             }
             for site in legacy.open {
                 if self.legacy_locals.insert(site) {
@@ -553,6 +561,13 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 || root.has_error() && self.text.contains(['(', '{', '|', '&']))
         {
             self.legacy_calls(root);
+        }
+        for (site, name) in escaped {
+            let target = match self.idents.get(&name.0) {
+                Some(&id @ Id::Local(_)) => Mention::Refer(id),
+                _ => Mention::Open,
+            };
+            self.say(site, target);
         }
         // The lexical reader has now assigned IDs even to bindings whose
         // uses escaped the parsed block. Never replace a resolved reference.

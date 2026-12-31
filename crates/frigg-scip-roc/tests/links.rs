@@ -2556,6 +2556,79 @@ outside = (next, x, wanted)
 }
 
 #[test]
+fn split_legacy_when_subjects_and_arm_results_use_the_preceding_local() {
+    let path = "Case.roc";
+    let code = r#"interface Case exposes [take] imports []
+take = \state ->
+    (key, more) = split state check
+    if key == "" then
+        Err (Empty state)
+    else
+        first = skip more
+        # when read first is
+        when read first 'x' is
+            Hit next ->
+                second = skip next
+
+                when read second 'y' is
+                    Hit start ->
+                        Ok start
+                    Miss _ ->
+                        (value, rest) = parse second \c -> c != ' '
+                        Ok ((key, value), rest)
+            Miss _ ->
+                Ok ((key, ""), first, second)
+outside = (first, second)
+"#;
+    let run = resolve(&[(path, code)]);
+    // The block stops at `when`; the inner assignment is split at `=`.
+    // Neither local escapes, and the tuple in the inner arm keeps its own ID.
+    assert_eq!(names(&run, path, 8..=9), "9: ?when 7:8");
+    assert_eq!(names(&run, path, 13..=13), "13: 11:16");
+    assert_eq!(names(&run, path, 17..=18), "17: 11:16\n18: 17:25 17:32");
+    assert_eq!(names(&run, path, 20..), "20: 7:8");
+
+    let globals = format!("{code}first = 0\nsecond = 0\n");
+    let run = resolve(&[(path, &globals)]);
+    assert_eq!(names(&run, path, 9..=9), "9: ?when 7:8");
+    assert_eq!(names(&run, path, 17..=17), "17: 11:16");
+    assert_eq!(
+        names(&run, path, 20..),
+        "20: 7:8 Case/second.\n21: Case/first. Case/second."
+    );
+    let shadow = globals.replace("Miss _", "Miss first");
+    let run = resolve(&[(path, &shadow)]);
+    assert_eq!(names(&run, path, 20..=20), "20: ?first Case/second.");
+
+    for changed in [
+        code.replace("first, second)", "obj.first, second)"),
+        code.replace("first, second)", "\"first\", second)"),
+        code.replace("first, second)", "first, second) as item -> item"),
+        code.replace(
+            "                Ok ((key, \"\"",
+            "            Ok ((key, \"\"",
+        ),
+        code.replace(
+            "Ok ((key, \"\"",
+            "first = other\n                Ok ((key, \"\"",
+        ),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 19..);
+        assert!(!refs.contains(" 7:8") && !refs.contains(" 11:16"), "{refs}");
+    }
+    for changed in [
+        code.replace("Miss _", "Miss second"),
+        code.replace("parse second", "parse obj.second"),
+        code.replace("parse second \\c", "parse input \\second"),
+        code.replace("parse second", "parse other # second"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 16..).contains(" 11:16"));
+    }
+}
+
+#[test]
 fn legacy_split_tuple_bindings_belong_to_their_own_arm() {
     let path = "Steps.roc";
     let code = r#"interface Steps exposes [take] imports []

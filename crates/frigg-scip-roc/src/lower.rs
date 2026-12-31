@@ -194,6 +194,7 @@ fn recover_explicit_backpass(root: Node<'_>, text: &str) -> Option<Tree> {
 /// Sites without a usable syntax node. Only the file declarations go into facts.
 pub(crate) struct Legacy {
     pub locals: Vec<BranchLocal>,
+    pub escaped: Vec<(At, At)>,
     pub open: Vec<At>,
     pub annotations: Vec<(At, u32)>,
     pub wildcards: Vec<(At, u32)>,
@@ -258,7 +259,9 @@ pub(crate) fn declare_tree(
         });
     }
     let mut open = Vec::new();
-    let legacy = (recovered != 0).then(|| branch_locals(text, root, budget, &mut open));
+    let mut escaped = Vec::new();
+    let legacy =
+        (recovered != 0).then(|| branch_locals(text, root, budget, &mut open, &mut escaped));
     if let Some(locals) = &legacy
         && !locals.is_empty()
         && budget.spend(facts.items.len() + locals.len())
@@ -290,6 +293,7 @@ pub(crate) fn declare_tree(
         }
         Legacy {
             locals,
+            escaped,
             open,
             annotations,
             wildcards,
@@ -2380,6 +2384,178 @@ pub(crate) struct BranchLocal {
     pub uses: Vec<At>,
 }
 
+/// `x = f a` followed by `when g x ... is` can leave the block ending at
+/// `when`, or split the first assignment of an arm into `arg -> x` and `=`.
+/// Only the latter needs a new binding. The subject and arms are file siblings.
+fn split_when_local<'t>(
+    text: &str,
+    part: Node<'t>,
+    mut rest: frigg_syntax::Children<'t>,
+    budget: &Budget,
+    open: &mut Vec<At>,
+) -> Option<(BranchLocal, bool)> {
+    let (name, when, lost) = if let Some(branch) = part.part(Kind::If) {
+        let arm = branch.part(Kind::Else)?;
+        let mut block = arm.part(Kind::Block)?.parts();
+        let binding = block.next()?;
+        let when = block.next()?;
+        if binding.k() != Kind::Value
+            || binding.start_position().column <= arm.start_position().column
+            || when.k() != Kind::Variable
+            || when.end_byte() != part.end_byte()
+            || block.next().is_some()
+        {
+            return None;
+        }
+        binding_call(text, binding.start_byte(), binding.end_byte(), budget)?;
+        (single_name(binding)?, when, false)
+    } else {
+        let (arg, name) = split_arrow(part, text)?;
+        let equal = rest.next()?;
+        let pos = name.start_position();
+        let head = text.get(arg.start_byte() - arg.start_position().column..name.start_byte())?;
+        if arg.k() != Kind::Variable
+            || name.k() != Kind::Variable
+            || !budget.spend(head.len())
+            || !head.trim_start().starts_with(char::is_uppercase)
+            || head.contains('|')
+            || words(head).any(|(_, word)| word == name.text(text))
+            || pos.row != arg.end_position().row + 1
+            || !equal.is_error()
+            || equal.text(text) != "="
+            || equal.start_position().row != pos.row
+            || branch_local(text, equal, budget)?.name != at(name)
+        {
+            return None;
+        }
+        let when = rest.by_ref().take_while(|_| budget.spend(1)).find(|node| {
+            node.start_position().row > pos.row
+                && !matches!(node.k(), Kind::LineComment | Kind::DocComment)
+        })?;
+        (name, when.part(Kind::Variable)?, true)
+    };
+    let word = name.text(text);
+    let pos = when.start_position();
+    let gap = text.get(name.start_byte()..when.start_byte())?;
+    if !budget.spend(gap.len())
+        || !simple_name(word)
+        || when.text(text) != "when"
+        || pos.column != name.start_position().column
+        || pos.row <= name.start_position().row
+        || gap
+            .lines()
+            .skip(1)
+            .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+    {
+        return None;
+    }
+    let mut uses = Vec::new();
+    let mut previous = when;
+    let mut rest = rest
+        .take_while(|_| budget.spend(1))
+        .filter(|node| !matches!(node.k(), Kind::LineComment | Kind::DocComment))
+        .peekable();
+    while previous.text(text) != "is" {
+        let item = rest.next()?;
+        let gap = text.get(previous.end_byte()..item.start_byte())?;
+        if !budget.spend(gap.len() + item.byte_range().len())
+            || item.k() != Kind::Body
+            || item.has_error()
+            || item.end_position().row != pos.row
+            || gap.is_empty()
+            || !gap.trim().is_empty()
+            || !matches!(item.parts().next()?.k(), Kind::Variable | Kind::Const)
+        {
+            return None;
+        }
+        if item.text(text) == word {
+            uses.push(at(item));
+        }
+        previous = item;
+    }
+    let first = rest.peek()?.start_position();
+    if uses.is_empty() || first.column <= pos.column || first.row <= pos.row {
+        return None;
+    }
+    // Only the first expression of an aligned, unshadowed arm. Reparse
+    // through the last argument before a callback, never its parameters.
+    for tag in rest {
+        if tag.start_position().column > first.column {
+            continue;
+        }
+        if tag.start_position().column < first.column
+            || tag.k() != Kind::Body
+            || tag.part(Kind::TagValue).is_none()
+        {
+            break;
+        }
+        let mut lines = text[tag.start_byte()..].split_inclusive('\n');
+        let (Some(head), Some(line)) = (lines.next(), lines.next()) else {
+            break;
+        };
+        if !budget.spend(head.len() + line.len() + first.column)
+            || !text[tag.start_byte() - first.column..tag.start_byte()]
+                .trim()
+                .is_empty()
+            || !head.trim_end().ends_with(" ->")
+            || head.contains(['#', '|', '\\', '"', '\''])
+        {
+            break;
+        }
+        let code = line.trim_start();
+        let depth = line.len() - code.len();
+        let call = code.split_once(" \\").map_or(code, |(before, _)| before);
+        if depth <= first.column
+            || call.contains(['|', '\\'])
+            || call.contains("->")
+            || call.contains("<-")
+            || !words(call).any(|(_, name)| name == word)
+        {
+            continue;
+        }
+        let Some(tree) = parse(call) else { continue };
+        let root = tree.root_node();
+        if root.k() != Kind::File || root.has_error() || !budget.spend(root.descendants().len()) {
+            continue;
+        }
+        let start = tag.start_byte() + head.len() + depth;
+        let shadow = words(head).any(|(_, name)| name == word);
+        let mut items = root.children().peekable();
+        if let Some(binding) = items.next_if(|node| node.k() == Kind::Value)
+            && binding.field("body")?.part(Kind::Variable).is_none()
+        {
+            continue;
+        }
+        for item in items.take_while(|node| node.k() == Kind::Body) {
+            let value = item.parts().next()?;
+            if !matches!(value.k(), Kind::Tuple | Kind::Variable | Kind::TagValue) {
+                break;
+            }
+            for arg in std::iter::once(value).chain(value.fields("expr")) {
+                if arg.k() == Kind::Variable && arg.text(call) == word {
+                    let site = (
+                        (start + arg.start_byte()) as u32,
+                        (start + arg.end_byte()) as u32,
+                    );
+                    if shadow {
+                        open.push(site);
+                    } else {
+                        uses.push(site);
+                    }
+                }
+            }
+        }
+    }
+    Some((
+        BranchLocal {
+            name: at(name),
+            kind: SymbolKind::Variable,
+            uses,
+        },
+        lost,
+    ))
+}
+
 /// A legacy `else` can end inside a record initializer or tuple callback.
 /// Follow aligned statements, keeping the lexical reader's original bindings.
 pub(crate) fn block_results(
@@ -2948,6 +3124,7 @@ fn branch_locals(
     root: Node<'_>,
     budget: &Budget,
     open: &mut Vec<At>,
+    escaped: &mut Vec<(At, At)>,
 ) -> Vec<BranchLocal> {
     let mut locals = Vec::new();
     callback_locals(text, root, budget, &mut locals);
@@ -2999,6 +3176,14 @@ fn branch_locals(
         } else if part.k() == Kind::Body && part.text(text) == "is" {
             if let Some(bindings) = tagged_arms(text, part, parts.clone(), budget) {
                 locals.extend(bindings);
+            }
+        } else if part.k() == Kind::Body
+            && let Some((local, lost)) = split_when_local(text, part, parts.clone(), budget, open)
+        {
+            if lost {
+                locals.push(local);
+            } else {
+                escaped.extend(local.uses.into_iter().map(|site| (site, local.name)));
             }
         } else if let Some(bindings) = branch_tuple(text, part, parts.clone(), budget) {
             locals.extend(bindings);
