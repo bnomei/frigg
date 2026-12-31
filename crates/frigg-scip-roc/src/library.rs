@@ -7,7 +7,14 @@ use rustc_hash::FxHashSet;
 /// Synthetic path for the built-in module.
 pub(crate) const PLACE: &str = "$builtin/Builtin.roc";
 
-pub(crate) const FILES: &[(&str, &str)] = &[(PLACE, include_str!("library.roc"))];
+// The legacy Result spelling must unify with the Try expected by `?`.
+pub(crate) const FILES: &[(&str, &str)] = &[(
+    PLACE,
+    concat!(
+        include_str!("library.roc"),
+        "\nResult(ok, err) : Try(ok, err)\n"
+    ),
+)];
 
 /// Top-level declarations unavailable under their own names in user code.
 pub(crate) const HIDDEN: &[&str] = &[

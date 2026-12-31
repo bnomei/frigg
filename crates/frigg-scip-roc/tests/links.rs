@@ -4225,6 +4225,50 @@ name = "outer"
 }
 
 #[test]
+fn legacy_result_payloads_link_shorthand_values_to_the_correct_record() {
+    let path = "Task.roc";
+    let code = r#"module [finish, fail]
+Output : { style : Str, id : U64 }
+Problem : { style : Str, id : U64 }
+finish : Output -> Result Output Problem
+finish = |input|
+    { style, id } = input
+    check(id)?
+    Ok({ style, id })
+fail : Str, U64 -> Result Output Problem
+fail = |style, id| Err({ style, id })
+check : U64 -> Result {} Problem
+check = |_| Ok({})
+mapped : Result Problem Problem -> Result Output Problem
+mapped = |input| Result.map_ok(input, |{ style, id }| { style, id })
+read = |input|
+    { style, id } = mapped(input)?
+    Ok(style)
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 8..=8),
+        "8: Task/Output#style. 6:6 Task/Output#id. 6:13"
+    );
+    assert_eq!(
+        names(&run, path, 10..=10),
+        "10: Task/Problem#style. 10:8 Task/Problem#id. 10:15"
+    );
+    assert_eq!(
+        names(&run, path, 14..=14),
+        "14: 14:10 Task/Problem#style. Task/Problem#id. Task/Output#style. 14:41 Task/Output#id. 14:48"
+    );
+    assert_eq!(
+        names(&run, path, 16..=16),
+        "16: Task/Output#style. Task/Output#id. Task/mapped(). 15:8"
+    );
+
+    let shadowed = format!("{code}Result(a, b) := [Other(a, b)]\n");
+    let run = resolve(&[(path, &shadowed)]);
+    assert_eq!(names(&run, path, 8..=8), "8: 6:6 6:13");
+}
+
+#[test]
 fn only_a_single_unqualified_argument_can_be_a_record_shorthand() {
     let run = resolve(&[(
         "M.roc",
