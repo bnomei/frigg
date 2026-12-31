@@ -4498,6 +4498,28 @@ run = |@Config(cfg)| cfg.parse({ text: "hello" }).value
 }
 
 #[test]
+fn an_inferred_callback_keeps_shorthand_fields_in_distinct_tag_payloads() {
+    let path = "Panel.roc";
+    let code = r#"module [make]
+Input : { label : Str }
+Event : [Mark { label : Str }, Note Str { label : Str }]
+Panel := { send : Input -> Event }
+make : Bool -> Panel
+make = |flag|
+    emit = |{ label }|
+        if flag then Mark({ label }) else Note(label, { label })
+    @Panel({ send: emit })
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 7..=8),
+        "\
+7: Panel/Input#label.
+8: 6:8 Panel/Event#Mark. Panel/Event#label. 7:14 Panel/Event#Note. 7:14 Panel/Event#label[1]. 7:14"
+    );
+}
+
+#[test]
 fn methods_fields_and_tags_belong_to_the_type_of_the_value() {
     let run = resolve(&[(
         "main.roc",

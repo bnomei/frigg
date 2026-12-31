@@ -994,17 +994,25 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     // ---- statements ----
 
     fn block(&mut self, node: Node<'t>, ty: &Ty) {
-        // An argument `{ name }` can also be a block returning a value. Only
-        // read it as a literal if the parameter has this field.
         if node.field_name() == Some("args")
             && let Some(name) = record_in_braces(node)
-            && let Some(Ty::Record(record)) = self.inside(&self.known(ty))
-            && record
-                .fields
-                .binary_search_by_key(&self.name(name), |field| field.name)
-                .is_ok()
         {
-            return self.record_of_one(name, ty);
+            // `{ name }` can also be a block. For an inferred tag payload keep
+            // the field constraint until the caller supplies the union type.
+            let shorthand = match self.inside(&self.known(ty)) {
+                Some(Ty::Record(record)) => record
+                    .fields
+                    .binary_search_by_key(&self.name(name), |field| field.name)
+                    .is_ok(),
+                Some(Ty::Open(_)) => node
+                    .parent()
+                    .and_then(|call| call.field("caller"))
+                    .is_some_and(|caller| caller.k() == Kind::TagValue),
+                _ => false,
+            };
+            if shorthand {
+                return self.record_of_one(name, ty);
+            }
         }
         if self.is_legacy && node.has_error() {
             // A broken record update can enclose several file declarations.
