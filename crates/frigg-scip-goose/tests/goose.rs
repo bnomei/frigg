@@ -681,6 +681,56 @@ fn main() {
 }
 
 #[test]
+fn generic_slice_comparisons_are_possible_only_for_matching_predicates() {
+    check(&[
+        (
+            "page.goose",
+            "namespace page;
+struct Proof { tail: u8[4] = [0; 4] }
+struct Basic {}
+fn agrees‹=basic›(r: Basic&, a: const u8[:], b: const u8[:]) -> bool { a == b }
+fn agrees(r: Basic&, a: i64, b: i64) -> bool { a == b }
+fn score(r: Basic&, a: const u8[:], b: const u8[:]) -> bool { a == b }
+fn verify<R>(reader: R&, proof: const Proof&, first: bool) -> bool {
+    var buf: u8[8] = [0; 8];
+    let head = if first { buf[..6] } else { buf[2..] };
+    reader.agrees‹basic+wide+?basic+?wide›(head[2..], proof.tail[..])
+}
+fn unused<R, T>(reader: R&, other: T) {
+    reader.agrees‹?›(0, 1);
+    reader.agrees‹?›(\"a\", other);
+    reader.score‹?›(\"a\", \"b\");
+}
+",
+        ),
+        (
+            "fast.goose",
+            "namespace fast;
+import page;
+struct Wide {}
+var wide = Wide {};
+fn agrees‹=wide›(r: Wide&, a: const u8[:], b: const u8[:]) -> bool { a == b }
+fn agrees(r: Wide&, a: i64, b: i64) -> bool { a == b }
+fn score(r: Wide&, a: const u8[:], b: const u8[:]) -> i64 { a.len - b.len }
+struct Other {}
+fn agrees(r: Other&, a: const i64[:], b: const i64[:]) -> bool { a == b }
+",
+        ),
+        (
+            "main.goose",
+            "import fast;
+fn main() {
+    var proof = page::Proof {};
+    var reader = page::Basic {};
+    print(page::verify(reader, proof, true), page::verify(fast::wide, proof, false));
+    print(reader.agrees‹basic›(\"a\", \"b\"), fast::wide.agrees‹wide›(\"a\", \"b\"));
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn an_unannotated_parameter_dispatches_across_visible_nominal_overloads() {
     check(&[
         (

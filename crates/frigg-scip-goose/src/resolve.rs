@@ -2110,16 +2110,18 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 _ => return None,
             }
             // Check the protocol only after overload selection (§7.1). Without
-            // a local named type, require a resultless callback sharing both a
-            // slice and a scalar. A name and scalar arguments alone are too weak.
+            // a local named type, accept a slice-and-scalar observer or a
+            // predicate comparing two slices of the same type, not scalars alone.
             let shared = &parameters[1..];
+            let is_slice = |p: &Parameter| matches!(&p.ty, Some(Type::List(list)) if list.kind == ListKind::Slice);
             let observer = signature.results.is_empty()
                 && shared.iter().any(|p| matches!(p.ty, Some(Type::Scalar(_))))
-                && shared.iter().any(
-                    |p| matches!(&p.ty, Some(Type::List(list)) if list.kind == ListKind::Slice),
-                );
+                && shared.iter().any(is_slice);
+            let comparison = signature.results == [Type::BOOL]
+                && matches!(shared, [a, b] if is_slice(a) && a.ty == b.ty);
             if !protocol_argument
                 && !observer
+                && !comparison
                 && !matches!(signature.results.as_slice(), [Type::Named(result)]
                     if !result.is_outside && result.namespace == own && result.arguments.is_empty())
             {
