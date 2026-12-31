@@ -386,6 +386,38 @@ fn length‹=length›(c: Clip&) -> i64 { c.samples‹samples› }
     ]);
 }
 
+#[test]
+fn a_partial_import_does_not_hide_qualified_enum_variants() {
+    check(&[
+        (
+            "adapter.goose",
+            "import cache;
+import plan;
+import helper‹?›;
+fn check(CacheHit‹=local›: Record) {
+    print(CacheHit‹local›.Invalid‹field›, db::CacheHit‹hit›.Invalid‹invalid›);
+    print(db::CacheAction‹action›.Expire‹expire›, db::CacheAction‹action›.Delete‹delete›);
+    print(sql::Plan.Invalid‹bad_plan›, sql::Plan.Expire‹expire_plan›);
+}
+struct Record { Invalid‹=field›: i64 }
+",
+        ),
+        (
+            "cache.goose",
+            "namespace db;
+enum CacheHit‹=hit› { Invalid‹=invalid› }
+enum CacheAction‹=action› { Delete‹=delete›, Expire‹=expire› }
+",
+        ),
+        (
+            "plan.goose",
+            "namespace sql; enum Plan { Invalid‹=bad_plan›, Expire‹=expire_plan› }\n",
+        ),
+        // Without a program root, the suffix match cannot resolve this import.
+        ("vendor/helper.goose", "fn helper() {}\n"),
+    ]);
+}
+
 /// The compiler skips unused generics.
 #[test]
 fn a_name_without_its_namespace_is_open() {

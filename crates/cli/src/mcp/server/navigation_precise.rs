@@ -422,14 +422,14 @@ impl FriggMcpServer {
     }
 
     // The graph accepts a cursor just past a name, including the `}` of `${s}`.
-    // An operator in `${v/10}` or a bracket in `decode<Vec<Item>>` is a separate token.
-    fn blood_operator_at(text: &str, column: usize) -> Option<&str> {
+    // Operators and argument delimiters belong to neither adjacent name.
+    fn blood_separator_at(text: &str, column: usize) -> Option<&str> {
         let rest = text.get(column.checked_sub(1)?..)?;
         if rest.starts_with("..") {
             return Some("..");
         }
         rest.get(..1)
-            .filter(|token| "+-*/%<>=!&|^~?".contains(*token))
+            .filter(|token| "+-*/%<>=!&|^~?()[],:;".contains(*token))
     }
 
     /// Preserve both meanings of shorthand such as `Server { port }`, field before variable.
@@ -462,7 +462,7 @@ impl FriggMcpServer {
             && let Ok(text) =
                 Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(path), line)
         {
-            if Self::blood_operator_at(&text, cursor).is_some() {
+            if Self::blood_separator_at(&text, cursor).is_some() {
                 return Vec::new();
             }
             // Direct cursors on `$name` and `${name}` use the same binding as text hits.
@@ -947,7 +947,7 @@ impl FriggMcpServer {
             && let Some(text) = source.line(line.checked_sub(1)?)
             && columns
                 .iter()
-                .any(|&col| Self::blood_operator_at(text, col).is_some())
+                .any(|&col| Self::blood_separator_at(text, col).is_some())
         {
             return None;
         }
@@ -1118,10 +1118,10 @@ impl FriggMcpServer {
             if let Some(found) = graph.open_name_at(&corpus.repository_id, &path, line, column) {
                 let source = OccurrenceSource::new(read_text(&corpus.root, &file)?, false);
                 if is_blood_path(&file)
-                    && let Some(operator) =
-                        Self::blood_operator_at(source.line(line.checked_sub(1)?)?, column)
+                    && let Some(separator) =
+                        Self::blood_separator_at(source.line(line.checked_sub(1)?)?, column)
                 {
-                    return Some(operator.to_owned());
+                    return Some(separator.to_owned());
                 }
                 return source.word_at(&found.range).map(str::to_owned);
             }

@@ -1833,11 +1833,31 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             within,
             name: Name::of(text),
         };
-        let is_enum = match self.view.ask(question)? {
-            Answer::Type(info) => matches!(&info.ty, Type::Named(named) if named.is_enum),
-            _ => true,
+        let qualified_enum = match self.view.ask(question)? {
+            Answer::Type(info) => {
+                if !matches!(&info.ty, Type::Named(named) if named.is_enum) {
+                    return None;
+                }
+                namespace.is_some() && !info.is_outside
+            }
+            _ => false,
         };
-        (is_enum && self.ask_variable(text, within).is_none()).then(|| self.type_name(node, &[]))
+        let shadowed = match self.ask_variable(text, within) {
+            None => false,
+            // An unresolved import can make every variable lookup unclear. A
+            // qualified enum cannot be shadowed from another namespace (§11.1).
+            Some(Answer::Unclear) if qualified_enum => self
+                .view
+                .ask(Question::Declared {
+                    file: self.file,
+                    space: Space::Variables,
+                    namespace: within.own,
+                    name: Name::of(text),
+                })
+                .is_some(),
+            Some(_) => true,
+        };
+        (!shadowed).then(|| self.type_name(node, &[]))
     }
 
     fn member(&mut self, of: &Type, name: Node<'a>) -> Type {

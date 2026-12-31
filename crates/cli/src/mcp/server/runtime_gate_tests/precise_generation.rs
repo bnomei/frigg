@@ -5087,6 +5087,9 @@ fn unpack() { let (_,_,next) = bounds(); use_next(next) }
             "%10",
             "(_,_,next)",
             "= bounds",
+            ") = bounds",
+            ", s)",
+            ") }",
         ] {
             tokens.push(hits(query).remove(0));
         }
