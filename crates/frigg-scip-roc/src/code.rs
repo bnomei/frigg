@@ -505,9 +505,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     /// Optionality propagates through a chain: `a.?b.c` is missing if `b` is.
     fn field_access(&mut self, node: Node<'t>) -> (Ty, bool) {
-        let ty = self.fresh();
         let (Some(target), Some(name)) = (node.field("target"), node.parts().last()) else {
-            return (ty, false);
+            return (self.fresh(), false);
         };
         let budget = self.budget;
         let (of, was_optional) = match target.k() {
@@ -524,19 +523,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         if node.children().any(|part| part.is_error()) {
             return (Ty::Unknown, false);
         }
-        let word = self.name(name);
-        let site = self.site(at(name));
-        self.apply(
-            &of,
-            Use::Field {
-                name: word,
-                ty: ty.clone(),
-                site,
-                is_optional: false,
-            },
-        );
         (
-            ty,
+            self.project_field(name, &of),
             was_optional || node.part(Kind::OptionalAccess).is_some(),
         )
     }
@@ -689,7 +677,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 let value = reader.any(unpack.value);
                 let record = reader.fresh();
                 reader.tag_name(unpack.tag, vec![record.clone()], &value);
-                let field = reader.pattern_field(unpack.name, &record);
+                let field = reader.project_field(unpack.name, &record);
                 reader.patterns += 1;
                 reader.declare(unpack.name, &field, SymbolKind::Variable, false);
                 reader.statements(unpack.rest.into_iter(), &result);
@@ -829,6 +817,17 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         while let Some([operator, call]) = calls.next() {
             let is_last = calls.peek().is_none();
             let is_pipe = operator.text(self.text) == "|>";
+            if call.k() == Kind::FieldProjection {
+                // `row |> .name` reads a field, even if a function named `name` exists.
+                let Some(name) = call.part(Kind::Identifier) else {
+                    return;
+                };
+                value = self.project_field(name, &value);
+                if is_last {
+                    self.unify(ty, &value);
+                }
+                continue;
+            }
             let target = innermost(call);
             let result = match is_last && is_pipe {
                 true => ty.clone(),
@@ -1523,7 +1522,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    fn pattern_field(&mut self, name: Node<'t>, ty: &Ty) -> Ty {
+    fn project_field(&mut self, name: Node<'t>, ty: &Ty) -> Ty {
         let of = self.fresh();
         let site = self.site(at(name));
         self.apply(
@@ -1549,7 +1548,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     let Some(name) = part.part(Kind::FieldName) else {
                         continue;
                     };
-                    let of = self.pattern_field(name, ty);
+                    let of = self.project_field(name, ty);
                     match part.parts().nth(1) {
                         Some(pattern) if pattern.k() != Kind::DefaultValue => {
                             self.pattern_part(pattern, &of, kind);

@@ -52,6 +52,7 @@ node_kinds! {
     Body = "expr_body",
     FieldAccess = "field_access_expr",
     FieldName = "field_name",
+    FieldProjection = "field_projection_expr",
     File = "file",
     Float = "float",
     For = "for_expr",

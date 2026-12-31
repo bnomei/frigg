@@ -1652,6 +1652,23 @@ describe = |input| "Missing $(label(input))"
 }
 
 #[test]
+fn a_piped_projection_reads_the_field_and_passes_its_type_to_the_next_stage() {
+    let path = "Label.roc";
+    let code = r#"module [describe]
+Item : { name : Str }
+Row : { item : Item }
+name = |x| x
+describe : Row -> Str
+describe = |row| "$(row |> .item |> .name |> name)"
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 6..),
+        "6: 6:12 Label/Row#item. Label/Item#name. Label/name()."
+    );
+}
+
+#[test]
 fn a_legacy_record_update_cannot_swallow_the_following_functions() {
     let code = r#"app "sim" packages { pf: "https://example.org/sim" } imports [] provides [main] to pf
 main = \w, p ->

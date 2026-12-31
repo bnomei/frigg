@@ -300,7 +300,7 @@ module.exports = grammar({
           PREC.PART,
           seq(
             alias($._parenthesized_negative_value, $.prefixed_expression),
-            prec.right(repeat1(seq($.operator, $._atom_expr))),
+            prec.right(repeat1($._operator_step)),
           ),
         ),
       ),
@@ -396,10 +396,15 @@ module.exports = grammar({
             $._atom_expr,
             // Keeping operands atomic lets the enclosing repeat own
             // subsequent operators without reopening the expression tier.
-            prec.right(repeat1(seq($.operator, $._atom_expr))),
+            prec.right(repeat1($._operator_step)),
           ),
         ),
       ),
+    _operator_step: ($) => choice(
+      seq($.operator, $._atom_expr),
+      seq(alias("|>", $.operator), $.field_projection_expr),
+    ),
+    field_projection_expr: ($) => seq(".", alias(imm(IDENTIFIER), $.identifier)),
     // Suffixes bind to the nearest postfix expression. Pipelines use the same
     // operand rule as every other operator rather than rebuilding this tier.
     suffix_op_expr: ($) =>
