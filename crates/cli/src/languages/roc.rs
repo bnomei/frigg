@@ -94,9 +94,9 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             if is_left != local_binding {
                 return None;
             }
-            let name = value_declaration_name(declaration, source)?;
+            let name = source.get(roc_value_binding(node)?.byte_range())?;
             // `$n = 1` reassigns `var $n` rather than declaring a new symbol.
-            (!name.starts_with('$')).then_some((kind, name))
+            (!name.starts_with('$')).then(|| (kind, name.to_owned()))
         },
         "annotation_type_def" | "inferred_associated_annotation" => |source, node| {
             let written = node
@@ -177,17 +177,22 @@ fn is_without_value(annotation: Node<'_>, source: &str, name: &str) -> bool {
 }
 
 /// The first name that the pattern on the left declares.
-fn value_declaration_name(node: Node<'_>, source: &str) -> Option<String> {
-    let left = node
-        .named_children()
-        .find(|child| child.kind() == "decl_left")?;
+pub(crate) fn roc_value_binding(node: Node<'_>) -> Option<Node<'_>> {
+    let left = match node.kind() {
+        "decl_left" => node,
+        "value_declaration" => node
+            .named_children()
+            .find(|child| child.kind() == "decl_left")?,
+        _ => return None,
+    };
     left.descendants().find_map(|part| match part.kind() {
-        "identifier_pattern" => node_name_text(part, source),
+        "identifier_pattern" => part
+            .named_children()
+            .find(|child| child.kind() == "identifier"),
         // `{ name }` binds the field itself; `{ field: name }` binds the nested pattern.
         "record_field_pattern" => {
             let mut inside = part.named_children();
-            let field = inside.next().filter(|_| inside.next().is_none())?;
-            field.utf8_text(source.as_bytes()).ok().map(str::to_owned)
+            inside.next().filter(|_| inside.next().is_none())
         }
         _ => None,
     })

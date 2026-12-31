@@ -8167,6 +8167,12 @@ take = \state ->
             (value, rest) = parse state \byte -> byte != ' '
 
             Ok ((state, value), rest)
+
+render = \items ->
+    items |> List.map \item ->
+        (_, source) = split item.source
+        (_, target) = split item.target
+        (source, target)
 "#;
     with_indexed_files(&[("Steps.roc", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -8208,6 +8214,26 @@ take = \state ->
             .0;
         assert_eq!(references.matches.len(), 1);
         assert_eq!(references.matches[0].line, usage.line);
+
+        let symbols = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "target".into(),
+                ..Default::default()
+            })))
+            .expect("binding after a discard")
+            .0;
+        let hit = symbols.matches.first().expect("second tuple binding");
+        let expected = (19, Some(column_of(source, 19, "target")));
+        assert_eq!((hit.line, hit.column), expected);
+        let impact = runtime
+            .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                target: hit.target_ref.clone(),
+                ..Default::default()
+            })))
+            .expect("impact of the selected symbol")
+            .0;
+        let binding = &impact.symbols[0];
+        assert_eq!((binding.line, binding.column), expected);
     });
 }
 

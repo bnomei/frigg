@@ -341,6 +341,17 @@ fn collect_symbols_from_tree(
                         recovered.is_some(),
                     );
                 }
+                // A destructuring pattern can begin with a discard or a field label.
+                // Keep the declaration extent but navigate to the name it binds.
+                if language == SymbolLanguage::Roc
+                    && source[node.byte_range()].starts_with(['(', '{', '['])
+                    && let Some(binding) = crate::languages::roc_value_binding(node)
+                {
+                    let start = binding.start_position();
+                    span.start_byte = binding.start_byte();
+                    span.start_line = start.row + 1;
+                    span.start_column = start.column + 1;
+                }
                 push(kind, name, span);
             }
         }
