@@ -1198,13 +1198,23 @@ fn wildcard_boundary<'t, 's>(node: Node<'t>, text: &'s str) -> Option<WildcardDe
 }
 
 /// The closest less-indented line must introduce the split match arms.
-fn legacy_when_subject(before: &str, indent: usize) -> Option<&str> {
-    let header = before.lines().rev().find(|line| {
+/// Also report the first arm's indentation for callers relying on alignment.
+fn legacy_when_subject(before: &str, indent: usize) -> Option<(&str, usize)> {
+    let mut first = indent;
+    for line in before.lines().rev() {
         let code = line.trim_start();
-        !code.is_empty() && !code.starts_with('#') && line.len() - code.len() < indent
-    })?;
-    let subject = header.trim().strip_prefix("when ")?.strip_suffix(" is")?;
-    (!subject.trim().is_empty() && !subject.contains('#')).then_some(subject)
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let depth = line.len() - code.len();
+        if depth < indent {
+            let subject = code.trim_end().strip_prefix("when ")?.strip_suffix(" is")?;
+            return (!subject.trim().is_empty() && !subject.contains('#'))
+                .then_some((subject, first));
+        }
+        first = depth;
+    }
+    None
 }
 
 /// A broken legacy arm can consume the next file declaration, losing both
@@ -1900,12 +1910,16 @@ fn helper_calls<'t>(
 
 pub(crate) fn split_lambda<'t>(
     text: &str,
-    mut parts: impl Iterator<Item = Node<'t>>,
+    mut parts: impl Iterator<Item = Node<'t>> + Clone,
     budget: &Budget,
     open: &mut Vec<At>,
 ) -> Option<SplitLambda> {
     let outer = parts.next()?;
-    let (args, function, marker) = split_head(text, outer, &mut parts, |n| budget.spend(n))?;
+    let tail = parts.clone();
+    let Some((args, function, marker)) = split_head(text, outer, &mut parts, |n| budget.spend(n))
+    else {
+        return split_if_parameters(text, outer, tail, budget);
+    };
     let row = outer.start_position().row;
     let indent = function.start_position().column;
     if marker.text(text) == "=" && marker.start_position().row == row + 1 {
@@ -2034,6 +2048,123 @@ pub(crate) fn split_lambda<'t>(
         ],
         uses,
     })
+}
+
+/// `f = \a, b -> if pred a b then` can end at `a`, leaving `b -> if pred a`
+/// and the remaining expressions as file siblings. Only follow bare operands
+/// through the conditional and the first guarded arm, before any new scope.
+fn split_if_parameters<'t>(
+    text: &str,
+    outer: Node<'t>,
+    mut parts: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+) -> Option<SplitLambda> {
+    let pos = outer.start_position();
+    if outer.k() != Kind::Value || pos.column != 0 || outer.parent()?.k() != Kind::File {
+        return None;
+    }
+    let first = outer.field("body")?.part(Kind::Variable)?;
+    let arrow = parts.find(|node| node.end_position().row > pos.row)?;
+    let (last, branch) = split_arrow(arrow, text)?;
+    let indent = branch.start_position().column;
+    let prefix = text.get(single_name(outer)?.end_byte()..first.start_byte())?;
+    if branch.k() != Kind::If
+        || branch.field("guard")?.k() != Kind::Variable
+        || branch.part(Kind::Then)?.part(Kind::Variable).is_none()
+        || indent == 0
+        || last.k() != Kind::Variable
+        || last.start_position().row != pos.row
+        || !budget.spend(branch.start_byte() - outer.start_byte())
+        || prefix.trim_start().strip_prefix('=')?.trim() != "\\"
+    {
+        return None;
+    }
+    // Check the full source, including any letters swallowed by the lexer.
+    let mut names = FxHashSet::default();
+    let mut bindings = Vec::new();
+    let mut offset = first.start_byte();
+    for arg in text.get(offset..last.end_byte())?.split(',') {
+        let name = arg.trim();
+        if !legacy_operand(name) || !names.insert(name) {
+            return None;
+        }
+        let start = (offset + arg.len() - arg.trim_start().len()) as u32;
+        bindings.push(((start, start + name.len() as u32), SymbolKind::Parameter));
+        offset += arg.len() + 1;
+    }
+
+    let mut nodes = std::iter::once(branch)
+        .chain(parts)
+        .flat_map(|part| part.descendants())
+        .take_while(|_| budget.spend(1))
+        .peekable();
+    let mut uses = Vec::new();
+    offset = branch.start_byte() - indent;
+    let mut subject = None;
+    let mut arm = None;
+    for line in text[offset..].split_inclusive('\n') {
+        if !budget.spend(line.len()) {
+            return None;
+        }
+        offset += line.len();
+        let code = line.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let depth = line.len() - code.len();
+        if depth < indent
+            || arm.is_some_and(|col| depth <= col)
+            || code.contains(['#', '\\', '"', '{', ':'])
+            || code.contains("<-")
+        {
+            break;
+        }
+        if let Some(col) = subject.take() {
+            let Some((pattern, guard)) = code.split_once(" if ") else {
+                break;
+            };
+            if depth <= col
+                || pattern.contains(['\'', '|', '='])
+                || !guard.trim_end().ends_with("->")
+                || guard.split("||").any(|part| part.contains('|'))
+            {
+                break;
+            }
+            // A payload can shadow an argument in both the guard and result.
+            for (_, word) in words(pattern) {
+                names.remove(word);
+            }
+            arm = Some(depth);
+        } else if code.contains(['=', '|']) || code.contains("->") {
+            break;
+        } else if words(code).any(|(_, word)| word == "when") {
+            if !code.starts_with("when ") || !code.trim_end().ends_with(" is") || arm.is_some() {
+                break;
+            }
+            subject = Some(depth);
+        }
+        while let Some(node) = nodes.next_if(|node| node.start_byte() < offset) {
+            if node.k() == Kind::Variable && !node.has_error() && names.contains(node.text(text)) {
+                uses.push(at(node));
+            } else if node.is_error()
+                && node.parent()?.k() == Kind::Parenthesized
+                && node.end_byte() <= offset
+                && node.children().count() == 1
+                && let Some(args) =
+                    flat_arguments(node.text(text), node.start_byte(), Kind::Variable)
+            {
+                // `(Mod.drop xs 1)` can lose `xs` inside the `Mod.drop xs` error.
+                uses.extend(
+                    args.into_iter()
+                        .filter(|&site| names.contains(&text[crate::range(site)])),
+                );
+            }
+        }
+        if arm.is_some_and(|col| depth > col) {
+            break;
+        }
+    }
+    (!uses.is_empty()).then_some(SplitLambda { bindings, uses })
 }
 
 /// After `lastArg -> local` the grammar can split both the assignment and
@@ -3122,8 +3253,24 @@ fn capital_name(s: &str) -> bool {
     s.starts_with(char::is_uppercase) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-/// The inner argument in `f = \x -> M.run \input, @Format {} ->`.
+/// The inner argument in a piped application or `f = \x -> M.run \input, @Format {} ->`.
 fn callback_parameter(head: &str) -> Option<(usize, &str)> {
+    if let Some(stage) = head.trim_start().strip_prefix("|>") {
+        let (callee, callback) = stage.split_once('\\')?;
+        let (module, method) = callee.trim().split_once('.')?;
+        let (param, body) = callback.split_once("->")?;
+        let param = param.trim_end();
+        // Only a single expression of names and groups. Another lambda or
+        // pattern could shadow the argument before the end of the line.
+        return (capital_name(module)
+            && legacy_operand(method)
+            && legacy_operand(param)
+            && body.trim_end().ends_with(')')
+            && body.trim_end().bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b' ' | b'\t' | b'.' | b'_' | b'(' | b')')
+            }))
+        .then_some((head.len() - callback.len(), param));
+    }
     let (name, rhs) = head.split_once('=')?;
     let (args, call) = rhs.trim_start().strip_prefix('\\')?.split_once("->")?;
     let (callee, callback) = call.split_once('\\')?;
@@ -3145,7 +3292,7 @@ fn callback_parameter(head: &str) -> Option<(usize, &str)> {
 /// argument at the callback's indentation, never a nested helper's scope.
 fn callback_locals(text: &str, root: Node<'_>, budget: &Budget, locals: &mut Vec<BranchLocal>) {
     if !root.has_error()
-        || !text.contains(", @")
+        || !(text.contains(", @") || text.contains("|>") && text.contains('\\'))
         || !budget.spend(root.descendants().len() + text.len())
     {
         return;
@@ -3177,6 +3324,21 @@ fn callback_locals(text: &str, root: Node<'_>, budget: &Budget, locals: &mut Vec
             kind: SymbolKind::Parameter,
             uses: Vec::new(),
         };
+        if line.trim_start().starts_with("|>") {
+            while let Some(node) = tokens.next_if(|n| n.start_byte() < offset) {
+                if node.k() == Kind::Variable
+                    && node.start_byte() > start
+                    && node.text(text) == param
+                    && !text[..node.start_byte()].ends_with('.')
+                {
+                    local.uses.push(at(node));
+                }
+            }
+            if !local.uses.is_empty() {
+                locals.push(local);
+            }
+            continue;
+        }
         let mut indent = None;
         while let Some(line) = lines.next_if(|line| line.starts_with(' ') || line.trim().is_empty())
         {
@@ -3274,6 +3436,12 @@ fn branch_locals(
             if split && let Some(bindings) = tuple_captures(text, part, parts.clone(), budget) {
                 locals.extend(bindings);
             }
+            continue;
+        }
+        if part.text(text).starts_with('{')
+            && let Some(arm) = record_arm(text, part, budget)
+        {
+            locals.extend(arm);
             continue;
         }
         if !split {
@@ -3685,6 +3853,63 @@ fn pattern_bindings<'s>(
         });
     }
     Some((locals, names))
+}
+
+/// A split `when` can leave `{ a, b } -> { ... }` as an infix expression
+/// beside the tag, without even an expression wrapper in a collapsed file.
+fn record_arm(text: &str, part: Node<'_>, budget: &Budget) -> Option<Vec<BranchLocal>> {
+    let expr = match part.k() {
+        Kind::Body => part.part(Kind::BinaryOperators)?,
+        Kind::BinaryOperators => part,
+        _ => return None,
+    };
+    let mut parts = expr.parts();
+    let (pattern, arrow, result) = (parts.next()?, parts.next()?, parts.next()?);
+    let head = pattern.start_position();
+    let pos = result.start_position();
+    if pattern.k() != Kind::Record
+        || pattern.has_error()
+        || arrow.k() != Kind::Operator
+        || arrow.start_position().row != head.row
+        || result.k() != Kind::Record
+        || pos.row != head.row + 1
+        || result.end_position().row != pos.row
+        || parts.next().is_some()
+        || !budget.spend(head.column + expr.byte_range().len())
+        || text[pattern.end_byte()..result.start_byte()].trim() != "->"
+        || !result.text(text).ends_with('}')
+        || text[result.end_byte()..]
+            .trim_start()
+            .starts_with(['=', '<'])
+    {
+        return None;
+    }
+    let start = pattern.start_byte() - head.column;
+    let prefix = &text[start..pattern.start_byte()];
+    let indent = prefix.len() - prefix.trim_start().len();
+    if pos.column <= indent || !capital_name(prefix.trim()) || !prefix.ends_with([' ', '\t']) {
+        return None;
+    }
+    // Only the arm immediately under the header; never scan back over siblings.
+    legacy_when_subject(text[..start].lines().next_back()?, indent)?;
+    let (mut locals, names) = pattern_bindings(text, pattern)?;
+    let mut mention = |site| {
+        if let Some(&index) = names.get(&text[crate::range(site)]) {
+            locals[index].uses.push(site);
+        }
+    };
+    for field in result.parts().filter(|f| f.k() == Kind::RecordField) {
+        if !field.has_error() {
+            record_values(field, text, 0, budget, &mut mention);
+        } else if let Some((_, value)) = field.text(text).split_once(':')
+            && let Some((call, _)) = value.split_once("|>")
+            && let Some(args) = flat_arguments(call, field.end_byte() - value.len(), Kind::Variable)
+        {
+            // Only the initial call, never a callback in a later stage.
+            args.into_iter().for_each(&mut mention);
+        }
+    }
+    Some(locals)
 }
 
 /// A split `when f x is` leaves the tag and its payload as file expressions.
@@ -4706,6 +4931,37 @@ fn legacy_operand(word: &str) -> bool {
         )
 }
 
+/// In a damaged `(f { ... } x y)` the record can survive without a node for `f`.
+/// Require an actual opening parenthesis and a complete list of bare arguments.
+pub fn legacy_record_argument(record: Node<'_>, source: &str) -> Option<std::ops::Range<usize>> {
+    let parent = record.parent()?;
+    if record.k() != Kind::Record
+        || record.has_error()
+        || record.start_position().row != record.end_position().row
+        || !(parent.is_error()
+            || parent.k() == Kind::BinaryOperators && parent.parent()?.is_error())
+    {
+        return None;
+    }
+    let prefix = source.get(..record.start_byte())?;
+    let head = prefix.trim_end_matches([' ', '\t']);
+    let before = head.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if head.len() == prefix.len()
+        || !before.ends_with('(')
+        || !legacy_operand(&head[before.len()..])
+    {
+        return None;
+    }
+    let tail = source.get(record.end_byte()..)?;
+    let end = tail.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, ' ' | '\t' | '_')))?;
+    let args = &tail[..end];
+    (tail.as_bytes()[end] == b')'
+        && args.starts_with([' ', '\t'])
+        && !args.trim().is_empty()
+        && args.split_ascii_whitespace().all(legacy_operand))
+    .then_some(before.len()..head.len())
+}
+
 /// In `{ label: f x }` the argument can land beside the field or follow
 /// a missing operator inside it. Require the entire value to be `f x`.
 pub fn legacy_field_callees<'t>(record: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {
@@ -5438,6 +5694,63 @@ fn record_parameters(text: &str, matched: Node<'_>, budget: &Budget) -> Option<V
     Some(locals)
 }
 
+/// A split `Tag x ->` can leave `x -> {} <- M.send` and `x |> await`
+/// as separate expressions, sometimes inside one file-level error. Only the
+/// bare argument of the immediately indented backpass belongs to this arm.
+fn backpass_arm(text: &str, arm: Node<'_>, pipe: Node<'_>, budget: &Budget) -> Option<BranchLocal> {
+    let mut rhs = pipe.parts();
+    let arg = rhs.next()?;
+    if arg.k() != Kind::Variable
+        || rhs.next()?.text(text) != "|>"
+        || rhs.next()?.k() != Kind::Variable
+        || rhs.next().is_some()
+        || pipe.has_error()
+        || arm.has_error()
+        || arm.parent()?.parent()?.k() != Kind::File
+        || pipe.parent()?.parent()?.k() != Kind::File
+    {
+        return None;
+    }
+    let name = arm.parts().next()?;
+    let callee = arm.part(Kind::Prefixed)?.part(Kind::Variable)?;
+    let pos = name.start_position();
+    let line = name.start_byte() - pos.column;
+    let gap = text.get(callee.end_byte()..arg.start_byte())?;
+    if name.k() != Kind::Variable
+        || callee.part(Kind::Module).is_none()
+        || pipe.end_position().row != pos.row + 1
+        || !budget.spend(pipe.end_byte() - line)
+        || !legacy_operand(name.text(text))
+        || name.text(text) != arg.text(text)
+        || gap.is_empty()
+        || !gap.trim_matches([' ', '\t']).is_empty()
+    {
+        return None;
+    }
+    let tag = text.get(line..name.start_byte())?;
+    let indent = tag.len() - tag.trim_start().len();
+    let (arrow, lhs) = text
+        .get(name.end_byte()..callee.start_byte())?
+        .split_once('\n')?;
+    if !capital_name(tag.trim())
+        || arrow.trim() != "->"
+        || lhs.len() - lhs.trim_start().len() <= indent
+        || lhs.trim() != "{} <-"
+        || !budget.spend(1 + line / 16)
+    {
+        return None;
+    }
+    let (subject, first) = legacy_when_subject(&text[..line], indent)?;
+    if first != indent || !legacy_operand(subject) {
+        return None;
+    }
+    Some(BranchLocal {
+        name: at(name),
+        kind: SymbolKind::Variable,
+        uses: vec![at(arg)],
+    })
+}
+
 /// A missing delimiter can merge unrelated scopes into one statement. After a parse
 /// error, earlier declarations are unreliable until that statement ends. Each pair
 /// records a byte offset and the active cutoff there (zero for no cutoff).
@@ -5454,6 +5767,7 @@ pub(crate) fn cuts<'t>(
     }
     // Enclosing statement ends and their most recent error offsets.
     let mut around: Vec<(usize, u32)> = Vec::new();
+    let mut previous_infix = None;
     for node in root.descendants() {
         if !budget.spend(1) {
             break;
@@ -5475,6 +5789,11 @@ pub(crate) fn cuts<'t>(
                 Kind::Match if node.has_error() => {
                     if let Some(parameters) = record_parameters(text, node, budget) {
                         locals.extend(parameters);
+                    }
+                }
+                Kind::BinaryOperators => {
+                    if let Some(arm) = previous_infix.replace(node) {
+                        locals.extend(backpass_arm(text, arm, node, budget));
                     }
                 }
                 Kind::MatchBranch => callees.extend(legacy_branch_callee(node, text)),

@@ -560,7 +560,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 || self.retried_backpasses
                 || root.has_error() && self.text.contains(['(', '{', '|', '&']))
         {
-            self.legacy_calls(root);
+            self.legacy_calls(root, &facts.imports);
         }
         for (site, name) in escaped {
             let target = match self.idents.get(&name.0) {
@@ -729,7 +729,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
 
     /// Recover file-local names in result records, broken pipelines and `f! arg` awaits.
     /// Only the latter require a `Task` result when the lambda is annotated.
-    fn legacy_calls(&mut self, root: Node<'t>) {
+    fn legacy_calls(&mut self, root: Node<'t>, imports: &[Import]) {
         if !self
             .budget
             .spend(self.own.len() + self.defined.len() + self.said.len())
@@ -761,7 +761,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 lambdas.insert(key, awaitable);
             }
         }
-        if lambdas.is_empty() && (!root.has_error() || !self.text.contains("|>")) {
+        if lambdas.is_empty()
+            && (!root.has_error() || !self.text.contains("|>") && imports.is_empty())
+        {
             return;
         }
         let literal: FxHashSet<_> = self
@@ -787,6 +789,25 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let mut last_pipe = None;
         let mut owner = None;
         let mut file_heads = None;
+        // A later error can swallow a duplicate or shadowing declaration.
+        // Count column-zero assignments once, only as a veto.
+        let mut assignments = |name: &str| {
+            if file_heads.is_none() && !self.budget.spend(self.text.len()) {
+                return None;
+            }
+            let heads = file_heads.get_or_insert_with(|| {
+                let mut counts = FxHashMap::default();
+                for line in self.text.lines() {
+                    if line.starts_with(char::is_lowercase)
+                        && let Some((left, _)) = line.split_once('=')
+                    {
+                        *counts.entry(left.trim_end()).or_insert(0usize) += 1;
+                    }
+                }
+                counts
+            });
+            Some(heads.get(name).copied().unwrap_or_default())
+        };
         let mut start = 0;
         let mut seen = FxHashSet::default();
         let mut fields = (self.retried_backpasses
@@ -804,6 +825,35 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 owner = (node.parent() == Some(root) && root.k() == Kind::File).then_some(node);
                 seen = FxHashSet::default();
                 backpass = false;
+            }
+            // A parse error hides ordinary lookup of the application head. An
+            // explicit import still names the module whose export we must check.
+            if node.k() == Kind::Record
+                && !imports.is_empty()
+                && let Some(span) = crate::legacy_record_argument(node, self.text)
+                && let Some(prefix) = self.value_prefix(span.start)
+                && let written = &self.text[span.clone()]
+                && !words(prefix).any(|(_, word)| word == written)
+                && assignments(written) == Some(0)
+                && self.budget.spend(imports.len())
+            {
+                let name = Name::of(written);
+                let mut exposing = imports.iter().filter(|import| {
+                    self.budget.spend(import.exposing.len()) && import.exposing.contains(&name)
+                });
+                let site = (span.start as u32, span.end as u32);
+                if let Some(import) = exposing.next()
+                    && exposing.next().is_none()
+                    && !self.legacy_locals.contains(&site)
+                    && let Some(path) = import.dotted_path(self.budget)
+                    && let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
+                        self.view.ask(Question::DottedValue {
+                            file: self.file,
+                            path: path.chain([name]).collect(),
+                        })
+                {
+                    calls.insert(site, Mention::Refer(Id::Key(key)));
+                }
             }
             let split_list = node.k() == Kind::Body
                 && node.parent() == Some(root)
@@ -824,26 +874,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 && let Some(names) = crate::legacy_list_callees(node, owner, self.text)
                 && let Some(prefix) = self.value_prefix(names[0].start_byte())
             {
-                if split_list {
-                    // A later error can swallow a duplicate declaration entirely.
-                    // Count column-zero assignments once, only as a veto.
-                    if file_heads.is_none() && !self.budget.spend(self.text.len()) {
-                        return;
-                    }
-                    let heads = file_heads.get_or_insert_with(|| {
-                        let mut counts = FxHashMap::default();
-                        for line in self.text.lines() {
-                            if line.starts_with(char::is_lowercase)
-                                && let Some((left, _)) = line.split_once('=')
-                            {
-                                *counts.entry(left.trim_end()).or_insert(0usize) += 1;
-                            }
-                        }
-                        counts
-                    });
-                    if heads.get(names[0].text(self.text)) != Some(&1) {
-                        continue;
-                    }
+                if split_list && assignments(names[0].text(self.text)) != Some(1) {
+                    continue;
                 }
                 // The list escaped its scope. Earlier `(f "...")`
                 // calls are not binders, but keep other possible shadows open.

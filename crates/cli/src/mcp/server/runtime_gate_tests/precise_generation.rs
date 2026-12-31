@@ -8886,11 +8886,22 @@ finish = \x -> x
 
 #[test]
 fn roc_legacy_applications_belong_to_the_indented_caller_not_the_file() {
-    let pages = r#"interface Pages exposes [blogPost, home, callback, detail] imports []
+    let pages = r#"interface Pages exposes [blogPost, home, callback, detail, render] imports []
 blogPost = \model -> model
 home = \model -> model
 callback = \model -> model
 detail = \model -> model
+render = \opts, x, y -> x
+"#;
+    let grouped = r#"app "demo" packages { pf: "https://example.org/package" }
+    imports [Pages.{ render }]
+    provides [show] to pf
+show =
+    when result is
+        Ok right ->
+            {} <- Out.line (Str.joinWith (render { color: Bool.true } left right) "\n") |> await
+            Task.ok {}
+        Err _ -> Task.err 1
 "#;
     let app = r#"app "server"
     packages { pf: "https://example.org/web.tar.br" }
@@ -8951,6 +8962,7 @@ shadow = \skip -> { data: Str.toUtf8 x } |> skip
     let files = [
         ("server.roc", app),
         ("Pages.roc", pages),
+        ("report.roc", grouped),
         ("sim.roc", nested),
         ("Parser.roc", pipeline),
         (
@@ -9035,6 +9047,12 @@ shadow = \skip -> { data: Str.toUtf8 x } |> skip
         assert!(passed.matches.is_empty());
         assert_eq!(passed.mode, NavigationMode::PrecisePartial);
         assert!(!passed.completeness.complete);
+        let render = incoming("Pages.roc", 6);
+        assert_eq!(render.matches.len(), 1);
+        let site = &render.matches[0];
+        assert_eq!(site.source_symbol, "show");
+        assert_eq!(site.call_line, Some(7));
+        assert_eq!(site.call_column, Some(column_of(grouped, 7, "render")));
         let nested = incoming("sim.roc", 7);
         assert_eq!(nested.matches.len(), 1);
         assert_eq!(nested.matches[0].source_symbol, "attempt");

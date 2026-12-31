@@ -3855,7 +3855,7 @@ fn kotlin_delegate_owner<'s>(
 /// The parser retained only a delimiter on the same line as the recovered name.
 fn roc_callee_range(anchor: frigg_syntax::Node<'_>, span: std::ops::Range<usize>) -> PreciseRange {
     let mut range = call_name_range(anchor);
-    range.start_column += span.start - anchor.start_byte();
+    range.start_column = range.start_column + span.start - anchor.start_byte();
     range.end_column = range.start_column + span.len();
     range
 }
@@ -3882,14 +3882,10 @@ fn collect_legacy_roc_calls(
     for block in root.descendants().filter(|node| {
         matches!(
             node.kind(),
-            "match_branch" | "bin_op_expr" | "variable_expr"
+            "match_branch" | "bin_op_expr" | "variable_expr" | "record_expr"
         ) || matches!(
             node.kind(),
-            "body_expression"
-                | "match_expr"
-                | "if_expr"
-                | "operator_as_function_expr"
-                | "record_expr"
+            "body_expression" | "match_expr" | "if_expr" | "operator_as_function_expr"
         ) && node.has_error()
             || node.is_error()
                 && node
@@ -3897,8 +3893,13 @@ fn collect_legacy_roc_calls(
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
         if block.kind() == "record_expr" {
-            callees
-                .extend(frigg_scip_roc::legacy_field_callees(block, source).map(call_name_range));
+            if block.has_error() {
+                callees.extend(
+                    frigg_scip_roc::legacy_field_callees(block, source).map(call_name_range),
+                );
+            } else if let Some(head) = frigg_scip_roc::legacy_record_argument(block, source) {
+                callees.insert(roc_callee_range(block, head));
+            }
             continue;
         }
         if block.kind() == "operator_as_function_expr" {

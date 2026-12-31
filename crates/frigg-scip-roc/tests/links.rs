@@ -1143,6 +1143,26 @@ bytes = 0
 }
 
 #[test]
+fn a_piped_callback_keeps_its_inline_argument_in_the_group() {
+    let source = r#"interface Case exposes [run] imports []
+run = \items, keys ->
+    items
+    |> List.findFirst \key -> check keys (List.dropFirst items key)
+    |> Result.isOk
+other = key
+key = 0
+"#;
+    let run = resolve(&[("Case.roc", source)]);
+    assert!(names(&run, "Case.roc", 4..=4).contains(" 4:23"));
+    assert_eq!(names(&run, "Case.roc", 6..=6), "6: Case/key.");
+    for expr in ["obj.key", "\"key\"", "\\key -> key"] {
+        let changed = source.replace("items key)", &format!("items {expr})"));
+        let run = resolve(&[("Case.roc", &changed)]);
+        assert!(!names(&run, "Case.roc", 4..=4).contains(" 4:23"), "{expr}");
+    }
+}
+
+#[test]
 fn a_legacy_callback_parameter_is_not_redeclared_by_dbg() {
     let code = r#"interface Wire exposes [read] imports []
 first = \x ->
@@ -2466,6 +2486,36 @@ outside = next
 }
 
 #[test]
+fn split_record_payloads_shadow_module_values_only_in_their_own_arm() {
+    let path = "Case.roc";
+    let code = r#"interface Case exposes [decode] imports []
+before = 1
+after = 2
+decode = Decode.custom
+    \bytes, @Format {} ->
+        when List.splitFirst bytes 0 is
+            Ok { before, after } ->
+                { result: Str.fromUtf8 before |> Result.mapErr \_ -> TooShort, rest: after }
+            Err _ -> { result: before, rest: after }
+outside = before
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 7..),
+        "8: 7:17 7:25\n9: Case/before. Case/after.\n10: Case/before."
+    );
+
+    // The first argument is lost inside an error. Neither a selector nor a
+    // name bound by the following callback belongs to the payload.
+    let shadow = code
+        .replace("fromUtf8 before", "fromUtf8 obj.before")
+        .replace("\\_ -> TooShort", "\\before -> before");
+    let run = resolve(&[(path, &shadow)]);
+    let refs = names(&run, path, 8..=8);
+    assert!(!refs.contains(" 7:17") && refs.contains(" 7:25"), "{refs}");
+}
+
+#[test]
 fn a_split_legacy_initializer_keeps_its_record_values_local() {
     let path = "Setup.roc";
     let code = r#"interface Setup exposes [init] imports []
@@ -3016,6 +3066,67 @@ other = \items ->
 }
 
 #[test]
+fn legacy_backpass_arguments_belong_to_their_own_tagged_arm() {
+    let path = "Report.roc";
+    let code = r#"interface Report exposes [go] imports []
+msg = "outer"
+other = msg
+go = \first ->
+    when first is
+        Ok next ->
+            Task.attempt next \second ->
+                when second is
+                    Ok x ->
+                        {} <- Log.write (format {} x x) |> await
+                        Task.ok {}
+                    Err msg ->
+                        {} <- Stderr.line msg |> await
+                        Task.err 1
+        Err msg ->
+            {} <- Stderr.line msg |> await
+            Task.err 1
+"#;
+    // The grouped call can swallow both arms into one error. Without it,
+    // the parser lifts both patterns and arguments to file expressions.
+    for source in [code.to_owned(), code.replace("(format {} x x)", "x")] {
+        let run = resolve(&[(path, &source)]);
+        assert_eq!(names(&run, path, 3..=3), "3: Report/msg.");
+        let doc = &run.documents[path];
+        let pos = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+        for (binding, usage) in [((12, 24), (13, 42)), ((15, 12), (16, 30))] {
+            let def = doc
+                .occurrences
+                .iter()
+                .find(|o| o.is_definition && pos(o) == binding)
+                .expect("a tagged arm binding");
+            assert!(doc.symbols[def.symbol as usize].starts_with("local "));
+            let refs: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|o| o.symbol == def.symbol && !o.is_definition)
+                .map(pos)
+                .collect();
+            assert_eq!(refs, [usage]);
+        }
+    }
+    for changed in [
+        code.replace("when ", "if "),
+        code.replace(" Ok ", "  Ok "),
+        code.replace("Err msg ->", "Err other ->"),
+        code.replace("line msg", "line value.msg"),
+        code.replace("line msg", "line \"msg\""),
+        code.replace("    {} <- Stderr", "{} <- Stderr"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 12..);
+        assert!(
+            !refs.contains(" 12:24") && !refs.contains(" 15:12"),
+            "{refs}"
+        );
+    }
+}
+
+#[test]
 fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
     let code = r#"when prev is
     Ok Match ->
@@ -3181,6 +3292,39 @@ fn legacy_conditional_tuples_keep_their_own_branch_binding() {
 }
 
 #[test]
+fn a_broken_grouped_application_requires_a_unique_unshadowed_import() {
+    let app = r#"app "demo" packages { pf: "https://example.org/package" }
+    imports [Pages.{ render }]
+    provides [main] to pf
+main =
+    when result is
+        Ok right ->
+            {} <- Out.line (Str.joinWith (render { color: Bool.true } left right) "\n") |> await
+            Task.ok {}
+        Err _ -> Task.err 1
+"#;
+    let pages = "interface Pages exposes [render] imports []\nrender = \\opts, x, y -> x\n";
+    let linked = |source: &str, module: &str| {
+        let run = resolve(&[
+            ("main.roc", source),
+            ("Pages.roc", module),
+            ("docs/Pages.roc", pages),
+        ]);
+        names(&run, "main.roc", 7..=7).contains("Pages/render().")
+    };
+    assert!(linked(app, pages));
+    assert!(!linked(app, &pages.replace("[render]", "[]")));
+    for changed in [
+        app.replace("Ok right", "Ok render"),
+        app.replace("Pages.{ render }", "Pages"),
+        app.replace("Pages.{ render }", "Other.{ render }, Pages.{ render }"),
+        format!("{app}render = 1\n"),
+    ] {
+        assert!(!linked(&changed, pages), "{changed}");
+    }
+}
+
+#[test]
 fn legacy_grouped_pipe_only_recovers_the_head_not_the_passed_function() {
     let code = r#"interface Case exposes [run] imports []
 run = \input ->
@@ -3266,6 +3410,48 @@ step = \xs, ys ->
     assert!(recurses(code));
     assert!(!recurses(&code.replace("as tail", "as step")));
     assert!(!recurses(&code.replace("step tail", "pass step")));
+}
+
+#[test]
+fn split_lambda_parameters_reach_the_condition_guard_and_recursive_arguments() {
+    let path = "Case.roc";
+    let code = r#"interface Case exposes [seek] imports []
+seek = \wanted, rest, data ->
+    # accept wanted rest data
+    if accepts rest data then
+        Yes
+    else
+        when List.first data is
+            # Ok wanted if wanted == rest ->
+            Ok v if v == wanted || wanted == 0 ->
+                seek wanted rest (List.dropFirst data 1)
+            _ -> Bool.false
+
+outside = |data| (wanted, rest, data)
+wanted = 1
+rest = 2
+"#;
+    let refs = |source: &str| {
+        let run = resolve(&[(path, source)]);
+        names(&run, path, 3..)
+    };
+    assert_eq!(
+        refs(code),
+        "4: 2:16 2:22\n7: ?List 2:22\n9: 2:8 2:8\n\
+         10: Case/seek(). 2:8 2:16 ?List ?dropFirst 2:22\n\
+         13: Case/wanted. Case/rest. 13:11"
+    );
+    for changed in [
+        code.replace("Ok v if", "Ok wanted if"),
+        code.replace("\\wanted, rest", "\\wanted, wanted"),
+        code.replace("when List", "wanted = item\n        when List"),
+        code.replace("seek wanted", "\\wanted -> seek wanted")
+            .replace("v == wanted || wanted", "v == 1 || v"),
+        code.replace("v == wanted || wanted", "v == rec.wanted || \"wanted\"")
+            .replace("seek wanted", "seek Other.wanted"),
+    ] {
+        assert!(!refs(&changed).contains(" 2:8"), "{changed}");
+    }
 }
 
 #[test]
