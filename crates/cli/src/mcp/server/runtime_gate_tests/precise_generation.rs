@@ -8483,10 +8483,11 @@ finish = \x -> x
 
 #[test]
 fn roc_legacy_applications_belong_to_the_indented_caller_not_the_file() {
-    let pages = r#"interface Pages exposes [blogPost, home, callback] imports []
+    let pages = r#"interface Pages exposes [blogPost, home, callback, detail] imports []
 blogPost = \model -> model
 home = \model -> model
 callback = \model -> model
+detail = \model -> model
 "#;
     let app = r#"app "server"
     packages { pf: "https://example.org/web.tar.br" }
@@ -8497,7 +8498,7 @@ main = \req ->
     when req is
         Ok post ->
             Pages.blogPost {
-                post,
+                post: Pages.detail { post, }, callback: Pages.callback,
             }
             |> success
         Err _ -> Pages.home { posts, }
@@ -8574,6 +8575,7 @@ shadow = \skip -> { data: Str.toUtf8 x } |> skip
         };
         let main = [
             ("Pages.roc", 2, "blogPost", 9),
+            ("Pages.roc", 5, "detail", 10),
             ("Pages.roc", 3, "home", 13),
             ("server.roc", 18, "success", 12),
         ];

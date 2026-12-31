@@ -3770,6 +3770,11 @@ fn collect_legacy_roc_calls(
     callees: &mut BTreeSet<PreciseRange>,
     uncertain: &mut BTreeSet<PreciseRange>,
 ) {
+    let record_argument = |node: frigg_syntax::Node<'_>| {
+        node.kind() == "record_expr"
+            && source[node.byte_range()].starts_with('{')
+            && source[node.byte_range()].ends_with('}')
+    };
     // A broken record update flattens the next functions into a block. Within
     // that block, `when f x`, `-> f { ... }` and `(f x y)` still have a head.
     for block in root.descendants().filter(|node| {
@@ -3797,22 +3802,38 @@ fn collect_legacy_roc_calls(
         // arguments in one error node. Only the expression head is a callee.
         if matches!(block.kind(), "match_expr" | "bin_op_expr") {
             parts.next_if(|node| node.kind() == "match");
-            if let (Some(value), Some(args)) = (parts.next(), parts.next())
-                && value.kind() == "variable_expr"
-                && !value.has_error()
-                && args.is_error()
-                && value.named_children().any(|n| n.kind() == "module")
-                && let Some(name) = value.named_children().find(|n| n.kind() == "identifier")
+            let (Some(value), Some(args)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if value.kind() != "variable_expr"
+                || value.has_error()
+                || !value.named_children().any(|n| n.kind() == "module")
+            {
+                continue;
+            }
+            let Some(name) = value.named_children().find(|n| n.kind() == "identifier") else {
+                continue;
+            };
+            // In `content: Pages.render { ... }` recovery inserts a missing
+            // operator between the field's value and its record argument.
+            let argument = if args.kind() == "operator"
+                && args.byte_range().is_empty()
+                && let Some(record) = parts.next().filter(|node| record_argument(*node))
+                && block.parent().is_some_and(|body| {
+                    body.kind() == "expr_body"
+                        && body.start_byte() == value.start_byte()
+                        && body
+                            .parent()
+                            .is_some_and(|field| field.kind() == "record_field_expr")
+                }) {
+                record
+            } else if args.is_error()
                 && let Some(first) = source[args.byte_range()].split_whitespace().next()
                 && first.starts_with(char::is_lowercase)
                 && !matches!(first, "is" | "then" | "else")
                 && first
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && value.end_byte() < args.start_byte()
-                && source[value.end_byte()..args.start_byte()]
-                    .bytes()
-                    .all(|b| matches!(b, b' ' | b'\t'))
                 && match block.kind() {
                     "match_expr" => source[block.start_byte()..value.start_byte()].trim() == "when",
                     _ => {
@@ -3823,6 +3844,15 @@ fn collect_legacy_roc_calls(
                                 == Some("=")
                     }
                 }
+            {
+                args
+            } else {
+                continue;
+            };
+            if value.end_byte() < argument.start_byte()
+                && source[value.end_byte()..argument.start_byte()]
+                    .bytes()
+                    .all(|b| matches!(b, b' ' | b'\t'))
             {
                 callees.insert(call_name_range(name));
             }
@@ -3946,7 +3976,12 @@ fn collect_legacy_roc_calls(
             if arg.start_position().column > value.start_position().column {
                 uncertain.insert(call_name_range(name));
             }
-        } else if !arg.has_error()
+        } else if (!arg.has_error()
+            || arg.named_children().next().is_some_and(|head| {
+                record_argument(head)
+                    || head.kind() == "bin_op_expr"
+                        && head.named_children().next().is_some_and(record_argument)
+            }))
             && (before.ends_with("->")
                 || part.kind() == "value_declaration" && value.parent() == Some(body)
                 // The last expression of a legacy lambda can become two file
