@@ -674,6 +674,7 @@ To supply an index, put a SCIP protobuf (`.scip`) or JSON (`.json`) file in `.fr
 - PHP covers Blade templates. When `composer.json` declares Laravel, the resolver recognizes common factories, queries, relations, collections and facades even without `vendor/`.
 - For platform-specific Go declarations, Frigg prefers the source file's platform and otherwise defaults to Linux.
 - Java and Kotlin share `.frigg/jvm/` and the `"kotlin"` setting. Frigg uses an installed `scip-java` for Gradle projects with Kotlin sources and its built-in index for Java-only projects.
+- In Roc, `go_to_definition` can report a local module as `outside_repository` even when its members resolve. In `Cli.weave`, select `weave` and check the import and package manifest before treating `Cli` as external. Older Roc syntax can also leave call lists incomplete. Use `search_text` to check for other callers before a refactor.
 
 To disable generation for a language, add `rust`, `go`, `typescript`, `kotlin`, `php`, `python`, `lua`, `roc`, `nim`, `goose`, `blood` or `rattle` to `disabled_generators`.
 
