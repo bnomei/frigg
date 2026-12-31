@@ -4255,10 +4255,21 @@ fn main() { var p = Pause {}; var c = ResetCut {}; publish(c, p); }
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[0]["precision"], "precise");
         assert!(calls[1..].iter().all(|row| row["precision"] == "heuristic"));
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for row in &calls[1..] {
+            let definition = runtime
+                .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                    target: serde_json::from_value(row["target_ref"].clone()).expect("callee"),
+                    ..Default::default()
+                })))
+                .expect("follow outgoing call")
+                .0;
+            assert_eq!(definition.matches.len(), 1);
+            assert_eq!(row["line"], definition.matches[0].line);
+        }
 
         let target = pause["go_to_definition"]["matches"][0]["target_ref"].clone();
-        let impact = tokio::runtime::Runtime::new()
-            .expect("runtime")
+        let impact = runtime
             .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
                 target: serde_json::from_value(target).expect("Pause definition"),
                 ..Default::default()

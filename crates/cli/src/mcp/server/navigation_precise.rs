@@ -4511,8 +4511,9 @@ impl FriggMcpServer {
         let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = file_occurrences
             .iter()
-            .filter(|occurrence| !occurrence.is_definition())
-            .filter_map(|occurrence| {
+            .enumerate()
+            .filter(|(_, occurrence)| !occurrence.is_definition())
+            .filter_map(|(index, occurrence)| {
                 let enclosing_symbol = Self::precise_enclosing_symbol_for_occurrence(
                     target_corpus,
                     root,
@@ -4569,8 +4570,15 @@ impl FriggMcpServer {
                     &target_corpus.repository_id,
                     &callee_symbol.symbol,
                 )?;
-                // Coordinates alone can select the property or the class instead.
+                // Goose specializations share an invocation. Bind the chosen callee
+                // without moving read_match away from the call site.
+                let shared_call = source.language == SymbolLanguage::Goose
+                    && (index > 0 && file_occurrences[index - 1].range == occurrence.range
+                        || file_occurrences
+                            .get(index + 1)
+                            .is_some_and(|next| next.range == occurrence.range));
                 let target_stable_symbol_id = (shorthand
+                    || shared_call
                     || callee_symbol.kind == "constructor"
                         && matches!(
                             source.language,
