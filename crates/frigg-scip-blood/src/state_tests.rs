@@ -135,6 +135,50 @@ fn show(g: Globals, durable: bool) -> bool {
 }
 
 #[test]
+fn consecutive_assertions_keep_each_constructor_field_owner() {
+    let models = "namespace shapes
+pub struct Row { cells: [u8; 1] = [0; 1] }
+pub struct Grid { cells: [u8; 2] = [0; 2], cols: [u8; 3] = [0; 3] }
+";
+    let checks = r#"namespace shapes
+test "widths" {
+    assert Row {}.cells.len() == 1
+    assert Grid {}.cells.len() == 2
+    assert Grid {}.cols.len() == 3
+    assert Missing {}.cols.len() == 3
+    assert Row {}.cols.len() == 3
+    assert Grid; {}.cols.len() == 3
+}
+"#;
+    let files = [
+        ("models.blood", Some(models)),
+        ("tests.blood", Some(checks)),
+    ];
+    let (index, summary) = run(&files, None);
+    assert_eq!(summary.unfinished, 0);
+    let sites = document_sites(&index.documents["tests.blood"]);
+    // The rest of the chain sees the field's array type, not an unknown receiver.
+    assert!(sites.contains(&((4, 26), Blood.outside_symbol("len"), 0)));
+    // Missing and Row cannot borrow Grid's unique field. A semicolon ends the assertion.
+    let fields = sites.into_iter().filter(|site| {
+        matches!(
+            site.0,
+            (3, 19) | (4, 20) | (5, 20) | (6, 23) | (7, 19) | (8, 21)
+        )
+    });
+    assert_eq!(
+        fields.collect::<Vec<_>>(),
+        [
+            ((3, 19), "frigg blood . . shapes/Row#cells.".into(), 0),
+            ((4, 20), "frigg blood . . shapes/Grid#cells.".into(), 0),
+            ((5, 20), "frigg blood . . shapes/Grid#cols.".into(), 0),
+            ((6, 23), Blood.open_symbol("cols"), 0),
+            ((7, 19), Blood.open_symbol("cols"), 0),
+        ]
+    );
+}
+
+#[test]
 fn unresolved_members_stay_open_without_a_same_named_project_item() {
     let sites = sites_in(
         "struct Row { key: u32 }
