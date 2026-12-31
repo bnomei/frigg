@@ -1964,10 +1964,18 @@ pub(crate) fn record_results(
                 }
             };
             if node.k() == Kind::Match {
-                // An arm pattern can lose its tag or its payload to an error.
-                // Reject any name in the entire head, not just the parsed pattern.
                 if !code.starts_with("when ") || !code.trim_end().ends_with(" is") {
                     break;
+                }
+                if let Some(subject) = node.part(Kind::Variable)
+                    && subject.end_byte() <= offset
+                    && text[start..subject.start_byte()].trim_end() == "when"
+                    && text[subject.end_byte()..offset].trim() == "is"
+                    && subject
+                        .part(Kind::Identifier)
+                        .is_some_and(|name| name.byte_range() == subject.byte_range())
+                {
+                    mention(at(subject));
                 }
                 let mut row = node.start_position().row;
                 let mut column = None;
@@ -1996,12 +2004,35 @@ pub(crate) fn record_results(
                         && !pattern.contains(['#', '\\', '"', '\''])
                         && tag.trim().chars().all(char::is_alphanumeric)
                     {
+                        // The parser can leave a tag outside its tuple pattern. Only
+                        // bind a complete payload, but let the whole head shadow names.
+                        let mut tuple = branch.field("pattern").and_then(|tuple| {
+                            if tuple.k() != Kind::TuplePattern || tuple.has_error() {
+                                return None;
+                            }
+                            let prefix = pattern.trim_end().strip_suffix(tuple.text(text))?.trim();
+                            if !prefix.is_empty()
+                                && !(prefix.starts_with(char::is_uppercase)
+                                    && prefix.chars().all(char::is_alphanumeric))
+                            {
+                                return None;
+                            }
+                            pattern_bindings(text, tuple)
+                        });
                         let shadowed: FxHashSet<_> = words(pattern).map(|(_, name)| name).collect();
                         record_values(body, text, 0, budget, |site| {
-                            if !shadowed.contains(&text[crate::range(site)]) {
+                            let name = &text[crate::range(site)];
+                            if let Some((arm, names)) = &mut tuple
+                                && let Some(&index) = names.get(name)
+                            {
+                                arm[index].uses.push(site);
+                            } else if !shadowed.contains(name) {
                                 mention(site);
                             }
                         });
+                        if let Some((arm, _)) = tuple {
+                            locals.extend(arm);
+                        }
                     }
                 }
                 break;
@@ -2304,13 +2335,21 @@ fn tagged_arms(
                 .and_then(|p| p.part(Kind::TuplePattern)),
             _ => None,
         };
-        let Some(tuple) = tuple else {
-            let Some(arm) = update_arm(text, tag, payload, &mut parts, budget) else {
-                break;
-            };
-            locals.extend(arm);
-            continue;
-        };
+        // `Tag (a, b) -> local` followed by a stray `=` needs the update
+        // owner too. Keep the ordinary tuple fallback if the body is unclear.
+        if tuple.is_none()
+            || parts
+                .peek()
+                .is_some_and(|part| part.is_error() && part.text(text) == "=")
+        {
+            let mut rest = parts.clone();
+            if let Some(arm) = update_arm(text, tag, payload, &mut rest, budget) {
+                locals.extend(arm);
+                parts = rest;
+                continue;
+            }
+        }
+        let Some(tuple) = tuple else { break };
         let gap = &text[tag.end_byte()..tuple.start_byte()];
         let Some((tail, body)) = text[tuple.end_byte()..].split_once('\n') else {
             break;
@@ -2403,14 +2442,14 @@ fn tagged_arms(
     Some(locals)
 }
 
-/// A split `Tag { a, b } ->` can keep just the first binding as the arrow's
-/// right operand. Only follow a single flat initializer and the immediately
-/// aligned `{ base & ... }`, never the rest of the block swallowed by recovery.
+/// A split tagged arm can keep just the first binding as the arrow's right
+/// operand. The update can be an argument to the initializer or the result.
+/// Only follow the initializer and the immediately aligned result.
 fn update_arm<'t>(
     text: &str,
     tag: Node<'t>,
     payload: Node<'t>,
-    mut rest: impl Iterator<Item = Node<'t>>,
+    rest: &mut std::iter::Peekable<frigg_syntax::Children<'t>>,
     budget: &Budget,
 ) -> Option<Vec<BranchLocal>> {
     let mut operands = payload.part(Kind::BinaryOperators)?.parts();
@@ -2466,74 +2505,141 @@ fn update_arm<'t>(
     let pos = result.start_position();
     let equal = rest.next()?;
     if payload.has_error()
-        || pattern.k() != Kind::Record
+        || !matches!(pattern.k(), Kind::Record | Kind::Tuple)
         || result.k() != Kind::Variable
         || result.part(Kind::Identifier)?.byte_range() != result.byte_range()
         || !result.text(text).starts_with(char::is_lowercase)
         || pos.row != head.row + 1
         || pos.column <= head.column
+        || text[pattern.end_byte()..result.start_byte()].trim() != "->"
         || !equal.is_error()
         || equal.text(text) != "="
         || equal.start_position().row != pos.row
+        || !text[result.end_byte()..equal.start_byte()]
+            .trim()
+            .is_empty()
     {
         return None;
     }
     let (mut arm, mut names) = pattern_bindings(text, pattern)?;
     let mut previous = equal;
-    let block = loop {
-        let part = rest.next()?;
-        if part.k() != Kind::Body {
-            return None;
-        }
-        if part.start_position().row != pos.row {
-            break part.part(Kind::Block)?;
-        }
+    let mut inline = false;
+    while let Some(part) = rest.next_if(|part| part.start_position().row == pos.row) {
         let gap = &text[previous.end_byte()..part.start_byte()];
-        if !budget.spend(1 + gap.len() + part.byte_range().len())
-            || part.has_error()
+        if part.k() != Kind::Body
+            || !budget.spend(1 + gap.len() + part.byte_range().len())
             || part.end_position().row != pos.row
-            || !matches!(part.parts().next()?.k(), Kind::Variable | Kind::FieldAccess)
+            || previous != equal && gap.is_empty()
             || !gap.trim().is_empty()
         {
             return None;
         }
-        record_values(part, text, 0, budget, |site| {
+        let mention = |site| {
             if let Some(&index) = names.get(&text[crate::range(site)]) {
                 arm[index].uses.push(site);
             }
-        });
+        };
+        if pattern.k() == Kind::Tuple
+            && previous != equal
+            && !inline
+            && let Some(block) = part.part(Kind::Block)
+        {
+            update_values(text, block, None, budget, mention)?;
+            inline = true;
+        } else if !part.has_error()
+            && matches!(part.parts().next()?.k(), Kind::Variable | Kind::FieldAccess)
+        {
+            record_values(part, text, 0, budget, mention);
+        } else {
+            return None;
+        }
         previous = part;
-    };
-    let gap = &text[previous.end_byte()..block.start_byte()];
-    if previous == equal
-        || block.start_position().row != pos.row + 1
-        || block.start_position().column != pos.column
-        || !block.has_error()
-        || !budget.spend(gap.len())
-        || !gap.trim().is_empty()
-    {
+    }
+    if previous == equal || pattern.k() == Kind::Tuple && !inline {
         return None;
     }
-    // A new binding shadows a pun only after the initializer.
+    // A new binding shadows a pattern name only after the initializer.
     names.insert(result.text(text), arm.len());
     arm.push(BranchLocal {
         name: at(result),
         kind: SymbolKind::Variable,
         uses: Vec::new(),
     });
+    let Some(next) = rest.next_if(|part| {
+        let gap = &text[previous.end_byte()..part.start_byte()];
+        part.k() == Kind::Body
+            && part.start_position().row == pos.row + 1
+            && part.start_position().column == pos.column
+            && budget.spend(gap.len())
+            && gap.trim().is_empty()
+    }) else {
+        // An inline update already proves the initializer on its own.
+        return inline.then_some(arm);
+    };
+    let mut mention = |site| {
+        if let Some(&index) = names.get(&text[crate::range(site)]) {
+            arm[index].uses.push(site);
+        }
+    };
+    if inline {
+        let start = next.start_byte();
+        let line = text[start..].lines().next()?;
+        if !budget.spend(1 + line.len()) {
+            return None;
+        }
+        let Some(args) = flat_arguments(line, start, false) else {
+            return Some(arm);
+        };
+        for site in args {
+            mention(site);
+        }
+        while rest
+            .next_if(|node| node.start_byte() < start + line.len())
+            .is_some()
+        {
+            if !budget.spend(1) {
+                return None;
+            }
+        }
+    } else {
+        update_values(
+            text,
+            next.part(Kind::Block)?,
+            Some(pos.column),
+            budget,
+            mention,
+        )?;
+    }
+    Some(arm)
+}
 
-    // Reparse just the fields as a record. The original annotation may have
-    // lost whole values and classified subsequent labels as type parameters.
+/// Reparse just the fields as a record. An inline update loses its fields
+/// inside the `&` error; a multiline one can swallow subsequent functions.
+fn update_values(
+    text: &str,
+    block: Node<'_>,
+    indent: Option<usize>,
+    budget: &Budget,
+    mut mention: impl FnMut(At),
+) -> Option<()> {
     let mut parts = block.parts();
-    let (base, amp) = (parts.next()?, parts.next()?);
-    if base.k() != Kind::Variable || base.has_error() || !amp.is_error() || amp.text(text) != "&" {
+    let (base, error) = (parts.next()?, parts.next()?);
+    let amp = error.children().next()?;
+    if base.k() != Kind::Variable
+        || base.has_error()
+        || !error.is_error()
+        || amp.text(text) != "&"
+        || !text[base.end_byte()..amp.start_byte()].trim().is_empty()
+        || indent.is_some() && error.text(text) != "&"
+    {
         return None;
     }
     let close = block
         .descendants()
         .take_while(|_| budget.spend(1))
         .find(|part| part.k() == Kind::Token && part.text(text) == "}")?;
-    if close.start_position().column != pos.column
+    if indent.is_some_and(|col| close.start_position().column != col)
+        || indent.is_none() && close.end_byte() != block.end_byte()
         || !budget.spend(close.end_byte() - block.start_byte())
     {
         return None;
@@ -2544,14 +2650,9 @@ fn update_arm<'t>(
     if record.has_error() || record.byte_range() != (0..fields.len()) {
         return None;
     }
-    let mut mention = |site| {
-        if let Some(&index) = names.get(&text[crate::range(site)]) {
-            arm[index].uses.push(site);
-        }
-    };
     record_values(base, text, 0, budget, &mut mention);
     record_values(record, &fields, amp.start_byte(), budget, mention);
-    Some(arm)
+    Some(())
 }
 
 /// A branch's first `(a, b) = ...` can survive as a pattern or as the

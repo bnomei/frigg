@@ -1751,6 +1751,9 @@ outside = next
         ((18, 17), &[(22, 53), (23, 33)][..]),
         ((18, 30), &[(19, 27)][..]),
         ((19, 8), &[(23, 56)][..]),
+        ((20, 8), &[(21, 13)][..]),
+        ((23, 16), &[(23, 47)][..]),
+        ((23, 19), &[(23, 50)][..]),
         ((30, 17), &[(35, 43)][..]),
         ((30, 32), &[(33, 31)][..]),
         ((31, 12), &[(32, 12)][..]),
@@ -1893,6 +1896,61 @@ parse = |_, _| (0, 1)
         let run = resolve(&[(path, &changed)]);
         let refs = names(&run, path, 14..=15);
         assert!(!refs.contains(" 12:") && !refs.contains(" 5:"), "{refs}");
+    }
+}
+
+#[test]
+fn legacy_tagged_tuple_owns_the_inline_update_and_its_result() {
+    let path = "Sim.roc";
+    let code = r#"interface Sim exposes [drain] imports []
+drain = \world ->
+    next = world.events |> Queue.pop
+    when next is
+        Err Empty -> world
+        Ok (rest, event) ->
+            updated = step { world & event: event.rest, rest: rest } event
+            drain updated
+        Err Failed -> updated
+
+outside = (rest, event, updated)
+"#;
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    let position = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+    // Neither field labels, the selector, nor names in the sibling arm and
+    // next declaration refer to these bindings.
+    for (binding, expected) in [
+        ((6, 12), &[(7, 62)][..]),
+        ((6, 18), &[(7, 44), (7, 69)][..]),
+        ((7, 12), &[(8, 18)][..]),
+    ] {
+        let def = doc
+            .occurrences
+            .iter()
+            .find(|o| o.is_definition && position(o) == binding)
+            .expect("an arm binding");
+        assert!(doc.symbols[def.symbol as usize].starts_with("local "));
+        let refs: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|o| !o.is_definition && o.symbol == def.symbol)
+            .map(position)
+            .collect();
+        assert_eq!(refs, expected, "references to {binding:?}");
+    }
+
+    let rebound = code.replace("updated", "event");
+    let run = resolve(&[(path, &rebound)]);
+    assert_eq!(names(&run, path, 7..=7).matches(" 6:18").count(), 2);
+    assert!(names(&run, path, 8..=8).contains(" 7:12"));
+    for changed in [
+        code.replace("drain updated", "drain world.updated"),
+        code.replace("            drain updated", "        drain updated"),
+        code.replace("drain updated", "other = world\n            drain updated"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert_eq!(names(&run, path, 7..=7).matches(" 6:18").count(), 2);
+        assert!(!names(&run, path, 8..).contains(" 7:12"));
     }
 }
 
