@@ -424,6 +424,22 @@ enum Binding<'t, 'a> {
 
 type Bindings<'t, 'a> = SmallVec<[(&'a str, Binding<'t, 'a>); 2]>;
 
+impl<'t, 'a> Binding<'t, 'a> {
+    /// Collect just this metavariable, even when several share a repetition.
+    fn fragments(&self, name: &str, parts: &mut Vec<&'t [Token<'a>]>) {
+        match self {
+            Self::Tokens(_, tokens) => parts.push(tokens),
+            Self::Repeated(rounds) => {
+                for round in rounds.iter() {
+                    if let Some((_, binding)) = round.iter().find(|(key, _)| *key == name) {
+                        binding.fragments(name, parts);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Per-expansion limit shared by matching, lookahead and transcription.
 struct Fuel {
     left: usize,
@@ -465,16 +481,23 @@ pub(crate) fn nesting(tokens: &[Token<'_>]) -> usize {
 pub(crate) struct MacroCrate<'a> {
     pub name: &'a str,
     pub edition: u16,
+    pub is_rattle: bool,
+}
+
+pub(crate) enum Expansion<'a> {
+    Tokens(Vec<Token<'a>>),
+    /// Rattle's compiler consumes the matched template and arguments directly.
+    Format(Vec<&'a [Token<'a>]>),
 }
 
 /// Expand the first matching rule. Both input slices exclude their outer delimiters.
 /// Charge matching and reparsing to `work`.
 pub(crate) fn expand<'a>(
     rules: &[Token<'a>],
-    arguments: &[Token<'a>],
+    arguments: &'a [Token<'a>],
     macro_crate: MacroCrate<'a>,
     work: &Work,
-) -> Option<Vec<Token<'a>>> {
+) -> Option<Expansion<'a>> {
     // Four matching fuel units cost one shared work step.
     let limit = MAX_FUEL.min(work.left().saturating_mul(4));
     let mut fuel = Fuel {
@@ -482,19 +505,21 @@ pub(crate) fn expand<'a>(
         depth: 0,
     };
     let expanded = expand_within(rules, arguments, macro_crate, &mut fuel);
-    let parsed = expanded
-        .as_ref()
-        .map_or(0, |tokens| tokens.len() * PARSE_COST);
+    let parsed = match &expanded {
+        Some(Expansion::Tokens(tokens)) => tokens.len() * PARSE_COST,
+        // Format arguments are charged separately when parsed as expressions.
+        _ => 0,
+    };
     work.spend((limit - fuel.left) / 4 + parsed);
     expanded
 }
 
 fn expand_within<'a>(
     rules: &[Token<'a>],
-    arguments: &[Token<'a>],
+    arguments: &'a [Token<'a>],
     macro_crate: MacroCrate<'a>,
     fuel: &mut Fuel,
-) -> Option<Vec<Token<'a>>> {
+) -> Option<Expansion<'a>> {
     fuel.burn(rules.len() + arguments.len())?;
     if nesting(rules).max(nesting(arguments)) > MAX_NESTING {
         return None;
@@ -511,14 +536,40 @@ fn expand_within<'a>(
         let mut bindings = Bindings::default();
         let matched = match_all(&matchers, arguments, &mut bindings, fuel);
         if matched == Some(arguments.len()) {
-            let mut out = Vec::new();
             let body = inside(&rules[body_start..body_end]);
+            // Only a directive in the selected rule counts, never substituted call tokens.
+            if macro_crate.is_rattle
+                && let [builtin, hash, operation, ..] = body
+                && builtin.is("builtin")
+                && hash.is("#")
+                && matches!(
+                    operation.text,
+                    "format_args"
+                        | "format_args_nl"
+                        | "format_value"
+                        | "print"
+                        | "print_nl"
+                        | "check_format"
+                )
+            {
+                let mut parts = Vec::new();
+                let (name, template) = bindings.first()?;
+                template.fragments(name, &mut parts);
+                if parts.len() != 1 {
+                    return None;
+                }
+                if let Some((name, values)) = bindings.get(1) {
+                    values.fragments(name, &mut parts);
+                }
+                return Some(Expansion::Format(parts));
+            }
+            let mut out = Vec::new();
             let scope = Scope {
                 own: vec![&bindings],
                 outer: None,
             };
             transcribe(body, &scope, macro_crate.name, &mut out, fuel)?;
-            return Some(with_lengths(out));
+            return Some(Expansion::Tokens(with_lengths(out)));
         }
         // Exhaustion is not a mismatch: trying later rules could select a wrong expansion.
         if fuel.left == 0 {
@@ -1536,6 +1587,7 @@ mod tests {
         MacroCrate {
             name: "$crate",
             edition,
+            is_rattle: false,
         }
     }
 
@@ -1544,10 +1596,11 @@ mod tests {
         let rules = tokenize(rules, &origin);
         let call = tokenize(call, &origin);
         match expand(&rules, &call, macro_crate(edition), &Work::new(MAX_FUEL)) {
-            Some(tokens) => {
+            Some(Expansion::Tokens(tokens)) => {
                 let texts = tokens.iter().map(|token| token.text);
                 texts.collect::<Vec<_>>().join(" ")
             }
+            Some(Expansion::Format(_)) => unreachable!(),
             None => "no rule".to_owned(),
         }
     }
@@ -1602,6 +1655,12 @@ mod tests {
     #[test]
     fn rules_expand() {
         for (rules, call, expected) in [
+            // Rust transcribes the tokens even if they would be a Rattle directive.
+            (
+                "($s:expr) => { builtin # format_args }",
+                "\"{x}\"",
+                "builtin # format_args",
+            ),
             (
                 "($a:expr, $b:expr) => { $a + $b }",
                 "x * 2, f(1, 2)",
@@ -1830,7 +1889,9 @@ mod tests {
         let rules = tokenize("($f:ident) => { helper($f) }", &Origin::Offset(0));
         let call = tokenize("name", &Origin::Offset(100));
         let tokens = expand(&rules, &call, macro_crate(2021), &Work::new(MAX_FUEL));
-        let tokens = tokens.expect("the rule should match");
+        let Expansion::Tokens(tokens) = tokens.expect("the rule should match") else {
+            unreachable!()
+        };
         let snippet = write_tokens(&tokens, "fn f() { ", "}");
         let at = |name| {
             let start = snippet.text.find(name).expect("the name should be there") as u32;

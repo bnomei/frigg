@@ -14,8 +14,8 @@ use crate::lower::{Lower, array_length, condition, is_declaration, item_call};
 use crate::project::{DefId, Meaning, ModuleId, Primitive, Res, Space};
 use crate::syntax::{Field, Kind, MAX_DEPTH, NodeExt, parse};
 use crate::tokens::{
-    MAX_NESTING, Origin, PARSE_COST, Snippet, Token, TokenKind, captured_names, inside, nesting,
-    position, split_tokens, tokenize, write_tokens,
+    Expansion, MAX_NESTING, Origin, PARSE_COST, Snippet, Token, TokenKind, captured_names, inside,
+    nesting, position, split_tokens, tokenize, write_tokens,
 };
 use crate::types::{Args, Made, NO_VARIANT, Reader, Signature, Start, Target, Ty, View};
 
@@ -2226,9 +2226,18 @@ impl<'b, 'p> Body<'b, 'p> {
         // Expanding both `cfg` branches of recursive `select!` can double work per level.
         if let Some(Res::Def(def)) = found.filter(|_| !self.is_left_out) {
             let mut snippet = None;
-            self.view.expand_macro(def, tokens, |tokens| {
-                snippet = Some(write_tokens(&tokens, "fn f() { ", "}"));
-            });
+            self.view
+                .expand_macro(def, tokens, |expansion| match expansion {
+                    Expansion::Tokens(tokens) => {
+                        snippet = Some(write_tokens(&tokens, "fn f() { ", "}"));
+                    }
+                    Expansion::Format(parts) => {
+                        self.format_captures(&parts, 0);
+                        for value in parts.iter().skip(1) {
+                            self.macro_argument(value);
+                        }
+                    }
+                });
             let Some(snippet) = snippet else {
                 return Ty::Unknown;
             };
@@ -2437,7 +2446,7 @@ impl<'b, 'p> Body<'b, 'p> {
     /// Link implicit format captures, including width and precision arguments.
     fn captures(&mut self, name: &str, tokens: &[Token<'_>]) {
         let parts = split_tokens(tokens, ",");
-        let mut index = match name {
+        let index = match name {
             "format" | "format_args" | "print" | "println" | "eprint" | "eprintln" | "todo"
             | "unimplemented" | "unreachable" | "anyhow" | "bail" | "eyre" => 0,
             // Before edition 2021, single-argument `panic!` passes its payload unformatted.
@@ -2448,6 +2457,10 @@ impl<'b, 'p> Body<'b, 'p> {
             "trace" | "debug" | "info" | "warn" | "error" | "log" | "event" => usize::MAX,
             _ => return,
         };
+        self.format_captures(&parts, index);
+    }
+
+    fn format_captures(&mut self, parts: &[&[Token<'_>]], mut index: usize) {
         let is_text = |part: &[Token<'_>]| matches!(part, [only] if only.kind == TokenKind::Literal && only.text.ends_with(['"', '#']));
         if index == usize::MAX {
             // Structured fields can precede the message.
@@ -2685,8 +2698,10 @@ impl<'b, 'p> Body<'b, 'p> {
         let tokens = tokenize(&arguments.text, &arguments.origin);
         self.view.spend(tokens.len());
         let mut snippet = None;
-        self.view.expand_macro(def, inside(&tokens), |tokens| {
-            snippet = Some(write_tokens(&tokens, "fn f() { let ", " = x; }"));
+        self.view.expand_macro(def, inside(&tokens), |expansion| {
+            if let Expansion::Tokens(tokens) = expansion {
+                snippet = Some(write_tokens(&tokens, "fn f() { let ", " = x; }"));
+            }
         });
         let Some(snippet) = snippet else {
             return;

@@ -41,6 +41,66 @@ fn format_width_captures_link_only_the_identifier_after_padding_flags() {
 }
 
 #[test]
+fn forwarded_format_builtins_read_the_callers_bindings_only_in_the_selected_arm() {
+    let rules = r#"#[macro_export]
+macro_rules! packet {
+    (raw $s:literal) => { $s };
+    ($s:expr $(, $v:expr)* $(,)?) => { builtin # format_args $crate::display };
+}
+#[macro_export]
+macro_rules! write {
+    ($sink:expr, $($rest:tt)+) => { $sink.emit(&$crate::packet!($($rest)+)) };
+}"#;
+    let source = r#"use crate::write;
+macro_rules! println { ($text:expr) => { $text }; }
+fn show(f: Sink, other: u8) {
+    for byte in [7] {
+        write!(f, "\\x{byte:02X}")?;
+        write!(f, "{{byte}}");
+        write!(f, "{byte}", byte = other);
+        write!(f, raw "{byte}");
+        println!("{byte}");
+    }
+}"#;
+    let mut files = Texts::from([
+        ("lib.rt".into(), "mod macros; mod sample;".into()),
+        ("macros.rt".into(), rules.into()),
+        ("sample.rt".into(), source.into()),
+    ]);
+    let index = run(&Rattle, &files, None);
+    let uses = |run: &Run, name: &str| {
+        let doc = &run.documents["sample.rt"];
+        let local = doc
+            .declarations
+            .iter()
+            .find(|d| d.name == name)
+            .expect("local");
+        doc.occurrences
+            .iter()
+            .filter(|hit| !hit.is_definition && hit.symbol == local.symbol)
+            .map(|hit| {
+                (
+                    hit.place.start_line,
+                    hit.place.start_column,
+                    hit.place.end_column,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(uses(&index, "byte"), [(4, 23, 27)]);
+    assert_eq!(uses(&index, "other"), [(6, 35, 40)]);
+
+    // Changing only the inner rule must also invalidate a previously indexed caller.
+    files.insert(
+        "macros.rt".into(),
+        rules.replace("builtin # format_args $crate::display", "$s"),
+    );
+    let plain = run(&Rattle, &files, Some(&index));
+    assert_eq!(plain.documents, run(&Rattle, &files, None).documents);
+    assert!(uses(&plain, "byte").is_empty());
+}
+
+#[test]
 fn contracts_and_ghost_imports_do_not_call_program_functions() {
     assert_eq!(Rattle.role("src/tally.rt"), Some(Role::Source));
     assert_eq!(Rattle.role("src/tally.rs"), None);

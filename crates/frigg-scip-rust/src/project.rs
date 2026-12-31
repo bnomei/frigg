@@ -19,7 +19,7 @@ use crate::cfg::{self, Flags, Removal};
 use crate::lower::read_items;
 use crate::syntax::parse;
 use crate::tokens::{
-    MacroCrate, Origin, PARSE_COST, Snippet, Token, TokenKind, expand, inside, position,
+    Expansion, MacroCrate, Origin, PARSE_COST, Snippet, Token, TokenKind, expand, inside, position,
     split_tokens, tokenize, write_tokens,
 };
 use crate::types::{DefTypes, NO_VARIANT};
@@ -1303,8 +1303,10 @@ impl Project {
         let code = self.code_of_call(call, work);
         if let Some(Res::Def(definition)) = self.find_macro(module, ast, *path, &code) {
             let mut snippet = None;
-            self.expand_macro(definition, arguments, work, |tokens| {
-                snippet = Some(write_tokens(&tokens, "", ""));
+            self.expand_macro(definition, arguments, work, |expansion| {
+                if let Expansion::Tokens(tokens) = expansion {
+                    snippet = Some(write_tokens(&tokens, "", ""));
+                }
             });
             return snippet;
         }
@@ -1344,7 +1346,7 @@ impl Project {
         definition: DefId,
         arguments: &[Token<'a>],
         work: &Work,
-        run: impl FnOnce(Vec<Token<'_>>),
+        run: impl FnOnce(Expansion<'_>),
     ) {
         let ItemData::MacroRules { rules, .. } = &self.item(definition).data else {
             return;
@@ -1354,13 +1356,14 @@ impl Project {
         let macro_crate = MacroCrate {
             name: &mark,
             edition: krate.edition,
+            is_rattle: self.dialect.extension == ".rt",
         };
         if !work.spend(rules.text.len() / 4) {
             return;
         }
         let rules = tokenize(&rules.text, &rules.origin);
-        if let Some(tokens) = expand(inside(&rules), arguments, macro_crate, work) {
-            run(tokens);
+        if let Some(expansion) = expand(inside(&rules), arguments, macro_crate, work) {
+            run(expansion);
         }
     }
 }

@@ -17,7 +17,7 @@ use crate::project::{
     Res, STD, Space,
 };
 use crate::stable::Question;
-use crate::tokens::{Snippet, Token};
+use crate::tokens::{Expansion, Snippet, Token};
 use crate::work::Work;
 
 /// Expansion limit for substitutions such as `type A<T> = (T, T)`.
@@ -921,7 +921,7 @@ impl<'p> View<'p> {
         &self,
         definition: DefId,
         arguments: &[Token<'a>],
-        run: impl FnOnce(Vec<Token<'_>>),
+        run: impl FnOnce(Expansion<'_>),
     ) {
         self.ask_def(definition);
         self.project
