@@ -18,6 +18,7 @@ const MORE_TYPE_ARG_SPACE: u16 = 13;
 const TYPE_PARAM_SPACE: u16 = 14;
 const BLOCK_LINE: u16 = 15;
 const BLOCK_START: u16 = 16;
+const WHEN_IF: u16 = 17;
 
 struct Scanner {
     /// Indent stack, outermost zero first.
@@ -300,6 +301,23 @@ impl Scanner {
             return is_digit.then_some(TIGHT_BINARY_MINUS);
         }
         if !valid(INDENT) {
+            if valid(WHEN_IF) {
+                // A parenthesized guard has a clear end. Leave ungrouped
+                // applications such as `if f x -> ...` to legacy recovery.
+                while sees(lexer, b' ') || sees(lexer, b'\t') {
+                    lexer.advance(true);
+                }
+                if !word(lexer, b"if") {
+                    return None;
+                }
+                lexer.mark_end();
+                spaces(lexer);
+                if sees(lexer, b'!') {
+                    lexer.advance(false);
+                    spaces(lexer);
+                }
+                return sees(lexer, b'(').then_some(WHEN_IF);
+            }
             for token in [TYPE_ARG_SPACE, MORE_TYPE_ARG_SPACE, TYPE_PARAM_SPACE] {
                 if valid(token) {
                     return type_space(lexer, token).then_some(token);
@@ -360,8 +378,7 @@ impl Scanner {
         }
         if !valid(INDENT) && indent > 0 {
             if valid(BLOCK_START) {
-                // A newline alone does not start a block. The first line
-                // must bind a name or destructure a record, not return one.
+                let start = lexer.position();
                 if sees(lexer, b'{') {
                     lexer.advance_until(false, |b| matches!(b, b'}' | b'\n' | b'#'));
                     if !sees(lexer, b'}') {
@@ -369,6 +386,27 @@ impl Scanner {
                     }
                     lexer.advance(false);
                 } else if type_name(lexer).is_empty() {
+                    return None;
+                } else if sees(lexer, b'(') || sees(lexer, b'.') || sees(lexer, b'?') {
+                    // `check(x)?` starts a block only if another statement follows
+                    // at the same indent. It can also be the entire return value.
+                    lexer.advance_until(false, |b| matches!(b, b'\n' | b'#'));
+                    if !lexer.read_from(start).trim_ascii_end().ends_with(b"?") {
+                        return None;
+                    }
+                    while sees(lexer, b'\n') {
+                        lexer.advance(false);
+                        let width = spaces(lexer);
+                        if sees(lexer, b'\r') {
+                            lexer.advance(false);
+                        }
+                        if !sees(lexer, b'\n') {
+                            return (width == indent as usize
+                                && !sees(lexer, b'|')
+                                && !lexer.eof())
+                            .then_some(BLOCK_START);
+                        }
+                    }
                     return None;
                 }
                 spaces(lexer);

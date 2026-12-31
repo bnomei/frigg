@@ -67,6 +67,7 @@ module.exports = grammar({
     $._type_param_space,
     $._block_line,
     $._block_start,
+    $._when_if,
   ],
 
   extras: ($) => [$.line_comment, $.doc_comment, /[ \s\f\uFEFF\u2060\u200B]|\\\r?n/],
@@ -82,6 +83,8 @@ module.exports = grammar({
     [$.nominal_record_expr, $.nominal_record_pattern],
     [$.identifier_pattern, $.long_identifier],
     [$.list_pattern, $.list_expr],
+    // A trailing `?` can end a lambda or continue its block on the next line.
+    [$._postfix_expr],
     // Legacy modules can export `match`; modern modules can bind `when`.
     [$._match_start, $.identifier],
     [$.match_expr, $.identifier],
@@ -415,6 +418,8 @@ module.exports = grammar({
     _when_branch: ($) =>
       seq(
         field("pattern", $._pattern),
+        // The binary expression tier would consume the branch arrow.
+        optional(seq(alias($._when_if, "if"), alias($._atom_expr, $.if))),
         $.arrow,
         field("expr", choice($.expr_body, alias($._indented_block, $.body_expression))),
       ),
@@ -437,9 +442,13 @@ module.exports = grammar({
         ),
       ),
 
-    // Legacy lambdas may bind locals on indented lines before a final expression.
+    // A block may bind locals or propagate errors before returning a value.
     _indented_block: ($) =>
-      seq($._block_start, repeat1(seq($.value_declaration, $._block_line)), $._expr_inner),
+      seq(
+        $._block_start,
+        repeat1(seq(choice($.value_declaration, $.suffix_op_expr), $._block_line)),
+        $._expr_inner,
+      ),
 
     //RECORDS
 

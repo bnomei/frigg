@@ -130,7 +130,7 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
             }
             let name = source.get(roc_value_binding(node)?.byte_range())?;
             // `$n = 1` reassigns `var $n` rather than declaring a new symbol.
-            (!name.starts_with('$')).then(|| (kind, name.to_owned()))
+            (!name.is_empty() && !name.starts_with('$')).then(|| (kind, name.to_owned()))
         },
         "annotation_type_def" | "inferred_associated_annotation" => |source, node| {
             let written = node

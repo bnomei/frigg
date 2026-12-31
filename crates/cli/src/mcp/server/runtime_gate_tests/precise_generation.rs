@@ -8440,6 +8440,9 @@ run = |x| [x |> step, step]
 expect
     result = [1] |> List.map(step) |> step
     result == [1]
+expect
+    { value } = { value: 1 } |> step
+    value == 1
 ";
     with_indexed_files(&[("Steps.roc", source)], |server| {
         let at = |line| {
@@ -8450,8 +8453,8 @@ expect
         };
         let step = at(2);
         let incoming = step[4].1["matches"].as_array().expect("call sites");
-        assert_eq!(incoming.len(), 2);
-        for (line, column) in [(3, 17), (5, 39)] {
+        assert_eq!(incoming.len(), 3);
+        for (line, column) in [(3, 17), (5, 39), (8, 33)] {
             assert!(
                 incoming
                     .iter()
@@ -8459,10 +8462,45 @@ expect
                 "{incoming:?}"
             );
         }
+        assert!(
+            incoming
+                .iter()
+                .any(|hit| hit["call_line"] == 8 && hit["source_symbol"] == "Steps.roc")
+        );
         let run = at(3);
         let outgoing = run[5].1["matches"].as_array().expect("called stages");
         assert_eq!(outgoing.len(), 1);
         assert_eq!(outgoing[0]["call_column"], 17);
+    });
+}
+
+#[test]
+fn roc_error_propagation_keeps_callback_and_guarded_calls_in_the_function() {
+    let source = "module [visit]
+check = |x| Ok(x)
+apply = |x, f| f(x)
+done = |x| Ok(x)
+visit = |item|
+    check(item)?
+    child = item |> apply(|x|
+        check(x)?
+
+        Ok(x))
+        |> done
+    when child is
+        Ok(next) if !(next == item) -> visit(next)
+        _ -> done(item)
+other = |x| done(x)
+";
+    with_indexed_files(&[("Walk.roc", source)], |server| {
+        let visit = navigation_answers(server, &json!({"path":"Walk.roc","line":5,"column":1}));
+        let calls = visit[5].1["matches"].as_array().expect("outgoing calls");
+        let mut lines: Vec<_> = calls
+            .iter()
+            .map(|c| c["call_line"].as_u64().expect("call site line"))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [6, 7, 8, 11, 13, 14]);
     });
 }
 
