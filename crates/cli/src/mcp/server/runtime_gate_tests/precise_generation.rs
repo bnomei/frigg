@@ -8858,6 +8858,36 @@ shadow = \skip -> { data: Str.toUtf8 x } |> skip
 }
 
 #[test]
+fn roc_legacy_backpasses_call_the_head_and_keep_the_indented_owner() {
+    let steps = r#"interface Steps exposes [run, action] imports []
+run = \label, callback, next -> next (callback label)
+action = \value -> value
+"#;
+    let source = r#"interface Demo exposes [job] imports [Steps]
+job =
+    first <- Steps.run "build" Steps.action
+    second <- Steps.run "test" Steps.action
+    _ <- Steps.run "release" Steps.action
+    second
+other = Steps.run
+"#;
+    with_indexed_files(&[("Steps.roc", steps), ("Demo.roc", source)], |server| {
+        let job = navigation_answers(server, &json!({"path":"Demo.roc","line":2,"column":1}));
+        let run = navigation_answers(server, &json!({"path":"Steps.roc","line":2,"column":1}));
+        for result in [&run[4].1, &job[5].1] {
+            let calls = result["matches"].as_array().expect("step calls");
+            assert_eq!(calls.len(), 3, "{result}");
+            for (call, site) in calls.iter().zip(3..=5) {
+                assert_eq!(call["source_symbol"], "job");
+                assert_eq!(call["target_symbol"], "run");
+                assert_eq!(call["call_line"], site);
+                assert_eq!(call["call_column"], column_of(source, site, "run"));
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_record_builders_call_the_combiner_but_exports_and_values_do_not() {
     let result = "src/Pg/Result.roc";
     let app = "examples/query.roc";

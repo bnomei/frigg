@@ -3815,13 +3815,37 @@ fn collect_legacy_roc_calls(
     // A broken record update flattens the next functions into a block. Within
     // that block, `when f x`, `-> f { ... }` and `(f x y)` still have a head.
     for block in root.descendants().filter(|node| {
-        matches!(node.kind(), "match_branch" | "bin_op_expr")
-            || matches!(node.kind(), "body_expression" | "match_expr") && node.has_error()
+        matches!(
+            node.kind(),
+            "match_branch" | "bin_op_expr" | "variable_expr"
+        ) || matches!(node.kind(), "body_expression" | "match_expr") && node.has_error()
             || node.is_error()
                 && node
                     .parent()
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
+        if block.kind() == "variable_expr" {
+            let start = block.start_byte();
+            let prefix = &source[start - block.start_position().column..start];
+            if prefix.trim_end().ends_with("<-")
+                && crate::languages::legacy_roc_backpass(prefix) == Some("")
+                && !block.has_error()
+                && let Some(name) = block.named_children().find(|n| n.kind() == "identifier")
+            {
+                // In `x <- f arg` only f is applied. In `x <- f |> g` it may be data.
+                let tail = &source[block.end_byte()..];
+                let arg = tail.trim_start_matches([' ', '\t']);
+                if tail.len() > arg.len()
+                    && (arg.starts_with(char::is_alphanumeric)
+                        || arg.starts_with(['"', '(', '{', '[', '\\', '@']))
+                {
+                    callees.insert(call_name_range(name));
+                } else {
+                    uncertain.insert(call_name_range(name));
+                }
+            }
+            continue;
+        }
         if block.kind() == "match_branch" {
             if let Some(name) = frigg_scip_roc::legacy_branch_callee(block, source) {
                 callees.insert(call_name_range(name));

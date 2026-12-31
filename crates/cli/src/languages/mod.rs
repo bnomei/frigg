@@ -62,7 +62,9 @@ pub(crate) use resolvers::{
     RESOLVERS, ReadText, Resolver, resolver_for, resolver_named, resolver_of_outside_name,
     resolver_of_symbol,
 };
-pub(crate) use roc::{extend_roc_lambda, legacy_roc_header, roc_value_binding};
+pub(crate) use roc::{
+    extend_roc_lambda, legacy_roc_backpass, legacy_roc_header, roc_value_binding,
+};
 #[allow(unused_imports)]
 pub(crate) use rust::{
     ImplementationMatchCandidate, RustEnclosingSymbolContext, RustExternalModule,

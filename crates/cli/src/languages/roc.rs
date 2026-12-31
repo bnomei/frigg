@@ -28,7 +28,20 @@ pub(crate) fn legacy_roc_header(root: Node<'_>, source: &str) -> bool {
     )
 }
 
-/// Recovery can end a value before its lambda body or a callback on the next line.
+/// Legacy `name <- f x` can parse as `name < -f` with `x` in a separate node.
+/// Require spaces around the arrow so a comparison with a negative stays one.
+pub(crate) fn legacy_roc_backpass(line: &str) -> Option<&str> {
+    let (left, right) = line.split_once("<-")?;
+    let name = left.trim();
+    (left.starts_with([' ', '\t'])
+        && left.ends_with([' ', '\t'])
+        && right.starts_with([' ', '\t'])
+        && (name == "_" || name.starts_with(char::is_lowercase))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    .then(|| right.trim_start_matches([' ', '\t']))
+}
+
+/// Recovery can end a value before its lambda body, callback or backpass chain.
 /// Include its indented continuation, but never the following top-level value.
 /// Return true only if the value itself is a lambda, not a call taking one.
 pub(crate) fn extend_roc_lambda(
@@ -47,10 +60,10 @@ pub(crate) fn extend_roc_lambda(
     };
     let lambda = |line: &str| line.trim_start().starts_with('\\') && line.contains("->");
     let direct = lambda(body);
-    let next_lambda = lines
-        .next()
-        .is_some_and(|line| line.starts_with([' ', '\t']) && lambda(line));
-    if left.trim_end() != name || !(direct || next_lambda || backpasses && body.trim().is_empty()) {
+    let next = lines.next().unwrap_or_default();
+    let next_lambda = next.starts_with([' ', '\t']) && lambda(next);
+    let backpass = body.trim().is_empty() && (backpasses || legacy_roc_backpass(next).is_some());
+    if left.trim_end() != name || !(direct || next_lambda || backpass) {
         return false;
     }
     let mut start = span.start_byte;
