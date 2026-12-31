@@ -40,9 +40,17 @@ fn hybrid_ranking_lexical_hits_prefer_source_paths_over_docs() -> FriggResult<()
             "guides/overview.md",
             1,
             1,
+            25,
             "semantic runtime metadata",
         ),
-        text_match("repo-001", "src/lib.rs", 1, 1, "semantic runtime metadata"),
+        text_match(
+            "repo-001",
+            "src/lib.rs",
+            1,
+            1,
+            25,
+            "semantic runtime metadata",
+        ),
     ]);
     let ranked = rank_hybrid_evidence(
         &lexical,
@@ -73,6 +81,7 @@ fn hybrid_ranking_query_aware_lexical_hits_keep_public_docs_visible_with_runtime
                 "guides/security.md",
                 1,
                 1,
+                "invalid_params".len(),
                 "invalid_params maps to -32602",
             ),
             text_match(
@@ -80,6 +89,7 @@ fn hybrid_ranking_query_aware_lexical_hits_keep_public_docs_visible_with_runtime
                 "crates/cli/src/mcp/server.rs",
                 1,
                 1,
+                "fn".len(),
                 "fn invalid_params_error() -> JsonRpcError",
             ),
             text_match(
@@ -87,6 +97,7 @@ fn hybrid_ranking_query_aware_lexical_hits_keep_public_docs_visible_with_runtime
                 "crates/cli/tests/tool_handlers.rs",
                 1,
                 1,
+                "invalid_params".len(),
                 "invalid_params typed failure coverage",
             ),
         ],
@@ -137,6 +148,7 @@ fn hybrid_ranking_http_auth_queries_demote_repo_metadata_noise() -> FriggResult<
                 "Cargo.lock",
                 1,
                 1,
+                "source".len(),
                 "source = \"registry+https://github.com/rust-lang/crates.io-index\"",
             ),
             text_match(
@@ -144,6 +156,7 @@ fn hybrid_ranking_http_auth_queries_demote_repo_metadata_noise() -> FriggResult<
                 "README.md",
                 1,
                 1,
+                "POST".len(),
                 "POST /mcp --mcp-http-auth-token FRIGG_MCP_HTTP_AUTH_TOKEN",
             ),
             text_match(
@@ -151,6 +164,7 @@ fn hybrid_ranking_http_auth_queries_demote_repo_metadata_noise() -> FriggResult<
                 "crates/cli/src/main.rs",
                 1,
                 1,
+                "mcp_http_auth_token".len(),
                 "mcp_http_auth_token bearer_auth_middleware serve_http",
             ),
         ],
@@ -322,6 +336,7 @@ fn hybrid_ranking_entrypoint_queries_choose_build_anchor_excerpt() -> FriggResul
                 "src/main.rs",
                 1081,
                 26,
+                "pipeline".len(),
                 "let mut runner = build_pipeline_runner(&self.config);",
             ),
             text_match(
@@ -329,6 +344,7 @@ fn hybrid_ranking_entrypoint_queries_choose_build_anchor_excerpt() -> FriggResul
                 "src/main.rs",
                 1453,
                 5,
+                "runner".len(),
                 "runner: &PipelineRunner,",
             ),
             text_match(
@@ -336,6 +352,7 @@ fn hybrid_ranking_entrypoint_queries_choose_build_anchor_excerpt() -> FriggResul
                 "src/runner.rs",
                 1216,
                 12,
+                "InProcessExecutor".len(),
                 "struct FakeInProcessExecutor {",
             ),
         ],

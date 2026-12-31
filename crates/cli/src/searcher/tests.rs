@@ -436,6 +436,7 @@ fn text_match(
     path: &str,
     line: usize,
     column: usize,
+    matched_bytes: usize,
     excerpt: &str,
 ) -> TextMatch {
     TextMatch {
@@ -445,6 +446,7 @@ fn text_match(
         path: path.to_owned(),
         line,
         column,
+        matched_bytes,
         excerpt: excerpt.into(),
         witness_score_hint_millis: None,
     }

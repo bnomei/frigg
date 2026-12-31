@@ -112,7 +112,7 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     )?;
     assert_eq!(
         matches,
-        vec![text_match("repo-002", "src/main.rs", 1, 1, "needle 9")]
+        vec![text_match("repo-002", "src/main.rs", 1, 1, 8, "needle 9")]
     );
 
     let typescript_matches = searcher.search_regex_with_filters(
@@ -130,8 +130,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         typescript_matches,
         vec![
-            text_match("repo-001", "src/lib.tsx", 1, 1, "needle 3"),
-            text_match("repo-002", "src/main.ts", 1, 1, "needle 11"),
+            text_match("repo-001", "src/lib.tsx", 1, 1, 6, "needle 3"),
+            text_match("repo-002", "src/main.ts", 1, 1, 6, "needle 11"),
         ]
     );
 
@@ -150,8 +150,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         python_matches,
         vec![
-            text_match("repo-001", "src/lib.py", 1, 1, "needle 4"),
-            text_match("repo-002", "src/main.py", 1, 1, "needle 12"),
+            text_match("repo-001", "src/lib.py", 1, 1, 6, "needle 4"),
+            text_match("repo-002", "src/main.py", 1, 1, 6, "needle 12"),
         ]
     );
 
@@ -170,8 +170,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         go_matches,
         vec![
-            text_match("repo-001", "src/lib.go", 1, 1, "needle 5"),
-            text_match("repo-002", "src/main.go", 1, 1, "needle 13"),
+            text_match("repo-001", "src/lib.go", 1, 1, 6, "needle 5"),
+            text_match("repo-002", "src/main.go", 1, 1, 6, "needle 13"),
         ]
     );
 
@@ -190,8 +190,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         kotlin_matches,
         vec![
-            text_match("repo-001", "src/lib.kts", 1, 1, "needle 6"),
-            text_match("repo-002", "src/main.kt", 1, 1, "needle 15"),
+            text_match("repo-001", "src/lib.kts", 1, 1, 6, "needle 6"),
+            text_match("repo-002", "src/main.kt", 1, 1, 6, "needle 15"),
         ]
     );
 
@@ -210,8 +210,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         java_matches,
         vec![
-            text_match("repo-001", "src/lib.java", 1, 1, "needle 19"),
-            text_match("repo-002", "src/main.java", 1, 1, "needle 20"),
+            text_match("repo-001", "src/lib.java", 1, 1, 6, "needle 19"),
+            text_match("repo-002", "src/main.java", 1, 1, 6, "needle 20"),
         ]
     );
 
@@ -230,8 +230,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         lua_matches,
         vec![
-            text_match("repo-001", "src/lib.lua", 1, 1, "needle 7"),
-            text_match("repo-002", "src/main.lua", 1, 1, "needle 16"),
+            text_match("repo-001", "src/lib.lua", 1, 1, 6, "needle 7"),
+            text_match("repo-002", "src/main.lua", 1, 1, 6, "needle 16"),
         ]
     );
 
@@ -250,8 +250,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         roc_matches,
         vec![
-            text_match("repo-001", "src/lib.roc", 1, 1, "needle 8"),
-            text_match("repo-002", "src/main.roc", 1, 1, "needle 17"),
+            text_match("repo-001", "src/lib.roc", 1, 1, 6, "needle 8"),
+            text_match("repo-002", "src/main.roc", 1, 1, 6, "needle 17"),
         ]
     );
 
@@ -270,8 +270,8 @@ fn ordering_filter_normalization_applies_repo_path_and_language() -> FriggResult
     assert_eq!(
         nim_matches,
         vec![
-            text_match("repo-001", "src/lib.nims", 1, 1, "needle 14"),
-            text_match("repo-002", "src/main.nim", 1, 1, "needle 18"),
+            text_match("repo-001", "src/lib.nims", 1, 1, 6, "needle 14"),
+            text_match("repo-002", "src/main.nim", 1, 1, 6, "needle 18"),
         ]
     );
 

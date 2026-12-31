@@ -144,6 +144,7 @@ pub(super) struct FileMatchSummary {
 pub(super) struct FileMatch {
     pub line: usize,
     pub column: usize,
+    pub matched_bytes: usize,
     pub excerpt: Arc<str>,
 }
 
@@ -156,6 +157,7 @@ impl FileMatch {
             path: path.clone(),
             line: self.line,
             column: self.column,
+            matched_bytes: self.matched_bytes,
             excerpt: Arc::clone(&self.excerpt),
             witness_score_hint_millis: None,
         }

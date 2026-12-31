@@ -600,6 +600,7 @@ mod tests {
                 path: "tests/unit/user_service_test.rs".to_owned(),
                 line: 7,
                 column: 1,
+                matched_bytes: 0,
                 excerpt: "fn user_service_test() {}".into(),
                 witness_score_hint_millis: Some(4_200),
             }],

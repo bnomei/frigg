@@ -284,6 +284,7 @@ impl TextSearcher {
                 path: rel_path.to_owned(),
                 line,
                 column: 1,
+                matched_bytes: 0,
                 excerpt: excerpt.into(),
                 witness_score_hint_millis: Some(path_witness_score_hint_millis(score)),
             });

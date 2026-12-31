@@ -42,6 +42,9 @@ pub struct TextMatch {
     pub path: String,
     pub line: usize,
     pub column: usize,
+    /// Actual width of a lexical hit before clipping or adding context lines.
+    #[serde(skip)]
+    pub matched_bytes: usize,
     // Share the excerpt across hits: a minified line can span megabytes.
     pub excerpt: Arc<str>,
     /// Internal path-witness score hint (not serialized on the wire).

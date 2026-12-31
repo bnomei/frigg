@@ -470,6 +470,8 @@ pub(crate) struct ResultHandleMatchAnchor {
     pub(crate) source: Arc<ResultHandleSourceSnapshot>,
     pub(crate) line: usize,
     pub(crate) column: Option<usize>,
+    /// Lexical hit width. Non-text rows have no matched span.
+    pub(crate) matched_bytes: usize,
     /// Symbol identity from the result row, including SCIP ids for symbols absent from the outline.
     pub(crate) stable_symbol_id: Option<String>,
 }

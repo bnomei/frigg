@@ -5060,6 +5060,7 @@ struct Pull { id: i32 }
 fn load(data: str) { decode<Vec<Pull>>(data) }
 fn tenths(v: i32) -> str { "${v/10}.${v%10}" }
 fn unpack() { let (_,_,next) = bounds(); use_next(next) }
+fn pick(value: i32) -> i32 { match value { _ => value } }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5111,6 +5112,13 @@ fn unpack() { let (_,_,next) = bounds(); use_next(next) }
                 .expect("resolve the selected byte")
                 .0
         };
+        tokens.extend(hits("=>").into_iter().filter(|hit| hit.line == 14));
+        let arm = hits("=> value").remove(0);
+        let selected = definition(GoToDefinitionParams {
+            target: arm.target_ref,
+            ..Default::default()
+        });
+        assert_eq!(selected.matches[0].column, column_of(source, 14, "value:"));
         for hit in tokens {
             let target = hit.target_ref.expect("token target");
             for params in [

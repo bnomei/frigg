@@ -99,18 +99,23 @@ impl LinePattern {
         text
     }
 
-    /// Calls `visit` with the start of every match in `text`, in order.
+    /// Calls `visit` with the byte offset and length of each match in order.
     ///
     /// `text` comes from [`Self::prepare`] and has no line end after its last line.
-    pub(super) fn for_each_start(&self, text: &str, mut visit: impl FnMut(usize)) {
+    pub(super) fn for_each_match(&self, text: &str, mut visit: impl FnMut(usize, usize)) {
         match self {
             // No line contains a line end.
             Self::Literal { text: wanted, .. } if wanted.needle().contains(&b'\n') => {}
             Self::Literal { text: wanted, .. } => {
-                wanted.find_iter(text.as_bytes()).for_each(visit);
+                let len = wanted.needle().len();
+                wanted
+                    .find_iter(text.as_bytes())
+                    .for_each(|start| visit(start, len));
             }
             Self::Regex { regex, .. } => {
-                regex.find_iter(text).for_each(|found| visit(found.start()));
+                regex
+                    .find_iter(text)
+                    .for_each(|found| visit(found.start(), found.len()));
             }
         }
     }

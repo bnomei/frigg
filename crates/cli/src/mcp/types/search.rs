@@ -872,6 +872,8 @@ pub struct SearchBatchMatch {
     pub match_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_ref: Option<super::TargetRef>,
+    #[serde(skip)]
+    pub(crate) matched_bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stable_symbol_id: Option<String>,
     /// Compatibility projection of `evidence` probe ids.

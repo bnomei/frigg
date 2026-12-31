@@ -504,7 +504,16 @@ impl FriggMcpServer {
                     {
                         return Some(operator);
                     }
-                    Self::member_name_at(text, column, language)
+                    let (start, name) = Self::member_name_at(text, column, language)?;
+                    // `=>` and `=> value` start at the same byte. Only the latter
+                    // selects the arm's expression, even for a variable-width regex.
+                    if language == SymbolLanguage::Blood
+                        && text[column - 1..].trim_start().starts_with("=>")
+                        && start - column >= anchor.matched_bytes
+                    {
+                        return None;
+                    }
+                    Some((start, name))
                 });
                 // A result may name a SCIP-only symbol or point at a use inside another
                 // declaration. Never replace an issued identity with a nearby name.

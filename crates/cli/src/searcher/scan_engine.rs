@@ -364,7 +364,7 @@ fn search_lines(
     let mut line_start = 0;
     let mut line_end = None;
     let mut excerpt = Arc::default();
-    pattern.for_each_start(text, |start| {
+    pattern.for_each_match(text, |start, matched_bytes| {
         found.count += 1;
         if found.retained.len() >= limit {
             return;
@@ -379,6 +379,7 @@ fn search_lines(
         found.retained.push(FileMatch {
             line,
             column: start - line_start + 1,
+            matched_bytes,
             excerpt: Arc::clone(&excerpt),
         });
     });

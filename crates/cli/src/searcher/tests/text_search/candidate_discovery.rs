@@ -29,8 +29,8 @@ fn candidate_discovery_uses_live_walk_when_manifest_snapshot_is_not_validated_ac
     assert_eq!(
         literal,
         vec![
-            text_match("repo-001", "src/indexed.rs", 1, 1, "needle indexed"),
-            text_match("repo-001", "src/live_only.rs", 1, 1, "needle live-only"),
+            text_match("repo-001", "src/indexed.rs", 1, 1, 6, "needle indexed"),
+            text_match("repo-001", "src/live_only.rs", 1, 1, 6, "needle live-only"),
         ]
     );
 
@@ -45,8 +45,8 @@ fn candidate_discovery_uses_live_walk_when_manifest_snapshot_is_not_validated_ac
     assert_eq!(
         regex,
         vec![
-            text_match("repo-001", "src/indexed.rs", 1, 1, "needle indexed"),
-            text_match("repo-001", "src/live_only.rs", 1, 1, "needle live-only"),
+            text_match("repo-001", "src/indexed.rs", 1, 1, 14, "needle indexed"),
+            text_match("repo-001", "src/live_only.rs", 1, 1, 11, "needle live-only"),
         ]
     );
 
@@ -110,6 +110,7 @@ fn candidate_discovery_manifest_snapshot_respects_root_ignore_file() -> FriggRes
             "src/indexed.rs",
             1,
             1,
+            6,
             "needle indexed"
         )]
     );
@@ -160,8 +161,8 @@ fn candidate_discovery_live_fallback_reflects_edits_after_invalid_manifest_snaps
     assert_eq!(
         first,
         vec![
-            text_match("repo-001", "src/indexed.rs", 1, 1, "needle indexed"),
-            text_match("repo-001", "src/live_only.rs", 1, 1, "needle live-only"),
+            text_match("repo-001", "src/indexed.rs", 1, 1, 6, "needle indexed"),
+            text_match("repo-001", "src/live_only.rs", 1, 1, 6, "needle live-only"),
         ]
     );
 
@@ -182,6 +183,7 @@ fn candidate_discovery_live_fallback_reflects_edits_after_invalid_manifest_snaps
             "src/live_only.rs",
             1,
             1,
+            6,
             "needle live-only"
         )]
     );
@@ -236,6 +238,7 @@ fn candidate_discovery_supplements_root_scoped_env_files_outside_manifest_snapsh
             ".env.example",
             1,
             1,
+            9,
             "APP_NAME=Frigg"
         )]
     );
@@ -269,8 +272,8 @@ fn candidate_discovery_falls_back_to_repository_walk_without_manifest() -> Frigg
     assert_eq!(
         matches,
         vec![
-            text_match("repo-001", "src/indexed.rs", 1, 1, "needle indexed"),
-            text_match("repo-001", "src/live_only.rs", 1, 1, "needle live-only"),
+            text_match("repo-001", "src/indexed.rs", 1, 1, 6, "needle indexed"),
+            text_match("repo-001", "src/live_only.rs", 1, 1, 6, "needle live-only"),
         ]
     );
 

@@ -521,6 +521,7 @@ impl SessionlessCall {
             file,
             anchor.line as u64,
             anchor.column.unwrap_or(0) as u64,
+            anchor.matched_bytes as u64,
             symbol,
         ];
         let checksum = self.match_checksum(
@@ -540,7 +541,7 @@ impl SessionlessCall {
         match_id: &str,
     ) -> Option<(&'static str, ResultHandleMatchAnchor)> {
         let (numbers, checksum) = decode_token(match_id)?;
-        let [tool, repository, file, line, column, symbol] = numbers;
+        let [tool, repository, file, line, column, matched_bytes, symbol] = numbers;
         let is_meant = |candidate: &&Arc<OpenRepository>| candidate.number == repository;
         let used = lock(&self.used)
             .values()
@@ -577,6 +578,7 @@ impl SessionlessCall {
             source: Arc::new(source),
             line: usize::try_from(line).ok()?,
             column: usize::try_from(column).ok().filter(|column| *column > 0),
+            matched_bytes: usize::try_from(matched_bytes).ok()?,
             stable_symbol_id,
         };
         Some((PUBLIC_TOOL_NAMES.get(usize::try_from(tool).ok()?)?, anchor))

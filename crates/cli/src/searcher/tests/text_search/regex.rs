@@ -29,8 +29,8 @@ fn regex_search_returns_sorted_deterministic_matches() -> FriggResult<()> {
     assert_eq!(
         first,
         vec![
-            text_match("repo-002", "alpha.txt", 1, 1, "needle alpha"),
-            text_match("repo-002", "zeta.txt", 1, 1, "needle zeta"),
+            text_match("repo-002", "alpha.txt", 1, 1, 12, "needle alpha"),
+            text_match("repo-002", "zeta.txt", 1, 1, 11, "needle zeta"),
         ]
     );
 
@@ -72,7 +72,14 @@ fn regex_search_applies_repository_and_path_filters() -> FriggResult<()> {
     let matches = searcher.search_regex(query, Some("repo-002"))?;
     assert_eq!(
         matches,
-        vec![text_match("repo-002", "src/main.rs", 1, 1, "needle 999")]
+        vec![text_match(
+            "repo-002",
+            "src/main.rs",
+            1,
+            1,
+            10,
+            "needle 999"
+        )]
     );
 
     cleanup_workspace(&root_a);
@@ -119,11 +126,16 @@ fn regex_search_of_whole_files_matches_within_lines() -> FriggResult<()> {
         let mut expected = Vec::new();
         for path in ["a.txt", "b.txt"] {
             for (line, content) in (1..).zip(text.lines()) {
-                expected.extend(
-                    line_pattern.find_iter(content).map(|found| {
-                        text_match("repo-001", path, line, found.start() + 1, content)
-                    }),
-                );
+                expected.extend(line_pattern.find_iter(content).map(|found| {
+                    text_match(
+                        "repo-001",
+                        path,
+                        line,
+                        found.start() + 1,
+                        found.len(),
+                        content,
+                    )
+                }));
             }
         }
         let query = SearchTextQuery {
@@ -187,7 +199,7 @@ fn regex_search_keeps_repeated_literal_quantifier_matches() -> FriggResult<()> {
     let matches = searcher.search_regex_with_filters(query, SearchFilters::default())?;
     assert_eq!(
         matches,
-        vec![text_match("repo-001", "src/lib.rs", 1, 1, "abbc")]
+        vec![text_match("repo-001", "src/lib.rs", 1, 1, 4, "abbc")]
     );
 
     cleanup_workspace(&root);

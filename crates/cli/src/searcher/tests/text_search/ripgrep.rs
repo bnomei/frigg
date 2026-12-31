@@ -50,8 +50,8 @@ fn literal_search_ripgrep_backend_filters_hits_to_validated_candidate_universe()
     assert_eq!(
         output.matches,
         vec![
-            text_match("repo-001", "src/indexed.rs", 1, 1, "needle indexed"),
-            text_match("repo-001", "src/out_scope.rs", 1, 1, "needle out"),
+            text_match("repo-001", "src/indexed.rs", 1, 1, 6, "needle indexed"),
+            text_match("repo-001", "src/out_scope.rs", 1, 1, 6, "needle out"),
         ]
     );
 
@@ -95,6 +95,7 @@ fn literal_search_falls_back_to_native_when_ripgrep_is_unavailable() -> FriggRes
             "src/indexed.rs",
             1,
             1,
+            6,
             "needle indexed"
         )]
     );

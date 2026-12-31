@@ -500,18 +500,19 @@ impl FriggMcpServer {
         &self,
         tool_name: &'static str,
         matches: &mut [T],
-        source: impl Fn(&T) -> (String, String, usize, Option<usize>, Option<String>),
+        source: impl Fn(&T) -> (String, String, usize, Option<usize>, usize, Option<String>),
         omit_binary: impl Fn(&mut T),
         assign_match_id: impl Fn(&mut T, Option<String>, Option<crate::mcp::types::TargetRef>),
     ) -> Option<String> {
         let snapshots = self.bind_result_handle_source_snapshots(matches.iter().map(|found| {
-            let (repository_id, path, _, _, _) = source(found);
+            let (repository_id, path, ..) = source(found);
             (repository_id, path)
         }));
         let anchors = matches
             .iter_mut()
             .map(|found| {
-                let (repository_id, path, line, column, stable_symbol_id) = source(found);
+                let (repository_id, path, line, column, matched_bytes, stable_symbol_id) =
+                    source(found);
                 let Some(snapshot) = snapshots.get(&(repository_id, path))? else {
                     omit_binary(found);
                     return None;
@@ -520,6 +521,7 @@ impl FriggMcpServer {
                     source: Arc::clone(snapshot),
                     line,
                     column,
+                    matched_bytes,
                     stable_symbol_id,
                 })
             })
@@ -548,6 +550,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     Some(found.column),
+                    found.matched_bytes,
                     None,
                 )
             },
@@ -573,6 +576,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     found.column,
+                    0,
                     found.stable_symbol_id.clone(),
                 )
             },
@@ -598,6 +602,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     found.column,
+                    found.matched_bytes,
                     found.stable_symbol_id.clone(),
                 )
             },
@@ -623,6 +628,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     Some(found.column),
+                    0,
                     None,
                 )
             },
@@ -648,6 +654,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     Some(found.column),
+                    0,
                     found.stable_symbol_id.clone(),
                 )
             },
@@ -673,6 +680,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     Some(found.column),
+                    0,
                     found.stable_symbol_id.clone(),
                 )
             },
@@ -702,6 +710,7 @@ impl FriggMcpServer {
                     found.path.clone(),
                     found.line,
                     Some(found.column),
+                    0,
                     found.stable_symbol_id.clone(),
                 )
             },
@@ -734,6 +743,7 @@ impl FriggMcpServer {
                     found.call_path.as_ref().unwrap_or(&found.path).clone(),
                     found.call_line.unwrap_or(found.line),
                     Some(found.call_column.unwrap_or(found.column)),
+                    0,
                     stable_symbol_id,
                 )
             },
@@ -790,6 +800,7 @@ impl FriggMcpServer {
                     source: snapshots.get(&source)?.clone()?,
                     line: symbol.line,
                     column: Some(symbol.column),
+                    matched_bytes: 0,
                     stable_symbol_id: symbol.stable_symbol_id.clone(),
                 })
             })
@@ -2156,6 +2167,7 @@ mod tests {
                         path: "src/leak.rs".to_owned(),
                         line: 1,
                         column: 8,
+                        matched_bytes: 5,
                         excerpt: "secret_token".into(),
                         witness_score_hint_millis: None,
                     }],
@@ -2238,6 +2250,7 @@ mod tests {
             path: path.to_owned(),
             line: 1,
             column: 1,
+            matched_bytes: 6,
             excerpt: "needle".into(),
             witness_score_hint_millis: None,
         }

@@ -315,6 +315,7 @@ fn search_text_context_efficiency_metadata_uses_manifest_and_excerpts_without_st
             path: "src/lib.rs".to_owned(),
             line: 1,
             column: 1,
+            matched_bytes: 5,
             excerpt: "alpha".into(),
             witness_score_hint_millis: None,
         },
@@ -325,6 +326,7 @@ fn search_text_context_efficiency_metadata_uses_manifest_and_excerpts_without_st
             path: "src/lib.rs".to_owned(),
             line: 2,
             column: 1,
+            matched_bytes: 4,
             excerpt: "beta".into(),
             witness_score_hint_millis: None,
         },
@@ -385,6 +387,7 @@ fn context_efficiency_metadata_uses_runtime_repository_id_for_manifest_lookup() 
     let text_matches = vec![TextMatch {
         match_id: None,
         target_ref: None,
+        matched_bytes: 5,
         repository_id: "public-repo-001".to_owned(),
         path: "src/lib.rs".to_owned(),
         line: 1,
@@ -461,6 +464,7 @@ fn search_text_context_efficiency_matches_absolute_manifest_paths() {
     let matches = vec![TextMatch {
         match_id: None,
         target_ref: None,
+        matched_bytes: 5,
         repository_id: "repo-001".to_owned(),
         path: "src/lib.rs".to_owned(),
         line: 1,
@@ -518,6 +522,7 @@ fn search_text_context_efficiency_falls_back_to_returned_bytes_for_unindexed_pat
         path: "generated/live_only.rs".to_owned(),
         line: 1,
         column: 1,
+        matched_bytes: 4,
         excerpt: "live".into(),
         witness_score_hint_millis: None,
     }];
@@ -647,6 +652,7 @@ fn context_efficiency_env_only_metric_failure_degrades_to_no_metadata() {
     let matches = vec![TextMatch {
         match_id: None,
         target_ref: None,
+        matched_bytes: 5,
         repository_id: "repo-001".to_owned(),
         path: "src/lib.rs".to_owned(),
         line: 1,

@@ -159,6 +159,7 @@ mod tests {
             path: path.to_owned(),
             line,
             column,
+            matched_bytes: 0,
             excerpt: format!("{path}:{line}:{column}").into(),
             witness_score_hint_millis: None,
         }

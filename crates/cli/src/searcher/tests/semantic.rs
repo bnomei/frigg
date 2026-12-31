@@ -1026,6 +1026,7 @@ fn graph_channel_falls_back_to_exact_stem_candidates_when_lexical_paths_have_no_
             path: "docs/handlers.md".to_owned(),
             line: 1,
             column: 1,
+            matched_bytes: 0,
             excerpt: "OrderHandler handle listener overview".into(),
             witness_score_hint_millis: None,
         }],

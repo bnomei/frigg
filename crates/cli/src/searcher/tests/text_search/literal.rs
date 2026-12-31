@@ -30,10 +30,10 @@ fn literal_search_returns_sorted_deterministic_matches() -> FriggResult<()> {
     assert_eq!(
         first,
         vec![
-            text_match("repo-001", "beta.txt", 1, 6, "beta needle"),
-            text_match("repo-002", "alpha.txt", 1, 1, "needle alpha"),
-            text_match("repo-002", "alpha.txt", 2, 6, "next needle"),
-            text_match("repo-002", "zeta.txt", 1, 1, "needle zeta"),
+            text_match("repo-001", "beta.txt", 1, 6, 6, "beta needle"),
+            text_match("repo-002", "alpha.txt", 1, 1, 6, "needle alpha"),
+            text_match("repo-002", "alpha.txt", 2, 6, 6, "next needle"),
+            text_match("repo-002", "zeta.txt", 1, 1, 6, "needle zeta"),
         ]
     );
 
@@ -305,7 +305,14 @@ fn literal_search_walk_fallback_respects_root_ignore_file_for_auxiliary_trees() 
 
     assert_eq!(
         matches,
-        vec![text_match("repo-001", "src/main.rs", 1, 1, "needle main")]
+        vec![text_match(
+            "repo-001",
+            "src/main.rs",
+            1,
+            1,
+            6,
+            "needle main"
+        )]
     );
 
     cleanup_workspace(&root);
@@ -338,7 +345,7 @@ fn literal_search_applies_path_regex_filter() -> FriggResult<()> {
     let matches = searcher.search(query)?;
     assert_eq!(
         matches,
-        vec![text_match("repo-001", "src/lib.rs", 1, 1, "needle here")]
+        vec![text_match("repo-001", "src/lib.rs", 1, 1, 6, "needle here")]
     );
 
     cleanup_workspace(&root);
@@ -363,7 +370,7 @@ fn literal_search_applies_repository_filter_and_limit_after_sorting() -> FriggRe
     let matches = searcher.search_literal(query, Some("repo-002"))?;
     assert_eq!(
         matches,
-        vec![text_match("repo-002", "b.txt", 1, 1, "needle b")]
+        vec![text_match("repo-002", "b.txt", 1, 1, 6, "needle b")]
     );
 
     cleanup_workspace(&root_a);

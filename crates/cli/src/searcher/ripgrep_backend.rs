@@ -301,15 +301,15 @@ fn run_ripgrep_batch(
         let Some(matched_line) = parse_ripgrep_event_line(&line)? else {
             continue;
         };
-        if matched_line.columns.is_empty() || !allowed_paths.contains(&matched_line.path) {
+        if matched_line.spans.is_empty() || !allowed_paths.contains(&matched_line.path) {
             continue;
         }
-        total_matches = total_matches.saturating_add(matched_line.columns.len());
+        total_matches = total_matches.saturating_add(matched_line.spans.len());
         let summary = file_matches
             .entry((String::new(), matched_line.path.clone()))
             .or_insert_with(FileMatchSummary::default);
-        summary.count = summary.count.saturating_add(matched_line.columns.len());
-        for &column in &matched_line.columns {
+        summary.count = summary.count.saturating_add(matched_line.spans.len());
+        for (column, matched_bytes) in matched_line.spans {
             let retain_for_file = summary.retained.len() < limit;
             let is_non_improving = matches.is_full()
                 && matches.worst().is_some_and(|worst| {
@@ -327,6 +327,7 @@ fn run_ripgrep_batch(
                 summary.retained.push(FileMatch {
                     line: matched_line.line,
                     column,
+                    matched_bytes,
                     excerpt: Arc::clone(&matched_line.excerpt),
                 });
             }
@@ -340,6 +341,7 @@ fn run_ripgrep_batch(
                 path: matched_line.path.clone(),
                 line: matched_line.line,
                 column,
+                matched_bytes,
                 excerpt: Arc::clone(&matched_line.excerpt),
                 witness_score_hint_millis: None,
             });
@@ -382,12 +384,12 @@ fn run_ripgrep_batch(
     })
 }
 
-/// One matched line with the start column of every match on it.
+/// One matched line with the one-based column and byte length of each hit.
 struct RipgrepMatchedLine {
     path: String,
     line: usize,
     excerpt: Arc<str>,
-    columns: Vec<usize>,
+    spans: Vec<(usize, usize)>,
 }
 
 fn parse_ripgrep_event_line(line: &str) -> Result<Option<RipgrepMatchedLine>, String> {
@@ -419,14 +421,21 @@ fn parse_ripgrep_event_line(line: &str) -> Result<Option<RipgrepMatchedLine>, St
         .and_then(Value::as_array)
         .ok_or_else(|| "ripgrep match event missing submatches".to_owned())?;
 
-    let columns = submatches
+    let spans = submatches
         .iter()
-        .map(|submatch| {
-            submatch
-                .get("start")
-                .and_then(Value::as_u64)
-                .map(|start| (start as usize).saturating_add(1))
-                .ok_or_else(|| "ripgrep submatch missing start".to_owned())
+        .map(|submatch| -> Result<_, String> {
+            let offset = |key| {
+                submatch
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| format!("ripgrep submatch missing {key}"))
+            };
+            let start = offset("start")?;
+            let len = offset("end")?
+                .checked_sub(start)
+                .ok_or("reversed ripgrep submatch")?;
+            Ok((start.saturating_add(1), len))
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -434,7 +443,7 @@ fn parse_ripgrep_event_line(line: &str) -> Result<Option<RipgrepMatchedLine>, St
         path: normalize_ripgrep_path(&path),
         line: line_number,
         excerpt,
-        columns,
+        spans,
     }))
 }
 
