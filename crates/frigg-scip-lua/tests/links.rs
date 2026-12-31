@@ -657,6 +657,48 @@ end
 }
 
 #[test]
+fn installing_a_local_under_another_field_marks_the_read_not_a_call() {
+    let path = "plugin.lua";
+    let source = "\
+local M = {}
+local leading = function() end
+local function direct() end
+install(function()
+  host.typesetter.leadingFor = leading
+end)
+host.typesetter:leadingFor()
+M.direct = direct
+direct()
+send({ hook = direct })
+return M
+";
+    let run = resolve(&[(path, source)]);
+    let doc = &run.documents[path];
+    let leading = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "leading")
+        .expect("installed function");
+    let symbol = &doc.symbols[leading.symbol as usize];
+    let marker = frigg_scip::escape_symbol("lua", &format!("local {path}:{symbol}"));
+    let markers = doc
+        .occurrences
+        .iter()
+        .filter(|o| !o.is_definition && o.place.start_column == o.place.end_column)
+        .map(|o| {
+            assert_eq!(doc.symbols[o.symbol as usize], marker);
+            (o.place.start_line + 1, o.place.start_column + 1)
+        });
+    assert_eq!(markers.collect::<Vec<_>>(), [(5, 32)]);
+    assert_eq!(field_references(&run, path, 2), [(path, 5, 32)]);
+    assert_eq!(
+        field_references(&run, path, 3),
+        [(path, 8, 3), (path, 8, 12), (path, 9, 1), (path, 10, 15)]
+    );
+    assert!(implicit_calls(&run).is_empty());
+}
+
+#[test]
 fn annotations_say_what_a_value_is() {
     let run = resolve(&[
         (

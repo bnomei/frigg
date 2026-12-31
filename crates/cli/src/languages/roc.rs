@@ -133,9 +133,17 @@ fn roc_type_name(node: Node<'_>, source: &str) -> Option<String> {
 fn roc_value_kind(node: Node<'_>, source: &str) -> SymbolKind {
     let body = node.child_by_field_name("body");
     let body = body.and_then(|body| body.utf8_text(source.as_bytes()).ok());
-    match body.is_some_and(|body| body.trim_start().starts_with('|')) {
-        true => SymbolKind::Function,
-        false => SymbolKind::Const,
+    if body.is_some_and(|body| body.trim_start().starts_with('|'))
+        || node.has_error()
+            && node.start_position().column == 0
+            && node.named_children().next().is_some_and(|left| {
+                left.kind() == "decl_left"
+                    && frigg_scip_roc::legacy_lambda(&source[left.end_byte()..])
+            })
+    {
+        SymbolKind::Function
+    } else {
+        SymbolKind::Const
     }
 }
 

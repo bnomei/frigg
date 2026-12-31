@@ -93,6 +93,8 @@ Use `read_match` only with a `result_handle` and a row’s `match_id` from the s
 
 In Amp, print the default `read_file` or `read_match` result directly as text. Request `presentation_mode="json"` before accessing `.content`, the path or the line range. Use `presentation_mode="citation"` for numbered lines.
 
+For `explore`, leave `presentation_mode` unset on `probe` and `refine`. Only `zoom` accepts `text` or `citation`. Amp returns the structured window first. For numbered lines, use `(await explore({...args, operation: "zoom", presentation_mode: "citation"}).raw()).content[0].text`.
+
 For UTF-8 fixtures where line endings matter, use `read_file` without line bounds. A line window joins lines with LF and omits the last terminator, even when the window covers the whole file.
 
 Before claiming absence or reporting a total:

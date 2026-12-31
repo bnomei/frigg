@@ -361,6 +361,13 @@ impl FriggMcpServer {
             let rest = after.trim_start();
             let rest = rest.strip_prefix("=>").unwrap_or(rest).trim_start();
             match rest.strip_prefix('$') {
+                // The second byte of `$$name` is part of a literal dollar.
+                Some(_)
+                    if after.starts_with('$')
+                        && before.bytes().rev().take_while(|&b| b == b'$').count() % 2 == 1 =>
+                {
+                    return None;
+                }
                 Some(body) => body.strip_prefix('{').map_or(body, str::trim_start),
                 None => rest,
             }
@@ -1812,7 +1819,9 @@ impl FriggMcpServer {
                 let precise = self.precise_graph_for_corpus(corpus, budgets).ok();
                 precise.map_or_else(Vec::new, |precise| {
                     let graph = &precise.graph;
-                    graph.precise_names_in_line(&corpus.repository_id, &path, line)
+                    graph
+                        .precise_names_in_line(&corpus.repository_id, &path, line)
+                        .collect()
                 })
             }
             _ => Vec::new(),
@@ -2263,28 +2272,38 @@ impl FriggMcpServer {
                 let candidate = |&index: &usize| {
                     Self::symbol_candidate(corpus, corpus.symbols[index].clone(), 0)
                 };
-                let (symbol_query, scoped_selection) = match named.as_deref() {
+                let choices = named
+                    .as_ref()
+                    .map(|hits| (hits.indices.as_slice(), &hits.overload_names));
+                let (symbol_query, scoped_selection) = match choices {
                     Err(kind) => (
                         Self::identifier_token_around_offset(&source, offset)
                             .unwrap_or_else(|| (*kind).to_owned()),
                         Some(NavigationTargetSelection::Unresolved(None)),
                     ),
-                    Ok([]) => (corpus.symbols[around()?].stable_id.to_string(), None),
-                    Ok([only]) => (
+                    Ok(([], _)) => (corpus.symbols[around()?].stable_id.to_string(), None),
+                    Ok(([only], _)) => (
                         corpus.symbols[*only].name.clone(),
                         Some(Self::selection_of_only(corpus, candidate(only))),
                     ),
-                    Ok(named @ [first, ..]) => (
+                    Ok((indices @ [first, ..], names)) => (
                         corpus.symbols[*first].name.clone(),
                         Some(NavigationTargetSelection::DisambiguationRequired(
                             DisambiguationRequiredSymbolTarget {
-                                candidates: named
+                                candidates: indices
                                     .iter()
                                     .take(Self::MAX_LISTED_CANDIDATES)
-                                    .map(candidate)
+                                    .map(|index| {
+                                        let mut candidate = candidate(index);
+                                        if let Some(name) = names.get(index) {
+                                            candidate.symbol.line = name.row + 1;
+                                            candidate.symbol.span.start_column = name.column + 1;
+                                        }
+                                        candidate
+                                    })
                                     .collect(),
-                                candidate_count: named.len(),
-                                selected_rank_candidate_count: named.len(),
+                                candidate_count: indices.len(),
+                                selected_rank_candidate_count: indices.len(),
                             },
                         )),
                     ),

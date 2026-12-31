@@ -11,14 +11,15 @@ use crate::builtins;
 use crate::calls::{Call, Choice, Rival, choose, passed};
 use crate::facts::{list_kind, scalar};
 use crate::project::{
-    Answer, FileInfo, Import, Parameter, Question, Signature, Space, TypeParameter, Within,
+    Answer, FileInfo, FunctionInfo, Import, Parameter, Question, Signature, Space, TypeParameter,
+    Within,
 };
 use crate::scopes::{Kind, Local, Nested, Scopes};
 use crate::syntax::{
     Item, Items, all, broken_variables, declared_names, entries, errors, first_gap, has_gap,
     is_misread, is_name, lost_function, names_at_gaps, parse, split_name, text,
 };
-use crate::types::{ListKind, Type};
+use crate::types::{CONVERTED, EXACT, Fit, ListKind, Type};
 
 pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Writer<'_, Goose>) {
     let Some(tree) = parse(source) else {
@@ -44,6 +45,7 @@ pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Write
         end: usize::MAX,
         said: FxHashSet::default(),
         locals: Vec::new(),
+        generic_parameters: FxHashMap::default(),
         tags: FxHashMap::default(),
         enum_fields: FxHashMap::default(),
         specialization: None,
@@ -95,6 +97,8 @@ struct Code<'a, 'v, 'w> {
     said: FxHashSet<usize>,
     /// Declaration offsets indexed by local symbol number.
     locals: Vec<usize>,
+    /// By declaration offset: `true` for an unannotated parameter, `false` for `T` or `T&`.
+    generic_parameters: FxHashMap<usize, bool>,
     /// Runtime tags of unaliased enum locals, separate from their declared types.
     tags: FxHashMap<u32, Tag<'a>>,
     /// Static enum constraints by function, receiver binding and direct field.
@@ -170,7 +174,7 @@ struct Candidate<'v> {
 }
 
 enum Shared<'v> {
-    Project(&'v Signature),
+    Project(&'v FunctionInfo),
     Nested(Rc<Signature>),
 }
 
@@ -179,7 +183,7 @@ impl std::ops::Deref for Shared<'_> {
 
     fn deref(&self) -> &Signature {
         match self {
-            Self::Project(signature) => signature,
+            Self::Project(function) => &function.signature,
             Self::Nested(signature) => signature,
         }
     }
@@ -264,6 +268,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             around.end = end;
             self.scopes.close(0);
+            self.generic_parameters.clear();
             self.tags.clear();
             self.enum_fields.clear();
             self.copies.clear();
@@ -789,11 +794,19 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         for parameter in entries(node, "parameters").filter(|child| child.kind() == "parameter") {
             let ty = parameter.child_by_field_name("type").map(|ty| self.ty(ty));
             if let Some(name) = parameter.child_by_field_name("name") {
+                if matches!(
+                    ty.as_ref().map(Type::target),
+                    None | Some(Type::Parameter(_))
+                ) {
+                    self.generic_parameters
+                        .insert(name.start_byte(), ty.is_none());
+                }
                 let inside = ty.as_ref().map_or(Type::Unknown, |ty| ty.with(&[]));
                 parameters.push((name, inside));
             }
             signature.parameters.push(Parameter {
                 ty,
+                unresolved_spelling: None,
                 has_default: parameter.child_by_field_name("default").is_some(),
             });
         }
@@ -1912,6 +1925,92 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     // --- Calls ---
 
+    /// An importer may supply a namespace extension or another ordinary overload.
+    /// Only a single generic binding can select among distinct project types.
+    fn generic_dispatch(
+        &self,
+        call: Node<'a>,
+        arguments: &[Type],
+        all: &[Candidate<'_>],
+        fits: &[usize],
+    ) -> bool {
+        let Shared::Project(first) = all[fits[0]].signature else {
+            return false;
+        };
+        let mut generic = entries(call, "arguments")
+            .enumerate()
+            .filter_map(|(i, arg)| {
+                let (_, number) = self.receiver(arg)?;
+                let untyped = self.generic_parameters.get(&self.locals[number as usize])?;
+                Some((i, *untyped))
+            });
+        let Some((position, untyped)) = generic.next() else {
+            return false;
+        };
+        if generic.next().is_some() {
+            return false;
+        }
+        let mut types = FxHashSet::default();
+        let mut has_base = false;
+        let mut has_extension = false;
+        let common = &first.signature.parameters;
+        // The dispatch argument and typed extension calls still require a possible
+        // exact match. An unannotated parameter needs definite matches elsewhere.
+        let accepts = |i: usize, param: &Parameter| {
+            let Some(ty) = &param.ty else { return false };
+            let arg = &arguments[i];
+            match ty.fits(arg) {
+                Some(fit) if i == position || !untyped => fit.best == EXACT,
+                Some(Fit::EXACT) => true,
+                Some(fit) if fit.worst == Some(CONVERTED) => matches!(
+                    (ty, arg.target()), (Type::List(slice), Type::List(array))
+                        if slice.kind == ListKind::Slice && slice.element == array.element
+                ),
+                _ => false,
+            }
+        };
+        let mut shared = common.iter().enumerate();
+        if shared.any(|(i, param)| i != position && !accepts(i, param)) {
+            return false;
+        }
+        for &index in fits {
+            let candidate = &all[index];
+            let Shared::Project(function) = candidate.signature else {
+                return false;
+            };
+            let parameters = &function.signature.parameters;
+            if function.is_outside
+                || function.namespace != first.namespace
+                || parameters[..position] != common[..position]
+                || parameters[position + 1..] != common[position + 1..]
+                || !accepts(position, &parameters[position])
+            {
+                return false;
+            }
+            let Some(Type::Named(of)) = parameters[position].ty.as_ref().map(Type::target) else {
+                return false;
+            };
+            if of.is_outside || !types.insert(of.key) {
+                return false;
+            }
+            // Accept `Box<T>` and `Pair<T, U>`, not specializations such as `Box<bool>`.
+            let params = &function.signature.type_parameters;
+            if untyped {
+                let mut parts = of.arguments.iter().enumerate();
+                if parts.len() != params.len()
+                    || !parts.all(|(i, ty)| *ty == Type::Parameter(i as u32))
+                {
+                    return false;
+                }
+            } else if !params.is_empty() {
+                return false;
+            }
+            has_base |= !function.is_extension && candidate.is_everywhere;
+            has_extension |= function.is_extension;
+        }
+        has_base && (untyped || has_extension)
+    }
+
     fn dispatch_tag(&mut self, call: Node<'a>, function: Node<'a>, position: usize) -> Option<Key> {
         let receiver = function.child_by_field_name("value");
         let mut arguments = receiver.into_iter().chain(entries(call, "arguments"));
@@ -2043,7 +2142,18 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         self.say(name, None);
                         results = builtins::results(text, &call.types, &call.arguments);
                     }
-                    Choice::Nothing | Choice::Unclear => self.open_unless(name, is_outside),
+                    Choice::Alternatives(fits)
+                        if !self.generic_parameters.is_empty()
+                            && self.view.budget().spend(call.steps(&signatures))
+                            && self.generic_dispatch(node, &call.arguments, &all, &fits) =>
+                    {
+                        for index in fits {
+                            self.say(name, all[index].target);
+                        }
+                    }
+                    Choice::Nothing | Choice::Unclear | Choice::Alternatives(_) => {
+                        self.open_unless(name, is_outside)
+                    }
                 }
             }
             Callee::BuiltIn => {
@@ -2105,7 +2215,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let callee = match self.view.ask(question) {
             Some(Answer::Functions(functions)) => {
                 let all = functions.all.iter().map(|overload| Candidate {
-                    signature: Shared::Project(&overload.function.signature),
+                    signature: Shared::Project(overload.function),
                     target: (!overload.function.is_outside)
                         .then_some(Target::Symbol(overload.function.key)),
                     is_everywhere: overload.is_everywhere,

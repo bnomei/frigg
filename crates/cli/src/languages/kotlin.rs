@@ -70,6 +70,17 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     Some(reader)
 }
 
+/// Local functions own calls even though they are absent from the file outline.
+pub(crate) fn kotlin_local_function_name(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() != "function_declaration"
+        || enclosing_kotlin_scope(node) != KotlinScope::Function
+    {
+        return None;
+    }
+    node.named_children()
+        .find(|child| child.kind() == "simple_identifier")
+}
+
 fn enclosing_kotlin_scope(node: Node<'_>) -> KotlinScope {
     let mut current = node.parent();
     while let Some(parent) = current {

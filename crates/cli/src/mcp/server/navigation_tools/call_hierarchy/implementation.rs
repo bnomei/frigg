@@ -874,16 +874,17 @@ impl FriggMcpServer {
         execution.await?
     }
 
-    /// A contextual object key references the contract method, but its own outline
+    /// A contextual object key references a method or callback property, but its own outline
     /// owns the calls. Only a cursor on that key can select this particular body.
-    fn typescript_contextual_method(
+    fn typescript_contextual_body(
         &self,
         params: &OutgoingCallsParams,
         target: &ResolvedSymbolTarget,
         graph: &SymbolGraph,
     ) -> Option<SymbolCandidate> {
-        let method = target.precise_symbol.as_ref()?;
-        if target.candidate.symbol.language != SymbolLanguage::TypeScript || method.kind != "method"
+        let contract = target.precise_symbol.as_ref()?;
+        if target.candidate.symbol.language != SymbolLanguage::TypeScript
+            || !matches!(contract.kind.as_str(), "method" | "property")
         {
             return None;
         }
@@ -914,24 +915,28 @@ impl FriggMcpServer {
         let index = Self::unique_coordinate_symbol_index(corpus, &path, line, Some(column))?;
         let body = &corpus.symbols[index];
         if body.language != SymbolLanguage::TypeScript
-            || body.kind != SymbolKind::Method
-            || body.name != method.display_name
+            || !matches!(body.kind, SymbolKind::Method | SymbolKind::Function)
+            || body.name != contract.display_name
             || body.line != line
         {
             return None;
         }
-        // A signature is a definition, not a reference. A call inside the method
-        // may have the same spelling, even on the same line, but not this range.
+        // The outline starts at modifiers such as `async`. Only the first indexed
+        // name can be the key, even if the body calls a namesake on the same line.
+        let name = graph
+            .precise_names_in_line(id, &path, line)
+            .find(|name| name.start + 1 >= body.span.start_column)?;
         let key = PreciseRange {
             start_line: line,
-            start_column: body.span.start_column,
+            start_column: name.start + 1,
             end_line: line,
-            end_column: body.span.start_column + body.name.len(),
+            end_column: name.end + 1,
         };
-        ((key.start_column..key.end_column).contains(&column)
+        (name.len() == body.name.len()
+            && (key.start_column..key.end_column).contains(&column)
             && graph
                 .precise_reference_kinds_at(id, &path, key)
-                .eq(["method"]))
+                .eq([contract.kind.as_str()]))
         .then(|| Self::symbol_candidate(corpus, body.clone(), target.candidate.rank))
     }
 
@@ -1007,20 +1012,20 @@ impl FriggMcpServer {
                     params_for_blocking.column,
                     params_for_blocking.repository_id.as_deref(),
                 )?;
-                let mut separate_body = false;
+                let mut contextual_body = false;
                 if let NavigationTargetSelection::Resolved(target) = &mut resolved_target.selection
                     && matches!(
                         resolved_target.resolution_source,
                         "location_precise" | "result_match"
                     )
                     && let Some(index) = &resolved_target.precise_graph
-                    && let Some(body) = server.typescript_contextual_method(
+                    && let Some(body) = server.typescript_contextual_body(
                         &params_for_blocking,
                         target,
                         &index.graph,
                     )
                 {
-                    separate_body = body.symbol.path != target.candidate.symbol.path;
+                    contextual_body = true;
                     target.candidate = body;
                 }
                 resolution_source = Some(resolved_target.resolution_source.to_owned());
@@ -1115,11 +1120,28 @@ impl FriggMcpServer {
                                 && (source.name.starts_with("test \"")
                                     || source.name.starts_with("prop \""))
                         }
-                        // Assigned callbacks can lack a declaration. A contextual
-                        // method's declaration can be in another file.
                         SymbolLanguage::TypeScript => {
-                            (params_for_blocking.target.is_some() || separate_body)
-                                && (precise_targets.is_empty() || source.kind == SymbolKind::Method)
+                            // A copied outline can start on `async`, before the indexed name.
+                            let params = &params_for_blocking;
+                            let at_outline = |path: &str| {
+                                let span = &source.span;
+                                let corpus = &target_corpus;
+                                params.line == Some(span.start_line)
+                                    && params.column == Some(span.start_column)
+                                    && Self::unique_coordinate_symbol_index(
+                                        corpus,
+                                        &Self::requested_location_path_for_corpus(corpus, path),
+                                        span.start_line,
+                                        params.column,
+                                    )
+                                    .is_some_and(|i| {
+                                        corpus.symbols[i].stable_id == source.stable_id
+                                    })
+                            };
+                            contextual_body
+                                || (precise_targets.is_empty() || source.kind == SymbolKind::Method)
+                                    && (params.target.is_some()
+                                        || params.path.as_deref().is_some_and(at_outline))
                         }
                         _ => false,
                     };

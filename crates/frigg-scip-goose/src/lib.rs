@@ -1,7 +1,7 @@
 //! SCIP name resolution for Goose (specification §§7.1, 7.5 and 11.1).
 //!
-//! Imports make declarations visible program-wide. A reference in a shared file resolves
-//! only when the programs that include it agree on the target. For overload selection,
+//! Imports make declarations visible program-wide. A single target in a shared file
+//! requires agreement across the programs that include it. For overload selection,
 //! `x.f()` passes the receiver `x` as the first argument of `f`.
 #![forbid(unsafe_code)]
 
@@ -27,7 +27,7 @@ pub struct Goose;
 
 impl Language for Goose {
     const NAME: &'static str = "goose";
-    const VERSION: u64 = 21;
+    const VERSION: u64 = 24;
 
     type Facts = Facts;
     type Project = Project;

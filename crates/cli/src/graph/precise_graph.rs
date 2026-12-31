@@ -225,17 +225,17 @@ impl SymbolGraph {
     }
 
     /// Zero-based, half-open byte ranges of names on a one-based line.
-    pub(crate) fn precise_names_in_line(
-        &self,
+    pub(crate) fn precise_names_in_line<'g>(
+        &'g self,
         repository_id: &str,
-        path: &str,
+        path: &'g str,
         line: usize,
-    ) -> Vec<std::ops::Range<usize>> {
-        let precise = self.part_with_file(repository_id, path).into_iter();
-        let found = precise.flat_map(|precise| occurrences_at(precise, path, line, None));
-        found
-            .map(|found| found.start_column as usize..found.end_column as usize)
-            .collect()
+    ) -> impl Iterator<Item = std::ops::Range<usize>> + 'g {
+        self.occurrences_in_range(repository_id, path, (line, 1)..=(line, usize::MAX))
+            .filter(|(_, name)| {
+                name.start_line == name.end_line && name.start_column < name.end_column
+            })
+            .map(|(_, name)| name.start_column as usize..name.end_column as usize)
     }
 
     pub(crate) fn precise_definitions_in_line<'g>(
@@ -603,6 +603,18 @@ impl SymbolGraph {
             let first = precise.occurrences_in(path).first();
             first.is_some_and(|first| is_symbol_of_own_index(&precise.symbols.text(first.symbol)))
         })
+    }
+
+    /// Skip body parsing in files with only methods, fields and constructors.
+    pub(crate) fn has_function_definition(&self, repository_id: &str, path: &str) -> bool {
+        self.part_with_file(repository_id, path)
+            .is_some_and(|part| {
+                part.occurrences_in(path).iter().any(|site| {
+                    is_definition(site.unpack(&part.wide).roles)
+                        && part.symbol_labels[site.symbol as usize]
+                            .is_some_and(|labels| part.labels.get(labels.kind) == "function")
+                })
+            })
     }
 
     /// Counts unresolved occurrences sharing the display name. For external targets, include

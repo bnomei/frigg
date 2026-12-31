@@ -617,7 +617,8 @@ impl<'a, 'p> Engine<'a, 'p> {
     fn body(&mut self, body: Node<'_>, kind: RoutineKind, result: Ty) -> Ty {
         let has_result = !matches!(kind, RoutineKind::Template | RoutineKind::Iterator);
         if has_result && result != Ty::Void {
-            let binding = Binding::Implicit(result.clone().var(), Mention::Outside);
+            // `result` is local and typed, but has no written declaration to link to.
+            let binding = Binding::Implicit(result.clone().var(), Mention::Open);
             self.bind(name_of("result"), binding);
         }
         let splice = if kind == RoutineKind::Template && self.is_dirty && self.frames.is_empty() {

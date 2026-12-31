@@ -89,7 +89,7 @@ pub struct Fit {
 
 pub const EXACT: u8 = 0;
 pub const GENERIC: u8 = 1;
-const CONVERTED: u8 = 2;
+pub const CONVERTED: u8 = 2;
 /// Last-resort integer-to-float conversion.
 pub const TO_FLOAT: u8 = 3;
 

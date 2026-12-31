@@ -37,6 +37,8 @@ through `FragmentActivity` to `ComponentActivity`.
 [`FileObserver`](https://developer.android.com/reference/android/os/FileObserver) and identifies
 [`Binder`](https://developer.android.com/reference/android/os/Binder), `IBinder` and `IInterface`
 so Kotlin calls to `Stub.asInterface` can link to the project's Java methods.
+It also lists the two methods of [`Parcelable`](https://developer.android.com/reference/android/os/Parcelable)
+so lookup on implementing classes need not allow for unknown inherited overloads.
 `android/view.java` describes
 [`View.OnClickListener`](https://developer.android.com/reference/android/view/View.OnClickListener)
 so anonymous handlers can capture enclosing fields and locals. The unmodeled `AccessibilityEventSource`
@@ -49,6 +51,8 @@ from being mistaken for calls to a project's `addView` overload.
 `androidx/lifecycle.kt` describes the public and protected methods of
 [`ViewModel`](https://developer.android.com/reference/kotlin/androidx/lifecycle/ViewModel)
 and gives its `viewModelScope` extension the type `CoroutineScope` for calls to `launch`.
+Its [`Observer<T>`](https://developer.android.com/reference/kotlin/androidx/lifecycle/Observer)
+callback takes a value of type `T` without introducing an implicit receiver.
 `androidx/compose/runtime.kt` describes Compose
 [`State` and its `getValue` extension](https://developer.android.com/reference/kotlin/androidx/compose/runtime/State).
 Together with `androidx/compose/ui/platform.kt` it gives `LocalContext.current` the type `Context`.

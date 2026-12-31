@@ -1492,7 +1492,7 @@ impl<'s> Reader<'s> {
                 self.member_code(member, false, |reader| {
                     let arguments = reader.arguments();
                     reader.b.expr(Expr::Construct(Box::new(Construct {
-                        what: Constructed::Super,
+                        what: Constructed::SuperType,
                         outer: None,
                         arguments,
                         span: name.unwrap_or(end),

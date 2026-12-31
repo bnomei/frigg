@@ -1435,6 +1435,55 @@ export function check(input: Table, other: Other) {
 }
 
 #[test]
+fn captured_module_receivers_require_a_private_unescaped_const_and_a_direct_factory() {
+    links(&[
+        (
+            "tables.ts",
+            "\
+export interface Table { find(n: number): number }
+export function createTable(text: string): Table {
+  function find(n: number) { return n + text.length }
+  return { find };
+}
+export function other(): Table { function find(n: number) { return -n } return { find }; }
+",
+        ),
+        (
+            "tables.bench.ts",
+            "\
+import { createTable as make, other, type Table } from './tables';
+declare function bench(run: () => void): void;
+declare const cache: { get(key: string): Table };
+declare const flag: boolean;
+const table = make('abc');
+const escaped = make('');
+const changed = make('');
+const shared = make('');
+let mutable = make('');
+const cached = cache.get('abc');
+const ambiguous = flag ? make('') : other();
+let saved: Table;
+const leaked = (saved = make(''));
+bench(() => {
+  for (let i = 0; i < 3; ++i) table.find(i); // table = table., find = Table#find(). & createTable().find().
+  escaped.find(1); // find = Table#find(). & ?
+  changed.find(2); // find = Table#find(). & ?
+  shared.find(3); // find = Table#find(). & ?
+  mutable.find(4); // find = Table#find(). & ?
+  cached.find(5); // find = Table#find(). & ?
+  ambiguous.find(6); // find = Table#find(). & ?
+  leaked.find(7); // find = Table#find(). & ?
+});
+function shadow(table: Table) { table.find(8); } // find = Table#find(). & ?
+const alias = escaped;
+changed.find = n => -n;
+export { shared };
+",
+        ),
+    ]);
+}
+
+#[test]
 fn returned_callbacks_allow_receiver_independent_inline_methods() {
     links(&[
         (

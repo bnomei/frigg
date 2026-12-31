@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-use frigg_syntax::Node;
+use frigg_syntax::{Node, Point};
 
 use crate::indexer::{SymbolDefinition, SymbolKind, SymbolsByName};
 use crate::languages::registry::{SymbolLanguage, parser_for_language};
@@ -91,6 +91,7 @@ enum BuiltIn {
 
 /// Parameter types qualified for comparison across files.
 struct Signature {
+    name: Point,
     parameters: Vec<ResolvedType>,
     required: usize,
     type_parameters: usize,
@@ -168,6 +169,13 @@ impl<'a> GooseReferences<'a> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct GooseTargets {
+    pub(crate) indices: Vec<usize>,
+    /// The name, rather than the start of `fn`, is an unambiguous retry location.
+    pub(crate) overload_names: HashMap<usize, Point>,
+}
+
 /// Keep equally compatible overloads in the nearest scope. Non-code text and
 /// contextual keywords must not fall back to the enclosing declaration.
 pub(crate) fn goose_symbols_at(
@@ -176,7 +184,7 @@ pub(crate) fn goose_symbols_at(
     source: &str,
     offset: usize,
     read_source: impl Fn(&Path) -> Option<String>,
-) -> Result<Vec<usize>, &'static str> {
+) -> Result<GooseTargets, &'static str> {
     with_file(source, |file| {
         let node = file.root.descendants().find(|node| {
             node.byte_range().contains(&offset)
@@ -227,11 +235,19 @@ pub(crate) fn goose_symbols_at(
             if targets.iter().any(here) {
                 targets.retain(here);
             }
-            (!targets.is_empty()).then_some(Ok(targets))
+            (!targets.is_empty()).then(|| {
+                Ok(GooseTargets {
+                    overload_names: overloads
+                        .into_iter()
+                        .map(|(index, signature)| (index, signature.name))
+                        .collect(),
+                    indices: targets,
+                })
+            })
         })
     })
     .flatten()
-    .unwrap_or_else(|| Ok(Vec::new()))
+    .unwrap_or_else(|| Ok(GooseTargets::default()))
 }
 
 /// Symbol lookup restricted to a set of program files.
@@ -428,7 +444,14 @@ impl Lookup<'_> {
             .filter(|parameter| parameter.kind() == "type_parameter")
             .map(|parameter| file.field_text(parameter, "name"))
             .collect::<Vec<_>>();
+        let name = declaration
+            .child_by_field_name("name")
+            .unwrap_or(declaration);
         Signature {
+            name: name
+                .child_by_field_name("name")
+                .unwrap_or(name)
+                .start_position(),
             type_parameters: type_parameters.len(),
             without_value: type_parameters
                 .iter()

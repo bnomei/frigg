@@ -2180,7 +2180,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let mut otherwise = Link::Outside;
         let class = match construct.what {
             Constructed::This => own.map(|own| (own, self.view.own_args(own))),
-            Constructed::Super => {
+            Constructed::Super | Constructed::SuperType => {
                 let types = own.and_then(|own| self.view.header(own)?.1);
                 let first = types.and_then(|types| types.supers.first());
                 otherwise = first.map_or(otherwise, Self::link_like);
@@ -2205,8 +2205,10 @@ impl<'p> Coder<'_, '_, 'p> {
                 _ => otherwise,
             },
         };
-        // Unlike a class name, Java's `super` has no separate type occurrence.
-        if is_java_super || link != Link::Outside && !matches!(choice, Choice::None) {
+        // A standalone `super` has no type occurrence to fall back on.
+        if construct.what == Constructed::Super
+            || link != Link::Outside && !matches!(choice, Choice::None)
+        {
             self.say(name.span, link);
         }
         match choice {

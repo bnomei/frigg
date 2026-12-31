@@ -555,7 +555,7 @@ main = \req ->
     assert_eq!(first.summary.unfinished, 0);
     assert_eq!(
         names(&first, app, 12..),
-        "12: examples/blog/Pages/blogPost.\n13: examples/blog/Pages/home."
+        "12: examples/blog/Pages/blogPost().\n13: examples/blog/Pages/home."
     );
 
     // Losing the proof in the sibling must invalidate the unchanged caller,
@@ -573,6 +573,37 @@ main = \req ->
     files.remove(sibling);
     let next = run(&Roc, &files, Some(&first));
     assert_eq!(names(&next, app, 12..=12), "12: ?blogPost");
+}
+
+#[test]
+fn legacy_when_arms_keep_only_the_imported_callee_across_errors() {
+    let app = r#"app "sim" packages { pf: "https://example.org/sim" } imports [Queue] provides [main] to pf
+main = \entries, choice, ready, { firstEntry, partner, firstIndex, otherIndex } ->
+    if ready then
+        when choice is
+            A -> Queue.setAt entries firstIndex { firstEntry & state: C }
+            B -> Queue.setAt entries otherIndex { partner & state: C }
+            _ -> entries
+    else
+        entries
+"#;
+    let queue = "interface Queue exposes [setAt] imports []\nsetAt = \\xs, i, value -> xs\n";
+    let arms = |app: &str, queue: &str| {
+        let run = resolve(&[("main.roc", app), ("Queue.roc", queue)]);
+        names(&run, "main.roc", 5..=6)
+    };
+    // The first arm has an error before its body; the second is itself inside an error.
+    assert_eq!(
+        arms(app, queue),
+        "5: ?Queue Queue/setAt(). ?firstEntry ?state ?C\n6: ?B ?Queue Queue/setAt()."
+    );
+    let open = "5: ?Queue ?setAt ?firstEntry ?state ?C\n6: ?B ?Queue ?setAt";
+    assert_eq!(
+        arms(&app.replace("[Queue]", "[Queue, pf.Queue]"), queue),
+        open
+    );
+    assert_eq!(arms(app, &queue.replace("[setAt]", "[]")), open);
+    assert_eq!(arms(app, &format!("{queue}setAt = 0\n")), open);
 }
 
 #[test]
@@ -621,8 +652,8 @@ main =
         [(4, 0, 7, false), (5, 0, 7, true), (15, 16, 24, false)]
     );
     assert_eq!(names(&run, path, 15..=15), "15: app/main/taskAll().");
-    assert!(!names(&run, path, 12..).contains("/line."));
-    assert!(!names(&run, path, 12..).contains("/writeUtf8."));
+    assert!(!names(&run, path, 12..).contains("/line()."));
+    assert!(!names(&run, path, 12..).contains("/writeUtf8()."));
     assert!(!Roc.can_guess(&Guess {
         symbol: "frigg roc . . Other/`line!`().",
         name: "line!",
@@ -652,12 +683,12 @@ work = \input -> Task.ok input
 "#;
     let path = "Work.roc";
     let run = resolve(&[(path, app)]);
-    assert_eq!(names(&run, path, 2..=3), "2: Work/work.\n3: Work/work.");
+    assert_eq!(names(&run, path, 2..=3), "2: Work/work().\n3: Work/work().");
     assert!(!names(&run, path, 4..=10).contains("Work/"));
     for extra in ["work = \\x -> Task.ok x", "work! = |x| x"] {
         let other = format!("{app}{extra}\n");
         let run = resolve(&[(path, &other)]);
-        assert!(!names(&run, path, 2..=3).contains("Work/work."));
+        assert!(!names(&run, path, 2..=3).contains("Work/work()."));
     }
     let modern = "module [run]\nwork = |x| x\nwork! = |x| x\nrun = work!(1)\nheld = work!\n";
     let run = resolve(&[(path, modern)]);
@@ -814,6 +845,85 @@ bytes = 0
 }
 
 #[test]
+fn a_legacy_record_update_cannot_swallow_the_following_functions() {
+    let code = r#"app "sim" packages { pf: "https://example.org/sim" } imports [] provides [main] to pf
+main = \w, p ->
+    x = 0
+    { w &
+        one: x,
+        two: p,
+    }
+other = \a, b ->
+    count = 1
+    count
+arrive = \w, p ->
+    { time, waits } = w
+    when attempt w p is
+        Ok v -> v
+attempt = \w, p ->
+    if w.ready > 0 then
+        Ok (serve w p)
+    else
+        Err Full
+serve = \w, p ->
+    { time, events } = w
+    w
+again = \w, p ->
+    when Queue.first p is
+        Ok (rest, next) ->
+            serve { w & waits: rest } next
+        Err Empty -> w
+"#;
+    let path = "sim/main.roc";
+    let copy = "docs/sim/main.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        let module = path.trim_end_matches(".roc");
+        for (name, sites) in [
+            ("attempt", &[(13, 9, false), (15, 0, true)][..]),
+            (
+                "serve",
+                &[(17, 12, false), (20, 0, true), (26, 12, false)][..],
+            ),
+        ] {
+            let found: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter_map(|occ| {
+                    let place = occ.place;
+                    let line = code.lines().nth(place.start_line as usize)?;
+                    (line.get(place.start_column as usize..place.end_column as usize)? == name)
+                        .then(|| {
+                            assert_eq!(
+                                doc.symbols[occ.symbol as usize],
+                                format!("frigg roc . . {module}/{name}().")
+                            );
+                            (place.start_line + 1, place.start_column, occ.is_definition)
+                        })
+                })
+                .collect();
+            assert_eq!(found, sites);
+        }
+    }
+    for changed in [
+        code.replace("attempt = \\w", "attempt = \\serve"),
+        code.replace("Ok (serve", "Ok (Other.serve"),
+        format!("{code}serve = \\a, b -> a\n"),
+        format!("{code}serve = 1\n"),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        assert!(!names(&run, path, 17..=17).contains("/serve"));
+    }
+    let shadowed = code
+        .replace("arrive = \\w, p", "arrive = \\w, attempt")
+        .replace("again = \\w, p", "again = \\w, serve");
+    let run = resolve(&[(path, &shadowed)]);
+    assert!(!names(&run, path, 11..=13).contains("/attempt"));
+    assert!(!names(&run, path, 23..=26).contains("/serve"));
+}
+
+#[test]
 fn legacy_continuations_capture_only_their_own_split_binding() {
     let explicit = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [start] to pf
 start = combine a b
@@ -835,7 +945,7 @@ right = 1
         ("main.roc", "main", 33),
         ("main.sweet.roc", "main.sweet", 4),
     ] {
-        assert_eq!(names(&run, path, 2..=2), format!("2: {module}/combine."));
+        assert_eq!(names(&run, path, 2..=2), format!("2: {module}/combine()."));
         assert!(names(&run, path, 6..=6).ends_with(&format!(" 4:4 5:{parameter}")));
         assert!(!names(&run, path, 4..=5).contains(module));
     }

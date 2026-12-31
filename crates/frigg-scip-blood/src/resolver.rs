@@ -1663,6 +1663,7 @@ impl<'a> Resolver<'a> {
         // The compiler gives every type `clone`.
         if is_called && written == "clone" && value.is_known() {
             self.settle(name);
+            self.add_outside(Position::of(name), written);
             return Subject::Value(Type::Function(Rc::new([]), Rc::new(value)));
         }
         self.unresolved_members(&[name])

@@ -40,6 +40,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         functions: FxHashMap::default(),
         given: Vec::new(),
         function_assignments: Vec::new(),
+        module_calls: Vec::new(),
         awaited_assignments: Vec::new(),
         module_writes: FxHashSet::default(),
         constants: FxHashMap::default(),
@@ -136,7 +137,8 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
             lowerer.function_properties();
         }
     } else {
-        // A script global or omitted code can supply another assignment.
+        // A script global or omitted code can expose or mutate the receiver.
+        lowerer.module_calls.clear();
         lowerer.awaited_assignments.clear();
     }
     let mut mentions = lowerer.mentions;
@@ -144,6 +146,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     Some(FileIr {
         modules: lowerer.modules,
         mentions,
+        module_calls: lowerer.module_calls,
         awaited_assignments: lowerer.awaited_assignments,
         declared,
         lost,
@@ -331,6 +334,7 @@ struct Lowerer<'a> {
     given: Vec<(Name, Name)>,
     /// Receiver mention, owner and property of a standalone `f.key = function ...`.
     function_assignments: Vec<(usize, Name, Name)>,
+    module_calls: Vec<(u32, u32)>,
     awaited_assignments: Vec<(u32, u32, u32)>,
     module_writes: FxHashSet<Name>,
     /// Name mask per constant initializer, used for aliased conditions.
@@ -2263,6 +2267,19 @@ impl<'a> Lowerer<'a> {
             let initializer = value;
             let (ty, value) = (self.decl(decl).ty, self.decl(decl).value);
             self.constant(decl);
+            // An assignment or sequence can lower to the same call but leak its result.
+            if self.module == 0
+                && scope == 0
+                && kind == "const"
+                && ty == NONE
+                && !self.decl(decl).has(flags::EXPORTED | flags::AMBIENT)
+                && let Some(call) = initializer
+                && self.k(call) == Kind::Call
+                && let Some(callee) = call.child_by_field_name("function")
+                && self.k(callee) == Kind::Identifier
+            {
+                self.module_calls.push((self.unit_number(), decl));
+            }
             if let Expr::Declared(inner) = self.unit.exprs[value as usize]
                 && self.decl(inner).kind == DeclKind::Function
             {

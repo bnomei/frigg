@@ -429,6 +429,118 @@ fn args() {}
 
 // --- Overloads ---
 
+#[test]
+fn a_generic_call_can_dispatch_to_an_importers_namespace_extension() {
+    check(&[
+        (
+            "http.goose",
+            "namespace http;
+import tls from \"github.com/someone/tls@v1\";
+struct Default {}
+fn hello‹=base›(c: Default&, conn: tls::Conn) {}
+fn plain‹=plain›<C>(chooser‹=chooser›: C&, conn: tls::Conn) {
+    hello‹base+custom›(chooser‹chooser›, conn);
+}
+fn server‹=one›(conn: tls::Conn) { var c = Default {}; plain‹plain›(c, conn); }
+fn server‹=two›(conn: tls::Conn, c) { plain‹plain›(c, conn); }
+fn concrete(c: Default&, conn: tls::Conn) { hello‹base›(c, conn); }
+fn other(c: Default&, conn: tls::Conn) {}
+fn unused<C>(c: C&, conn: tls::Conn) { other‹?›(c, conn); hello‹?›(conn, conn); }
+",
+        ),
+        (
+            "test/tls/choose.goose",
+            "import http‹@http.goose› from \"../../\";
+import tls from \"github.com/someone/tls@v1\";
+struct Chooser {}
+fn http::hello‹=custom›(c: Chooser&, conn: tls::Conn) {}
+fn http::hello(c: Chooser&, conn: tls::Conn, extra: bool) {}
+fn http::other(c: Chooser&, ctx: tls::Context) {}
+fn run(conn: tls::Conn) { var c = Chooser {}; http::server‹two›(conn, c); }
+fn main() {}
+",
+        ),
+        (
+            "example/main.goose",
+            "import http from \"../\";
+import tls from \"github.com/someone/tls@v1\";
+fn run(conn: tls::Conn) { http::server‹one›(conn); }
+fn main() {}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn an_unannotated_parameter_dispatches_across_visible_nominal_overloads() {
+    check(&[
+        (
+            "base.goose",
+            "namespace net;
+struct Plain {}
+fn receive‹=plain›(p: Plain&, k: i64) {}
+fn limited(p: Plain&) {}
+fn drive(p‹=p›) {
+    fn read<T>(state: T) { receive‹plain+stream+pair›(p‹p›, 1); }
+    fn drain() { receive‹plain+stream+pair›(p‹p›, 2); }
+    read(true); drain();
+}
+fn start() { var p = Plain {}; drive(p); }
+fn unused(p, k) { receive‹?›(p, k); limited‹?›(p); }
+",
+        ),
+        (
+            "extra.goose",
+            "namespace net;
+import base;
+struct Stream<C> { conn: C }
+struct Pair<C, S> { stream: Stream<C>&, state: S }
+fn limited(s: Stream<bool>&) {}
+fn receive‹=stream›<C>(s: Stream<C>&, k: i64) {}
+fn receive‹=pair›<C, S>(p: Pair<C, S>&, k: i64) { receive‹stream›(p.stream, k); }
+fn both() {
+    var s = Stream<bool> { conn: true };
+    var p = Pair<bool, i64> { stream: s, state: 0 };
+    drive(s); drive(p);
+}
+",
+        ),
+        ("one.goose", "import base;\nfn main() { net::start(); }\n"),
+        ("two.goose", "import extra;\nfn main() { net::both(); }\n"),
+    ]);
+}
+
+#[test]
+fn generic_dispatch_accepts_a_shared_array_to_slice_conversion() {
+    check(&[(
+        "main.goose",
+        "struct Plain {}
+struct Stream<C> { conn: C }
+struct Pair<C, S> { stream: Stream<C>&, state: S }
+fn read‹=plain›(p: Plain&, k: i32, bytes: const u8[:]) {}
+fn read‹=stream›<C>(s: Stream<C>&, k: i32, bytes: const u8[:]) {}
+fn read‹=pair›<C, S>(p: Pair<C, S>&, k: i32, bytes: const u8[:]) { read‹stream›(p.stream, k, bytes); }
+fn drive(p, k: i32) {
+    var wire: u8[>..] = [];
+    fn poll() {
+        read‹plain+stream+pair›(p, k, \"\");
+        read‹plain+stream+pair›(p, k, wire);
+        read‹?›(p, k, []);
+        read‹?›(p, 1, wire);
+        read‹?›(p, 1 as u8, wire);
+    }
+    poll();
+}
+fn main() {
+    var s = Stream<bool> { conn: true };
+    var wire: u8[>..] = [];
+    drive(s, 0);
+    read‹stream›(s, 0, wire);
+}
+",
+    )]);
+}
+
 /// A package may import `slot_pool`'s global `take`, but it cannot join `http::take`.
 #[test]
 fn a_hidden_overload_does_not_block_an_array_to_slice_conversion() {

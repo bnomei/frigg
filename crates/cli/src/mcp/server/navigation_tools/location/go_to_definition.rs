@@ -912,6 +912,7 @@ impl FriggMcpServer {
                 language,
                 Some(
                     SymbolLanguage::Lua
+                        | SymbolLanguage::Nim
                         | SymbolLanguage::Rust
                         | SymbolLanguage::Roc
                         | SymbolLanguage::Rattle
@@ -1011,7 +1012,10 @@ impl FriggMcpServer {
             return;
         }
         if let Some(
-            language @ (SymbolLanguage::Lua | SymbolLanguage::Roc | SymbolLanguage::Rattle),
+            language @ (SymbolLanguage::Lua
+            | SymbolLanguage::Nim
+            | SymbolLanguage::Roc
+            | SymbolLanguage::Rattle),
         ) = language
         {
             let name = &selection.symbol_query;
@@ -1056,10 +1060,14 @@ impl FriggMcpServer {
                         repository_id: Some(corpus.repository_id.clone()),
                         query: lookup.unwrap_or(name).clone(),
                         path_class: Some(SearchSymbolPathClass::Any),
-                        path_regex: Path::new(&file)
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .map(|ext| format!(r"\.{}$", regex::escape(ext))),
+                        path_regex: if language == SymbolLanguage::Nim {
+                            Some(r"(?i)\.nims?$".into())
+                        } else {
+                            Path::new(&file)
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .map(|ext| format!(r"\.{}$", regex::escape(ext)))
+                        },
                         ..Default::default()
                     }),
                     "inspect possible declarations without assuming a resolved link",

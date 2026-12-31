@@ -63,7 +63,7 @@ pub(crate) fn resolve(
         out,
         locals: FxHashMap::default(),
         forwarded: FxHashMap::default(),
-        awaited: FxHashMap::default(),
+        module_receivers: FxHashMap::default(),
         escaped_imports: FxHashSet::default(),
         assigned_functions: FxHashSet::default(),
     };
@@ -80,8 +80,8 @@ struct Resolver<'r, 'v, 'p, 'w> {
     locals: FxHashMap<At, u32>,
     /// Source property and callback, if proven, for each returned destructuring binding.
     forwarded: FxHashMap<At, Option<(At, At)>>,
-    /// Private module binding to its sole assignment target and awaited result.
-    awaited: FxHashMap<Name, (At, At)>,
+    /// Private module binding to its allowed assignment (none for `const`) and result.
+    module_receivers: FxHashMap<Name, (Option<At>, At)>,
     /// An imported function can be modified through any of its import names.
     escaped_imports: FxHashSet<At>,
     /// Local assignments already reached in source order.
@@ -136,7 +136,7 @@ impl Resolver<'_, '_, '_, '_> {
             unit: this.checker.own_unit(module, unit),
             index,
         };
-        self.awaited_receivers();
+        self.collect_module_receivers();
         // Key by the factory call, not the spelling of its result or a picked name.
         // A receiver must not escape. Destructuring reads the properties immediately.
         let mut receivers = FxHashMap::<Receiver, Option<FxHashSet<Name>>>::default();
@@ -152,16 +152,16 @@ impl Resolver<'_, '_, '_, '_> {
                     let value = at(self, expr);
                     // Only read-only receivers and the assignment itself are safe.
                     // Other bare uses include writes, argument passing and aliases.
-                    if !self.awaited.is_empty()
+                    if !self.module_receivers.is_empty()
                         && let Expr::Name { binding, .. } = self.checker.expr_node(value)
                         && binding.local == NONE
                     {
                         if binding.name == WORDS.eval {
-                            self.awaited.clear();
-                        } else if let Some(&(target, _)) = self.awaited.get(&binding.name)
-                            && target != value
+                            self.module_receivers.clear();
+                        } else if let Some(&(target, _)) = self.module_receivers.get(&binding.name)
+                            && target != Some(value)
                         {
-                            self.awaited.remove(&binding.name);
+                            self.module_receivers.remove(&binding.name);
                         }
                     }
                     if matches!(mention.what, Mention::Value(_))
@@ -205,19 +205,19 @@ impl Resolver<'_, '_, '_, '_> {
                     }
                 }
                 Mention::Exported(name) => {
-                    self.awaited.remove(&name);
+                    self.module_receivers.remove(&name);
                 }
-                Mention::Unknown if !self.awaited.is_empty() => {
-                    self.awaited.remove(&Name::of(&self.text[span]));
+                Mention::Unknown if !self.module_receivers.is_empty() => {
+                    self.module_receivers.remove(&Name::of(&self.text[span]));
                 }
-                Mention::Receiver(expr) if !self.awaited.is_empty() => {
+                Mention::Receiver(expr) if !self.module_receivers.is_empty() => {
                     // A namespace may fall back to the outer module. Do not miss
                     // a sibling call we cannot group with the other receivers.
                     if let Expr::Name { binding, .. } = self.checker.expr_node(at(self, expr))
                         && binding.local == NONE
                         && binding.within != NONE
                     {
-                        self.awaited.remove(&binding.name);
+                        self.module_receivers.remove(&binding.name);
                     }
                 }
                 Mention::Block(module) => {
@@ -951,10 +951,22 @@ impl Resolver<'_, '_, '_, '_> {
         Some(at.to(some(binding.local)?))
     }
 
-    /// A setup closure can initialize an otherwise empty module binding. The
-    /// annotation must agree with the literal, but cannot establish its origin.
-    fn awaited_receivers(&mut self) {
+    /// Gather candidates across units before checking every use for escapes.
+    fn collect_module_receivers(&mut self) {
         let module = &self.file.modules[0];
+        for &(unit, index) in &self.file.module_calls {
+            let receiver = At {
+                unit: self.checker.own_unit(0, unit),
+                index,
+            };
+            let decl = self.checker.decl(receiver);
+            if module.names.locals_of(decl.name).len() == 1 {
+                self.module_receivers
+                    .insert(decl.name, (None, receiver.to(decl.value)));
+            }
+        }
+        // A setup closure can initialize an otherwise empty module binding. The
+        // annotation must agree with the literal, but cannot establish its origin.
         for &(unit, target, value) in &self.file.awaited_assignments {
             self.checker.doubt.set(Doubt::None);
             let target = At {
@@ -988,18 +1000,19 @@ impl Resolver<'_, '_, '_, '_> {
                 && self.checker.expand(declared) == actual
                 && !self.checker.is_cut()
             {
-                self.awaited.insert(binding.name, (target, value));
+                self.module_receivers
+                    .insert(binding.name, (Some(target), value));
             }
         }
     }
 
     fn call_result(&self, at: At) -> Option<At> {
-        if !self.awaited.is_empty()
+        if !self.module_receivers.is_empty()
             && let Expr::Name { binding, .. } = self.checker.expr_node(at)
             && binding.local == NONE
             && binding.within == NONE
-            && let Some(&(target, value)) = self.awaited.get(&binding.name)
-            && self.checker.has_order(at, target)
+            && let Some(&(_, value)) = self.module_receivers.get(&binding.name)
+            && self.checker.has_order(at, value)
         {
             return Some(value);
         }

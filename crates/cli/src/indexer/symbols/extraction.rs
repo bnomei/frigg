@@ -227,6 +227,22 @@ fn collect_symbols_from_tree(
     let readers = symbol_readers(language, path)?;
     let mut python_bindings = HashMap::new();
     for node in tree.root_node().descendants() {
+        if legacy_roc
+            && node.kind() == "expr_body"
+            && node.has_error()
+            && node.parent() == Some(tree.root_node())
+        {
+            for (token, name) in frigg_scip_roc::legacy_record_declarations(node, source) {
+                // The normal symbol reader handles surviving value declarations.
+                if token.kind() == "=" {
+                    let mut span = source_span(token);
+                    span.start_byte -= span.start_column - 1;
+                    span.start_column = 1;
+                    crate::languages::extend_roc_lambda(source, name, &mut span);
+                    push(SymbolKind::Function, name.to_owned(), span);
+                }
+            }
+        }
         if let Some(read) = readers.get(node)
             && let Some((kind, name)) = read(source, node)
         {

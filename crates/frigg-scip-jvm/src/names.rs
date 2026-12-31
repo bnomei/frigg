@@ -2518,8 +2518,11 @@ impl<'p> Coder<'_, '_, 'p> {
             let all = coder.extensions(name.name);
             let mut others = Self::callable_in(&all.tiers, name.name);
             others.retain(|other| coder.accepts(other, receiver) != Likely::No);
+            // An explicit import can supply an extension with an unindexed signature.
+            let mut tiers = all.tiers.iter();
             Candidates {
                 found: others,
+                is_open: tiers.any(|tier| tier.is_open || tier.is_import && tier.is_outside),
                 ..Candidates::default()
             }
         });

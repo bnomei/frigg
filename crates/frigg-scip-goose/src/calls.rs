@@ -4,7 +4,7 @@ use frigg_scip::Key;
 
 use crate::builtins;
 use crate::project::Signature;
-use crate::types::{EXACT, Fit, GENERIC, ListKind, TO_FLOAT, Type};
+use crate::types::{CONVERTED, EXACT, Fit, GENERIC, ListKind, TO_FLOAT, Type};
 
 pub struct Call {
     /// `f<i64>(…)`
@@ -45,6 +45,8 @@ pub enum Choice {
     One(usize, Vec<Type>),
     /// Dispatch argument and the signature index for each possible tag.
     Cases(usize, Vec<(Key, usize)>),
+    /// A closed set of tied possible matches, not necessarily valid dispatch.
+    Alternatives(Vec<usize>),
     Nothing,
     Unclear,
 }
@@ -95,6 +97,22 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
         }),
     };
     if !is_certain {
+        // A common array-to-slice conversion can raise every candidate's rank.
+        // Generic dispatch checks the individual arguments before linking.
+        let rank = fits[0].1;
+        if rival == Rival::Nothing
+            && !call.has_receiver
+            && !call.has_block
+            && call.types.is_empty()
+            && rank.worst.is_none()
+            && (rank.best == EXACT
+                || rank.best == CONVERTED && call.arguments.iter().any(Type::is_array))
+            && fits.iter().all(|(index, fit, _)| {
+                *fit == rank && all[*index].parameters.len() == call.arguments.len()
+            })
+        {
+            return Choice::Alternatives(fits.into_iter().map(|(index, ..)| index).collect());
+        }
         return Choice::Unclear;
     }
     let (position, _, types) = fits.swap_remove(best);

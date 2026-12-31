@@ -360,13 +360,6 @@ Important inputs:
 
 Important outputs:
 - `probe` and `refine`: structured `scan_scope`, `window`, `matches`, `truncated`, legacy `resume_from`, canonical `completeness`, and `metadata`
-- `zoom` default: plain text with the same line normalization as `read_match`
-- `zoom` with `presentation_mode=json`: structured window and metadata fields
-- `zoom` with `presentation_mode=json`: the structured compatibility payload
-
-Default behavior:
-- `probe` and `refine` remain structured by default
-- `zoom` is text-first by default
-- `presentation_mode=text` is rejected for `probe` and `refine`
+- `zoom`: structured `window` and metadata. Unless you request JSON, the MCP response also includes a text block with plain source by default or numbered lines for `presentation_mode="citation"`.
 
 Prefer `explore` over repeated `read_file` calls when you are iterating inside one large file.

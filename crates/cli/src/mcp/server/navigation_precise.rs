@@ -442,6 +442,17 @@ impl FriggMcpServer {
             column
         };
         let mut found = graph.precise_symbols_at_location(repository_id, path, line, column);
+        // Direct cursors on `$name` and `${name}` use the same binding as text hits.
+        if found.is_empty()
+            && let Some(cursor) = column
+            && is_blood_path(Path::new(path))
+            && let Ok(text) =
+                Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(path), line)
+            && text.as_bytes().get(cursor.saturating_sub(1)) == Some(&b'$')
+            && let Some((start, _)) = Self::member_name_at(&text, cursor, SymbolLanguage::Blood)
+        {
+            found = graph.precise_symbols_at_location(repository_id, path, line, Some(start));
+        }
         // PHP callable strings exclude quotes from the indexed method span. A route
         // name with the same spelling must never trigger a repository-wide lookup.
         if found.is_empty()
@@ -1133,11 +1144,7 @@ impl FriggMcpServer {
                 return None;
             }
             let source = read_text(&corpus.root, &file)?;
-            let mut offset = byte_offset_for_line_column(&source, line, column)?;
-            // A quoted search anchors on the delimiter, outside `string_content`.
-            if language == SymbolLanguage::Blood && source.as_bytes().get(offset) == Some(&b'"') {
-                offset += 1;
-            }
+            let offset = byte_offset_for_line_column(&source, line, column)?;
             if language == SymbolLanguage::Blade {
                 let (before, after) = source.split_at_checked(offset)?;
                 if let Some(start) = Self::blade_component_column(before, after, column)
@@ -1237,10 +1244,9 @@ impl FriggMcpServer {
                     if language == SymbolLanguage::Blood && node.kind() == "path" {
                         return &source[node.byte_range()] == "_";
                     }
-                    // Expression keywords aren't references to the enclosing function.
-                    // Headers, punctuation and named identifiers keep their own targets.
+                    // A delimiter without an indexed name is not a reference to the caller.
                     if language == SymbolLanguage::Blood && !node.is_named() {
-                        return matches!(node.kind(), "move" | "mut" | "view")
+                        return matches!(node.kind(), "\"" | "{" | "}" | "move" | "mut" | "view")
                             || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
                                 && node.parent().is_some_and(|parent| {
                                     parent.kind().ends_with("_expr")
@@ -1300,6 +1306,8 @@ impl FriggMcpServer {
                                     | "boolean"
                                     | "char"
                                     | "escape_sequence"
+                                    | "string_dollar"
+                                    | "string_dollar_raw"
                                     | "string_content"
                                     | "raw_string"
                                     | "block_string"
@@ -1309,18 +1317,47 @@ impl FriggMcpServer {
                     )
                 })?;
                 if language == SymbolLanguage::Blood {
+                    // A quoted search can borrow the first literal after the opening delimiter.
+                    // Never step out of an escape, past the closing quote or into interpolation.
+                    let quoted = fragment.kind() == "\"";
+                    let fragment = if quoted
+                        && let Some(first) = fragment.parent()?.named_children().next()
+                        && first.start_byte() == offset + 1
+                        && !first.kind().starts_with("interpolation_")
+                    {
+                        first
+                    } else {
+                        fragment
+                    };
                     let literal = &source[fragment.byte_range()];
                     if matches!(
                         fragment.kind(),
-                        "number" | "boolean" | "char" | "escape_sequence"
+                        "{" | "}"
+                            | "number"
+                            | "boolean"
+                            | "char"
+                            | "escape_sequence"
+                            | "string_dollar"
+                            | "string_dollar_raw"
                     ) {
                         return Some(literal.to_owned());
                     }
                     // Skip leading punctuation in `--version`, but never cross into `$value`.
                     return Self::identifier_token_around_offset(
                         literal,
-                        offset - fragment.start_byte(),
-                    );
+                        offset.saturating_sub(fragment.start_byte()),
+                    )
+                    .or_else(|| {
+                        // A delimiter such as "#" has no identifier. Keep it distinct
+                        // from punctuation between interpolations in a larger string.
+                        let parent = fragment.parent()?;
+                        (quoted
+                            || fragment.kind() == "string_content"
+                                && parent.kind() == "string"
+                                && parent.start_byte() + 1 == fragment.start_byte()
+                                && fragment.end_byte() + 1 == parent.end_byte())
+                        .then(|| literal.to_owned())
+                    });
                 }
             }
             Self::identifier_token_around_offset(&source, offset)
@@ -1459,7 +1496,13 @@ impl FriggMcpServer {
             let definition = graph
                 .precise_definition_occurrence_for_symbol(&corpus.repository_id, &symbol.symbol)?;
             Self::corpus_symbol_of(corpus, graph, symbol, &definition)
-                .map(|item| Self::symbol_candidate(corpus, item.clone(), 0))
+                .map(|item| {
+                    let mut item = item.clone();
+                    // The outline can start before the name and include another overload's call.
+                    item.line = definition.range.start_line;
+                    item.span.start_column = definition.range.start_column;
+                    Self::symbol_candidate(corpus, item, 0)
+                })
                 .or_else(|| Self::candidate_outside_corpus(corpus, symbol, &definition, &name))
         });
         let mut candidates = candidates.collect::<Vec<_>>();
@@ -2850,9 +2893,92 @@ pub(in crate::mcp::server) struct CallSources {
     uncertain_applications: BTreeSet<PreciseRange>,
     anonymous_callbacks: BTreeMap<PreciseRange, AnonymousCallbackLocation>,
     pattern_ends: BTreeSet<(usize, usize)>,
+    kotlin_path: String,
+    kotlin_locals: Vec<LocalCaller>,
+}
+
+struct LocalCaller {
+    span: SourceSpan,
+    name: String,
+    site: crate::graph::PreciseOccurrenceRecord,
+    stable_id: StableSymbolId,
+    parent: Option<usize>,
 }
 
 impl CallSources {
+    /// Match local bodies to exact SCIP definitions. A method in an object declared
+    /// inside the local function still owns its own calls.
+    fn local_caller(
+        &mut self,
+        graph: &SymbolGraph,
+        root: &Path,
+        occurrence: &crate::graph::PreciseOccurrenceRecord,
+        outline: Option<&SymbolDefinition>,
+    ) -> Option<&LocalCaller> {
+        if self.kotlin_path != occurrence.path {
+            self.kotlin_path.clone_from(&occurrence.path);
+            self.kotlin_locals.clear();
+            let id = &occurrence.repository_id;
+            let path = Path::new(&occurrence.path);
+            if !SymbolLanguage::Kotlin.matches_path(path)
+                || !graph.is_file_of_own_index(id, &occurrence.path)
+                || !graph.has_function_definition(id, &occurrence.path)
+            {
+                return None;
+            }
+            let source = self.files.of(root, occurrence)?;
+            if source.text.len() > crate::settings::DEFAULT_MAX_FILE_BYTES {
+                return None;
+            }
+            let mut parser =
+                crate::languages::parser_for_path(SymbolLanguage::Kotlin, path).ok()?;
+            let tree = parser.parse(&source.text)?;
+            for node in tree.root_node().descendants() {
+                let Some(name) = crate::languages::kotlin_local_function_name(node) else {
+                    continue;
+                };
+                let range = call_name_range(name);
+                let at = (range.start_line, range.start_column);
+                let mut sites = graph
+                    .precise_definitions_in(id, &occurrence.path, at..=at)
+                    .filter(|site| site.range == range);
+                if let (Some(site), None) = (sites.next(), sites.next())
+                    && let Some(function) = graph.precise_symbol(id, &site.symbol)
+                    && function.kind == "function"
+                {
+                    let mut parent = self.kotlin_locals.len().checked_sub(1);
+                    while let Some(i) = parent {
+                        let previous = &self.kotlin_locals[i];
+                        if previous.span.end_byte > node.start_byte() {
+                            break;
+                        }
+                        parent = previous.parent;
+                    }
+                    self.kotlin_locals.push(LocalCaller {
+                        span: crate::indexer::source_span(node),
+                        name: function.display_name,
+                        stable_id: blake3::hash(site.symbol.as_bytes()).into(),
+                        site,
+                        parent,
+                    });
+                }
+            }
+        }
+        // Declarations are in preorder. Skip earlier siblings even in generated files.
+        let range = &occurrence.range;
+        let end = self.kotlin_locals.partition_point(|local| {
+            (local.span.start_line, local.span.start_column)
+                <= (range.start_line, range.start_column)
+        });
+        let mut local = &self.kotlin_locals[end.checked_sub(1)?];
+        while !FriggMcpServer::source_span_contains_precise_range(&local.span, range) {
+            local = &self.kotlin_locals[local.parent?];
+        }
+        outline
+            .is_none_or(|symbol| symbol.span.start_byte < local.span.start_byte)
+            .then_some(local)
+    }
+
     fn enclosing_anonymous_callback(
         &self,
         occurrence: &crate::graph::PreciseOccurrenceRecord,
@@ -3447,6 +3573,132 @@ fn collect_legacy_roc_calls(
     callees: &mut BTreeSet<PreciseRange>,
     uncertain: &mut BTreeSet<PreciseRange>,
 ) {
+    // A broken record update flattens the next functions into a block. Within
+    // that block, `when f x`, `-> f { ... }` and `(f x y)` still have a head.
+    for block in root.descendants().filter(|node| {
+        node.kind() == "match_branch"
+            || matches!(
+                node.kind(),
+                "body_expression" | "match_expr" | "bin_op_expr"
+            ) && node.has_error()
+            || node.is_error()
+                && node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "parenthesized_expr")
+    }) {
+        if block.kind() == "match_branch" {
+            if let Some(name) = frigg_scip_roc::legacy_branch_callee(block, source) {
+                callees.insert(call_name_range(name));
+            }
+            continue;
+        }
+        let mut parts = block.named_children().peekable();
+        // `when Mod.f x is` and `v = Mod.f x (\y -> ...)` can leave the
+        // arguments in one error node. Only the expression head is a callee.
+        if matches!(block.kind(), "match_expr" | "bin_op_expr") {
+            parts.next_if(|node| node.kind() == "match");
+            if let (Some(value), Some(args)) = (parts.next(), parts.next())
+                && value.kind() == "variable_expr"
+                && !value.has_error()
+                && args.is_error()
+                && value.named_children().any(|n| n.kind() == "module")
+                && let Some(name) = value.named_children().find(|n| n.kind() == "identifier")
+                && let Some(first) = source[args.byte_range()].split_whitespace().next()
+                && first.starts_with(char::is_lowercase)
+                && !matches!(first, "is" | "then" | "else")
+                && first
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && value.end_byte() < args.start_byte()
+                && source[value.end_byte()..args.start_byte()]
+                    .bytes()
+                    .all(|b| matches!(b, b' ' | b'\t'))
+                && match block.kind() {
+                    "match_expr" => source[block.start_byte()..value.start_byte()].trim() == "when",
+                    _ => {
+                        block
+                            .parent()
+                            .is_some_and(|body| body.kind() == "expr_body")
+                            && source[..value.start_byte()].split_whitespace().next_back()
+                                == Some("=")
+                    }
+                }
+            {
+                callees.insert(call_name_range(name));
+            }
+            continue;
+        }
+        while let Some(part) = parts.next() {
+            // In `Err e -> next = Queue.add q x` the arrow can take `next`,
+            // leaving a lone `=`. Later bindings keep their initializer but
+            // still leave the arguments as siblings of the declaration.
+            let initializer = if part.kind() == "value_declaration" && !part.has_error() {
+                part.child_by_field_name("body")
+                    .and_then(|body| body.named_children().next())
+            } else if part.is_error() && &source[part.byte_range()] == "=" {
+                parts.next_if(|rhs| rhs.kind() == "variable_expr")
+            } else {
+                None
+            };
+            let expr = initializer.unwrap_or(part);
+            let value = if expr.kind() == "bin_op_expr" {
+                let Some(last) = expr.named_children().last() else {
+                    continue;
+                };
+                last
+            } else {
+                expr
+            };
+            if value.kind() != "variable_expr" || value.has_error() {
+                continue;
+            }
+            let qualified = value.named_children().any(|n| n.kind() == "module");
+            if initializer.is_some() && !qualified {
+                continue;
+            }
+            let Some(name) = value.named_children().find(|n| n.kind() == "identifier") else {
+                continue;
+            };
+            let before = source[..value.start_byte()].trim_end();
+            // A pipe already supplies the first argument.
+            if qualified
+                && expr.kind() == "bin_op_expr"
+                && !expr.has_error()
+                && before.ends_with("|>")
+            {
+                callees.insert(call_name_range(name));
+                continue;
+            }
+            let argument = if block.is_error() && before.ends_with('(') {
+                // In `(f x y)` the error can span `f x` with only `f` as a child.
+                let tail = &source[value.end_byte()..block.end_byte()];
+                let arg = tail.trim_start_matches([' ', '\t']);
+                if tail.len() == arg.len()
+                    || !arg.starts_with(char::is_lowercase)
+                    || !arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    continue;
+                }
+                arg
+            } else {
+                let Some(arg) = parts.peek() else { continue };
+                let gap = &source[value.end_byte()..arg.start_byte()];
+                if gap.is_empty()
+                    || !gap.bytes().all(|b| matches!(b, b' ' | b'\t'))
+                    || !matches!(arg.kind(), "variable_expr" | "body_expression")
+                    || !(initializer == Some(value)
+                        || before.ends_with("->")
+                        || before.split_whitespace().next_back() == Some("when"))
+                {
+                    continue;
+                }
+                &source[arg.byte_range()]
+            };
+            if !matches!(argument, "is" | "then" | "else") {
+                callees.insert(call_name_range(name));
+            }
+        }
+    }
     let mut parts = root
         .named_children()
         .skip_while(|part| part.kind() != "value_declaration")
@@ -3643,14 +3895,13 @@ fn nim_callee(
         match kinds.next() {
             Some("module" | "unknown") => return None,
             Some(_) if kinds.next().is_none() => {}
-            // The implicit return variable has no declaration. The Nim index marks
-            // that binding as outside even when its type resolves a local routine.
+            // An implicit result has no declaration, but its type can resolve a routine.
             None if frigg_scip::Language::open_name(
                 &frigg_scip_nim::Nim,
                 source.get(left.byte_range())?,
             ) == "result"
                 && graph
-                    .outside_name_at(repository_id, path, range.start_line, &[range.start_column])
+                    .open_name_at(repository_id, path, range.start_line, range.start_column)
                     .is_some() => {}
             _ => return None,
         }
@@ -3812,31 +4063,42 @@ impl FriggMcpServer {
                     &occurrence,
                     &mut symbols_of_files,
                 );
+                let local = sources.local_caller(graph, root, &occurrence, enclosing_symbol);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, &occurrence);
-                let (source_symbol, path, line, column) = match enclosing_symbol {
-                    Some(symbol) => (
+                let (source_symbol, path, line, column) = match (local, enclosing_symbol) {
+                    (Some(local), _) => (
+                        local.name.clone(),
+                        local.site.path.clone(),
+                        local.site.range.start_line,
+                        local.site.range.start_column,
+                    ),
+                    (_, Some(symbol)) => (
                         symbol.name.clone(),
                         Self::relative_display_path(root, &symbol.path),
                         symbol.line,
                         symbol.span.start_column,
                     ),
                     // No declaration contains this call, so its file is the caller.
-                    None => {
+                    (None, None) => {
                         let path = Self::canonicalize_navigation_path(root, &occurrence.path);
                         let file = path.rsplit('/').next().unwrap_or(&path).to_owned();
                         let range = &occurrence.range;
                         (file, path, range.start_line, range.start_column)
                     }
                 };
-                let source_id = enclosing_symbol.map(|symbol| symbol.stable_id);
+                let source_id = enclosing_symbol
+                    .filter(|_| local.is_none())
+                    .map(|symbol| symbol.stable_id);
                 let (source_container, source_signature) = source_id
                     .map(|id| Self::symbol_context_for_stable_id(target_corpus, id))
                     .unwrap_or_default();
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,
-                    source_stable_symbol_id: source_id.map(|id| id.to_string()),
+                    source_stable_symbol_id: local
+                        .map(|local| local.site.symbol.clone())
+                        .or_else(|| source_id.map(|id| id.to_string())),
                     target_stable_symbol_id: None,
                     source_symbol,
                     target_symbol: if precise_target.display_name.is_empty() {
@@ -4046,16 +4308,24 @@ impl FriggMcpServer {
         let mut symbols_of_files = SymbolsOfFiles::new();
         let open_calls = occurrences.iter().filter(|occurrence| {
             let range = &occurrence.range;
-            crate::graph::is_open_in_own_index(&occurrence.symbol)
-                && Self::source_span_contains_precise_range(&symbol.span, range)
-                && Self::precise_enclosing_symbol_for_occurrence(
-                    corpus,
-                    root,
-                    occurrence,
-                    &mut symbols_of_files,
-                )
-                .is_some_and(|enclosing| enclosing.stable_id == symbol.stable_id)
-                && sources.calls(graph, root, occurrence, None)
+            if !crate::graph::is_open_in_own_index(&occurrence.symbol)
+                || !(symbol.language == SymbolLanguage::Kotlin
+                    && symbol.kind == SymbolKind::Function
+                    || Self::source_span_contains_precise_range(&symbol.span, range))
+            {
+                return false;
+            }
+            let outline = Self::precise_enclosing_symbol_for_occurrence(
+                corpus,
+                root,
+                occurrence,
+                &mut symbols_of_files,
+            );
+            let owner = sources
+                .local_caller(graph, root, occurrence, outline)
+                .map(|local| local.stable_id)
+                .or_else(|| outline.map(|symbol| symbol.stable_id));
+            owner == Some(symbol.stable_id) && sources.calls(graph, root, occurrence, None)
         });
         Some(open_calls.count())
     }
@@ -4108,10 +4378,15 @@ impl FriggMcpServer {
                     root,
                     occurrence,
                     &mut symbols_of_files,
-                )?;
-                if enclosing_symbol.stable_id != source.stable_id {
+                );
+                let local = sources.local_caller(graph, root, occurrence, enclosing_symbol);
+                let owner = local
+                    .map(|local| local.stable_id)
+                    .or_else(|| enclosing_symbol.map(|symbol| symbol.stable_id));
+                if owner != Some(source.stable_id) {
                     return None;
                 }
+                let local_id = local.and(precise_target);
 
                 let mut callee_symbol =
                     graph.precise_symbol(&target_corpus.repository_id, &occurrence.symbol)?;
@@ -4158,7 +4433,7 @@ impl FriggMcpServer {
                 let target_stable_symbol_id = (shorthand
                     || callee_symbol.kind == "constructor"
                         && matches!(
-                            enclosing_symbol.language,
+                            source.language,
                             SymbolLanguage::Java | SymbolLanguage::Kotlin
                         )
                         && is_symbol_of_own_index(&callee_symbol.symbol))
@@ -4168,13 +4443,16 @@ impl FriggMcpServer {
                         .unwrap_or_else(|| callee_symbol.symbol.clone())
                 });
                 let (source_container, source_signature) =
-                    Self::symbol_context_for_stable_id(target_corpus, enclosing_symbol.stable_id);
+                    Self::symbol_context_for_stable_id(target_corpus, source.stable_id);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, occurrence);
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,
-                    source_stable_symbol_id: Some(enclosing_symbol.stable_id.to_string()),
+                    source_stable_symbol_id: Some(local_id.map_or_else(
+                        || source.stable_id.to_string(),
+                        |target| target.symbol.clone(),
+                    )),
                     target_stable_symbol_id,
                     source_symbol: source_name.clone(),
                     target_symbol: Self::precise_symbol_label(&callee_symbol),

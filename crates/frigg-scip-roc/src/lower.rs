@@ -51,6 +51,7 @@ pub(crate) fn declare_tree(
         facts.header = Some(header);
         facts.imports = imports;
         recovered = end;
+        lower.legacy = true;
     }
     facts.broken = broken_words(text, root, recovered, budget);
     let items = lower.items(root);
@@ -210,6 +211,7 @@ fn legacy_imports(list: &str) -> Option<Vec<Import>> {
 pub(crate) struct Lower<'a> {
     text: &'a str,
     budget: &'a Budget,
+    legacy: bool,
     /// Constraints from the current type annotation.
     wheres: Vec<WhereCode>,
     /// Wildcard counter scoped to one annotation.
@@ -223,6 +225,7 @@ impl<'a> Lower<'a> {
         Self {
             text,
             budget,
+            legacy: false,
             wheres: Vec::new(),
             unnamed: None,
             is_cut: false,
@@ -512,11 +515,47 @@ impl<'a> Lower<'a> {
                 }
                 Kind::WhereAlias => items.extend(self.where_alias(part)),
                 Kind::ImportFile => items.extend(self.imported_file(part)),
+                Kind::Body if self.legacy && around.k() == Kind::File && part.has_error() => {
+                    self.after_record_update(part, &mut items);
+                }
                 _ => {}
             }
         }
         items.extend(annotated.map(Item::Value));
         items
+    }
+
+    /// Keep competing definitions too, so a duplicate cannot win by accident.
+    fn after_record_update(&mut self, body: Node<'_>, items: &mut Vec<Item>) {
+        if !self
+            .budget
+            .spend(body.descendants().len() + body.byte_range().len())
+        {
+            return;
+        }
+        for (node, name) in legacy_record_declarations(body, self.text) {
+            if node.k() == Kind::Value {
+                if let Some(value) = self.single_value(node) {
+                    items.push(Item::Value(value));
+                }
+            } else {
+                let start = node.start_byte() - node.start_position().column;
+                let value = Value {
+                    name: Ident {
+                        text: name.into(),
+                        mark: Mark {
+                            start: start as u32,
+                            end: (start + name.len()) as u32,
+                            key: None,
+                        },
+                    },
+                    annotation: None,
+                    is_function: true,
+                    is_derived: false,
+                };
+                items.push(Item::Value(value));
+            }
+        }
     }
 
     fn annotated(&mut self, node: Node<'_>) -> Option<Value> {
@@ -551,7 +590,12 @@ impl<'a> Lower<'a> {
         Some(Value {
             name: self.ident(name),
             annotation: None,
-            is_function: is_lambda(node),
+            is_function: is_lambda(node)
+                || self.legacy && node.has_error() && name.start_position().column == 0 && {
+                    let rest = &self.text[name.end_byte()..];
+                    self.budget.spend(1 + rest.find('\n').unwrap_or(rest.len()))
+                        && legacy_lambda(rest)
+                },
             is_derived: false,
         })
     }
@@ -832,6 +876,110 @@ pub(crate) fn is_lambda(declaration: Node<'_>) -> bool {
     let body = declaration.field("body");
     let value = body.and_then(|body| body.parts().next());
     value.is_some_and(|value| value.k() == Kind::Lambda)
+}
+
+/// A legacy `{ base & ... }` can parse as a block extending to EOF. Only
+/// column-zero declarations after the matching recovered brace belong to the
+/// file. Return the value node, or the `=` token when recovery lost its name.
+pub fn legacy_record_declarations<'t, 's>(
+    body: Node<'t>,
+    text: &'s str,
+) -> impl Iterator<Item = (Node<'t>, &'s str)> {
+    let block = body.part(Kind::Block).filter(|block| {
+        let mut parts = block.parts();
+        parts.next().is_some_and(|part| part.k() == Kind::Variable)
+            && parts
+                .next()
+                .is_some_and(|part| part.is_error() && part.text(text).starts_with('&'))
+    });
+    block.into_iter().flat_map(move |block| {
+        let mut nodes = block.descendants();
+        // Consume through the real brace, or exhaust the iterator if it is missing.
+        nodes.find(|node| {
+            node.k() == Kind::Token
+                && node.text(text) == "}"
+                && node.start_position().column == block.start_position().column
+                && node.parent().is_some_and(|parent| parent.is_error())
+        });
+        let mut literal_end = 0;
+        nodes.filter_map(move |node| {
+            if node.start_byte() < literal_end {
+                return None;
+            }
+            if matches!(node.k(), Kind::String | Kind::MultilineString) {
+                literal_end = node.end_byte();
+                return None;
+            }
+            if node.k() == Kind::Value
+                && node.parent() == Some(block)
+                && node.start_position().column == 0
+            {
+                let name = single_name(node)?;
+                return (name.start_byte() == node.start_byte()).then(|| (node, name.text(text)));
+            }
+            // An annotation or infix expression may swallow an entire lambda
+            // head. Require a real assignment in an error covering the name
+            // and the backslash, never an `=` owned by a value declaration.
+            if node.kind() != "=" || node.is_missing() {
+                return None;
+            }
+            let error = node.parent().filter(Node::is_error)?;
+            let start = node.start_byte() - node.start_position().column;
+            let name = text.get(start..node.start_byte())?.trim_end();
+            (start >= error.start_byte()
+                && text
+                    .get(node.end_byte()..error.end_byte())?
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with('\\')
+                && name.starts_with(char::is_lowercase)
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && legacy_lambda_head(text.get(node.start_byte()..)?, true))
+            .then_some((node, name))
+        })
+    })
+}
+
+/// Check the source after a file-level name when `f = \a, b ->` parses only through `a`.
+pub fn legacy_lambda(rest: &str) -> bool {
+    legacy_lambda_head(rest, false)
+}
+
+fn legacy_lambda_head(rest: &str, allow_records: bool) -> bool {
+    let mut lines = rest.lines();
+    let head = lines.next().unwrap_or_default();
+    let Some((args, body)) = head
+        .trim_start()
+        .strip_prefix('=')
+        .and_then(|rhs| rhs.trim_start().strip_prefix('\\'))
+        .and_then(|rhs| rhs.split_once("->"))
+    else {
+        return false;
+    };
+    let has_code = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    let mut seen = FxHashSet::default();
+    let mut record = false;
+    (has_code(body)
+        || lines
+            .next()
+            .is_some_and(|line| line.starts_with([' ', '\t']) && has_code(line)))
+        && args.split(',').map(str::trim).all(|mut arg| {
+            // Accept flat `{ a, b }` patterns, but not aliases or nested records.
+            if allow_records
+                && !record
+                && let Some(first) = arg.strip_prefix('{')
+            {
+                record = true;
+                arg = first.trim_start();
+            }
+            if record && let Some(last) = arg.strip_suffix('}') {
+                record = false;
+                arg = last.trim_end();
+            }
+            arg.starts_with(char::is_lowercase)
+                && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && seen.insert(arg)
+        })
+        && !record
 }
 
 /// Only lambdas and aliases can be instantiated at different types per use.
@@ -1197,12 +1345,20 @@ pub(crate) fn nested_callee(text: &str, node: Node<'_>, budget: &Budget) -> Opti
         Kind::Then if !first.has_error() => {
             children = parts.next().filter(|part| part.is_error())?.children();
         }
+        // `then Ok (inner a b)` can leave the tag alone in an error,
+        // with the parentheses and the lost callee inside `then`.
+        Kind::Error if outer.k() == Kind::Module && first.byte_range() == outer.byte_range() => {
+            let then = parts.next().filter(|part| part.k() == Kind::Then)?;
+            let wrapped = then.part(Kind::Parenthesized)?;
+            wrapped.part(Kind::Error)?;
+            children = wrapped.children();
+        }
         Kind::Error => {}
         _ => return None,
     }
     let open = children.next()?;
     let gap = text.get(outer.end_byte()..open.start_byte())?;
-    if outer.k() != Kind::Variable
+    if !matches!(outer.k(), Kind::Variable | Kind::Module)
         || outer.has_error()
         || outer.start_byte() != first.start_byte()
         || open.k() != Kind::Token
@@ -1594,14 +1750,68 @@ pub(crate) fn lost_branch(
     Some((local.then_some(at), values))
 }
 
+/// The identifier in a recovered `when` arm's `-> Module.value arg ...`.
+/// Recovery can put the application in an error before the body, or keep
+/// just the callee as the body and wrap the whole branch in an error.
+pub fn legacy_branch_callee<'t>(branch: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let parent = branch.parent()?;
+    let mut parts = branch.children();
+    let pattern = parts.next()?;
+    let arrow = parts.next()?;
+    let head = parts.next()?;
+    let variable = head.children().next()?;
+    let (matched, error) = match (parent.k(), head.k()) {
+        (Kind::Match, Kind::Error) => (parent, head),
+        (Kind::Error, Kind::Body)
+            if parent.start_byte() == branch.start_byte()
+                && head.byte_range() == variable.byte_range() =>
+        {
+            (parent.parent()?, parent)
+        }
+        _ => return None,
+    };
+    let gap = source.get(arrow.end_byte()..variable.start_byte())?;
+    let module = variable.part(Kind::Module)?;
+    let name = variable.part(Kind::Identifier)?;
+    if branch.k() != Kind::MatchBranch
+        || matched.k() != Kind::Match
+        || matched.part(Kind::MatchWord)?.text(source) != "when"
+        || pattern.has_error()
+        || arrow.text(source) != "->"
+        || !gap.trim_matches([' ', '\t']).is_empty()
+        || variable.k() != Kind::Variable
+        || variable.has_error()
+        || module.start_byte() != variable.start_byte()
+        || source.get(module.end_byte()..name.start_byte())? != "."
+        || name.end_byte() != variable.end_byte()
+        || name.text(source).ends_with('!')
+    {
+        return None;
+    }
+    // The grammar drops bare arguments. Require at least one on the same
+    // line, inside this error, before any trailing record update.
+    let tail = source.get(name.end_byte()..error.end_byte())?;
+    let args = tail.split('{').next()?;
+    (args.starts_with([' ', '\t'])
+        && !args.contains('\n')
+        && !args.trim().is_empty()
+        && args.split_whitespace().all(|arg| {
+            arg.starts_with(char::is_lowercase)
+                && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !matches!(arg, "is" | "then" | "else" | "if" | "when" | "and" | "or")
+        }))
+    .then_some(name)
+}
+
 /// A missing delimiter can merge unrelated scopes into one statement. After a parse
 /// error, earlier declarations are unreliable until that statement ends. Each pair
 /// records a byte offset and the active cutoff there (zero for no cutoff).
-pub(crate) fn cuts(
+pub(crate) fn cuts<'t>(
     text: &str,
-    root: Node<'_>,
+    root: Node<'t>,
     budget: &Budget,
     calls: &mut FxHashMap<usize, Vec<At>>,
+    mut qualified: Option<&mut Vec<Node<'t>>>,
 ) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     if !root.has_error() {
@@ -1624,6 +1834,11 @@ pub(crate) fn cuts(
         // A broken pattern can shadow names in its arm, not the next arm.
         if is_statement || node.k() == Kind::MatchBranch {
             around.push((node.end_byte(), before));
+        }
+        if node.k() == Kind::MatchBranch
+            && let Some(callees) = &mut qualified
+        {
+            callees.extend(legacy_branch_callee(node, text));
         }
         if node.is_error()
             && let Some((_, before)) = around.last_mut()

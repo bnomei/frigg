@@ -991,6 +991,33 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         {
             return self.record_of_one(name, ty);
         }
+        if self.is_legacy && node.has_error() {
+            // A broken record update can enclose several file declarations.
+            // Don't bind them again as locals or leak locals across functions.
+            let parts: Vec<_> = node
+                .parts()
+                .take_while(|_| self.budget.spend(1))
+                .map(|part| {
+                    let lifted = part.k() == Kind::Value
+                        && matches!(self.idents.get(&at(part).0), Some(Id::Key(_)));
+                    (part, lifted)
+                })
+                .collect();
+            for group in parts.chunk_by(|_, (_, lifted)| !lifted) {
+                self.scoped(|reader| {
+                    let mut nodes = group.iter().map(|(node, _)| *node);
+                    if group[0].1 {
+                        if let Some(body) = nodes.next().and_then(|value| value.field("body")) {
+                            reader.any(body);
+                        }
+                        reader.statements(nodes, &Ty::Unknown);
+                    } else {
+                        reader.statements(nodes, ty);
+                    }
+                });
+            }
+            return;
+        }
         self.scoped(|reader| reader.statements(node.parts(), ty));
     }
 

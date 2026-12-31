@@ -130,6 +130,8 @@ written! {
         pub is_outside: bool,
         /// Receiver lookup may select this namespace only for some argument types.
         pub namespace: Name,
+        /// A qualified declaration such as `fn image::blur` extends the namespace.
+        pub is_extension: bool,
         pub signature: Signature,
     }
 
@@ -148,10 +150,12 @@ written! {
         pub receives: Option<Vec<Type>>,
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, PartialEq)]
     pub struct Parameter {
         /// `None` accepts any argument type.
         pub ty: Option<Type>,
+        /// Unavailable package types need not be the same just because both are unknown.
+        pub unresolved_spelling: Option<u64>,
         pub has_default: bool,
     }
 }
@@ -391,6 +395,7 @@ impl Project {
                             key,
                             is_outside,
                             namespace,
+                            is_extension: item.namespace.as_deref().is_some_and(|s| !s.is_empty()),
                             signature: Signature::default(),
                         });
                         let all = self.namespaces_of.entry(Name::of(&item.name)).or_default();
@@ -594,9 +599,15 @@ impl Project {
                             is_integer: parameter.is_integer,
                             receives: None,
                         });
-                        let parameters = function.parameters.iter().map(|parameter| Parameter {
-                            ty: parameter.ty.as_ref().map(|one| ty(self, one)),
-                            has_default: parameter.has_default,
+                        let parameters = function.parameters.iter().map(|parameter| {
+                            let ty = parameter.ty.as_ref().map(|one| ty(self, one));
+                            let unresolved_spelling = (ty == Some(Type::Unknown))
+                                .then(|| FxBuildHasher.hash_one(&parameter.ty));
+                            Parameter {
+                                ty,
+                                unresolved_spelling,
+                                has_default: parameter.has_default,
+                            }
                         });
                         self.functions[functions].signature = Signature {
                             type_parameters: type_parameters.collect(),

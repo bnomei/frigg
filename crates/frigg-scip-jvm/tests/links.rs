@@ -1062,6 +1062,29 @@ class Worker {
 }
 
 #[test]
+fn a_lifecycle_observer_takes_a_value_not_a_receiver() {
+    let service = "package app
+import androidx.lifecycle.Observer
+class Alarm(val count§count: Int)
+class Motor { var active§motor = false }
+class Service : outside.Service() {
+  private val motor = Motor()
+  private var active§service = false
+  private val observer = Observer<Alarm> { alarm ->
+    if (motor.active§motor) motor.apply { active§motor = false }
+    active§service = alarm.count§count > 0
+  }
+}";
+    let other = "package app
+import outside.Observer
+class Other {
+  private var active = false
+  private val observer = Observer<Alarm> { alarm -> active§? = true }
+}";
+    check(&[("app/Service.kt", service), ("app/Other.kt", other)]);
+}
+
+#[test]
 fn room_transactions_keep_an_imported_lazy_database_and_distinct_dao_calls() {
     let schema = "package app
 import androidx.room3.RoomDatabase
@@ -3397,9 +3420,9 @@ class Other { val x = 1";
     let text = "package p
 class Mine { val delegate = 1 }
 val a = object : Body§?(delegate§? = 1) {}
-class B : Body§? { constructor() : super(delegate§? = 2) }
+class B : Body§? { constructor() : super§?(delegate§? = 2) }
 val c = object : lib.Body§-(delegate§- = 3) {}
-class D : lib.Body§- { constructor() : super(delegate§- = 4) }";
+class D : lib.Body§- { constructor() : super§-(delegate§- = 4) }";
     check_unfinished(&[("src/Broken.kt", broken), ("src/A.kt", text)], 1);
 }
 
@@ -3654,6 +3677,42 @@ object Observer : Listener.Stub() {
         .collect();
     assert_eq!(expected.len(), 2);
     assert_eq!(actual, [expected[1], expected[0]]);
+}
+
+#[test]
+fn a_parcelable_has_no_hidden_overloads_of_a_project_method() {
+    let kotlin = "package app
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+import outside.Decoder
+class Message
+@Parcelize data class Rule(val id: Int) : Parcelable {
+  fun accepts§rule(msg: Message?) = true
+}
+class Other { fun accepts(msg: Message) = false }
+class Custom : outside.Base() { fun accepts(msg: Message?) = true }
+fun run(decoder: Decoder, custom: Custom) {
+  val msg = decoder.read(Message::class.java)
+  val rules: List<Rule> = decoder.rules()
+  for (rule in rules) {
+    if (rule.accepts§rule(msg)) break
+  }
+  decoder.read(Rule::class.java).accepts§?(Message())
+  custom.accepts§?(msg)
+}
+fun overloaded(rule: Rule, decoder: Decoder) {
+  fun Rule.accepts§text(text: String) = false
+  rule.accepts§?(decoder.read(Message::class.java))
+  rule.accepts§rule(Message())
+  rule.accepts§text(\"text\")
+}";
+    let imported = "package app
+import outside.accepts
+fun use(rule: Rule, decoder: outside.Decoder) {
+  rule.accepts§?(decoder.read(Message::class.java))
+  rule.accepts§rule(Message())
+}";
+    check(&[("app/Rules.kt", kotlin), ("app/Use.kt", imported)]);
 }
 
 #[test]

@@ -320,6 +320,7 @@ fn run_step() -> u64 fails { Problem } {
     assert_eq!(summary.unfinished, 0);
     let sites = document_sites(&index.documents["scheduler.blood"]);
     assert_eq!(uses_of(&sites, (5, 9)), [(6, 26)]);
+    assert!(sites.contains(&((6, 30), Blood.outside_symbol("clone"), 0)));
     assert_eq!(uses_of(&sites, (6, 17)), [(7, 13), (8, 18)]);
     let problem = "frigg blood . . jobs/Problem#step.";
     let input = "frigg blood . . jobs/Input#step.";

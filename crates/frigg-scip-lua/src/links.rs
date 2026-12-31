@@ -255,6 +255,14 @@ impl Linker<'_> {
                 continue;
             }
             let (meaning, is_definition) = self.eval.set_meaning(id);
+            // A named store can hide calls too, unless the field already
+            // resolves to this exact local (e.g. `M.run = run`).
+            if matches!(set.kind, SetKind::Assigned | SetKind::Direct)
+                && let Expr::Local(local) = facts.exprs[set.value as usize]
+                && meaning != Meaning::Known(Target::Local(self.eval.id, local))
+            {
+                self.escaped_function(set.value);
+            }
             match meaning {
                 Meaning::Known(target) if is_definition => self.define(Spot::Set(id), target),
                 _ => self.refer(Spot::Set(id), meaning, set.name),

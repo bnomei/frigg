@@ -439,8 +439,10 @@ macro build(): untyped =
 10: 3:6 ?pick
 11: 3:6 ?expand 3:6
 13: 12:10
+14: ?result
+15: ?result
 16: ops.nim/Box#
-17: 4:7
+17: ?result 4:7
 18: ops.nim/pick(). 3:6
 19: 19:17
 20: ?quote ops.nim/pick(). 3:6"
@@ -492,11 +494,12 @@ macro build(cf: Cfg = Cfg()): untyped =
         names(&run, "app.nim", 8..).replace("app.nim/", ""),
         "\
 8: build!(cf) flags().
-9: build!(cf) flags(+1).
+9: ?result build!(cf) flags(+1).
 10: build!(cf)
 11: 10:6
 12: 10:6
 13: 12:6
+14: ?result
 16: 10:6 flags(+1).
 17: 10:6 Cfg#sep.
 18: 11:6 ?flags
@@ -504,7 +507,7 @@ macro build(cf: Cfg = Cfg()): untyped =
 20: 10:6 flags().
 21: 10:6
 22: 21:6
-23: 10:6 ?flags"
+23: ?result 10:6 ?flags"
     );
 }
 
@@ -723,7 +726,7 @@ proc exec() =
     let lines = |line| names(&run, "app.nim", line..=line);
     assert_eq!(lines(4), "4: app.nim/readChunk().(missedEscape)");
     assert_eq!(lines(5), "5: app.nim/readChunk().(stream)");
-    assert_eq!(lines(7), "7: app.nim/readChunk().(stream)");
+    assert_eq!(lines(7), "7: ?result app.nim/readChunk().(stream)");
     assert_eq!(lines(19), "19: 18:6");
 
     // Only one parameter is shadowed at the second expansion.
@@ -743,6 +746,34 @@ proc exec() =
     assert_eq!(
         names(&run, "app.nim", 4..=5),
         "4: ?missedescape\n5: ?stream"
+    );
+}
+
+#[test]
+fn implicit_results_stay_open_but_keep_their_own_tuple_fields() {
+    let code = r#"proc capture(): tuple[output: string, code: int] =
+  result = ("", 0)
+  block:
+    let re_sult = result.output
+    proc nested(): tuple[output: int] =
+      result.output = 1
+    discard result
+  result.code = 0
+proc show(result: int) =
+  discard result
+template keep(result: untyped): untyped = result
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", ..).replace("app.nim/", ""),
+        "\
+2: ?result
+4: ?result capture().output.
+6: ?result 5:25
+7: 4:8
+8: ?result capture().code.
+10: show().(result)
+11: keep!(result)"
     );
 }
 
@@ -1080,10 +1111,10 @@ when defined(js):
 5: TagRef#
 8: TagRef[1]#
 10: TagRef#
-11: TagRef#
+11: ?result TagRef#
 13: ?Tagref
-15: newElement(). initTag().(name)
-17: TagRef[1]# TagRef[1]#parent.
+15: ?result newElement(). initTag().(name)
+17: ?result TagRef[1]# TagRef[1]#parent.
 18: ?Vmtagref
 20: ?Tagref
 21: ?Tagref
@@ -1536,6 +1567,7 @@ both(a, b)
 both(s = paths, it = words("in"))
 "#;
     let run = resolve(&[("streams.nim", streams), ("app.nim", app)]);
+    assert_eq!(names(&run, "streams.nim", 2..=2), "2: ?result");
     assert_eq!(
         names(&run, "app.nim", 4..),
         "\

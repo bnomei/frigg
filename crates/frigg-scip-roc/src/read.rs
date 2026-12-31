@@ -282,7 +282,14 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             self.define(&package.name, SymbolKind::Package);
         }
         self.define_items(&facts.items, false);
-        self.broken = cuts(self.text, root, self.budget, &mut self.legacy_calls);
+        let mut qualified = Vec::new();
+        self.broken = cuts(
+            self.text,
+            root,
+            self.budget,
+            &mut self.legacy_calls,
+            legacy.as_ref().map(|_| &mut qualified),
+        );
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
         self.is_legacy = legacy.is_some();
@@ -290,6 +297,22 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             && root.has_error()
             && self.budget.spend(steps.len())
         {
+            // The enclosing match may itself be unreadable. Only an explicit
+            // module export is independent of the missing lexical scope.
+            for name in qualified {
+                let Some(module) = name.parent().and_then(|path| path.part(Kind::Module)) else {
+                    continue;
+                };
+                let question = Question::DottedValue {
+                    file: self.file,
+                    path: vec![self.name(module), self.name(name)],
+                };
+                if let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
+                    self.view.ask(question)
+                {
+                    self.say(at(name), Mention::Refer(Id::Key(key)));
+                }
+            }
             for local in locals {
                 let id = Id::Local(self.symbol());
                 self.define_at(local.name, id, SymbolKind::Variable, None);
@@ -416,23 +439,46 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let Answer::Value(ValueAnswer::Declared { key, .. }) = self.value_answer(name)? else {
             return None;
         };
-        let value = self.own.get(&key)?.value?;
-        if is_lambda(value) && value.byte_range().contains(&(site.0 as usize)) {
-            return Some(Id::Key(key));
+        if let Some(own) = self.own.get(&key) {
+            let value = own.value?;
+            if is_lambda(value) && value.byte_range().contains(&(site.0 as usize)) {
+                return Some(Id::Key(key));
+            }
         }
-        // With `f = \a, b -> ...` the grammar may end the declaration at
-        // `a`. Require a unique same-file definition and veto any potential
-        // parameter or local shadow, including words omitted by recovery.
-        if !self.is_legacy
-            || value.start_position().column != 0
-            || value.part(Kind::Error)?.text(self.text) != "\\"
-        {
+        // The callee can be a later sibling, not a recursive call. Require
+        // a real function in this file and check the *caller's* split head
+        // and preceding statements for bindings lost during recovery.
+        if !self.is_legacy || !self.budget.spend(self.defined.len()) {
             return None;
         }
-        let start = single_name(value)?.end_byte();
-        let prefix = self.text.get(start..node.start_byte())?;
-        (self.budget.spend(1 + prefix.len() / 8) && !words(prefix).any(|(_, word)| word == written))
-            .then_some(Id::Key(key))
+        let prefix = self.split_prefix(node.start_byte())?;
+        (self
+            .defined
+            .iter()
+            .any(|d| d.id == Id::Key(key) && d.kind == SymbolKind::Function)
+            && !words(prefix).any(|(_, word)| word == written))
+        .then_some(Id::Key(key))
+    }
+
+    /// Source from the parameters of the enclosing file lambda to this
+    /// expression. A dedent ends the scope even inside a malformed block.
+    fn split_prefix(&self, end: usize) -> Option<&str> {
+        let mut start = end;
+        for line in self.text[..end].split_inclusive('\n').rev() {
+            if !self.budget.spend(1 + line.len() / 8) {
+                return None;
+            }
+            start -= line.len();
+            if line.starts_with([' ', '\t', '\n', '\r']) {
+                continue;
+            }
+            if !matches!(self.idents.get(&(start as u32)), Some(Id::Key(_))) {
+                return None;
+            }
+            let (_, rhs) = self.text[start..end].split_once('=')?;
+            return rhs.trim_start().strip_prefix('\\');
+        }
+        None
     }
 
     /// Legacy `f! arg` awaits a call to `f`. Recovery can split off the argument,
@@ -1273,6 +1319,17 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
 
     pub(crate) fn find_value(&mut self, name: Name, at: At) -> Option<Ty> {
         let answer = self.value_answer(name);
+        // The last parameter may parse as a bare variable before `->`.
+        // Neither it nor its uses may fall through to a file declaration.
+        if self.is_legacy
+            && matches!(answer, Some(Answer::Value(ValueAnswer::Declared { .. })))
+            && let Some(prefix) = self.split_prefix(at.1 as usize)
+            && words(prefix.split_once("->").map_or(prefix, |(args, _)| args))
+                .any(|(_, word)| Name::of(word) == name)
+        {
+            self.say(at, Mention::Open);
+            return None;
+        }
         self.answered_at(answer, at)
     }
 

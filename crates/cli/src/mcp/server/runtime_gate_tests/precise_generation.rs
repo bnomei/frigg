@@ -4163,7 +4163,7 @@ fn main() {
 fn generic_goose_arguments_keep_only_compatible_overloads() {
     let source = "struct Box<T> { value: T }
 fn size(box: Box<bool>) -> u32 { return 1; }
-fn size(box: Box<i32>) -> u32 { return 4; }
+fn size(box: Box<i32>) -> u32 { return size(box, 0); }
 fn size(box: Box<i32>, pad: u32) -> u32 { return 4 + pad; }
 fn measure<T>(item: Box<T>) -> u32 { return size(item); }
 ";
@@ -4190,6 +4190,20 @@ fn measure<T>(item: Box<T>) -> u32 { return size(item); }
                 assert_eq!(selection["candidate_count"], 2, "{tool}: {selection}");
                 assert_eq!(selection["candidates"][0]["line"], 2, "{tool}");
                 assert_eq!(selection["candidates"][1]["line"], 3, "{tool}");
+                if tool == "go_to_definition" {
+                    let actions = answer["next_actions"].as_array().expect("overload choices");
+                    assert_eq!(actions.len(), 2);
+                    for (action, line) in actions.iter().zip([2, 3]) {
+                        let args = serde_json::from_value(action["arguments"].clone())
+                            .expect("overload definition arguments");
+                        let retry = runtime
+                            .block_on(server.go_to_definition(Parameters(args)))
+                            .expect("navigate to suggested overload")
+                            .0;
+                        assert_eq!(retry.matches.len(), 1, "{action}");
+                        assert_eq!(retry.matches[0].line, line);
+                    }
+                }
             }
         }
     });
@@ -4980,6 +4994,80 @@ fn importa(move item: Result<u64, Error>) fails { Error } {
 }
 
 #[test]
+fn blood_escaped_quotes_and_delimiters_do_not_select_the_enclosing_function() {
+    use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
+
+    let source = r#"pub fn with_source(out: str, source: str) {
+    out.push("\"source\":\"")
+    out.push(source)
+    out.push("\"}")
+}
+fn send(s: str) { with_source(s, s) }
+"#;
+    with_indexed_files(&[("main.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(server.search_text(Parameters(SearchTextParams {
+                query: "\"".into(),
+                ..Default::default()
+            })))
+            .expect("search for every quote")
+            .0
+            .matches;
+        assert_eq!(hits.len(), 8);
+        let cursor = |line, column| GoToDefinitionParams {
+            path: Some("main.blood".into()),
+            line: Some(line),
+            column: Some(column),
+            ..Default::default()
+        };
+        let definition = |params| {
+            runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("resolve the selected byte")
+                .0
+        };
+        for hit in hits {
+            let target = hit.target_ref.expect("quote target");
+            for params in [
+                cursor(hit.line, hit.column),
+                GoToDefinitionParams {
+                    target: Some(target.clone()),
+                    ..Default::default()
+                },
+            ] {
+                let answer = definition(params);
+                assert!(answer.matches.is_empty(), "{}:{}", hit.line, hit.column);
+                assert_eq!(
+                    answer.target_selection.expect("quote").status,
+                    NavigationTargetSelectionStatus::Unresolved
+                );
+            }
+            let impact = runtime
+                .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                    target: Some(target),
+                    ..Default::default()
+                })))
+                .expect("quote has no callers")
+                .0;
+            assert!(impact.incoming_calls.is_empty());
+            assert_eq!(
+                impact.target_selection.expect("quote").status,
+                NavigationTargetSelectionStatus::Unresolved
+            );
+        }
+        for (line, column, declaration) in [(3, 14, 30), (6, 19, 8)] {
+            let answer = definition(cursor(line, column));
+            assert_eq!(answer.mode, NavigationMode::Precise);
+            assert_eq!(
+                (answer.matches[0].line, answer.matches[0].column),
+                (1, declaration)
+            );
+        }
+    });
+}
+
+#[test]
 fn blood_catch_navigation_separates_shorthand_literal_and_interpolation() {
     use crate::mcp::types::{NavigationTargetSelectionStatus, SearchTextParams};
 
@@ -5002,6 +5090,9 @@ fn report() {
 fn retry() { send() catch { net.Error { kind: .UnknownCa, .. } => return } }
 @budget(max_steps: 60000000)
 fn unpack() { for _ in 0..3 { let _ = retry() } }
+fn anchor(s: str) -> str { if s.ends_with("$") { return s }; "${s}$$" }
+fn split(s: str) { s.find("?!") }
+fn render(s: str) -> str { "${s.len()},${s}" }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5072,6 +5163,13 @@ fn unpack() { for _ in 0..3 { let _ = retry() } }
             ("budget", "budget"),
             ("_ in", "_"),
             ("_ =", "_"),
+            ("\"$\"", "$"),
+            ("$$", "$$"),
+            ("\"?!\"", "?!"),
+            ("?!", "?!"),
+            ("},${s}", "}"),
+            ("{ atiende()", "{"),
+            ("} else {", "}"),
         ] {
             let quoted = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
@@ -5100,6 +5198,11 @@ fn unpack() { for _ in 0..3 { let _ = retry() } }
         }
         let colon = definition(cursor(column_of(source, 5, ":$codigo")));
         assert_eq!(colon.matches[0].symbol, "atiende");
+        let end = definition(GoToDefinitionParams {
+            line: Some(22),
+            ..cursor(column_of(source, 22, "}\""))
+        });
+        assert_eq!((end.matches[0].line, end.matches[0].column), (22, 11));
         for query in ["$codigo", "${codigo}ms"] {
             let interpolation = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
@@ -5111,14 +5214,19 @@ fn unpack() { for _ in 0..3 { let _ = retry() } }
                 .matches
                 .remove(0);
             assert_eq!(interpolation.column, column_of(source, 5, query));
-            let binding = definition(GoToDefinitionParams {
-                target: interpolation.target_ref,
-                ..Default::default()
-            });
-            assert_eq!(
-                (binding.matches[0].line, binding.matches[0].column),
-                (5, 17)
-            );
+            for params in [
+                cursor(interpolation.column),
+                GoToDefinitionParams {
+                    target: interpolation.target_ref,
+                    ..Default::default()
+                },
+            ] {
+                let binding = definition(params);
+                assert_eq!(
+                    (binding.matches[0].line, binding.matches[0].column),
+                    (5, 17)
+                );
+            }
         }
     });
 }
@@ -7234,6 +7342,73 @@ export function run(other: any) {
 }
 
 #[test]
+fn typescript_callback_property_calls_belong_only_to_the_selected_body() {
+    let contract = "export function run(opts: { finish: () => void }) { opts.finish() }";
+    let client = "import { run } from './api'\nfunction flush() {}\nrun({ finish() { flush() } })\nrun({ async finish() { flush() } })\nrun({ finish: () => flush() })\nrun({ finish: function () { flush() } })";
+    with_indexed_files(&[("api.ts", contract), ("use.ts", client)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "finish".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("callback occurrences")
+            .0;
+        assert_eq!(hits.matches.len(), 6);
+        for hit in hits.matches {
+            for target in [None, hit.target_ref] {
+                let calls = runtime
+                    .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                        path: target.is_none().then(|| hit.path.clone()),
+                        line: target.is_none().then_some(hit.line),
+                        column: target.is_none().then_some(hit.column),
+                        target,
+                        ..Default::default()
+                    })))
+                    .expect("outgoing calls")
+                    .0;
+                let names: Vec<_> = calls
+                    .matches
+                    .iter()
+                    .map(|m| m.target_symbol.as_str())
+                    .collect();
+                let expected = (hit.path == "use.ts").then_some("flush");
+                assert_eq!(names, expected.as_slice(), "{}:{}", hit.path, hit.line);
+                if let Some(call) = calls.matches.first() {
+                    assert_eq!(call.call_line, Some(hit.line));
+                }
+            }
+        }
+        let outline = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "finish".into(),
+                ..Default::default()
+            })))
+            .expect("callback outlines")
+            .0
+            .matches
+            .into_iter()
+            .find(|hit| hit.path == "use.ts" && hit.line == 4)
+            .expect("async method");
+        let calls = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some(outline.path),
+                line: Some(outline.line),
+                column: outline.column,
+                ..Default::default()
+            })))
+            .expect("calls from the outline start")
+            .0;
+        assert_eq!(calls.mode, NavigationMode::Precise);
+        assert_eq!(calls.matches.len(), 1);
+        assert_eq!(calls.matches[0].call_line, Some(4));
+        assert_eq!(calls.matches[0].target_symbol, "flush");
+    });
+}
+
+#[test]
 fn typescript_contextual_accessor_calls_belong_to_the_selected_body() {
     use crate::mcp::types::SearchTextParams;
 
@@ -7743,6 +7918,123 @@ fn roc_parenthesized_field_is_called_only_in_callee_position() {
 }
 
 #[test]
+fn roc_legacy_record_update_keeps_lost_lambda_names_and_outlines_in_their_file() {
+    use crate::mcp::types::DocumentSymbolsParams;
+
+    // Recovery swallows `choose` into a field annotation and `generate` into
+    // the infix expression in `src`. Neither name has an identifier node.
+    let source = r#"app "sim" packages { pf: "https://example.org/sim" } imports [Queue, PrioQueue] provides [dispatch] to pf
+dispatch = \w, id ->
+    when id is
+        Start p -> generate w p
+        Next p -> choose w p
+reset = \w, p ->
+    x = 0
+    { w &
+        time: x,
+        patient: p,
+    }
+choose = \{ xs, seed }, id ->
+    n = List.len xs
+    if n < 2 then
+        Err Empty
+    else
+        partner =
+            when Queue.getAt xs id is
+                Ok patient -> patient
+                Err OutOfBounds -> crash "bad"
+        src = Queue.find xs (\x -> x.id == id)
+        when src is
+            Err NotFound -> Err Empty
+            Ok x -> Ok x
+check = \x ->
+    when x is
+        _ -> x
+generate = \w, id ->
+    { time, events } = w
+    later = events |> PrioQueue.enqueue id
+    { w & events: later }
+example = """
+ghost = \a, b -> a
+"""
+# fiction = \a -> a
+finish = \x -> x
+"#;
+    let copy = source.replace("\nchoose =", "\n\nchoose =");
+    let queue = "interface Queue exposes [getAt, find] imports []\ngetAt = \\q, id -> q\nfind = \\q, f -> q\n";
+    let files = [
+        ("sim/main.roc", source),
+        ("docs/sim/main.roc", copy.as_str()),
+        ("sim/Queue.roc", queue),
+        ("docs/sim/Queue.roc", queue),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (offset, (path, text)) in files.into_iter().take(2).enumerate() {
+            let outline = runtime
+                .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                    path: path.into(),
+                    ..Default::default()
+                })))
+                .expect("legacy outline")
+                .0;
+            let functions: Vec<_> = outline
+                .symbols
+                .iter()
+                .filter(|item| item.kind == "function")
+                .map(|item| (item.symbol.as_str(), item.line, item.end_line))
+                .collect();
+            assert_eq!(
+                functions,
+                [
+                    ("dispatch", 2, Some(5)),
+                    ("reset", 6, Some(11)),
+                    ("choose", 12 + offset, Some(24 + offset)),
+                    ("check", 25 + offset, Some(27 + offset)),
+                    ("generate", 28 + offset, Some(31 + offset)),
+                    ("finish", 36 + offset, Some(36 + offset)),
+                ]
+            );
+            for (name, site, line) in [("generate", 4, 28), ("choose", 5, 12)] {
+                let definition = runtime
+                    .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                        path: Some(path.into()),
+                        line: Some(site),
+                        column: Some(column_of(text, site, name)),
+                        ..Default::default()
+                    })))
+                    .expect("recovered definition")
+                    .0;
+                assert_eq!(definition.mode, NavigationMode::Precise);
+                assert_eq!(definition.matches.len(), 1);
+                let hit = &definition.matches[0];
+                assert_eq!(
+                    (hit.path.as_str(), hit.line, hit.column),
+                    (path, line + offset, 1)
+                );
+            }
+            for (line, site) in [(2, 18), (3, 21)] {
+                let incoming = runtime
+                    .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                        path: Some(path.replace("main.roc", "Queue.roc")),
+                        line: Some(line),
+                        column: Some(1),
+                        ..Default::default()
+                    })))
+                    .expect("legacy qualified call")
+                    .0;
+                assert_eq!(incoming.matches.len(), 1, "{path} {site}");
+                let caller = &incoming.matches[0];
+                assert_eq!(
+                    (caller.path.as_str(), caller.line, caller.call_line),
+                    (path, 12 + offset, Some(site + offset))
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_applications_belong_to_the_indented_caller_not_the_file() {
     let pages = r#"interface Pages exposes [blogPost, home, callback] imports []
 blogPost = \model -> model
@@ -7768,10 +8060,44 @@ other = Pages.blogPost
 hold = pass Pages.callback { post, }
 success = \body -> body
 "#;
+    // Recovery flattens the functions after the multiline record update into its block.
+    let nested = r#"app "sim" packages { pf: "https://example.org/sim" } imports [Queue, PrioQueue] provides [attempt] to pf
+attempt = \w, p ->
+    if w.ready > 0 then
+        Ok (serve w p)
+    else
+        Err Full
+serve = \w, p ->
+    { time, events } = w
+    { w &
+        time: time,
+        events: events,
+    }
+hold = \p ->
+    held = pass Queue.enqueue p
+    held
+arrive = \w, p ->
+    { events, waiting } = w
+    when attempt w p is
+        Ok done -> done
+        Err Full ->
+            next = Queue.enqueue waiting p
+            later = events |> PrioQueue.enqueue p
+            { w & events: later, waiting: next }
+"#;
     let modern = "module [active, check]\nactive = True\ncheck = || if active { 1 } else { 2 }\n";
     let files = [
         ("server.roc", app),
         ("Pages.roc", pages),
+        ("sim.roc", nested),
+        (
+            "Queue.roc",
+            "interface Queue exposes [enqueue] imports []\nenqueue = \\q, item -> q\n",
+        ),
+        (
+            "PrioQueue.roc",
+            "interface PrioQueue exposes [enqueue] imports []\nenqueue = \\q, item -> q\n",
+        ),
         ("Modern.roc", modern),
     ];
     with_indexed_files(&files, |server| {
@@ -7787,42 +8113,57 @@ success = \body -> body
                 .expect("callers")
                 .0
         };
-        let outgoing = runtime
-            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
-                path: Some("server.roc".into()),
-                line: Some(6),
-                column: Some(1),
-                ..Default::default()
-            })))
-            .expect("calls from main")
-            .0;
-        assert_eq!(outgoing.mode, NavigationMode::Precise);
-        assert_eq!(outgoing.matches.len(), 3);
-        for (path, line, name, site) in [
+        let main = [
             ("Pages.roc", 2, "blogPost", 9),
             ("Pages.roc", 3, "home", 13),
             ("server.roc", 18, "success", 12),
+        ];
+        let arrive = [
+            ("sim.roc", 2, "attempt", 18),
+            ("Queue.roc", 2, "enqueue", 21),
+            ("PrioQueue.roc", 2, "enqueue", 22),
+        ];
+        for (file, source, owner, start, sites) in [
+            ("server.roc", app, "main", 6, main),
+            ("sim.roc", nested, "arrive", 16, arrive),
         ] {
-            let callers = incoming(path, line);
-            assert_eq!(callers.mode, NavigationMode::Precise);
-            assert_eq!(callers.matches.len(), 1);
-            let caller = &callers.matches[0];
-            assert_eq!((caller.source_symbol.as_str(), caller.line), ("main", 6));
-            let call = outgoing
-                .matches
-                .iter()
-                .find(|hit| hit.target_symbol == name)
-                .expect("outgoing edge");
-            assert_eq!((call.path.as_str(), call.line), (path, line));
-            for edge in [caller, call] {
-                assert_eq!(edge.call_line, Some(site));
-                assert_eq!(edge.call_column, Some(column_of(app, site, name)));
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    path: Some(file.into()),
+                    line: Some(start),
+                    column: Some(1),
+                    ..Default::default()
+                })))
+                .expect("outgoing calls")
+                .0;
+            assert_eq!(outgoing.mode, NavigationMode::Precise);
+            assert_eq!(outgoing.matches.len(), sites.len());
+            for (path, line, name, site) in sites {
+                let callers = incoming(path, line);
+                assert_eq!(callers.mode, NavigationMode::Precise);
+                assert_eq!(callers.matches.len(), 1);
+                let caller = &callers.matches[0];
+                assert_eq!((caller.source_symbol.as_str(), caller.line), (owner, start));
+                let call = outgoing
+                    .matches
+                    .iter()
+                    .find(|hit| hit.target_symbol == name && hit.path == path)
+                    .expect("outgoing edge");
+                assert_eq!(call.line, line);
+                for edge in [caller, call] {
+                    assert_eq!(edge.call_line, Some(site));
+                    assert_eq!(edge.call_column, Some(column_of(source, site, name)));
+                }
             }
         }
         let passed = incoming("Pages.roc", 4);
         assert!(passed.matches.is_empty());
         assert_eq!(passed.mode, NavigationMode::PrecisePartial);
         assert!(!passed.completeness.complete);
+        let nested = incoming("sim.roc", 7);
+        assert_eq!(nested.matches.len(), 1);
+        assert_eq!(nested.matches[0].source_symbol, "attempt");
+        assert_eq!(nested.matches[0].call_line, Some(4));
         let condition = incoming("Modern.roc", 2);
         assert!(condition.matches.is_empty());
         assert!(condition.completeness.complete);
@@ -10246,6 +10587,68 @@ val count by Other()
         assert!(property.completeness.complete);
         assert_eq!(property.matches.len(), 1);
         assert_eq!(property.matches[0].line, 2);
+    });
+}
+
+#[test]
+fn kotlin_local_functions_own_calls_inside_lambdas_and_replay_as_callers() {
+    let path = "Rules.kt";
+    let source = "fun check(x: Int) = x > 0
+fun decide(x: Int): Boolean {
+    fun test(n: Int) = check(n)
+    fun parse(n: Int): Boolean {
+        return listOf(n).any { test(it) }
+    }
+    return parse(x) || test(x)
+}
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(path.into()),
+                line: Some(3),
+                column: Some(9),
+                ..Default::default()
+            })))
+            .expect("test callers")
+            .0;
+        assert_eq!(callers.matches.len(), 2);
+        for (site, name, owner, calls) in [(5, "parse", 4, &[5][..]), (7, "decide", 2, &[7, 7][..])]
+        {
+            let caller = callers
+                .matches
+                .iter()
+                .find(|m| m.call_line == Some(site))
+                .expect("caller of local test function");
+            assert_eq!((caller.source_symbol.as_str(), caller.line), (name, owner));
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target: caller.target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("calls from copied caller")
+                .0;
+            assert_eq!(
+                outgoing
+                    .matches
+                    .iter()
+                    .filter_map(|m| m.call_line)
+                    .collect::<Vec<_>>(),
+                calls
+            );
+        }
+        let test = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some(path.into()),
+                line: Some(3),
+                column: Some(9),
+                ..Default::default()
+            })))
+            .expect("local expression body")
+            .0;
+        assert_eq!(test.matches.len(), 1);
+        assert_eq!(test.matches[0].target_symbol, "check");
     });
 }
 

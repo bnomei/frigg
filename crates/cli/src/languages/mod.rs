@@ -38,6 +38,7 @@ pub(crate) use goose::{
     goose_declarations, goose_imports, goose_signature_suffixes, goose_symbol_names,
     goose_symbols_at, is_goose_path, is_goose_test_path, scoped_symbols_named,
 };
+pub(crate) use kotlin::kotlin_local_function_name;
 pub(crate) use lua::is_called as lua_is_called;
 #[allow(unused_imports)]
 pub(crate) use php::{

@@ -25,7 +25,7 @@ use frigg_syntax::Node;
 use rustc_hash::FxHashSet;
 
 use facts::{Facts, Item};
-pub use lower::tag_name;
+pub use lower::{legacy_branch_callee, legacy_lambda, legacy_record_declarations, tag_name};
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
 use syntax::{Kind, NodeExt};
@@ -58,7 +58,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 33;
+    const VERSION: u64 = 36;
 
     type Facts = Facts;
     type Project = Project;

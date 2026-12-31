@@ -698,6 +698,8 @@ stored! {
         #[default]
         This,
         Super,
+        /// Kotlin's `class Child : Base()` shares the call span with a type reference.
+        SuperType,
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -788,6 +788,8 @@ pub(crate) struct Module<'a> {
 pub(crate) struct FileIr<'a> {
     pub modules: Vec<Module<'a>>,
     pub mentions: Vec<Mentioned>,
+    /// Private `const x = make()` candidates in the main module: unit, declaration.
+    pub module_calls: Vec<(u32, u32)>,
     /// Standalone `x = await make()` statements in the main module: unit, target, RHS.
     pub awaited_assignments: Vec<(u32, u32, u32)>,
     /// Externally visible names, including property names.
