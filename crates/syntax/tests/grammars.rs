@@ -535,6 +535,47 @@ fn blood_that_upstream_does_not_read() {
     }
 }
 
+#[test]
+fn blood_consecutive_assertions_keep_empty_constructors_as_receivers() {
+    let source = r#"test "widths" {
+    assert Row {}.cells.len() == 1
+    assert Grid {}.cells.len() == 2
+    assert Grid {}.cols.len() == 3
+    assert Grid; {}.cols.len() == 3
+    assert .Some(1) == expected
+    assert ready()
+    { run() }
+    scope {}.done()
+}"#;
+    let language = frigg_grammar_blood::LANGUAGE.into();
+    let tree = Parser::new(language).parse(source).unwrap();
+    assert!(!tree.root_node().has_error());
+    let captures = |pattern| {
+        Query::new(language, pattern, Arc::default())
+            .unwrap()
+            .captures(&tree, source.as_bytes())
+            .map(|capture| &source[capture.node.byte_range()])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        captures("(member_expr object: (construct_expr) @receiver)"),
+        ["Row {}", "Grid {}", "Grid {}"]
+    );
+    assert_eq!(
+        captures("(assert_expr) @assertion"),
+        [
+            "assert Row {}.cells.len() == 1",
+            "assert Grid {}.cells.len() == 2",
+            "assert Grid {}.cols.len() == 3",
+            "assert Grid",
+            "assert .Some(1) == expected",
+            "assert ready()",
+        ]
+    );
+    assert_eq!(captures("(implicit_variant) @variant"), [".cols", ".Some"]);
+    assert_eq!(captures("(scope_expr) @scope"), ["scope {}"]);
+}
+
 /// TypeScript 5.9 parses each of these.
 #[test]
 fn typescript_that_typescript_accepts_parses_without_errors() {

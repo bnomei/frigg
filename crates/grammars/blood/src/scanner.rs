@@ -5,8 +5,8 @@
 //!
 //! `update.sh` does not regenerate this file. When the C scanner changes, carry the change over here.
 //!
-//! Changed for Frigg: `PATH_DOT`, `OPEN_DOT`, `RECORD_LBRACE`, `OPEN_LBRACE`, and `LINE_MINUS` to `BREAK_EOL`
-//! are not in the C scanner.
+//! Changed for Frigg: `PATH_DOT`, `OPEN_DOT`, `RECORD_LBRACE`, `OPEN_LBRACE`, `LINE_MINUS` to `BREAK_EOL`,
+//! and `HEADER_LBRACE` are not in the C scanner.
 
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
@@ -63,8 +63,10 @@ const NO_POSTFIX_BRACE: u16 = 19;
 const NO_DETACHED_DOT: u16 = 20;
 /// After `try` and `let assert`, where `.Variant` always starts the operand.
 const NO_MEMBER_DOT: u16 = 21;
+/// A header such as `if cond` can end here, so `{}` can be its body.
+const HEADER_LBRACE: u16 = 22;
 /// Valid only while the parser recovers from an error, when it allows every token.
-const ERROR_SENTINEL: u16 = 22;
+const ERROR_SENTINEL: u16 = 23;
 
 const MAX_NEST_DEPTH: usize = 64;
 /// Bound lookahead for unterminated closure headers and type arguments.
@@ -249,7 +251,7 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
                 return None;
             }
             lexer.reset(start);
-            match opens_fields(&mut Ahead::new(lexer, MAX_LOOKAHEAD)) {
+            match opens_fields(&mut Ahead::new(lexer, MAX_LOOKAHEAD), valid(HEADER_LBRACE)) {
                 Some(true) if !may_be_closure => Some(RECORD_LBRACE),
                 Some(false) => None,
                 _ => Some(OPEN_LBRACE),
@@ -348,12 +350,18 @@ fn names_a_path(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
 
 /// Whether the text after a `{` can only be the fields of a record, or only a block (`brace_field_shape`
 /// in `control.blood`). `None` where both occur, as in `{ a }`.
-fn opens_fields(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
+fn opens_fields(ahead: &mut Ahead<'_, '_>, header: bool) -> Option<bool> {
     ahead.trivia()?;
+    let empty = ahead.sees(b'}');
     loop {
         match ascii(ahead.peek()) {
             b'}' => {
                 ahead.advance()?;
+                // `assert T {}.x` is one expression, not `assert T`, `{}` and `.x`.
+                if empty && !header && ahead.sees(b'.') {
+                    ahead.advance()?;
+                    return is_ident_start(ahead.peek()).then_some(true);
+                }
                 return ended_fields(ahead);
             }
             b'.' => {

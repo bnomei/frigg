@@ -265,8 +265,6 @@ struct Resolver<'a> {
     /// Enclosing trait supplying methods for `Self`.
     self_trait: Option<ItemId>,
     locals: Vec<Local<'a>>,
-    /// Byte offset of the dot and receiver for a split `assert Row {}.key`.
-    split_receiver: Option<(usize, Type)>,
     /// Syntax errors in this declaration may hide a `let` or parameter.
     is_broken: bool,
     /// Potential hidden bindings, collected only for files with syntax errors.
@@ -315,7 +313,6 @@ pub(super) fn resolve_file(
         self_type: Type::Unknown,
         self_trait: None,
         locals: Vec::new(),
-        split_receiver: None,
         is_broken: false,
         possible_locals: match root.has_error() {
             true => possible_locals(source).into_iter().collect(),
@@ -1759,7 +1756,7 @@ impl<'a> Resolver<'a> {
             "list_expr" | "repeat_expr" => self.list(node, expected),
             "tuple_expr" => self.tuple(node, expected),
             "call_expr" | "generic_call_expr" | "call_block_expr" => self.call(node, expected),
-            "construct_expr" => self.construct(&parts(node).collect::<Vec<_>>(), expected),
+            "construct_expr" => self.construct(node, expected),
             "index_expr" => self.index(node),
             "question_expr" => self.question(node),
             "binary_expr" => self.binary(node, expected),
@@ -2082,12 +2079,7 @@ impl<'a> Resolver<'a> {
             "self_type" => (Subject::Type(self.self_type.clone()), Vec::new()),
             "implicit_variant" => {
                 let name = parts(node).next();
-                let subject = name.map(|name| match &self.split_receiver {
-                    Some((dot, receiver)) if *dot == node.start_byte() => {
-                        self.member_of_value(receiver.clone(), name, is_called)
-                    }
-                    _ => self.implicit(name, is_called, expected),
-                });
+                let subject = name.map(|name| self.implicit(name, is_called, expected));
                 (subject.unwrap_or(Subject::Value(Type::Unknown)), Vec::new())
             }
             "member_expr" | "applied_member_expr" => {
@@ -2388,7 +2380,8 @@ impl<'a> Resolver<'a> {
     }
 
     /// `Line { sku: "a", ..old }`, also with a variant or `.` in front.
-    fn construct(&mut self, children: &[Node<'a>], expected: &Type) -> Type {
+    fn construct(&mut self, node: Node<'a>, expected: &Type) -> Type {
+        let children = parts(node).collect::<Vec<_>>();
         let head = children
             .first()
             .filter(|child| !matches!(child.kind(), "field_initializer"));
@@ -2404,12 +2397,12 @@ impl<'a> Resolver<'a> {
             },
             Subject::Type(owner) => match self.expand(&owner) {
                 Type::Item(id, _) => (id, self.fields_of_item(id), None),
-                _ => return self.unknown_fields(children),
+                _ => return self.unknown_fields(&children),
             },
-            Subject::Value(_) | Subject::Function { .. } => return self.unknown_fields(children),
+            Subject::Value(_) | Subject::Function { .. } => return self.unknown_fields(&children),
         };
         let mut bindings = self.built_bindings(id, &type_arguments, expected);
-        for &initializer in children {
+        for initializer in children {
             if initializer.kind() != "field_initializer" {
                 continue;
             }
@@ -2834,8 +2827,7 @@ impl<'a> Resolver<'a> {
 
     fn block(&mut self, node: Node<'a>, expected: &Type) -> Type {
         let own_locals = self.locals.len();
-        let mut statements = node
-            .children()
+        let mut statements = parts(node)
             .filter(|child| child.kind() == "statement")
             .peekable();
         let mut result = Type::Tuple(Rc::new([]));
@@ -2843,18 +2835,6 @@ impl<'a> Resolver<'a> {
             let Some(inner) = statement.children().next() else {
                 continue;
             };
-            if inner.kind() == "assert_expr" {
-                let mut rest = statements.clone();
-                if let Some((path, tail)) = self.split_assertion(inner, &mut rest) {
-                    statements = rest;
-                    let receiver = self.construct(&[path], &Type::Unknown);
-                    let outer = self.split_receiver.replace((tail.start_byte(), receiver));
-                    self.value(tail, &Type::Unknown);
-                    self.split_receiver = outer;
-                    result = Type::Unknown;
-                    continue;
-                }
-            }
             result = match inner.kind() {
                 "let_statement" => {
                     self.let_binding(inner);
@@ -2869,36 +2849,6 @@ impl<'a> Resolver<'a> {
         }
         self.locals.truncate(own_locals);
         result
-    }
-
-    /// Consecutive assertions can parse as three statements: `assert Row`, `{}` and
-    /// `.key.len() == n`. Only rejoin an empty block and an attached leading dot.
-    fn split_assertion(
-        &self,
-        assertion: Node<'a>,
-        rest: &mut impl Iterator<Item = Node<'a>>,
-    ) -> Option<(Node<'a>, Node<'a>)> {
-        let head = child_of_kind(assertion, "primary")?;
-        let path = child_of_kind(head, "path")?;
-        let empty = child_of_kind(rest.next()?, "block")?;
-        let tail = parts(rest.next()?).next()?;
-        let gap = self.source.get(path.end_byte()..empty.start_byte())?;
-        if assertion.has_error()
-            || empty.has_error()
-            || tail.has_error()
-            || !gap.trim_matches([' ', '\t']).is_empty()
-            || is_closure(empty)
-            || parts(empty).next().is_some()
-            || empty.end_byte() != tail.start_byte()
-        {
-            return None;
-        }
-        let mut first = tail
-            .descendants()
-            .take_while(|node| node.start_byte() == tail.start_byte());
-        first
-            .any(|node| node.kind() == "implicit_variant")
-            .then_some((path, tail))
     }
 
     fn let_binding(&mut self, node: Node<'a>) {

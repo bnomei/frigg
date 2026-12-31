@@ -74,6 +74,8 @@ const FORK_CONTEXT_WORDS = [
 // tell, as in `{ a }`, and the parser follows both.
 const recordBrace = $ => alias(choice($._record_lbrace, $._open_lbrace), '{');
 const blockBrace = $ => choice('{', alias($._open_lbrace, '{'));
+// `_header_lbrace` tells the scanner a brace could belong to the enclosing header.
+const headerBrace = $ => choice(blockBrace($), alias(choice($._no_nl_closure_lbrace, $._header_lbrace), '{'));
 // For what follows a word that is also a name, as `provide { a, b }`.
 const anyBrace = $ => choice('{', recordBrace($));
 
@@ -117,6 +119,7 @@ module.exports = grammar({
     $._no_postfix_brace,
     $._no_detached_dot,
     $._no_member_dot,
+    $._header_lbrace,
     $._error_sentinel,
   ],
 
@@ -806,7 +809,7 @@ module.exports = grammar({
     // condition or clause (e.g. `if x.ok { a => 1 }`) stays attached to its
     // enclosing construct instead of turning into a trailing-closure call.
     _header_block: $ => seq(
-      choice(alias($._no_nl_closure_lbrace, '{'), blockBrace($)),
+      headerBrace($),
       $._block_tail,
     ),
 
@@ -1103,7 +1106,7 @@ module.exports = grammar({
     match_expr: $ => seq(
       'match',
       field('value', $._expr),
-      choice(alias($._no_nl_closure_lbrace, '{'), blockBrace($)),
+      headerBrace($),
       repeat(seq($.match_arm, optional(','))),
       '}',
     ),
