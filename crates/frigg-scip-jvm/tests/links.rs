@@ -2412,7 +2412,11 @@ private const val TAG = "Handler""#;
     let symbol = &intents.symbols[target.symbol as usize];
     let hint = frigg_scip::open_candidate_symbol(Jvm::NAME, symbol);
     let doc = &run.documents["Handler.kt"];
-    let tag = doc.declarations.iter().find(|d| d.name == "TAG").unwrap();
+    let tag = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "TAG")
+        .expect("private file constant");
     let tag_hint = frigg_scip::open_candidate_symbol(Jvm::NAME, &doc.symbols[tag.symbol as usize]);
     let hints = doc.occurrences.iter().filter_map(|o| {
         let s = &doc.symbols[o.symbol as usize];
@@ -3754,6 +3758,29 @@ object Observer : Listener.Stub() {
         .collect();
     assert_eq!(expected.len(), 2);
     assert_eq!(actual, [expected[1], expected[0]]);
+}
+
+#[test]
+fn android_application_context_selects_the_private_kotlin_overload() {
+    let kotlin = "package app
+import android.content.Context
+import outside.Component
+object Services : Component {
+  private val context: Context by inject()
+  @JvmStatic fun update§one(context: Context) {
+    val appContext = context.applicationContext§-
+    val enabled = accounts.size > 0
+    update§two(appContext, enabled)
+  }
+  fun update§zero() { update§one(context) }
+  private fun update§two(context: Context, enabled: Boolean) {}
+  fun other(source: outside.Source) {
+    update§?(source.applicationContext, true)
+    update§?(context.applicationContext, 1)
+  }
+}
+fun use(context: Context) { Services.update§one(context); Services.update§zero() }";
+    check(&[("app/Services.kt", kotlin)]);
 }
 
 #[test]

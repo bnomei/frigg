@@ -673,6 +673,14 @@ impl SymbolGraph {
         if matches!(resolver.name(), "lua" | "typescript") && target.kind == "function" {
             open += count(frigg_scip::escape_symbol(resolver.name(), &target.symbol));
         }
+        // Goose marks possible generic specializations alongside their links, not
+        // with an open name that would also affect unrelated overloads.
+        if resolver.name() == "goose" && target.kind == "function" {
+            open += count(frigg_scip::open_candidate_symbol(
+                resolver.name(),
+                &target.symbol,
+            ));
+        }
         Some(open)
     }
 

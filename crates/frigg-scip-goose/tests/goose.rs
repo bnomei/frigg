@@ -1,7 +1,8 @@
 //! Goose link fixtures: `‹=x›` labels a definition, `‹x›` references it and `‹x+y›`
-//! references both targets. `‹?›` marks an open name, `‹!›` an external name and
-//! `‹implicit›` a block parameter without a declaration. `‹@a.goose›` marks an import
-//! target. Set `GOOSE_PROGRAMS` to a directory to export unmarked programs for compiler checks.
+//! references both targets. `‹?x›` marks a possible binding to `x`, `‹?›` an open name,
+//! `‹!›` an external name and `‹implicit›` a block parameter without a declaration.
+//! `‹@a.goose›` marks an import target. Set `GOOSE_PROGRAMS` to a directory to export
+//! unmarked programs for compiler checks.
 
 use std::collections::BTreeMap;
 
@@ -102,7 +103,9 @@ fn check(files: &[(&str, &str)]) {
             let symbol = symbols(mark, true);
             let place = format!("{}:{} {}", mark.path, mark.line + 1, mark.name);
             assert_eq!(symbol.len(), 1, "nothing is declared at {place}");
-            declared.insert(symbol[0].clone(), label);
+            let candidate = frigg_scip::open_candidate_symbol("goose", &symbol[0]);
+            declared.insert(candidate, format!("?{label}"));
+            declared.insert(symbol[0].clone(), label.to_owned());
         }
     }
     for path in texts.keys() {
@@ -110,13 +113,13 @@ fn check(files: &[(&str, &str)]) {
             .into_iter()
             .find(|(_, is_declared)| *is_declared);
         let (symbol, _) = file.expect("every file is declared");
-        declared.insert(symbol.to_owned(), path);
+        declared.insert(symbol.to_owned(), path.clone());
     }
     let mut wrong = Vec::new();
     for mark in marks.iter().filter(|mark| !mark.says.starts_with('=')) {
         let found = symbols(mark, false);
         let found = found.iter().map(|symbol| match declared.get(symbol) {
-            Some(label) => *label,
+            Some(label) => label.as_str(),
             None if symbol.starts_with("frigg open ") => "?",
             None if symbol.starts_with("frigg outside ") => "!",
             None if symbol == frigg_scip::IMPLICIT_BLOCK_PARAMETER => "implicit",
@@ -466,6 +469,72 @@ fn main() {}
 import tls from \"github.com/someone/tls@v1\";
 fn run(conn: tls::Conn) { http::server‹one›(conn); }
 fn main() {}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn generic_methods_follow_receiver_namespaces_for_a_shared_protocol() {
+    check(&[
+        (
+            "protocol.goose",
+            "namespace protocol;
+enum Op { Check }
+enum Status { Ok }
+fn apply<S>(s: S&, bytes: const u8[:]) -> Status {
+    s.step‹files+fixture+disk+?files+?fixture+?disk›(Op.Check, 0, bytes)
+}
+fn forward<S>(s: S&) -> Status { apply(s, \"\") }
+fn unused<S, T>(s: S&, n: T) {
+    s.step‹?›(Op.Check, n, \"\");
+    s.tick‹?›(0);
+}
+",
+        ),
+        (
+            "store.goose",
+            "namespace store;
+import protocol;
+struct Files {}
+fn step‹=files›(f: Files&, op: protocol::Op, n: i64, data: const u8[:]) -> protocol::Status { protocol::Status.Ok }
+fn tick(f: Files&, n: i64) {}
+",
+        ),
+        (
+            "wrapper.goose",
+            "import store;
+import debug;
+struct Fixture { files: store::Files }
+fn step‹=fixture›(s: Fixture&, op: protocol::Op, n: i64, data: const u8[:]) -> protocol::Status {
+    store::step‹files›(s.files, op, n, data)
+}
+fn tick(s: Fixture&, n: i64) {}
+fn main() {
+    var s = Fixture { files: store::Files {} };
+    print(protocol::forward(s), protocol::forward(s.files));
+}
+",
+        ),
+        // An unrelated missing import keeps the initial all-namespace lookup open.
+        (
+            "test.goose",
+            "import protocol;
+import support;
+struct Disk {}
+fn step‹=disk›(s: Disk&, op: protocol::Op, n: i64, data: const u8[:]) -> protocol::Status { protocol::Status.Ok }
+fn main() { var d = Disk {}; print(protocol::forward(d)); }
+",
+        ),
+        (
+            "debug.goose",
+            "namespace debug;
+import store;
+struct Trace { step: i64 }
+struct Clock {}
+fn step(f: store::Files&, op: protocol::Op, n: i64, data: const u8[:]) -> protocol::Status { protocol::Status.Ok }
+fn step(t: Trace&, op: protocol::Op, n: i64, data: const u8[:]) -> protocol::Status { protocol::Status.Ok }
+fn step(c: Clock&, op: bool, n: i64, data: const u8[:]) -> protocol::Status { protocol::Status.Ok }
 ",
         ),
     ]);

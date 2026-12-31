@@ -1157,6 +1157,28 @@ parse = |_, _| (0, 1)
     let dedent = code.replace("            Ok ((", "        Ok ((");
     let run = resolve(&[(path, &dedent)]);
     assert_eq!(names(&run, path, 14..=14), "14: Steps/value.");
+
+    // The tag's argument survives only as an error in the result tuple.
+    // The initializer and outside use must still refer to the module value.
+    let tagged = code.replace("((state, value), rest)", "(Text value, rest)");
+    let run = resolve(&[(path, &tagged)]);
+    assert_eq!(
+        names(&run, path, 12..),
+        "12: Steps/parse(). Steps/value.\n14: 12:13 12:20\n16: Steps/value."
+    );
+    for changed in [
+        tagged.replace("Text value, rest", "Text item.value, item.rest"),
+        tagged.replace("Text value, rest", "Text (\\value -> value), other"),
+        tagged.replace("            Ok (Text", "        Ok (Text"),
+        tagged.replace(
+            "Ok (Text value, rest)",
+            "when other is\n                Ok (Text value, rest)\n                    if ready -> value",
+        ),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 14..=15);
+        assert!(!refs.contains(" 12:") && !refs.contains(" 5:"), "{refs}");
+    }
 }
 
 #[test]

@@ -2011,6 +2011,101 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         has_base && (untyped || has_extension)
     }
 
+    /// In `s.f(op)`, specializing `s` also selects a namespace (§11.1). The
+    /// all-namespace search supplies receiver types, not a merged overload set.
+    fn generic_methods(
+        &self,
+        function: Node<'a>,
+        name: &str,
+        mut call: Call,
+        all: &[Candidate<'_>],
+    ) -> Option<Vec<Key>> {
+        let (_, number) = self.receiver(function.child_by_field_name("value")?)?;
+        let untyped = self.generic_parameters.get(&self.locals[number as usize])?;
+        if *untyped || call.has_block || !call.types.is_empty() || builtins::is_function(name) {
+            return None;
+        }
+        // Require a protocol type supplied by this body, not just the same
+        // method name and some common scalar arguments.
+        let own = Name::of(self.namespace);
+        if !call.arguments[1..].iter().any(
+            |arg| matches!(arg.target(), Type::Named(of) if !of.is_outside && of.namespace == own),
+        ) {
+            return None;
+        }
+        let name = Name::of(name);
+        let mut targets = Vec::new();
+        let mut common = None;
+        for candidate in all {
+            let Shared::Project(method) = candidate.signature else {
+                return None;
+            };
+            let signature = &method.signature;
+            let parameters = &signature.parameters;
+            let Some(Type::Reference(receiver)) = parameters.first().and_then(|p| p.ty.as_ref())
+            else {
+                continue;
+            };
+            let Type::Named(of) = receiver.as_ref() else {
+                continue;
+            };
+            if method.is_outside
+                || of.is_outside
+                || of.namespace != method.namespace
+                || !of.arguments.is_empty()
+                || !signature.type_parameters.is_empty()
+                || parameters.len() != call.arguments.len()
+                || parameters[1..]
+                    .iter()
+                    .zip(&call.arguments[1..])
+                    .any(|(p, arg)| p.ty.as_ref().and_then(|ty| ty.fits(arg)) != Some(Fit::EXACT))
+            {
+                continue;
+            }
+            // A same-named field makes the method syntax invalid (§7.1).
+            let field = Question::Member { of: of.key, name };
+            if !of.is_enum && self.view.ask(field).is_some() {
+                continue;
+            }
+            // Replay ordinary lookup for the proposed receiver, including
+            // definition-site shadowing of global functions.
+            let mut within = Within::from(self.namespace);
+            within.look_at(receiver);
+            let question = Question::Functions {
+                file: self.file,
+                within,
+                name,
+            };
+            let Answer::Functions(visible) = self.view.ask(question)? else {
+                return None;
+            };
+            let signatures = visible
+                .all
+                .iter()
+                .map(|one| &one.function.signature)
+                .collect::<Vec<_>>();
+            if visible.has_more || !self.view.budget().spend(call.steps(&signatures)) {
+                return None;
+            }
+            call.arguments[0] = receiver.as_ref().clone();
+            match choose(&call, &signatures, Rival::Nothing) {
+                Choice::One(index, _) if visible.all[index].function.key == method.key => {}
+                Choice::One(..) | Choice::Nothing => continue,
+                _ => return None,
+            }
+            let contract = (&parameters[1..], &signature.results);
+            if common
+                .replace(contract)
+                .is_some_and(|first| first != contract)
+            {
+                return None;
+            }
+            targets.push(method.key);
+        }
+        // A plausible specialization alone cannot establish a unique target.
+        (targets.len() > 1).then_some(targets)
+    }
+
     fn dispatch_tag(&mut self, call: Node<'a>, function: Node<'a>, position: usize) -> Option<Key> {
         let receiver = function.child_by_field_name("value");
         let mut arguments = receiver.into_iter().chain(entries(call, "arguments"));
@@ -2149,6 +2244,25 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     {
                         for index in fits {
                             self.say(name, all[index].target);
+                        }
+                    }
+                    Choice::Unclear
+                        if can_choose
+                            && call.has_receiver
+                            && !self.generic_parameters.is_empty()
+                            && self.view.budget().spend(call.steps(&signatures)) =>
+                    {
+                        if let Some(targets) = self.generic_methods(function, text, call, &all) {
+                            // Lookup proves which method each receiver would select,
+                            // not which specializations the program instantiates.
+                            if let Some(at) = self.reference_range(name) {
+                                for key in targets {
+                                    self.out.refer(at.clone(), key);
+                                    self.out.open_candidate(at.start, key);
+                                }
+                            }
+                        } else {
+                            self.open_unless(name, is_outside);
                         }
                     }
                     Choice::Nothing | Choice::Unclear | Choice::Alternatives(_) => {

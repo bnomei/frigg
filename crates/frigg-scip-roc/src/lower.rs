@@ -1806,6 +1806,43 @@ fn branch_tuple<'t>(
         if here.row <= last || initializing && here.column > pos.column {
             continue;
         }
+        // `Ok (Tag arg, tail)` can split into a tag and a damaged tuple.
+        // Only the first aligned result can use this recovery: the same
+        // shape after a split `when` could instead be a new pattern.
+        if initializing
+            && body.k() == Kind::Body
+            && !body.has_error()
+            && body.part(Kind::TagValue).is_some()
+            && let Some(next) = rest.clone().next()
+            && next.k() == Kind::Body
+            && next.has_error()
+            && next.end_position().row == here.row
+            && let Some(pair) = next.part(Kind::Tuple)
+        {
+            let line = text[body.start_byte()..].lines().next().unwrap_or_default();
+            let mut parts = pair.parts();
+            if budget.spend(line.len())
+                && pair.end_byte() == body.start_byte() + line.trim_end().len()
+                && body.end_byte() < pair.start_byte()
+                && text[body.end_byte()..pair.start_byte()].trim().is_empty()
+                && let (Some(tag), Some(arg), Some(tail), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                && tag.k() == Kind::TagValue
+                && !tag.has_error()
+                && arg.is_error()
+                && tag.end_byte() < arg.start_byte()
+                && text[tag.end_byte()..arg.start_byte()].trim().is_empty()
+                && text[arg.end_byte()..tail.start_byte()].trim() == ","
+                && tail.k() == Kind::Variable
+                && !tail.has_error()
+                && let Some(&first) = names.get(arg.text(text))
+                && let Some(&second) = names.get(tail.text(text))
+            {
+                locals[first].uses.push(at(arg));
+                locals[second].uses.push(at(tail));
+            }
+            break;
+        }
         initializing = false;
         // A split `\arg -> ...` can capture the tuple, except where shadowed.
         let lambda = body.is_error() && body.text(text) == "\\";

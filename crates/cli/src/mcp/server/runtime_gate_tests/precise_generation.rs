@@ -4160,6 +4160,56 @@ fn main() {
 }
 
 #[test]
+fn goose_protocol_calls_are_possible_uses_of_each_driver() {
+    let files = [
+        (
+            "protocol.goose",
+            "namespace protocol;
+enum Op { Check }
+fn run<S>(s: S&) { s.step(Op.Check); }
+",
+        ),
+        (
+            "a.goose",
+            "namespace a;
+import protocol;
+struct A {}
+fn step(s: A&, op: protocol::Op) {}
+fn main() { var a = A {}; protocol::run(a); }
+",
+        ),
+        (
+            "b.goose",
+            "namespace b;
+import protocol;
+struct B {}
+fn step(s: B&, op: protocol::Op) {}
+fn main() { var b = B {}; protocol::run(b); }
+",
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        for path in ["a.goose", "b.goose"] {
+            let query = json!({"path": path, "line": 4, "column": 4});
+            for (tool, answer) in navigation_answers(server, &query) {
+                if matches!(tool, "find_references" | "incoming_calls") {
+                    assert!(
+                        answer["matches"]
+                            .as_array()
+                            .expect("driver uses")
+                            .iter()
+                            .any(|row| row["path"] == "protocol.goose" && row["line"] == 3),
+                        "{path} {tool}: {}",
+                        answer["matches"]
+                    );
+                    assert_eq!(answer["completeness"]["complete"], false, "{path} {tool}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn generic_goose_arguments_keep_only_compatible_overloads() {
     let source = "struct Box<T> { value: T }
 fn size(box: Box<bool>) -> u32 { return 1; }
@@ -5023,7 +5073,7 @@ fn load(data: str) { decode<Vec<Pull>>(data) }
         };
         let mut tokens = hits("\"");
         assert_eq!(tokens.len(), 10);
-        for query in ["|| b", "?", "..", "needs", "fails"] {
+        for query in ["|| b", "?", "..", "needs", "fails", "->", "> bool"] {
             tokens.push(hits(query).remove(0));
         }
         for angle in ["<", ">"] {
@@ -5110,6 +5160,7 @@ fn unpack() { for _ in 0..3 { let _ = retry() } }
 fn anchor(s: str) -> str { if s.ends_with("$") { return s }; "${s}$$" }
 fn split(s: str) { s.find("?!") }
 fn render(s: str) -> str { "${s.len()},${s}" }
+fn percent(n: i32) -> str { "${n}%" }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5184,6 +5235,7 @@ fn render(s: str) -> str { "${s.len()},${s}" }
             ("$$", "$$"),
             ("\"?!\"", "?!"),
             ("?!", "?!"),
+            ("%", "%"),
             ("},${s}", "}"),
             ("{ atiende()", "{"),
             ("} else {", "}"),
@@ -9011,13 +9063,13 @@ fn java_member_search_targets_do_not_select_the_receiver_or_caller() {
 
 #[test]
 fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index() {
-    let java = "class A {\n@Deprecated\nstatic void send() {}\nvoid run() { send(); }\n\
+    let java = "class A {\n@Deprecated\nstatic void send() { flush(); }\nvoid run() { send(); }\n\
                 @Deprecated\nvoid save(int n) {} @Deprecated\nvoid save(String s) {}\n\
-                void call() { save(1); save(\"s\"); }\nprivate boolean top, bottom;\n}\n@interface Marker {}\n";
-    let kotlin = "@Deprecated(\"old\")\nprivate fun show() {}\nfun run() = show()\n\
+                void call() { save(1); save(\"s\"); }\nprivate boolean top, bottom;\nstatic void flush() {}\n}\n@interface Marker {}\n";
+    let kotlin = "@Deprecated(\"old\")\nprivate fun show() { flush() }\nfun run() = show()\n\
                   @Deprecated(\"old\")\nfun echo(echo: Int) = echo\nfun call() = echo(1)\n\
                   @Deprecated(\"old\")\nfun wrap(): Int {\nfun wrap() = 3\nreturn wrap()\n}\nfun use() = wrap()\n\
-                  @Deprecated(\"old\")\nannotation class Dispatcher\n";
+                  @Deprecated(\"old\")\nannotation class Dispatcher\nfun flush() {}\n";
     with_indexed_files(&[("A.java", java), ("K.kt", kotlin)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
         for (name, kind, column) in [
@@ -9053,9 +9105,23 @@ fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index
             serde_json::to_value(answer.expect("there should be an answer").0)
                 .expect("an answer is JSON")
         };
-        for (path, name, line, column, call) in
-            [("A.java", "send", 3, 13, 4), ("K.kt", "show", 2, 13, 3)]
-        {
+        for (path, source, name, line, column, call) in [
+            ("A.java", java, "send", 3, 13, 4),
+            ("K.kt", kotlin, "show", 2, 13, 3),
+        ] {
+            let incoming = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(path.into()),
+                    line: Some(line),
+                    column: Some(column_of(source, line, "flush")),
+                    ..Default::default()
+                })))
+                .expect("caller of flush")
+                .0;
+            let [caller] = incoming.matches.as_slice() else {
+                panic!("expected one caller in {path}");
+            };
+            assert_eq!((caller.line, caller.column), (line, column), "{path}");
             let place = references(json!({"path": path, "line": line, "column": column}));
             assert_eq!(place["mode"], "precise");
             for question in [

@@ -31,7 +31,9 @@ through `Activity` to `Context`, including `Activity.onCreate`.
 [`AppCompatActivity`](https://developer.android.com/reference/androidx/appcompat/app/AppCompatActivity)
 through `FragmentActivity` to `ComponentActivity`.
 `android/app.java` identifies [`ActivityManager.RunningTaskInfo`](https://developer.android.com/reference/android/app/ActivityManager.RunningTaskInfo) in overloaded callbacks.
-`android/content.java` describes the two Android `Context.getString` overloads used for resources.
+`android/content.java` describes the two Android `Context.getString` overloads used for resources
+and gives Kotlin's `context.applicationContext` the `Context` result type of
+[`getApplicationContext()`](https://developer.android.com/reference/android/content/Context#getApplicationContext()).
 `android/net.java` gives [`Uri.parse`](https://developer.android.com/reference/android/net/Uri#parse(java.lang.String)) its `Uri` result type.
 `android/os.java` describes the public API of
 [`FileObserver`](https://developer.android.com/reference/android/os/FileObserver) and identifies

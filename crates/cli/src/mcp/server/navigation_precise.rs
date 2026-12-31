@@ -1303,6 +1303,7 @@ impl FriggMcpServer {
                                 | "?"
                                 | ".."
                                 | "=>"
+                                | "->"
                                 | ","
                                 | ";"
                         ) || node.parent().is_some_and(|parent| {
@@ -1411,13 +1412,12 @@ impl FriggMcpServer {
                         offset.saturating_sub(fragment.start_byte()),
                     )
                     .or_else(|| {
-                        // A delimiter such as "#" has no identifier. Keep it distinct
-                        // from punctuation between interpolations in a larger string.
+                        // Literal suffixes such as the percent in `${n}%` have no
+                        // identifier. Punctuation before an interpolation can select its body.
                         let parent = fragment.parent()?;
                         (quoted
                             || fragment.kind() == "string_content"
                                 && parent.kind() == "string"
-                                && parent.start_byte() + 1 == fragment.start_byte()
                                 && fragment.end_byte() + 1 == parent.end_byte())
                         .then(|| literal.to_owned())
                     });
@@ -4147,12 +4147,29 @@ impl FriggMcpServer {
                         local.site.range.start_line,
                         local.site.range.start_column,
                     ),
-                    (_, Some(symbol)) => (
-                        symbol.name.clone(),
-                        Self::relative_display_path(root, &symbol.path),
-                        symbol.line,
-                        symbol.span.start_column,
-                    ),
+                    (_, Some(symbol)) => {
+                        let path = Self::relative_display_path(root, &symbol.path);
+                        let id = &target_corpus.repository_id;
+                        let start = (symbol.line, symbol.span.start_column);
+                        let end = (symbol.span.end_line, symbol.span.end_column);
+                        // An annotation can start a JVM outline on a different line.
+                        // Only use the indexed name if it maps back to this caller.
+                        let (line, column) =
+                            if matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
+                                && Self::is_own_jvm_file(graph, id, &path)
+                                && let Some(site) = graph
+                                    .precise_definitions_in(id, &path, start..=end)
+                                    .find(|site| site.range.is_name())
+                                && let Some(target) = graph.precise_symbol(id, &site.symbol)
+                                && Self::annotated_outline(target_corpus, graph, &target, &site)
+                                    .is_some_and(|outline| outline.stable_id == symbol.stable_id)
+                            {
+                                (site.range.start_line, site.range.start_column)
+                            } else {
+                                start
+                            };
+                        (symbol.name.clone(), path, line, column)
+                    }
                     // No declaration contains this call, so its file is the caller.
                     (None, None) => {
                         let path = Self::canonicalize_navigation_path(root, &occurrence.path);
