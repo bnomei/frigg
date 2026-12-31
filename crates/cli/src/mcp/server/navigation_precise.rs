@@ -3865,22 +3865,50 @@ fn collect_legacy_roc_calls(
         if block.kind() == "variable_expr" {
             let start = block.start_byte();
             let prefix = &source[start - block.start_position().column..start];
-            if prefix.trim_end().ends_with("<-")
-                && crate::languages::legacy_roc_backpass(prefix) == Some("")
-                && !block.has_error()
-                && let Some(name) = block.named_children().find(|n| n.kind() == "identifier")
+            // Recovery can leave just the callee in an arm or guard, with its
+            // argument in a sibling error or in the slot for `then`.
+            let backpass = prefix.trim_end().ends_with("<-")
+                && crate::languages::legacy_roc_backpass(prefix) == Some("");
+            let branch = prefix.trim_end().ends_with("->")
+                && block
+                    .parent()
+                    .and_then(|body| body.parent())
+                    .is_some_and(|arm| {
+                        arm.kind() == "match_branch"
+                            && arm
+                                .child_by_field_name("expr")
+                                .is_some_and(|expr| expr.byte_range() == block.byte_range())
+                    });
+            let conditional = block.field_name() == Some("guard")
+                && block.parent().is_some_and(|node| node.kind() == "if_expr")
+                || prefix.trim().is_empty()
+                    && block
+                        .parent()
+                        .is_some_and(|node| matches!(node.kind(), "then" | "else"));
+            let tuple = prefix.trim_start().starts_with('(')
+                && prefix
+                    .trim_end()
+                    .strip_suffix('=')
+                    .is_some_and(|left| left.trim_end().ends_with(')'));
+            if !(backpass || branch || conditional || tuple) || block.has_error() {
+                continue;
+            }
+            let Some(name) = block.named_children().find(|n| n.kind() == "identifier") else {
+                continue;
+            };
+            let tail = &source[block.end_byte()..];
+            let arg = tail.trim_start_matches([' ', '\t']);
+            if tail.len() > arg.len()
+                && (arg.starts_with(char::is_alphanumeric)
+                    || arg.starts_with(['"', '(', '{', '[', '\\', '@']))
+                && !matches!(
+                    arg.split_whitespace().next(),
+                    Some("is" | "then" | "else" | "and" | "or")
+                )
             {
-                // In `x <- f arg` only f is applied. In `x <- f |> g` it may be data.
-                let tail = &source[block.end_byte()..];
-                let arg = tail.trim_start_matches([' ', '\t']);
-                if tail.len() > arg.len()
-                    && (arg.starts_with(char::is_alphanumeric)
-                        || arg.starts_with(['"', '(', '{', '[', '\\', '@']))
-                {
-                    callees.insert(call_name_range(name));
-                } else {
-                    uncertain.insert(call_name_range(name));
-                }
+                callees.insert(call_name_range(name));
+            } else if backpass {
+                uncertain.insert(call_name_range(name));
             }
             continue;
         }

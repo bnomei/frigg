@@ -9020,6 +9020,44 @@ walk = \items, i, j ->
 }
 
 #[test]
+fn roc_legacy_local_recursion_stays_separate_from_the_match_entry() {
+    let source = r#"interface Retry exposes [run] imports []
+run = \state, step, limit ->
+    again : state -> (state, U64)
+    again = \s ->
+        (next, n) = step s
+        if n > limit then
+            again next
+        else
+            (next, n)
+    when limit is
+        0 -> (state, 0)
+        _ -> again state
+"#;
+    with_indexed_files(&[("Retry.roc", source)], |server| {
+        let calls = |line, column, tool: usize| {
+            let answers = navigation_answers(
+                server,
+                &json!({"path":"Retry.roc","line":line,"column":column}),
+            );
+            let mut sites = answers[tool].1["matches"]
+                .as_array()
+                .expect("calls")
+                .iter()
+                .map(|row| (row["source_symbol"].clone(), row["call_line"].as_u64()))
+                .collect::<Vec<_>>();
+            sites.sort_by_key(|row| row.1);
+            sites
+        };
+        let retry = (json!("again"), Some(7));
+        let entry = (json!("run"), Some(12));
+        assert_eq!(calls(4, 5, 4), [retry.clone(), entry.clone()]);
+        assert_eq!(calls(4, 5, 5), [retry]);
+        assert_eq!(calls(2, 1, 5), [entry]);
+    });
+}
+
+#[test]
 fn roc_legacy_continuation_keeps_the_outline_and_passes_the_handler_without_calling_it() {
     use crate::mcp::types::DocumentSymbolsParams;
 

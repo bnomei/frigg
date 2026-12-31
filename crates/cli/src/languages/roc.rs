@@ -42,13 +42,21 @@ pub(crate) fn legacy_roc_backpass(line: &str) -> Option<&str> {
 }
 
 /// Recovery can end a value at the first word of its indented body.
-/// Include its indented continuation, but never the following top-level value.
+/// A dedent ends a local lambda before the enclosing function uses it.
 /// Return true only if the value itself is a lambda, not a call taking one.
 pub(crate) fn extend_roc_value(source: &str, name: &str, span: &mut SourceSpan) -> bool {
-    if span.start_column != 1 {
+    let declaration = &source[span.start_byte..];
+    let indent = span.start_column - 1;
+    if indent > 0
+        && (!source[span.start_byte - indent..span.start_byte]
+            .trim()
+            .is_empty()
+            || !declaration
+                .strip_prefix(name)
+                .is_some_and(frigg_scip_roc::legacy_lambda))
+    {
         return false;
     }
-    let declaration = &source[span.start_byte..];
     let mut lines = declaration.lines();
     let Some((left, body)) = lines.next().and_then(|line| line.split_once('=')) else {
         return false;
@@ -68,13 +76,13 @@ pub(crate) fn extend_roc_value(source: &str, name: &str, span: &mut SourceSpan) 
         if line.is_empty() {
             continue;
         }
-        if index > 0 && !line.starts_with([' ', '\t']) {
+        if index > 0 && line.len() - line.trim_start_matches([' ', '\t']).len() <= indent {
             break;
         }
         if line_start + line.len() > span.end_byte {
             span.end_byte = line_start + line.len();
             span.end_line = span.start_line + index;
-            span.end_column = line.len() + 1;
+            span.end_column = line.len() + if index == 0 { span.start_column } else { 1 };
         }
     }
     direct || body.trim().is_empty() && next_lambda
