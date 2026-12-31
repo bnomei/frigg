@@ -193,8 +193,17 @@ pub(crate) fn declare_tree(path: &str, text: &str, tree: &Tree, budget: &Budget)
     if !path.starts_with(PLACE) {
         facts.locals = lower.locals(tree.root_node(), &facts.items);
     }
-    if !path.ends_with(".nim") {
+    if path.ends_with(".nims") || path.ends_with(".nimble") {
         facts.paths = configured_paths(text);
+        // `system` includes these declarations only under `defined(nimconfig)`.
+        // An include does not introduce a module alias.
+        facts.imports.push(Import {
+            path: "std/system/nimscript".into(),
+            name: name_of(""),
+            choice: Choice::All,
+            with_private: false,
+            is_maybe: false,
+        });
     }
     (!lower.is_cut).then_some(facts)
 }

@@ -68,7 +68,12 @@ fn collect_declarations(
         declarations.push((kind, name, declaration_span(node)));
         if matches!(
             node.kind(),
-            "trait_item" | "impl_item" | "service_item" | "layer_item" | "enum_item"
+            "trait_item"
+                | "impl_item"
+                | "service_item"
+                | "layer_item"
+                | "enum_item"
+                | "struct_item"
         ) {
             collect_declarations(source, node, true, declarations);
         }
@@ -99,6 +104,7 @@ fn declaration(source: &str, node: Node<'_>, is_member: bool) -> Option<(SymbolK
         }
         "fn_item" => SymbolKind::Function,
         "struct_item" => SymbolKind::Struct,
+        "field" if is_member => SymbolKind::Field,
         "enum_item" => SymbolKind::Enum,
         "variant" => SymbolKind::EnumCase,
         "trait_item" => SymbolKind::Trait,

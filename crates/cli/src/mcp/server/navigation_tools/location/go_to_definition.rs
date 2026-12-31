@@ -1619,7 +1619,12 @@ impl FriggMcpServer {
                                             display_symbol: target.symbol.name.clone(),
                                             path: String::new(),
                                             line: target.symbol.line,
-                                            column: target.symbol.span.start_column,
+                                            column: Self::fallback_definition_column(
+                                                &graph,
+                                                &target_corpus,
+                                                &target.symbol,
+                                                resolved_target.resolution_source,
+                                            ),
                                             kind: Self::display_symbol_kind(
                                                 target.symbol.kind.as_str(),
                                             ),
@@ -2777,7 +2782,12 @@ impl FriggMcpServer {
                             display_symbol: target.symbol.name.clone(),
                             path: String::new(),
                             line: target.symbol.line,
-                            column: target.symbol.span.start_column,
+                            column: Self::fallback_definition_column(
+                                &graph,
+                                &target_corpus,
+                                &target.symbol,
+                                resolved_target.resolution_source,
+                            ),
                             kind: Self::display_symbol_kind(target.symbol.kind.as_str()),
                             precision: Some("heuristic".to_owned()),
                         },

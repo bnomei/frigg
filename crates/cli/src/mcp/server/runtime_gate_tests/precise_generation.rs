@@ -3593,8 +3593,10 @@ fn navigation_through_a_workspace_symlink_uses_the_indexed_file() {
         ),
     ];
     with_indexed_files(&files, |server| {
-        let root = &server.known_workspaces()[0].root;
-        std::os::unix::fs::symlink("src/io.rt", root.join("alias.rt")).expect("alias");
+        let workspace = &server.known_workspaces()[0];
+        std::os::unix::fs::symlink("src/io.rt", workspace.root.join("alias.rt")).expect("alias");
+        // Rattle module links are resolver inputs. Adding one invalidates the old graph.
+        generate_for_command_line(server, &workspace.repository_id, &["alias.rt".into()]);
         let answers = navigation_answers(server, &json!({"path":"alias.rt","line":1,"column":12}));
         for (tool, answer) in answers {
             let lines: &[u64] = match tool {
@@ -3697,6 +3699,60 @@ fn rattle_navigation_follows_program_imports_but_not_proof_text() {
                     "{tool} at {line}:{name}: {answer}"
                 );
             }
+        }
+    });
+}
+
+#[test]
+fn rattle_contract_coverage_belongs_to_the_parameter_not_its_shadow() {
+    let path = "lib.rt";
+    let source = "fn pick(x: u8)\n\
+                  requires x { x < 10 }\n\
+                  ensures { let value = x in result ≡ value }\n\
+                  { let x = x; use_it(x); }\n";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "x".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("contract search")
+            .0;
+        let label = hits
+            .matches
+            .iter()
+            .find(|hit| hit.line == 2 && hit.column == 10)
+            .expect("label");
+        for question in [
+            json!({"target": label.target_ref}),
+            json!({"path":path, "line":2, "column":10}),
+        ] {
+            for (tool, answer) in navigation_answers(server, &question) {
+                assert_eq!(answer["matches"], json!([]), "{tool}: {question}");
+                assert_eq!(answer["target_selection"]["symbol_query"], "x");
+            }
+        }
+        for (line, column, complete, expected) in [
+            (1, 9, false, vec![(2, 14), (4, 11)]),
+            (2, 14, false, vec![(2, 14), (4, 11)]),
+            (4, 7, true, vec![(4, 21)]),
+        ] {
+            let refs = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    path: Some(path.into()),
+                    line: Some(line),
+                    column: Some(column),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("references")
+                .0;
+            let sites: Vec<_> = refs.matches.iter().map(|m| (m.line, m.column)).collect();
+            assert_eq!(sites, expected, "at {line}:{column}");
+            assert_eq!(refs.completeness.complete, complete, "at {line}:{column}");
         }
     });
 }
@@ -4891,6 +4947,8 @@ fn atiende() -> str {
     }
 }
 fn etiqueta() -> str { return "atiende" }
+fn option() -> str { return "--atiende" }
+fn limit(ch: u8) -> bool { return ch == '\\' || ch == 64 }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -4945,22 +5003,37 @@ fn etiqueta() -> str { return "atiende" }
         // Even a key matching a declared name is data. Punctuation can still select the body.
         let key = definition(cursor(column_of(source, 5, "atiende")));
         assert!(key.matches.is_empty());
-        let quoted = runtime
-            .block_on(server.search_text(Parameters(SearchTextParams {
-                query: "\"atiende\"".into(),
-                ..Default::default()
-            })))
-            .expect("quoted literal")
-            .0
-            .matches
-            .remove(0);
-        let literal = definition(GoToDefinitionParams {
-            target: quoted.target_ref,
-            ..Default::default()
-        });
-        assert!(literal.matches.is_empty());
-        let selection = literal.target_selection.expect("quoted target");
-        assert_eq!(selection.symbol_query, "atiende");
+        for (query, spelling) in [
+            ("\"atiende\"", "atiende"),
+            ("--atiende", "atiende"),
+            ("64", "64"),
+            (r"\\", r"'\\'"),
+        ] {
+            let quoted = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: query.into(),
+                    ..Default::default()
+                })))
+                .expect("quoted literal")
+                .0
+                .matches
+                .remove(0);
+            for params in [
+                GoToDefinitionParams {
+                    target: quoted.target_ref,
+                    ..Default::default()
+                },
+                GoToDefinitionParams {
+                    line: Some(quoted.line),
+                    ..cursor(quoted.column)
+                },
+            ] {
+                let literal = definition(params);
+                assert!(literal.matches.is_empty(), "{query}");
+                let selection = literal.target_selection.expect("literal");
+                assert_eq!(selection.symbol_query, spelling);
+            }
+        }
         let colon = definition(cursor(column_of(source, 5, ":$codigo")));
         assert_eq!(colon.matches[0].symbol, "atiende");
         for query in ["$codigo", "${codigo}ms"] {
@@ -5383,6 +5456,148 @@ fn rust_impl_definition_keeps_the_same_identity_when_followed() {
             );
             assert_eq!(direct.matches[0].stable_symbol_id.as_ref(), Some(&id));
         }
+    });
+}
+
+#[test]
+fn lua_calls_follow_the_selected_values_not_conditions_or_arguments() {
+    let path = "src/pick.lua";
+    let source = "local function short() end
+local function long() end
+local function choose(flag)
+  local stored = flag and short or long
+  return (flag and short or long)(short)
+end
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let answers = |line, word| {
+            navigation_answers(
+                server,
+                &json!({
+                    "path": path, "line": line, "column": column_of(source, line, word),
+                }),
+            )
+        };
+        for (line, word) in [(1, "short"), (2, "long")] {
+            let incoming = &answers(line, word)[4].1;
+            let calls = incoming["matches"].as_array().expect("incoming calls");
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["call_line"], 5);
+            assert_eq!(calls[0]["call_column"], column_of(source, 5, word));
+        }
+        let outgoing = &answers(3, "choose")[5].1;
+        let calls = outgoing["matches"].as_array().expect("outgoing calls");
+        let lines = calls
+            .iter()
+            .map(|row| row["line"].as_u64().expect("callee"));
+        assert_eq!(lines.collect::<BTreeSet<_>>(), BTreeSet::from([1, 2]));
+        assert_eq!(calls.len(), 2);
+    });
+}
+
+#[test]
+fn lua_callable_module_keeps_its_binding_and_dispatches_once() {
+    let module = "local M = {}
+function M.check_files(files) end
+setmetatable(M, {__call = function(_, ...)
+  return M.check_files(...)
+end})
+local mt = {}
+function mt.__call() end
+function M.class()
+  local class = setmetatable({}, mt)
+  return class
+end
+M.Stack = M.class()
+return M
+";
+    let caller = "local check = require 'checker'
+local function run()
+  print(check)
+  check.check_files({})
+  check({})
+  check 'file'
+  check.Stack()
+end
+";
+    let path = "src/checker/init.lua";
+    let spec = "spec/checker_spec.lua";
+    with_indexed_files(&[(path, module), (spec, caller)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = |file: &str, line, column| {
+            runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(file.into()),
+                    line: Some(line),
+                    column: Some(column),
+                    ..Default::default()
+                })))
+                .expect("incoming calls")
+                .0
+                .matches
+        };
+        let call = column_of(module, 3, "__call");
+        for rows in [incoming(path, 3, call), incoming(spec, 1, 7)] {
+            let sites = rows.iter().map(|row| (row.call_line, row.call_column));
+            assert_eq!(
+                sites.collect::<Vec<_>>(),
+                [(Some(5), Some(3)), (Some(6), Some(3))]
+            );
+        }
+        let binding = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some(spec.into()),
+                line: Some(5),
+                column: Some(3),
+                ..Default::default()
+            })))
+            .expect("local binding")
+            .0;
+        assert_eq!(binding.matches.len(), 1);
+        assert_eq!(
+            (binding.matches[0].path.as_str(), binding.matches[0].line),
+            (spec, 1)
+        );
+        let uses = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some(path.into()),
+                line: Some(3),
+                column: Some(call),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("lexical references")
+            .0;
+        assert!(uses.matches.is_empty());
+        let direct = incoming(path, 2, column_of(module, 2, "check_files"));
+        let mut sources = direct
+            .iter()
+            .map(|row| row.source_symbol.as_str())
+            .collect::<Vec<_>>();
+        sources.sort_unstable();
+        assert_eq!(sources, ["__call", "run"]);
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some(spec.into()),
+                line: Some(2),
+                column: Some(column_of(caller, 2, "run")),
+                ..Default::default()
+            })))
+            .expect("outgoing calls")
+            .0;
+        let edges = outgoing
+            .matches
+            .iter()
+            .map(|row| (row.path.as_str(), row.line, row.call_line));
+        assert_eq!(
+            edges.collect::<Vec<_>>(),
+            [
+                (path, 2, Some(4)),
+                (path, 3, Some(5)),
+                (path, 3, Some(6)),
+                (path, 7, Some(7)),
+            ]
+        );
     });
 }
 
@@ -6110,6 +6325,103 @@ fn typescript_module_outlines_own_calls_in_both_directions() {
 }
 
 #[test]
+fn typescript_symbol_method_owns_calls_but_not_object_callbacks() {
+    let path = "instrumentation.ts";
+    let source = "export class Instrumentation implements Disposable {
+  constructor(private shouldReport = true) { this.report() }
+  track() {
+    return {
+      [Symbol.dispose]: () => this.report(),
+      [Symbol.asyncDispose]: () => this.report(),
+    }
+  }
+  report() {}
+  [Symbol.dispose]() {
+    this.shouldReport && this.report()
+  }
+}
+class Dynamic {
+  [Symbol.for('dispose')]() {}
+  [Symbol.dispose.description]() {}
+}";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let callers = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some(path.into()),
+                line: Some(9),
+                column: Some(3),
+                ..Default::default()
+            })))
+            .expect("report callers")
+            .0;
+        let owners = callers.matches.iter().map(|m| {
+            let callback = m.enclosing_anonymous_callback.map(|site| site.line);
+            (m.source_symbol.as_str(), m.line, m.call_line, callback)
+        });
+        assert_eq!(
+            owners.collect::<Vec<_>>(),
+            [
+                ("constructor", 2, Some(2), None),
+                ("track", 3, Some(5), Some(5)),
+                ("track", 3, Some(6), Some(6)),
+                ("[Symbol.dispose]", 10, Some(11), None),
+            ]
+        );
+
+        let at = |line, column| OutgoingCallsParams {
+            path: Some(path.into()),
+            line: Some(line),
+            column: Some(column),
+            ..Default::default()
+        };
+        let outgoing = |params| {
+            runtime
+                .block_on(server.outgoing_calls(Parameters(params)))
+                .expect("outgoing calls")
+                .0
+                .matches
+        };
+        assert!(outgoing(at(1, 14)).is_empty());
+        let mut targets = vec![at(10, 3)];
+        for query in ["dispose", "[Symbol.dispose]"] {
+            let hits = runtime
+                .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                    query: query.into(),
+                    ..Default::default()
+                })))
+                .expect("method outline")
+                .0;
+            assert_eq!(hits.matches.len(), 1);
+            let hit = &hits.matches[0];
+            assert_eq!(hit.symbol, "[Symbol.dispose]");
+            assert_eq!(
+                (hit.kind.as_str(), hit.line, hit.column),
+                ("method", 10, Some(3))
+            );
+            assert_eq!(
+                hit.stable_symbol_id,
+                callers.matches[3].source_stable_symbol_id
+            );
+            targets.push(OutgoingCallsParams {
+                target: hit.target_ref.clone(),
+                ..Default::default()
+            });
+        }
+        for target in targets {
+            let calls = outgoing(target);
+            assert_eq!(calls.len(), 1);
+            let call = &calls[0];
+            assert_eq!(
+                (call.target_symbol.as_str(), call.line, call.column),
+                ("report", 9, 3)
+            );
+            assert_eq!((call.call_line, call.call_column), (Some(11), Some(31)));
+        }
+    });
+}
+
+#[test]
 fn typescript_named_arrows_own_their_nested_calls() {
     let source = concat!(
         "function stop() {}\n",
@@ -6395,26 +6707,28 @@ fn tsx_search_tag_targets_resolve_to_the_component() {
 
 #[test]
 fn python_literals_do_not_borrow_references_from_interpolations() {
-    let source = "passed = 0\ndef report():\n    print(f'{passed} passed')  # passed\n";
+    let source = "passed = 3\ndef report(values):\n    print(f'{passed} passed {values[0]:{passed}.1f}')  # passed\n";
     with_indexed_files(&[("summary.py", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let hits = runtime
             .block_on(
                 server.search_text(Parameters(crate::mcp::types::SearchTextParams {
-                    query: "passed".into(),
+                    query: "passed|1f|0".into(),
+                    pattern_type: Some(crate::mcp::types::SearchPatternType::Regex),
                     ..Default::default()
                 })),
             )
             .expect("search")
             .0;
-        assert_eq!(hits.matches.len(), 4);
+        assert_eq!(hits.matches.len(), 7);
         for hit in hits.matches.iter().filter(|hit| hit.line == 3) {
+            let text = &source.lines().nth(2).expect("format line")[hit.column - 1..];
             for question in [
                 json!({"target": hit.target_ref}),
                 json!({"path":hit.path, "line":hit.line, "column":hit.column}),
             ] {
                 let answers = navigation_answers(server, &question);
-                if hit.column == column_of(source, 3, "passed}") {
+                if text.starts_with("passed}") {
                     assert_eq!(answers[0].1["matches"][0]["line"], 1);
                     continue;
                 }
@@ -6423,7 +6737,11 @@ fn python_literals_do_not_borrow_references_from_interpolations() {
                         answer["target_selection"]["status"], "unresolved",
                         "{tool} {question}"
                     );
-                    assert_eq!(answer["target_selection"]["symbol_query"], "passed");
+                    let expected = text
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .next()
+                        .expect("token");
+                    assert_eq!(answer["target_selection"]["symbol_query"], expected);
                     assert_eq!(answer["matches"], json!([]), "{tool} {question}");
                 }
             }
@@ -7198,6 +7516,93 @@ fn roc_parenthesized_field_is_called_only_in_callee_position() {
 }
 
 #[test]
+fn roc_legacy_applications_belong_to_the_indented_caller_not_the_file() {
+    let pages = r#"interface Pages exposes [blogPost, home, callback] imports []
+blogPost = \model -> model
+home = \model -> model
+callback = \model -> model
+"#;
+    let app = r#"app "server"
+    packages { pf: "https://example.org/web.tar.br" }
+    imports [Pages]
+    provides [main] to pf
+
+main = \req ->
+    when req is
+        Ok post ->
+            Pages.blogPost {
+                post,
+            }
+            |> success
+        Err _ -> Pages.home { posts, }
+        _ -> Pages.home
+
+other = Pages.blogPost
+hold = pass Pages.callback { post, }
+success = \body -> body
+"#;
+    let modern = "module [active, check]\nactive = True\ncheck = || if active { 1 } else { 2 }\n";
+    let files = [
+        ("server.roc", app),
+        ("Pages.roc", pages),
+        ("Modern.roc", modern),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = |path: &str, line| {
+            runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(path.into()),
+                    line: Some(line),
+                    column: Some(1),
+                    ..Default::default()
+                })))
+                .expect("callers")
+                .0
+        };
+        let outgoing = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("server.roc".into()),
+                line: Some(6),
+                column: Some(1),
+                ..Default::default()
+            })))
+            .expect("calls from main")
+            .0;
+        assert_eq!(outgoing.mode, NavigationMode::Precise);
+        assert_eq!(outgoing.matches.len(), 3);
+        for (path, line, name, site) in [
+            ("Pages.roc", 2, "blogPost", 9),
+            ("Pages.roc", 3, "home", 13),
+            ("server.roc", 18, "success", 12),
+        ] {
+            let callers = incoming(path, line);
+            assert_eq!(callers.mode, NavigationMode::Precise);
+            assert_eq!(callers.matches.len(), 1);
+            let caller = &callers.matches[0];
+            assert_eq!((caller.source_symbol.as_str(), caller.line), ("main", 6));
+            let call = outgoing
+                .matches
+                .iter()
+                .find(|hit| hit.target_symbol == name)
+                .expect("outgoing edge");
+            assert_eq!((call.path.as_str(), call.line), (path, line));
+            for edge in [caller, call] {
+                assert_eq!(edge.call_line, Some(site));
+                assert_eq!(edge.call_column, Some(column_of(app, site, name)));
+            }
+        }
+        let passed = incoming("Pages.roc", 4);
+        assert!(passed.matches.is_empty());
+        assert_eq!(passed.mode, NavigationMode::PrecisePartial);
+        assert!(!passed.completeness.complete);
+        let condition = incoming("Modern.roc", 2);
+        assert!(condition.matches.is_empty());
+        assert!(condition.completeness.complete);
+    });
+}
+
+#[test]
 fn roc_record_builders_call_the_combiner_but_exports_and_values_do_not() {
     let result = "src/Pg/Result.roc";
     let app = "examples/query.roc";
@@ -7301,6 +7706,42 @@ fn roc_builder_suffix_calls_map2_without_taking_over_the_type_name() {
         let dot = column_of(source, 2, ".Builder");
         assert_eq!((call.call_line, call.call_column), (Some(2), Some(dot)));
         assert_eq!(call.call_end_column, Some(dot + 1));
+    });
+}
+
+#[test]
+fn nim_forward_declaration_does_not_hide_the_selected_body() {
+    let source = "proc report*(n: int)\nproc emit(n: int) = discard\nproc report*(n: int) =\n  emit(n)\nproc run() = report(1)\n";
+    with_indexed_files(&[("log.nim", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let body = runtime
+            .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                path: Some("log.nim".into()),
+                line: Some(3),
+                column: Some(8),
+                ..Default::default()
+            })))
+            .expect("report body")
+            .0;
+        assert_eq!(body.matches.len(), 1);
+        let call = &body.matches[0];
+        assert_eq!(
+            (call.call_line, call.target_symbol.as_str()),
+            (Some(4), "emit")
+        );
+        for line in [1, 3] {
+            let uses = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some("log.nim".into()),
+                    line: Some(line),
+                    column: Some(6),
+                    ..Default::default()
+                })))
+                .expect("shared callers")
+                .0;
+            assert_eq!(uses.matches.len(), 1);
+            assert_eq!(uses.matches[0].call_line, Some(5));
+        }
     });
 }
 
@@ -7769,6 +8210,81 @@ fn nim_operator_search_targets_keep_their_own_overload() {
             assert_eq!(definitions.len(), 1);
             assert_eq!((definitions[0].line, definitions[0].column), (hit.line, 7));
             assert_eq!(definitions[0].precision.as_deref(), Some("precise"));
+        }
+    });
+}
+
+#[test]
+fn kotlin_binding_prefixes_select_the_local_instead_of_the_enclosing_function() {
+    let source = "fun page(): Int {\n    val items = 1\n    var selected = items\n    // val decoy\n    return selected\n}\nfun caller() = page()\n";
+    with_indexed_files(&[("Page.kt", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (query, line, usage) in [
+            ("val items", 2, 3),
+            ("var selected", 3, 5),
+            ("val decoy", 4, 0),
+        ] {
+            let hit = runtime
+                .block_on(
+                    server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                        query: query.into(),
+                        context_lines: Some(1),
+                        ..Default::default()
+                    })),
+                )
+                .expect("search declaration")
+                .0
+                .matches
+                .remove(0);
+            let answers = navigation_answers(server, &json!({"target": hit.target_ref}));
+            if usage == 0 {
+                assert_eq!(answers[0].1["matches"], json!([]));
+                continue;
+            }
+            for (tool, answer) in &answers[..2] {
+                let row = &answer["matches"][0];
+                assert_eq!(row["line"], line, "{tool} {query}");
+                assert_eq!(row["column"], 9);
+            }
+            let uses = answers[2].1["matches"].as_array().expect("references");
+            assert_eq!(uses.len(), 2);
+            assert_eq!(uses[1]["line"], usage);
+        }
+    });
+}
+
+#[test]
+fn kotlin_literal_matches_are_distinct_from_interpolated_names() {
+    let source =
+        "fun log(value: Int) {\n    println(\"value: $value\")\n    // value\n    /* value */\n}\n";
+    with_indexed_files(&[("Log.kt", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hits = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "value".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("text search")
+            .0;
+        assert_eq!(hits.matches.len(), 5);
+        for hit in hits.matches.iter().filter(|hit| hit.line != 1) {
+            for question in [
+                json!({"target":hit.target_ref}),
+                json!({"path":hit.path, "line":hit.line, "column":hit.column}),
+            ] {
+                let answers = navigation_answers(server, &question);
+                if hit.line != 2 || hit.column == 14 {
+                    for (tool, answer) in answers {
+                        assert_eq!(answer["matches"], json!([]), "{tool}: {question}");
+                        assert_eq!(answer["target_selection"]["status"], "unresolved");
+                    }
+                } else {
+                    assert_eq!(answers[0].1["matches"][0]["line"], 1);
+                    assert_eq!(answers[0].1["matches"][0]["column"], 9);
+                }
+            }
         }
     });
 }
@@ -9072,6 +9588,114 @@ fun create(search: Search) = Screen(search = search)
             calls.matches[0].call_column,
             Some(column_of(source, 3, "(\""))
         );
+    });
+}
+
+#[test]
+fn kotlin_delegate_operators_offer_property_search_without_inventing_calls() {
+    let path = "src/main/kotlin/Preferences.kt";
+    let source = "import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+class Preference<T>(val value: T) : ReadWriteProperty<Any?, T> {
+    override fun getValue(ref: Any?, property: KProperty<*>): T = value
+    override fun setValue(ref: Any?, property: KProperty<*>, value: T) {}
+    fun getValue(key: String) = value
+}
+class Plain {
+    fun setValue(ref: Any?, property: KProperty<*>, value: Int) {}
+}
+fun explicit(pref: Preference<Int>) = pref.getValue(\"key\")
+fun local() {
+    fun getValue() = 1
+    getValue()
+}
+class Other { operator fun getValue(ref: Any?, property: KProperty<*>) = 1 }
+fun direct(other: Other, prop: KProperty<*>) = other.getValue(null, prop)
+val count by Other()
+";
+    let settings = "var enabled: Boolean by Preference(true)\nfun read() = enabled\n";
+    let files = [(path, source), ("src/main/kotlin/Settings.kt", settings)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, name, pivot, sites) in [
+            (4, "getValue", Some("by Preference"), &[][..]),
+            (5, "setValue", Some("by Preference"), &[]),
+            (6, "getValue", None, &[11]),
+            (9, "setValue", None, &[]),
+            (13, "getValue", None, &[14]),
+            (16, "getValue", Some("by Other"), &[17]),
+        ] {
+            let question = json!({
+                "path": path, "line": line, "column": column_of(source, line, name),
+                "include_definition": false,
+            });
+            let answers = navigation_answers(server, &question);
+            let definition = &answers[0].1;
+            assert_eq!(definition["mode"], "precise");
+            assert_eq!(definition["matches"][0]["line"], line);
+            for (tool, answer) in &answers {
+                let field = match *tool {
+                    "find_references" => "line",
+                    "incoming_calls" => "call_line",
+                    _ => continue,
+                };
+                let rows = answer["matches"].as_array().expect("matches");
+                let lines = rows.iter().map(|row| row[field].as_u64().expect("site"));
+                assert_eq!(lines.collect::<Vec<_>>(), sites, "{tool} {line}");
+                assert_eq!(
+                    answer["completeness"]["complete"],
+                    pivot.is_none(),
+                    "{tool} {line}"
+                );
+                if let Some(query) = pivot {
+                    assert_eq!(answer["mode"], "precise_partial");
+                    assert_eq!(answer["next_actions"][0]["arguments"]["query"], query);
+                    if sites.is_empty() {
+                        assert_eq!(answer["zero_hit_reason"], "query_miss");
+                    } else {
+                        assert_eq!(rows[0]["precision"], "precise");
+                    }
+                }
+            }
+            if pivot.is_none() || !sites.is_empty() {
+                continue;
+            }
+            let params = ImpactBundleParams {
+                target: serde_json::from_value(definition["matches"][0]["target_ref"].clone())
+                    .expect("definition target"),
+                ..Default::default()
+            };
+            let impact = runtime
+                .block_on(server.impact_bundle(Parameters(params)))
+                .expect("impact")
+                .0;
+            assert!(!impact.completeness.complete);
+            assert_eq!(impact.references_mode, NavigationMode::PrecisePartial);
+            assert_eq!(impact.incoming_calls_mode, NavigationMode::PrecisePartial);
+            assert!(impact.references.is_empty() && impact.incoming_calls.is_empty());
+            let actions = json!(impact.recovery.next_actions);
+            assert_eq!(actions[0]["tool"], "search_text");
+            let search = serde_json::from_value(actions[0]["arguments"].clone()).expect("search");
+            let found = runtime
+                .block_on(server.search_text(Parameters(search)))
+                .expect("pivot")
+                .0;
+            assert_eq!(found.matches.len(), 1);
+            assert_eq!(found.matches[0].path, files[1].0);
+        }
+        let property = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some(files[1].0.into()),
+                line: Some(1),
+                column: Some(5),
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("delegated property")
+            .0;
+        assert!(property.completeness.complete);
+        assert_eq!(property.matches.len(), 1);
+        assert_eq!(property.matches[0].line, 2);
     });
 }
 

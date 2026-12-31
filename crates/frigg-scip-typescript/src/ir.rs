@@ -46,6 +46,7 @@ words! {
     declare = "declare",
     default = "default",
     global = "global",
+    global_this = "globalThis",
     module = "module",
     element = "Element",
     empty = "",
@@ -495,6 +496,9 @@ stored! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct Unit {
         pub decls: Vec<Decl>,
+        /// Function-valued assignments, parented by the owning declaration. Not
+        /// part of `Decl::members`, which holds a function's parameters.
+        pub function_properties: Box<[u32]>,
         pub types: Vec<Type>,
         pub exprs: Vec<Expr>,
         pub contexts: Vec<Context>,
@@ -574,6 +578,8 @@ stored! {
         pub specifiers: Vec<Box<str>>,
         /// Sorted by name, then source order.
         pub locals: Vec<(Name, Local)>,
+        /// Top-level ambient `var` names, unlike block-scoped `let` and `const`.
+        pub ambient_vars: Vec<Name>,
         /// Sorted by name.
         pub exports: Vec<(Name, Export)>,
         /// `export * from`, by the number of the module specifier.
@@ -638,6 +644,7 @@ impl Default for Unit {
     fn default() -> Self {
         Self {
             decls: vec![Decl::new(DeclKind::Nothing, 0, WORDS.empty, NONE)],
+            function_properties: Box::default(),
             types: vec![Type::Keyword(Keyword::Unknown)],
             exprs: vec![Expr::Unknown],
             contexts: vec![Context::Type(NONE)],
@@ -666,6 +673,7 @@ impl Names {
             is_broken: false,
             specifiers: Vec::new(),
             locals: Vec::new(),
+            ambient_vars: Vec::new(),
             exports: Vec::new(),
             stars: Vec::new(),
             renamed: Vec::new(),
@@ -710,7 +718,7 @@ pub(crate) enum Mention {
     Declaration(u32),
     /// [`Expr::Name`], [`Expr::Member`] or [`Expr::Picked`].
     Value(u32),
-    /// A receiver used only to read a property or invoke a member.
+    /// A read-only receiver or a name used only for a type query.
     Receiver(u32),
     /// The name in a direct `name()` or `receiver.name()` invocation.
     Callee {

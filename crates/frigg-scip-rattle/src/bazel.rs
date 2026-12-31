@@ -24,12 +24,23 @@ fn join(dir: &str, file: &str) -> String {
 
 pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
     let paths: BTreeSet<_> = sources.iter().map(|s| s.path.as_str()).collect();
+    let mut links = BTreeMap::new();
     let mut roots = BTreeMap::new();
     let mut parser = Parser::new(frigg_grammar_python::LANGUAGE.into());
     for Source { path, facts } in sources {
         let Some(Facts::Manifest(text)) = facts else {
             continue;
         };
+        if let Some(link) = path.strip_prefix('\0') {
+            // A document has one module identity. Don't choose between competing links.
+            if link.ends_with(".rt") && text.ends_with(".rt") && paths.contains(text.as_ref()) {
+                links
+                    .entry(text.as_ref())
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(link));
+            }
+            continue;
+        }
         let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
         if file == "MODULE.bazel"
             || !text.contains("rattle_")
@@ -58,6 +69,16 @@ pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
             }
         }
     }
+    let mut workspace = Workspace::default();
+    for (target, link) in links {
+        // Don't reassign a crate root, even if its build variants disagree.
+        if let Some(link) = link
+            && !roots.contains_key(target)
+            && !paths.contains(link)
+        {
+            workspace.source_links.insert(link.into(), target.into());
+        }
+    }
     roots.retain(|_, rule| !rule.name.is_empty());
     let mut labels = BTreeMap::new();
     for (index, rule) in roots.values().enumerate() {
@@ -68,7 +89,6 @@ pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
                 .or_insert(Some(index));
         }
     }
-    let mut workspace = Workspace::default();
     for (root, rule) in &roots {
         let mut base = rule.directory;
         while !base.is_empty() && !paths.contains(join(base, "MODULE.bazel").as_str()) {
@@ -111,7 +131,10 @@ pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
     // earlier child can be claimed as an unrelated loose file.
     for path in paths {
         let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
-        if !matches!(file, "lib.rt" | "main.rt") || roots.contains_key(path) {
+        if path.starts_with('\0')
+            || !matches!(file, "lib.rt" | "main.rt")
+            || roots.contains_key(path)
+        {
             continue;
         }
         let dir = dir

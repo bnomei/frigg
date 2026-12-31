@@ -82,7 +82,7 @@ Select the declaration by path, kind and owner. Prefer its `target_ref` over a b
 - For a broad change use `impact_bundle(target=...)`. In `sections`, distinguish whether the section ran, how trustworthy it is and whether it is complete. An unresolved target can leave every section unrun. Follow each relevant `proof_targets[].action_id` to its `next_actions` entry.
 - For one relationship use the corresponding navigation tool directly. Pass `include_definition=false` to count other references. If `incoming_calls` is empty, check `find_references` for callbacks passed to schedulers and handlers registered elsewhere.
 - Follow an alias and its function separately. An alias can have only test callers while production code calls the function. For interfaces, inspect the implementation selected by the runtime wiring. Compare implementation paths with `list_files` under the package root to separate shipped classes from test doubles.
-- Request `include_test_mentions=true` for exact test mentions in the bundle. Read above the test declaration for skips or expected failures such as `@pytest.mark.xfail`. A mention alone does not show a test exercises the branch or passes.
+- `include_test_mentions=true` finds substrings in test paths. Check whole names with `search_text` and `word=true`. Read the test and its annotations for skipped cases or expected failures such as `@pytest.mark.xfail` before claiming coverage.
 - Check outgoing calls separately. Even after source confirmation, the tool’s `trust=provisional` describes the graph edge.
 
 For structural questions inspect a representative file at a line **and** column first. Validate the query against that example and a nearby counterexample before widening scope. If available, `include_follow_up_structural=true` requests a replayable suggestion. Use text or symbol search for ordinary names.
@@ -93,6 +93,8 @@ Use `read_match` only with a `result_handle` and a row’s `match_id` from the s
 
 In Amp, print the default `read_file` or `read_match` result directly as text. Request `presentation_mode="json"` before accessing `.content`, the path or the line range. Use `presentation_mode="citation"` for numbered lines.
 
+For UTF-8 fixtures where line endings matter, use `read_file` without line bounds. A line window joins lines with LF and omits the last terminator, even when the window covers the whole file.
+
 Before claiming absence or reporting a total:
 
 - Check the repository, language, path filters, ignore rules and literal versus regex mode. If there are no hits, remove one restriction at a time. `scope_excluded_all_candidates` means the filter removed candidates. A runtime-only zero cannot rule out project or support files.
@@ -102,7 +104,7 @@ Before claiming absence or reporting a total:
 
 ## Workspace and freshness
 
-Skip preflight when hits are from the expected checkout and the snapshot is ready. `workspace()` reports state. To open a missing or different repository call `workspace(path=...)` once with its root and use the returned `repository_id` for subsequent calls. Keep its `close_key` if supplied. Call `workspace(close_key=...)` when done with that opening. Other clients keep theirs.
+Skip preflight when hits are from the expected checkout and the snapshot is ready. `workspace()` reports state. For another checkout, call `workspace(path=...)` once and reuse its `repository_id`. Keep any `close_key` in private client state. Close with `workspace(close_key=...)` before a handoff that would lose it. Each stateless open issues a separate key; reopening cannot close an earlier one.
 
 - `snapshot=ready` and `dirty_scope=clean`: use the snapshot immediately on HTTP or stdio.
 - For known edits with a leased watcher debouncing or refreshing, follow `wait_for_refresh`, then recheck. If `can_converge_by_waiting=false`, use live disk for touched paths and the snapshot for untouched ones. `mode_off`, `no_lease`, backoff or a blocked watcher are reasons to avoid waiting. Default stdio often has watching off. Shared HTTP can share a watcher across clients.

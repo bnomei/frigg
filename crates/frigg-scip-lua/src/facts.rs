@@ -75,6 +75,8 @@ stored! {
         /// Method syntax inserts the receiver before the explicit arguments.
         pub is_method: bool,
         pub is_top_level: bool,
+        /// Direct initializer or return without short-circuiting expressions.
+        pub is_direct: bool,
         /// Entity receiving the result, or [`NONE`] if unnamed.
         pub entity: EntityId,
     }
@@ -119,6 +121,10 @@ stored! {
         /// `given or function() end` can share a result list.
         pub types: List,
         pub takes_self: bool,
+        /// Unconditional `function ...` declaration in the module body.
+        pub is_module_declaration: bool,
+        /// Includes bare and conditional returns, which inferred values can omit.
+        pub has_indirect_return: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +249,8 @@ stored! {
         pub(crate) module_returns: u32,
         /// Local function named by the final, unconditional `return`, if any.
         pub(crate) function_export: Option<LocalId>,
+        /// Returned table literal and its unconditional inline `__call` metatable.
+        pub(crate) callable_export: Option<(TableId, TableId)>,
         /// Module table literals paired with the `@type` on their return statement.
         pub(crate) contracts: Vec<(ExprId, TypeId)>,
         pub(crate) tables: Vec<Table>,
@@ -299,6 +307,8 @@ impl Facts {
                 owner: NONE,
                 types: List::default(),
                 takes_self: false,
+                is_module_declaration: false,
+                has_indirect_return: false,
             }],
             meta: NONE,
             ..Self::default()
@@ -308,6 +318,30 @@ impl Facts {
     /// Work units used to scale evaluation and link budgets, not a byte count.
     pub(crate) fn size(&self) -> usize {
         self.exprs.len() + 2 * self.sets.len() + 2 * self.locals.len() + self.functions.len()
+    }
+
+    pub(crate) fn initializer(&self, id: LocalId) -> Option<ExprId> {
+        let local = self.locals[id as usize];
+        let [value] = self.values[local.values.range()] else {
+            return None;
+        };
+        (local.kind == LocalKind::Variable && !local.is_reassigned && local.ty == NONE)
+            .then_some(value)
+    }
+
+    /// A single unconditional result, optionally named by a stable local.
+    pub(crate) fn direct_result(&self, id: FunctionId) -> Option<Expr> {
+        let function = self.functions[id as usize];
+        let [result] = self.returns[function.returns.range()] else {
+            return None;
+        };
+        if function.has_indirect_return {
+            return None;
+        }
+        Some(match self.exprs[result.value as usize] {
+            Expr::Local(local) => self.exprs[self.initializer(local)? as usize],
+            expr => expr,
+        })
     }
 
     /// Only a single direct function assignment qualifies.
@@ -443,6 +477,9 @@ impl Facts {
             })
             && self.returns.iter().all(|returned| expr(returned.value))
             && self.function_export.is_none_or(local)
+            && self.callable_export.is_none_or(|(table, meta)| {
+                is_in(table, self.tables.len()) && is_in(meta, self.tables.len())
+            })
             && self.contracts.iter().all(|&(table, contract)| {
                 matches!(self.exprs.get(table as usize), Some(Expr::Table(_))) && ty(contract)
             })

@@ -66,6 +66,8 @@ pub(crate) enum Dependency {
 pub struct Workspace {
     pub(crate) packages: Vec<Package>,
     pub(crate) targets: Vec<Target>,
+    /// Logical module paths pointing to existing repository sources, not extra documents.
+    pub source_links: BTreeMap<String, String>,
     /// Rust's extern prelude and package-wide dependencies. Standalone build
     /// rules expose only their explicit edges.
     pub(crate) implicit_rust_deps: bool,

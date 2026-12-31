@@ -206,6 +206,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 let owner = suffix.as_ref().unwrap_or(ty);
                 // The first `${` represents one call for the entire literal, not one per value.
                 let quote = match first {
+                    // Legacy templates contain expressions, but don't dispatch modern string hooks.
+                    _ if inner.text(self.text).starts_with("\"\"\"") => None,
                     Some(start) if !inner.has_error() => {
                         let at = (start, start + 2);
                         self.apply(owner, Use::Interpolation { at, values });

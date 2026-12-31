@@ -12,7 +12,7 @@ use crate::checker::{At, Checker, Doubt, Meant, Sym};
 use crate::consumers;
 use crate::facts::prune;
 use crate::ir::{
-    Binding, DeclKind, Expr, FileIr, Meaning, Mention, NONE, Type, WORDS, flags, some,
+    Binding, DeclKind, Expr, FileIr, Local, Meaning, Mention, NONE, Type, WORDS, flags, some,
 };
 use crate::lower::read_file;
 use crate::members::Lookup;
@@ -62,6 +62,8 @@ pub(crate) fn resolve(
         out,
         locals: FxHashMap::default(),
         forwarded: FxHashMap::default(),
+        escaped_imports: FxHashSet::default(),
+        assigned_functions: FxHashSet::default(),
     };
     resolver.run();
 }
@@ -76,6 +78,10 @@ struct Resolver<'r, 'v, 'p, 'w> {
     locals: FxHashMap<At, u32>,
     /// Source property and callback, if proven, for each returned destructuring binding.
     forwarded: FxHashMap<At, Option<(At, At)>>,
+    /// An imported function can be modified through any of its import names.
+    escaped_imports: FxHashSet<At>,
+    /// Local assignments already reached in source order.
+    assigned_functions: FxHashSet<At>,
 }
 
 /// A factory call, optionally followed by one returned binding (`t.inner`).
@@ -131,6 +137,20 @@ impl Resolver<'_, '_, '_, '_> {
                 Mention::ObjectKey(decl) => self.object_key(span, at(self, decl)),
                 Mention::Value(expr) | Mention::Callee { expr, .. } => {
                     let value = at(self, expr);
+                    if matches!(mention.what, Mention::Value(_))
+                        && let Expr::Name { binding, .. } = self.checker.expr_node(value)
+                        && binding.local == NONE
+                        && matches!(
+                            file.modules[mention.module as usize]
+                                .names
+                                .locals_of(binding.name),
+                            [(_, Local::Import { .. })]
+                        )
+                        && let Some(owner) = self.single_name(value)
+                        && !self.checker.unit(owner.unit).function_properties.is_empty()
+                    {
+                        self.escaped_imports.insert(owner);
+                    }
                     if let Expr::Picked { source, name, .. } = *self.checker.expr_node(value)
                         && matches!(self.checker.expr_node(value.to(source)), Expr::Call { .. })
                     {
@@ -202,7 +222,14 @@ impl Resolver<'_, '_, '_, '_> {
             let at = |this: &Self, index| at_of(this, mention.module, mention.unit, index);
             self.checker.doubt.set(Doubt::None);
             match mention.what {
-                Mention::Declaration(_) | Mention::ObjectKey(_) => {}
+                Mention::Declaration(index) => {
+                    let at = at(self, index);
+                    let decl = self.checker.decl(at);
+                    if decl.kind == DeclKind::Function && decl.has(flags::STATIC) {
+                        self.assigned_functions.insert(at);
+                    }
+                }
+                Mention::ObjectKey(_) => {}
                 Mention::Block(_) => {}
                 Mention::Value(expr) | Mention::Receiver(expr) => {
                     self.value(span, at(self, expr), false)
@@ -772,8 +799,16 @@ impl Resolver<'_, '_, '_, '_> {
                 self.meant(span, meant, Meaning::VALUE);
             }
             Expr::Member { object, name, .. } => {
-                let object = self.checker.type_of(at.to(*object));
-                self.member(span, object, *name, unproven_call);
+                let object = at.to(*object);
+                if let Some(key) = self.checker.global_var(object, *name) {
+                    return self.out.refer(span, key);
+                }
+                let ty = self.checker.type_of(object);
+                if let Some(property) = self.function_property(object, ty, *name) {
+                    self.decls(span, &[property]);
+                } else {
+                    self.member(span, ty, *name, unproven_call);
+                }
             }
             Expr::Picked { source, name, .. } => {
                 let source = self.checker.type_of(at.to(*source));
@@ -781,6 +816,31 @@ impl Resolver<'_, '_, '_, '_> {
             }
             _ => self.out.open(span),
         }
+    }
+
+    /// A function type alone is not proof: `alias`, a parameter typed `typeof f`,
+    /// or a conditional can share it. Require the original declaration itself.
+    fn function_property(&mut self, receiver: At, ty: Ty, name: Name) -> Option<At> {
+        let Data::Function(functions, _) = self.checker.types.data(ty) else {
+            return None;
+        };
+        let [function] = **functions else {
+            return None;
+        };
+        let properties = &self.checker.unit(function.unit).function_properties;
+        if properties.is_empty() || !self.checker.spend(properties.len()) {
+            return None;
+        }
+        let owner = self.single_name(receiver)?;
+        if owner.unit != function.unit || self.escaped_imports.contains(&owner) {
+            return None;
+        }
+        properties.iter().map(|&index| owner.to(index)).find(|&at| {
+            let property = self.checker.decl(at);
+            property.parent == owner.index
+                && property.name == name
+                && (!self.checker.is_own(at) || self.assigned_functions.contains(&at))
+        })
     }
 
     fn named_local(&self, at: At) -> Option<At> {
@@ -836,7 +896,10 @@ impl Resolver<'_, '_, '_, '_> {
         let Expr::Call { callee, .. } = *self.checker.expr_node(call) else {
             return None;
         };
-        let callee = call.to(callee);
+        self.single_name(call.to(callee))
+    }
+
+    fn single_name(&mut self, callee: At) -> Option<At> {
         let Expr::Name { binding, .. } = self.checker.expr_node(callee) else {
             return None;
         };

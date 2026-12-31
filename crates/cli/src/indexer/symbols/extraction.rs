@@ -222,6 +222,8 @@ fn collect_symbols_from_tree(
         }
         return Ok(());
     }
+    let legacy_roc = language == SymbolLanguage::Roc
+        && crate::languages::legacy_roc_header(tree.root_node(), source);
     let readers = symbol_readers(language, path)?;
     let mut python_bindings = HashMap::new();
     for node in tree.root_node().descendants() {
@@ -264,7 +266,11 @@ fn collect_symbols_from_tree(
                     *binding = (rank, kind, node);
                 }
             } else {
-                push(kind, name, source_span(node));
+                let mut span = source_span(node);
+                if legacy_roc && node.kind() == "value_declaration" {
+                    crate::languages::extend_roc_lambda(source, &name, &mut span);
+                }
+                push(kind, name, span);
             }
         }
     }

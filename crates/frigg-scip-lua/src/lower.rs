@@ -7,8 +7,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::annotations::{AllNotes, Notes, read_notes};
 use crate::facts::{
     Call, Entity, EntityId, EntityKind, Expr, ExprId, Facts, Function, FunctionId, GLOBALS, List,
-    Local, LocalId, LocalKind, Module, NONE, Name, PLAIN, Returned, Set, SetKind, Table, Type,
-    TypeId, UNKNOWN,
+    Local, LocalId, LocalKind, Module, NONE, Name, PLAIN, Returned, Set, SetKind, Table, TableId,
+    Type, TypeId, UNKNOWN,
 };
 use crate::syntax::{Kind, NodeExt, Span, parse};
 
@@ -72,6 +72,8 @@ pub(crate) struct Lower<'a> {
     entities: FxHashMap<(EntityId, Name, EntityKind), u32>,
     /// Locals derived from the module name supplied to `require`.
     own_names: FxHashSet<LocalId>,
+    /// Inline metatables installed by unconditional module statements.
+    call_metatables: FxHashMap<LocalId, TableId>,
     assigned: Vec<(LocalId, ExprId)>,
     returned: Vec<(FunctionId, Returned)>,
     function: FunctionId,
@@ -95,6 +97,7 @@ pub(crate) fn lower(text: &str, budget: &Budget) -> Option<(Facts, Places)> {
         label_count: 0,
         entities: FxHashMap::default(),
         own_names: FxHashSet::default(),
+        call_metatables: FxHashMap::default(),
         assigned: Vec::new(),
         returned: Vec::new(),
         function: 0,
@@ -275,6 +278,20 @@ impl<'a> Lower<'a> {
                 length: self.facts.values.len() as u32 - start,
             };
         }
+        if self.facts.module_returns == 1
+            && !self.facts.has_environment
+            && self.label_count == 0 // A jump could bypass the installation.
+            && let Some(id) = self.facts.function_export
+            && let Some(&meta) = self.call_metatables.get(&id)
+        {
+            let local = self.facts.locals[id as usize];
+            if !local.is_reassigned
+                && let [value] = self.facts.values[local.values.range()]
+                && let Expr::Table(table) = self.facts.exprs[value as usize]
+            {
+                self.facts.callable_export = Some((table, meta));
+            }
+        }
         self.facts.function_export = self
             .facts
             .function_export
@@ -302,6 +319,7 @@ impl<'a> Lower<'a> {
         self.returned.sort_by_key(|(function, _)| *function);
         let mut returned = self.returned.iter().peekable();
         for (id, function) in (0..).zip(&mut self.facts.functions) {
+            function.is_module_declaration &= self.label_count == 0;
             let start = self.facts.returns.len() as u32;
             while let Some((_, value)) = returned.next_if(|(other, _)| *other == id) {
                 self.facts.returns.push(*value);
@@ -501,7 +519,29 @@ impl<'a> Lower<'a> {
             Kind::FunctionDeclaration => self.function_declaration(node),
             Kind::ImplicitDeclaration => {}
             Kind::Call => {
-                self.expr(node);
+                let id = self.expr(node);
+                // Value inference also sees conditional calls and drops scalar alternatives.
+                // Require a literal installer and function before trusting its result for calls.
+                if self.scopes.len() == 1
+                    && !node.has_error()
+                    && let Expr::Call(call) = self.facts.exprs[id as usize]
+                    && let Expr::Global(name) = self.facts.exprs[call.callee as usize]
+                    && self.facts.text(name) == "setmetatable"
+                    && let [base, meta] = self.facts.values[call.arguments.range()]
+                    && let Expr::Local(local) = self.facts.exprs[base as usize]
+                    && let Expr::Table(table) = self.facts.exprs[meta as usize]
+                    && let Some(args) = node.part(Kind::Arguments)
+                    && let Some(literal) = args.parts().nth(1)
+                    && literal.k() == Kind::Table
+                {
+                    let mut fields = literal.parts();
+                    if let (Some(field), None) = (fields.next(), fields.next())
+                        && let Some(value) = field.child_by_field_name("value")
+                        && value.k() == Kind::FunctionDefinition
+                    {
+                        self.call_metatables.insert(local, table);
+                    }
+                }
             }
             Kind::Do => self.body(node),
             Kind::While => {
@@ -642,6 +682,7 @@ impl<'a> Lower<'a> {
                         arguments,
                         is_method: false,
                         is_top_level: self.function == 0,
+                        is_direct: false,
                         entity: NONE,
                     }));
                 }
@@ -674,7 +715,17 @@ impl<'a> Lower<'a> {
         if self.function == 0 {
             self.facts.module_returns += 1;
         }
-        let Some(list) = node.part(Kind::ExpressionList) else {
+        let list = node.part(Kind::ExpressionList);
+        let body_depth = self.function_scope + if self.function == 0 { 1 } else { 2 };
+        self.facts.functions[self.function as usize].has_indirect_return |= self.scopes.len()
+            != body_depth
+            || node.has_error()
+            || !matches!(
+                list.and_then(|list| list.parts().next())
+                    .map(|part| part.k()),
+                Some(Kind::Identifier | Kind::Call)
+            );
+        let Some(list) = list else {
             return;
         };
         let notes = self.notes.take(node, self.text);
@@ -883,6 +934,7 @@ impl<'a> Lower<'a> {
             arguments,
             is_method: false,
             is_top_level: self.function == 0,
+            is_direct: false,
             entity: NONE,
         }))
     }
@@ -1255,10 +1307,18 @@ impl<'a> Lower<'a> {
         let names_first = crate::project::CLASS_FACTORIES.contains(&constructor)
             || matches!(self.facts.exprs[callee as usize], Expr::Global(_))
                 && matches!(constructor, "setmetatable" | "assert");
+        // `and` lowers to its right-hand value. Do not mistake a conditional
+        // initializer or metatable argument for definite factory evidence.
+        let mut is_direct = purpose.name != NONE
+            && (purpose.owner == NONE || self.scopes.len() == 1)
+            && !node.has_error()
+            && node.parent().is_some_and(|p| p.k() == Kind::ExpressionList)
+            && matches!(name.k(), Kind::Identifier | Kind::DotIndex);
         let mut arguments = Vec::new();
         if let Some(list) = node.child_by_field_name("arguments") {
             let mut parts = list.parts().peekable();
             while let Some(part) = parts.next() {
+                is_direct &= matches!(part.k(), Kind::Identifier | Kind::Table | Kind::String);
                 // LuaLS `items[i]?.field` splits into ERROR(items[i]) and `?.field`.
                 // Visit only an intact receiver and keep one unknown argument.
                 if part.is_error()
@@ -1309,6 +1369,7 @@ impl<'a> Lower<'a> {
             arguments,
             is_method,
             is_top_level: self.function == 0,
+            is_direct,
             entity,
         }))
     }
@@ -1468,6 +1529,10 @@ impl<'a> Lower<'a> {
             owner: purpose.owner,
             types,
             takes_self: is_method,
+            is_module_declaration: self.scopes.len() == 1
+                && node.k() == Kind::FunctionDeclaration
+                && !node.has_error(),
+            has_indirect_return: false,
         });
         let value = self.add_expr(Expr::Function(id));
         let around = std::mem::replace(&mut self.around, entity);

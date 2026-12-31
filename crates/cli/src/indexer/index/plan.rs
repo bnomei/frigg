@@ -1,6 +1,6 @@
 //! Plans snapshot reuse, path changes and semantic refreshes before index execution.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::domain::{FriggError, FriggResult};
@@ -331,6 +331,7 @@ pub struct IndexPlan {
     pub mode: IndexMode,
     pub previous_snapshot_id: Option<String>,
     pub current_manifest: Vec<FileDigest>,
+    pub(crate) symlinks: Vec<PathBuf>,
     pub manifest_diff: ManifestDiff,
     pub changed_paths: Vec<String>,
     pub deleted_paths: Vec<String>,
@@ -371,6 +372,7 @@ pub(super) fn build_index_plan(
     previous_snapshot_id: Option<String>,
     had_previous_manifest: bool,
     current_manifest: Vec<FileDigest>,
+    symlinks: Vec<PathBuf>,
     diagnostics: IndexDiagnostics,
     manifest_diff: ManifestDiff,
     storage: Option<&dyn SemanticIndexStorage>,
@@ -411,6 +413,7 @@ pub(super) fn build_index_plan(
         mode,
         previous_snapshot_id,
         current_manifest,
+        symlinks,
         manifest_diff,
         changed_paths,
         deleted_paths,
@@ -553,6 +556,7 @@ pub(crate) fn build_index_plan_for_tests(
         previous_snapshot_id,
         previous_manifest.is_some(),
         current_manifest,
+        manifest_output.symlinks,
         diagnostics,
         manifest_diff,
         semantic_storage,

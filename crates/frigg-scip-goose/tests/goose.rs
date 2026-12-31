@@ -455,6 +455,34 @@ fn main() {
 }
 
 #[test]
+fn a_literal_keeps_the_type_arguments_of_its_alias() {
+    check(&[
+        (
+            "counts.goose",
+            "namespace counts;
+struct Box<T> { value‹=value›: T }
+type Counter‹=Counter› = Box<i32>;
+fn visit‹=generic›<S, H>(fresh: S) { H(); }
+fn visit‹=counter›<H>(counter: Counter&) { H(); }
+",
+        ),
+        (
+            "main.goose",
+            "import counts;
+fn main() {
+    var empty = counts::Counter‹Counter› { .. };
+    counts::visit‹counter›(empty) { print(0); };
+    var one = counts::Counter { value‹value›: 1 };
+    counts::visit‹counter›(one) { print(1); };
+    var other = counts::Box { value: true };
+    counts::visit‹generic›(other) { print(2); };
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn passing_a_project_overload_set_references_only_visible_functions() {
     check(&[
         (

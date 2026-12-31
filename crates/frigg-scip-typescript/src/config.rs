@@ -686,13 +686,13 @@ impl<'p> Resolver<'p> {
         })
     }
 
-    /// Nearest configuration that includes this file.
-    pub(crate) fn config_of(&self, path: &str) -> Option<u32> {
+    /// Nearest configuration and whether inclusion is proven rather than a fallback.
+    pub(crate) fn config_of(&self, path: &str) -> (Option<u32>, bool) {
         let mut nearest = None;
         for directory in around(directory_of(path)) {
             for name in ["tsconfig.json", "jsconfig.json"] {
                 if !self.budget.spend(directory.len() / 16 + 1) {
-                    return None;
+                    return (None, false);
                 }
                 let config = if directory.is_empty() {
                     self.configs_by_path.get(name)
@@ -703,12 +703,13 @@ impl<'p> Resolver<'p> {
                     continue;
                 };
                 if let Some(found) = self.including(*config, path) {
-                    return Some(found);
+                    let own = &self.configs[found as usize];
+                    return (Some(found), !own.is_damaged && !own.is_incomplete);
                 }
                 nearest.get_or_insert(*config);
             }
         }
-        nearest
+        (nearest, false)
     }
 
     /// Search the configuration and its referenced projects for a file's owner.

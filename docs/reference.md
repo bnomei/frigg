@@ -499,9 +499,9 @@ and row-bound `proof_targets`. `execution` distinguishes `included`, `omitted_by
 `not_run_target_unresolved`; it is not truncation or an exact zero. `trust` is independently
 `resolved_target`, `exact_literal_text`, or `navigation { mode }`. `proof_targets[].action_id`
 selects the exact canonical `next_actions[]` replay for that section row. `include_test_mentions=true`
-searches for literal mentions in test directories and test files. A zero count applies only to
-those paths. For inline Rust tests in other files, check callers or use `search_text` with
-`word=true`. Use `outgoing_calls` separately to see what the selected symbol calls.
+searches test directories and test files for literal substrings. For example, `ByApp` also
+matches `ByAppName`. Use `search_text` with `word=true` to check whole names or to find inline
+tests in other files. Use `outgoing_calls` separately to see what the selected symbol calls.
 
 Use `impact_bundle` when you already know the symbol and need its references, callers, and implementations in one response:
 
@@ -713,7 +713,11 @@ Useful SCIP starting points:
 
 Use `rattle` or `rt` to filter `.rt` files. `search_symbol` accepts qualified names such as `ledger::Book::post`. Navigation follows program modules, imports, aliases and local scopes. Across crates, Frigg reads literal `rattle_library` and `rattle_binary` targets and local dependency labels from `BUILD.bazel` or `BUILD`. It never runs Bazel. Computed dependencies and ambiguous imports can leave a name unresolved.
 
-Use `inspect_syntax_tree` to see the boundary between a contract and executable code. For example, `search_structural` with `language: "rattle"` and `(contract_clause body: (proof_block) @condition)` finds the proof blocks of contracts. `(prove_statement) @proof` finds inline proofs. `(call_expression) @call` finds program calls without treating proof text as calls. Use `search_text` to search inside proofs. Frigg neither checks proofs nor indexes standalone AnTT symbols.
+If a module is a symlink, Frigg resolves its children relative to the link and indexes the source once. The link and its target must both pass the repository’s filters, and the target must be an indexed `.rt` file inside the repository.
+
+`find_references` includes direct parameter reads in `requires`, `ensures`, `total_if`, `panics_only_if`, `canceled` and `always io`. A binding in the function body can shadow the parameter without taking ownership of those reads. When a proof introduces a scope Frigg cannot resolve, the parameter’s references can be partial. Use `search_text` to check the proof. Frigg neither checks proofs nor indexes standalone AnTT symbols.
+
+Use `inspect_syntax_tree` to see the boundary between a contract and executable code. For example, `search_structural` with `language: "rattle"` and `(contract_clause body: (proof_block) @condition)` finds the proof blocks of contracts. `(prove_statement) @proof` finds inline proofs. `(call_expression) @call` finds program calls without treating proof text as calls.
 
 The [Rattle grammar](../crates/grammars/rattle/UPSTREAM) extends the MIT-licensed Rust grammar with rules based on the [Rattle language documentation and examples](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56).
 

@@ -11,7 +11,7 @@ use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::Engine;
-use crate::facts::{Branch, Injection, Routine, is_certain, name_of};
+use crate::facts::{Branch, Injection, Routine, RoutineKind, is_certain, name_of};
 use crate::lower::{Lower, alternatives, count_of_all, is_value_name, literal, routine_kind};
 use crate::syntax::{Kind, NodeExt};
 use crate::types::{Decl, Id, MAX_INJECTS, Meaning, Nominal, Ty};
@@ -132,6 +132,136 @@ impl Engine<'_, '_> {
             }
         }
         Some(captures)
+    }
+
+    /// A parameterless local template can only expand inside its declaring proc.
+    /// Require standalone calls and rule out rebinding anywhere in that proc's body,
+    /// including inside the expansion itself. Unrelated local lets are harmless.
+    pub(crate) fn parameter_captures(
+        &mut self,
+        node: Node<'_>,
+        decl: &Decl,
+    ) -> Option<FxHashMap<Name, (Id, Ty)>> {
+        let scope = node.parent()?;
+        let owner = scope.parent()?;
+        let file = self.file?;
+        let routine = decl.routine()?;
+        let named = node.field("name")?;
+        if owner.k() != Kind::Proc
+            || owner.parent()?.k() != Kind::Source
+            || !self.budget().spend(8 * owner.descendants().len())
+            || owner.field("body") != Some(scope)
+            || owner.has_error()
+            || owner.part(Kind::Pragmas).is_some()
+            || named.k() != Kind::Identifier
+            || node.field("rewrite_pattern").is_some()
+            || decl.is_generic
+            || routine.is_vast
+            || file.is_incomplete
+            || file.home != self.path
+            || !file.friends.is_empty()
+        {
+            return None;
+        }
+        let target = self.candidates(decl.name, true);
+        if target.is_open
+            || target.is_behind
+            || !matches!(target.all.as_slice(), [(_, only)] if only.id == decl.id)
+        {
+            return None;
+        }
+        let (_, outer) = self.item(owner.field("name")?)?;
+        let mut captures = FxHashMap::default();
+        for param in &outer.routine()?.parameters {
+            let found = self.candidates(param.name, false);
+            if let [(_, value)] = found.all.as_slice()
+                && value.id == param.id
+                && found.maybe.is_empty()
+                && routine.injects.binary_search(&param.name).is_err()
+            {
+                captures.insert(param.name, (param.id, self.value_type(value)));
+            }
+        }
+        let mut called = false;
+        for part in scope.descendants() {
+            if captures.is_empty() || self.budget().is_spent() {
+                return None;
+            }
+            if part == node || part == named {
+                continue;
+            }
+            let name = match part.k() {
+                Kind::Identifier | Kind::Operator => self.name_in(part),
+                Kind::Bracket => Name::of("[]"),
+                Kind::Statements if part != scope && part.parent()? != node => {
+                    // No nested routine, compile-time branch or block argument.
+                    match part.parent()?.k() {
+                        Kind::If
+                        | Kind::ElifBranch
+                        | Kind::ElseBranch
+                        | Kind::OfBranch
+                        | Kind::While => continue,
+                        _ => return None,
+                    }
+                }
+                Kind::Assignment if part.field("left")?.k() != Kind::Identifier => return None,
+                Kind::Call
+                    if !matches!(part.field("function")?.k(), Kind::Identifier | Kind::Dot) =>
+                {
+                    return None;
+                }
+                Kind::Pragmas if part.parent()? == node && part.parts().count() == 1 => continue,
+                Kind::Pragmas
+                | Kind::Import
+                | Kind::ImportFrom
+                | Kind::Include
+                | Kind::TypeSection
+                | Kind::Bind
+                | Kind::Mixin
+                | Kind::Quoted
+                | Kind::CodedString
+                | Kind::Curly
+                | Kind::DotGeneric => return None,
+                kind if routine_kind(kind).is_some() => return None,
+                _ => continue,
+            };
+            if name == decl.name {
+                let call = part.parent()?;
+                if part.start_byte() < node.end_byte()
+                    || call.k() != Kind::Call
+                    || call.field("function") != Some(part)
+                    || call.part(Kind::Arguments)?.parts().next().is_some()
+                    || call.parent()?.k() != Kind::Statements
+                {
+                    return None;
+                }
+                called = true;
+                continue;
+            }
+            // A declaration anywhere, even in just one branch or using another
+            // spelling, disqualifies that parameter but not its siblings.
+            if !is_value_name(part) {
+                captures.remove(&name);
+            }
+            // Even a bare name can invoke a template. Trust only bundled operator
+            // templates (e.g. string indexing), not macros such as `=>`.
+            let is_call = part.field_name() == Some("function")
+                || part.field_name() == Some("right") && part.parent()?.k() == Kind::Dot;
+            let found = self.candidates(name, true);
+            if found.is_open
+                || is_call && (found.is_late || found.is_behind || found.all.is_empty())
+                || found.all.iter().any(|(_, other)| {
+                    other.routine().is_some_and(|routine| match routine.kind {
+                        RoutineKind::Macro => true,
+                        RoutineKind::Template => !other.is_library || part.k() == Kind::Identifier,
+                        _ => false,
+                    })
+                })
+            {
+                return None;
+            }
+        }
+        called.then_some(captures)
     }
 
     /// A second substitution might see a different binding or none at all.

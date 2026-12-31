@@ -259,6 +259,15 @@ fn symbols_typescript_extracts_definition_metadata() -> FriggResult<()> {
         "expected TypeScript const binding symbol"
     );
 
+    let bindings = extract_symbols_from_source(
+        SymbolLanguage::TypeScript,
+        path,
+        "declare var version: string;\nexport declare let active: boolean;\nlet local = 1;\n",
+    )?;
+    assert!(find_symbol(&bindings, SymbolKind::Variable, "version", 1).is_some());
+    assert!(find_symbol(&bindings, SymbolKind::Variable, "active", 2).is_some());
+    assert!(bindings.iter().all(|symbol| symbol.name != "local"));
+
     let tsx_symbols = extract_symbols_from_source(
         SymbolLanguage::TypeScript,
         Path::new("fixtures/component.tsx"),
@@ -596,6 +605,8 @@ fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
         [
             (1, SymbolKind::Module, "shop.cart"),
             (2, SymbolKind::Struct, "Line"),
+            (2, SymbolKind::Field, "sku"),
+            (2, SymbolKind::Field, "qty"),
             (3, SymbolKind::Enum, "Status"),
             (3, SymbolKind::EnumCase, "Open"),
             (3, SymbolKind::EnumCase, "Paid"),

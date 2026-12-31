@@ -140,6 +140,7 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub module: Option<Name>,
     pub text: &'t str,
     is_app: bool,
+    pub is_legacy: bool,
     /// App-defined types keyed by their platform names.
     required: FxHashMap<Name, Ty>,
     pub table: Table,
@@ -194,6 +195,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             module: None,
             text,
             is_app: false,
+            is_legacy: false,
             required: FxHashMap::default(),
             table: Table::default(),
             place: Place::default(),
@@ -317,6 +319,107 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 _ => self.alone(node),
             }
         }
+        if self.is_legacy && self.text.contains('!') {
+            self.legacy_bang_calls(root);
+        }
+    }
+
+    /// Legacy `f! arg` awaits a call to `f`. Recovery can split off the argument,
+    /// or even parse `f! arg \x ->` as a pattern inside a broken `when`.
+    fn legacy_bang_calls(&mut self, root: Node<'t>) {
+        if !self
+            .budget
+            .spend(self.own.len() + self.defined.len() + self.said.len())
+        {
+            return;
+        }
+        // Require a same-file lambda. Its recovered value node may end at the
+        // first parameter, before the comma or arrow on the declaration line.
+        let mut lambdas = FxHashSet::default();
+        for (&key, own) in &self.own {
+            let Some(value) = own.value.filter(|value| value.start_position().column == 0) else {
+                continue;
+            };
+            if let Some(annotation) = own.annotation {
+                let result = annotation
+                    .part(Kind::FunctionType)
+                    .and_then(|ty| ty.parts().last())
+                    .and_then(|ty| ty.part(Kind::ConcreteType));
+                if !result.is_some_and(|ty| matches!(ty.text(self.text), "Task" | "Task.Task")) {
+                    continue;
+                }
+            }
+            let line = self.text[value.start_byte()..]
+                .lines()
+                .next()
+                .unwrap_or_default();
+            if let Some((_, body)) = line.split_once('=')
+                && body.trim_start().starts_with('\\')
+                && body.contains("->")
+            {
+                lambdas.insert(key);
+            }
+        }
+        if lambdas.is_empty() {
+            return;
+        }
+        let literal: FxHashSet<_> = self
+            .defined
+            .iter()
+            .filter_map(|defined| self.text.get(crate::range(defined.at)))
+            .filter(|name| name.ends_with('!'))
+            .collect();
+        let mut calls = FxHashMap::default();
+        let mut start = 0;
+        let mut seen = FxHashSet::default();
+        for node in root.descendants() {
+            if !self.budget.spend(1) {
+                return;
+            }
+            if node.k() == Kind::Value && node.start_position().column == 0 {
+                start = node.start_byte();
+                seen.clear();
+            }
+            if node.k() != Kind::Identifier {
+                continue;
+            }
+            let written = node.text(self.text);
+            let Some(name) = written.strip_suffix('!') else {
+                continue;
+            };
+            if literal.contains(written) || !legacy_application(node, self.text) {
+                continue;
+            }
+            // An earlier occurrence in this declaration could be a parameter or
+            // local binding lost during recovery. Do not bypass that shadow.
+            let prefix = &self.text[start..node.start_byte()];
+            if !self.budget.spend(1 + prefix.len() / 8) {
+                return;
+            }
+            seen.extend(words(prefix).map(|(_, word)| word));
+            start = node.end_byte();
+            let question = Question::Value {
+                file: self.file,
+                around: None,
+                name: Name::of(name),
+            };
+            if !seen.contains(name)
+                && let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
+                    self.view.ask(question)
+                && lambdas.contains(&key)
+            {
+                calls.insert(at(node), Mention::Refer(Id::Key(key)));
+            }
+        }
+        // Preserve every existing resolution, including a literal `f!` binding.
+        for (at, mention) in &mut self.said {
+            if let Some(call) = calls.remove(at)
+                && *mention == Mention::Open
+            {
+                *mention = call;
+            }
+        }
+        self.said.extend(calls);
     }
 
     /// Collect top-level and nested declarations in source order.
@@ -1316,6 +1419,42 @@ impl Scope for Reader<'_, '_, '_> {
             _ => None,
         }
     }
+}
+
+fn legacy_application(node: Node<'_>, text: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let before = text[..node.start_byte()].trim_end();
+    let variable = parent.k() == Kind::Variable && parent.byte_range() == node.byte_range();
+    if before.ends_with("|>") {
+        return variable;
+    }
+    let assigned = before
+        .strip_suffix('=')
+        .is_some_and(|left| !left.ends_with(['=', '!', '<', '>', ':']));
+    if !(assigned || variable && before.ends_with("->")) {
+        return false;
+    }
+    if !variable {
+        let branch = parent
+            .parent()
+            .filter(|branch| branch.k() == Kind::MatchBranch);
+        let error = branch.and_then(|branch| branch.part(Kind::Error));
+        if parent.k() != Kind::NamePattern
+            || !error.is_some_and(|error| error.text(text).contains('\\'))
+        {
+            return false;
+        }
+    }
+    let after = &text[node.end_byte()..];
+    let arg = after.trim_start_matches([' ', '\t']);
+    if !after.starts_with([' ', '\t'])
+        || matches!(arg.split_whitespace().next(), Some("is" | "then" | "else"))
+    {
+        return false;
+    }
+    arg.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '(' | '[' | '{' | '"' | '\\'))
 }
 
 fn value_kind(value: &Value, is_member: bool) -> SymbolKind {

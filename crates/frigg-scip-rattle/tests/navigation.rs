@@ -14,6 +14,33 @@ fn references<'a>(index: &'a Run, path: &str, line: u32) -> Vec<&'a str> {
 }
 
 #[test]
+fn format_width_captures_link_only_the_identifier_after_padding_flags() {
+    let source = r#"fn fill(sink: Sink) {
+        for width in [8] {
+            println!("{:<width$} {:*>width$} {:é^width$} {:0width$} {:+0width$}", 1, 2, 3, 4, 5);
+            write!(sink, "{:>width$} {:-^width$.1} {:#0width$x}", 6, 7, 8);
+        }
+    }"#;
+    let files = Texts::from([("fill.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let hits = &index.documents["fill.rt"].occurrences;
+    let width = hits
+        .iter()
+        .find(|hit| hit.is_definition && hit.place.start_line == 1)
+        .expect("loop variable");
+    let lines: Vec<_> = source.lines().collect();
+    let uses = hits
+        .iter()
+        .filter(|hit| !hit.is_definition && hit.symbol == width.symbol)
+        .map(|hit| {
+            let p = hit.place;
+            &lines[p.start_line as usize][p.start_column as usize..p.end_column as usize]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(uses, ["width"; 8]);
+}
+
+#[test]
 fn contracts_and_ghost_imports_do_not_call_program_functions() {
     assert_eq!(Rattle.role("src/tally.rt"), Some(Role::Source));
     assert_eq!(Rattle.role("src/tally.rs"), None);
@@ -33,12 +60,15 @@ fn contracts_and_ghost_imports_do_not_call_program_functions() {
         ("src/counter.rt".into(), "pub struct Counter; pub fn tick() {} impl Counter { pub fn clear(&self) ensures { True } {} }".into()),
     ]);
     let index = run(&Rattle, &files, None);
-    for line in [2, 4, 6] {
+    for line in [2, 6] {
         assert!(references(&index, "src/lib.rt", line).is_empty());
     }
     let tick = "frigg rattle root . lib/counter/tick().";
     let calls = references(&index, "src/lib.rt", 7);
     assert_eq!(calls.first(), Some(&tick));
+    // `c` is visible in `tick(c)` but neither proof application is a program call.
+    assert!(calls[1].starts_with("local "));
+    assert_eq!(references(&index, "src/lib.rt", 4), [calls[1]]);
     assert_eq!(
         calls.last(),
         Some(&"frigg rattle root . lib/counter/impl#[Counter]clear().")
@@ -50,6 +80,133 @@ fn contracts_and_ghost_imports_do_not_call_program_functions() {
     );
     assert_eq!(references(&index, "src/lib.rt", 9), [tick]);
     check::broken_code(&Rattle, &files, 60);
+}
+
+#[test]
+fn contract_parameters_precede_body_shadowing() {
+    let source = "fn pick_counted(pass: &mut Codegen<'_>, run: Run, untagged: Option<u32>)
+    requires { run.lowest + run.count < 2 ^ 31 }
+    ensures { Adds pass.old pass.new (spec.PickCounted (run_from run) (to_maybe untagged)) }
+{
+    let Some(untagged) = untagged else { return };
+    pass.load_word(Rdx, untagged as u64);
+}";
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let doc = &index.documents["lib.rt"];
+    let positions = |name: &str| {
+        doc.declarations
+            .iter()
+            .filter(|decl| decl.name == name)
+            .map(|decl| {
+                doc.occurrences
+                    .iter()
+                    .filter(|hit| hit.symbol == decl.symbol)
+                    .map(|hit| (hit.place.start_line + 1, hit.place.start_column + 1))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        positions("untagged"),
+        [vec![(1, 51), (3, 81), (5, 26)], vec![(5, 14), (6, 25)]]
+    );
+    assert_eq!(positions("run"), [vec![(1, 41), (2, 16), (2, 29), (3, 66)]]);
+    assert_eq!(positions("pass"), [vec![(1, 17), (3, 20), (3, 29), (6, 5)]]);
+    assert_eq!(references(&index, "lib.rt", 2).len(), 4);
+}
+
+#[test]
+fn conditional_contracts_read_arguments_without_borrowing_proof_names() {
+    let source = "struct Buffer;
+impl Buffer {
+    async fn take(&mut self, index: usize, io: usize)
+        panics_only_if { length self.old ≤ index }
+        total_if { index < 10 }
+        canceled { self.new ≡ self.old }
+        always io { length io.log ≤ index }
+    { (self, index, io); }
+}";
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let body = references(&index, "lib.rt", 7);
+    assert_eq!(body.len(), 3);
+    assert_eq!(references(&index, "lib.rt", 3), body[..2]);
+    assert_eq!(references(&index, "lib.rt", 4), [body[1]]);
+    assert_eq!(references(&index, "lib.rt", 5), [body[0], body[0]]);
+    assert_eq!(references(&index, "lib.rt", 6), [body[1]]);
+}
+
+#[test]
+fn clause_labels_projections_binders_and_comments_are_not_parameter_reads() {
+    let source = r#"fn keep(x: u8, y: u8)
+    requires x { specs.x x.x x-model x' x? x+y-- x y
+                 {- x {- y -} -} "x y" }
+    ensures { All (λ x. x + y) x × (∀ x, { x }) }
+    ensures { result ≡ specs.larger x y }
+    spec { λ x. x y }
+    ensures { record { x = y; y = x } }
+    ensures { All (λ «x». x + y) «x» }
+{ (x, y); }"#;
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let body = references(&index, "lib.rt", 8);
+    assert_eq!(body.len(), 2);
+    assert_eq!(references(&index, "lib.rt", 1), [body[0]]);
+    assert!(references(&index, "lib.rt", 2).is_empty());
+    assert_eq!(references(&index, "lib.rt", 3), [body[1], body[0]]);
+    assert_eq!(references(&index, "lib.rt", 4), body);
+    assert!(references(&index, "lib.rt", 5).is_empty());
+    for line in [6, 7] {
+        assert_eq!(references(&index, "lib.rt", line), [body[1], body[0]]);
+    }
+}
+
+#[test]
+fn possible_contract_reads_stay_open_without_proof_scope_or_a_unique_parameter() {
+    let source = "fn pick(x: u8, y: u8)
+    requires { let value = x in value < y }
+    ensures { elim result [ Some value ↦ y ≡ value | None ↦ x ≡ 0 ] }
+{ x + y; }
+fn duplicate(x: u8, x: u8)
+    requires { x < 9 }
+    ensures { All (λ n. x < n) result }
+{}
+fn ghost_collision(x: u8) ghost x: { ℕ }
+    requires { x < 9 }
+{}";
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let (x, y) = ("frigg open rattle . x.", "frigg open rattle . y.");
+    assert_eq!(references(&index, "lib.rt", 1), [x, y]);
+    assert_eq!(references(&index, "lib.rt", 2), [y, x]);
+    for line in [5, 6, 9] {
+        assert_eq!(references(&index, "lib.rt", line), [x]);
+    }
+}
+
+#[test]
+fn receivers_and_closure_arguments_have_their_own_contract_scope() {
+    let source = "struct S;
+impl S {
+    fn pick(&self, x: u8)
+        requires* { IsReady self.now x }
+    {
+        let next = |x: u8|
+            ensures { result ≡ x }
+        { x };
+        (self, x);
+    }
+}";
+    let files = Texts::from([("lib.rt".into(), source.into())]);
+    let index = run(&Rattle, &files, None);
+    let outer = references(&index, "lib.rt", 8);
+    let inner = references(&index, "lib.rt", 7);
+    assert_eq!(outer.len(), 2);
+    assert_eq!(inner.len(), 1);
+    assert_ne!(outer[1], inner[0]);
+    assert_eq!(references(&index, "lib.rt", 3), outer);
+    assert_eq!(references(&index, "lib.rt", 6), inner);
 }
 
 #[test]
@@ -155,6 +312,61 @@ fn only_explicit_local_bazel_edges_connect_crates() {
     let separate = run(&Rattle, &files, Some(&linked));
     assert!(references(&separate, path, 1)[0].starts_with(OPEN_PREFIX));
     assert_eq!(separate.documents, run(&Rattle, &files, None).documents);
+}
+
+#[test]
+fn a_linked_module_finds_only_its_declared_children_beside_the_link() {
+    let build = "resolve/BUILD.bazel";
+    let module = "resolve/src/collect.rt";
+    let source = "shared/collector.rt";
+    let child = "resolve/src/collect/blocks.rt";
+    let loose = "resolve/src/collect/loose.rt";
+    let calls = "use syntax::Body;\nfn read(b: &Body) { b.items(); }";
+    let mut files = Texts::from([
+        (
+            "syntax/BUILD.bazel".into(),
+            "rattle_library(name = 'syntax')".into(),
+        ),
+        (
+            "syntax/src/lib.rt".into(),
+            "pub struct Body; impl Body { pub fn items(&self) {} }".into(),
+        ),
+        (
+            build.into(),
+            "rattle_library(name = 'resolve', deps = ['//syntax'])".into(),
+        ),
+        ("resolve/src/lib.rt".into(), "mod collect;".into()),
+        (source.into(), "pub(crate) mod blocks;".into()),
+        (child.into(), calls.into()),
+        (loose.into(), calls.into()),
+    ]);
+    let open = "frigg open rattle . items.";
+    let missing = run(&Rattle, &files, None);
+    assert_eq!(references(&missing, child, 1).last(), Some(&open));
+
+    let link = frigg_scip_rattle::source_link(module);
+    files.insert(link.clone(), source.into());
+    let linked = run(&Rattle, &files, Some(&missing));
+    assert_eq!(
+        references(&linked, child, 1).last(),
+        Some(&"frigg rattle syntax . lib/impl#[Body]items().")
+    );
+    assert_eq!(references(&linked, loose, 1).last(), Some(&open));
+    assert!(linked.documents.contains_key(source) && !linked.documents.contains_key(module));
+    assert_eq!(linked.documents, run(&Rattle, &files, None).documents);
+
+    files.remove(&link);
+    let unlinked = run(&Rattle, &files, Some(&linked));
+    assert_eq!(unlinked.documents, missing.documents);
+
+    files.insert(link, source.into());
+    files.insert(
+        build.into(),
+        "rattle_library(name = 'resolve', deps = dynamic())".into(),
+    );
+    let computed = run(&Rattle, &files, Some(&linked));
+    assert_eq!(references(&computed, child, 1).last(), Some(&open));
+    assert_eq!(computed.documents, run(&Rattle, &files, None).documents);
 }
 
 #[test]

@@ -598,8 +598,7 @@ pub struct ImpactBundleParams {
     /// Force include implementations even when kind is not trait/interface.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_implementations: Option<bool>,
-    /// Include exact literal mentions in test directories and colocated test files. Omit or pass `false`
-    /// to keep test evidence out of the impact bundle.
+    /// Include literal substrings in test directories and colocated test files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_test_mentions: Option<bool>,
     /// Response detail profile. Omit to default to `compact`.
@@ -632,7 +631,7 @@ impl JsonSchema for ImpactBundleParams {
                 "include_test_mentions": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Search test directories and test files for literal mentions. Inline tests in other files are outside this scope."
+                    "description": "Search test directories and test files for literal substrings. Excludes inline tests in other files."
                 },
                 "response_mode": response_mode
             },

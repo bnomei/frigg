@@ -393,6 +393,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         previous_snapshot_id.clone(),
         previous_manifest.is_some(),
         current_manifest,
+        manifest_output.symlinks,
         diagnostics,
         manifest_diff,
         semantic_storage,

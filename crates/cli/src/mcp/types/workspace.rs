@@ -781,14 +781,14 @@ pub struct ReadFileParams {
     pub end_line: Option<usize>,
     /// Number of lines to return from `start_line`.
     pub line_count: Option<usize>,
-    /// Use `text` for source bytes only, `json` for metadata and content fields, or `citation`
-    /// for `LINE|content` text prefixes suitable for user-facing line citations.
+    /// Use `text` for plain text, `json` for metadata and content, or `citation` for `LINE|content`.
+    /// Omit all line bounds to preserve original line endings in text or JSON.
     pub presentation_mode: Option<ReadPresentationMode>,
     /// Include context-efficiency metadata; requires `presentation_mode=json`.
     pub include_context_efficiency: Option<bool>,
 }
 
-/// Response from `read_file` with selected bytes and optional context-efficiency metadata.
+/// Live source text with optional context-efficiency metadata.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReadFileResponse {
     pub repository_id: String,
@@ -799,6 +799,7 @@ pub struct ReadFileResponse {
     /// Last 1-based line of the returned window when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_line: Option<usize>,
+    /// File size for a whole read, or UTF-8 size of the normalized window for a range.
     pub bytes: usize,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -816,8 +817,8 @@ pub struct ReadMatchParams {
     /// Lines after the match (default 10, maximum 32). Use `read_file` for a wider window.
     #[schemars(range(max = crate::mcp::explorer::MAX_CONTEXT_LINES))]
     pub after: Option<usize>,
-    /// Use `text` for source bytes only, `json` for metadata and content fields, or `citation`
-    /// for `LINE|content` text prefixes suitable for user-facing line citations.
+    /// Use `text` for plain text, `json` for metadata and content, or `citation` for `LINE|content`.
+    /// Windows join lines with LF and omit the last line's terminator in every mode.
     pub presentation_mode: Option<ReadPresentationMode>,
     /// Include context-efficiency metadata; requires `presentation_mode=json`.
     pub include_context_efficiency: Option<bool>,

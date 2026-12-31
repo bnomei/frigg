@@ -48,8 +48,8 @@ use std::hash::Hash;
 
 pub use budget::Budget;
 pub use document::{
-    Declaration, Definition, Document, Guess, IMPLICIT_BLOCK_PARAMETER, Occurrence, Place,
-    SymbolKind, Target, Writer,
+    Declaration, Definition, Document, Guess, IMPLICIT_BLOCK_PARAMETER, IMPLICIT_CALL_SUFFIX,
+    Occurrence, Place, SymbolKind, Target, Writer,
 };
 pub use state::{File, Summary, update, version};
 pub use stored::{In, Mixer, Name, Out, Stored, Written};

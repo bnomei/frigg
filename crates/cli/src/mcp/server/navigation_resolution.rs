@@ -374,6 +374,20 @@ impl FriggMcpServer {
             .or_else(|| after.strip_prefix("?."))
         {
             name
+        } else if language == SymbolLanguage::Kotlin
+            && !before.ends_with(identifier)
+            && let Some(rest) = after
+                .strip_prefix("val")
+                .or_else(|| after.strip_prefix("var"))
+            && rest.starts_with(char::is_whitespace)
+        {
+            // The first identifier in `val Type.property` is a receiver, not a binding.
+            let binding = rest.trim_start();
+            let end = binding.find(|c| !identifier(c)).unwrap_or(binding.len());
+            if binding[end..].trim_start().starts_with(['.', '<', '?']) {
+                return None;
+            }
+            binding
         } else if language == SymbolLanguage::Java
             && !before.ends_with(identifier)
             && let Some(rest) = after.strip_prefix("new")
@@ -1933,77 +1947,59 @@ impl FriggMcpServer {
             ));
         }
 
-        let mut candidates: Vec<(usize, usize, String, String, usize, usize, String)> = Vec::new();
+        let mut files = BTreeMap::new();
         for corpus in corpora {
             let requested_path = Self::requested_location_path_for_corpus(corpus, raw_path);
             let Some(symbol_indices) = corpus.symbols_by_relative_path.get(&requested_path) else {
                 continue;
             };
-            for symbol_index in symbol_indices {
-                let symbol = &corpus.symbols[*symbol_index];
-                let symbol_path = Self::relative_display_path(&corpus.root, &symbol.path);
-                if symbol.line > line {
-                    break;
-                }
-                if let Some(column) = column
-                    && symbol.line == line
-                    && symbol.span.start_column > column
-                {
-                    break;
-                }
-
-                let line_distance = line.saturating_sub(symbol.line);
-                let column_distance = if line_distance == 0 {
-                    column
-                        .map(|value| value.saturating_sub(symbol.span.start_column))
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                candidates.push((
-                    line_distance,
-                    column_distance,
-                    corpus.repository_id.clone(),
-                    symbol_path,
-                    symbol.line,
-                    symbol.span.start_column,
-                    symbol.stable_id.to_string(),
-                ));
+            let end = symbol_indices.partition_point(|&index| {
+                let symbol = &corpus.symbols[index];
+                (symbol.line, symbol.span.start_column) <= (line, column.unwrap_or(usize::MAX))
+            });
+            if end > 0 {
+                files.insert(
+                    corpus.repository_id.as_str(),
+                    (corpus, &symbol_indices[..end]),
+                );
             }
         }
 
-        let candidate_repository_ids = candidates
-            .iter()
-            .map(|candidate| candidate.2.as_str())
-            .collect::<BTreeSet<_>>();
-        if repository_id_hint.is_none() && candidate_repository_ids.len() > 1 {
+        if repository_id_hint.is_none() && files.len() > 1 {
             return Err(Self::invalid_params(
                 "location path is ambiguous across adopted repositories; pass repository_id",
                 Some(json!({
                     "path": raw_path,
                     "line": line,
                     "column": column,
-                    "repository_ids": candidate_repository_ids
-                        .into_iter()
-                        .collect::<Vec<_>>(),
+                    "repository_ids": files.keys().collect::<Vec<_>>(),
                 })),
             ));
         }
 
-        candidates.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then(left.1.cmp(&right.1))
-                .then(left.2.cmp(&right.2))
-                .then(left.3.cmp(&right.3))
-                .then(right.4.cmp(&left.4))
-                .then(right.5.cmp(&left.5))
-                .then(left.6.cmp(&right.6))
-        });
-
-        candidates
-            .first()
-            .map(|candidate| candidate.6.clone())
+        files
+            .into_values()
+            .next()
+            .and_then(|(corpus, indices)| {
+                let symbols = indices.iter().map(|&i| (i, &corpus.symbols[i]));
+                // Match copied text targets: a finished sibling never owns the cursor.
+                // Only a line-only hint can use the nearest preceding declaration.
+                let index = match column {
+                    Some(column) => Self::unique_symbol_at(symbols, line, column)?,
+                    None => {
+                        symbols
+                            .max_by_key(|(_, symbol)| {
+                                (
+                                    symbol.line,
+                                    symbol.span.start_column,
+                                    std::cmp::Reverse(symbol.stable_id),
+                                )
+                            })?
+                            .0
+                    }
+                };
+                Some(corpus.symbols[index].stable_id.to_string())
+            })
             .ok_or_else(|| {
                 Self::symbol_not_found(
                     corpora,
@@ -2152,7 +2148,24 @@ impl FriggMcpServer {
             let data = if is_blood_manifest_path(&absolute_path) {
                 Self::identifier_token_around_offset(&line_source, offset)
             } else if language == Some(SymbolLanguage::Roc) {
-                Self::roc_import_at(&line_source, offset).map(str::to_owned)
+                Self::roc_import_at(&line_source, offset)
+                    .or_else(|| {
+                        // Recovery can omit `write!` in `File.write! arg`. Neither `write`
+                        // nor the enclosing lambda is a binding for that qualified call.
+                        let (left, right) = line_source.split_at_checked(offset)?;
+                        let ident = |c: char| c == '_' || c.is_alphanumeric();
+                        let before = left.trim_end_matches(ident);
+                        let after = right.trim_start_matches(ident);
+                        if !before.ends_with('.')
+                            || !after.starts_with('!')
+                            || after.starts_with("!=")
+                        {
+                            return None;
+                        }
+                        let end = line_source.len() - after.len();
+                        (end > before.len()).then(|| &line_source[before.len()..=end])
+                    })
+                    .map(str::to_owned)
             } else if language == Some(SymbolLanguage::Kotlin) {
                 Self::kotlin_equality_at(&line_source, column).map(|(_, op)| op.to_owned())
             } else {
@@ -2289,7 +2302,16 @@ impl FriggMcpServer {
                     scoped_selection,
                 });
             }
-            let Some(token) = Self::identifier_token_around_offset(&line_source, offset) else {
+            // A punctuation cursor before a Blood interpolation belongs to the
+            // enclosing expression. The `$` itself has its own precise lookup.
+            let mut text = line_source.as_str();
+            if language == Some(SymbolLanguage::Blood)
+                && let Some(next) = text.get(offset..)?.find('$')
+                && next > 0
+            {
+                text = &text[..offset + next];
+            }
+            let Some(token) = Self::identifier_token_around_offset(text, offset) else {
                 continue;
             };
             if !token.is_empty() {

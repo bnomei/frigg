@@ -628,6 +628,28 @@ impl<'v, 'p> Checker<'v, 'p> {
         &self.own.modules[module as usize].names
     }
 
+    /// Only a direct, unbound `globalThis`. Even a binding resolved as Outside
+    /// could be a shadowing import, so check the unpruned lexical scope.
+    pub(crate) fn global_var(&self, object: At, name: Name) -> Option<Key> {
+        let Expr::Name { binding, .. } = self.expr_node(object) else {
+            return None;
+        };
+        if binding.name != WORDS.global_this
+            || binding.local != NONE
+            || binding.within != NONE
+            || self.units[object.unit as usize].module != Home::Own(0)
+            || self.own_names(0).is_broken
+            || !self.own_names(0).locals_of(binding.name).is_empty()
+        {
+            return None;
+        }
+        let module = self.own_module_key(0)?;
+        match self.view.ask(Question::GlobalVar { module, name })? {
+            Answer::GlobalVar(key) => Some(key),
+            _ => None,
+        }
+    }
+
     fn top_name(&mut self, home: Home, name: Name, meaning: Meaning) -> Meant {
         let ask = |this: &mut Self, module: Key| {
             let answer = this.view.ask(Question::Top {

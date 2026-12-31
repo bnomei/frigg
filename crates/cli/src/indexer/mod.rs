@@ -209,6 +209,9 @@ pub struct ManifestBuildOutput {
     /// Unix time in nanoseconds. Each entry has the hash that its file had at this time or later.
     pub files_checked_at_ns: Option<u64>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
+    /// Unfollowed Rattle module links, never part of the saved manifest.
+    #[serde(skip)]
+    pub(crate) symlinks: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +219,8 @@ pub struct ManifestBuildOutput {
 pub struct ManifestMetadataBuildOutput {
     pub entries: Vec<FileMetadataDigest>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
+    #[serde(skip)]
+    pub(crate) symlinks: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

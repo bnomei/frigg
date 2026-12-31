@@ -11,6 +11,9 @@ use crate::{Budget, Language, Name, Role, open_symbol};
 /// SCIP metadata marker for a binding with no written declaration, not a shared target.
 pub const IMPLICIT_BLOCK_PARAMETER: &str = "frigg implicit . . block_parameter:";
 
+/// Metadata on the callee span, not a lexical reference to the invoked method.
+pub const IMPLICIT_CALL_SUFFIX: &str = "dispatch:";
+
 /// One indexed file. All symbol numbers index this document's `symbols` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
@@ -159,6 +162,7 @@ pub struct Writer<'a, L> {
     numbers: FxHashMap<Target, u32>,
     open: FxHashMap<&'a str, u32>,
     outside: FxHashMap<&'a str, u32>,
+    implicit_calls: FxHashMap<Key, u32>,
     implicit_block_parameter: Option<u32>,
     /// External package and optional member, distinct from unqualified outside names.
     packages: FxHashMap<(Name, Option<Name>), u32>,
@@ -192,6 +196,7 @@ impl<'a, L: Language> Writer<'a, L> {
             numbers: FxHashMap::default(),
             open: FxHashMap::default(),
             outside: FxHashMap::default(),
+            implicit_calls: FxHashMap::default(),
             implicit_block_parameter: None,
             packages: FxHashMap::default(),
             left: (64 << 10) + text.len() * 64,
@@ -229,6 +234,23 @@ impl<'a, L: Language> Writer<'a, L> {
             return self.open(at);
         }
         if let Some(symbol) = self.symbol(target.into()) {
+            self.add(at, symbol, false);
+        }
+    }
+
+    /// Record a proven dispatch alongside the callable value's own reference.
+    pub fn implicit_call(&mut self, at: Range<usize>, target: Key) {
+        if !self.is_certain() {
+            return;
+        }
+        let symbol = self.implicit_calls.get(&target).copied().or_else(|| {
+            let mut name = self.symbols.text(target)?;
+            name.push_str(IMPLICIT_CALL_SUFFIX);
+            let symbol = self.push(name)?;
+            self.implicit_calls.insert(target, symbol);
+            Some(symbol)
+        });
+        if let Some(symbol) = symbol {
             self.add(at, symbol, false);
         }
     }
@@ -320,10 +342,17 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// Annotate the start of an existing open name without adding a navigable reference.
-    pub fn open_candidate(&mut self, at: usize, target: Key) {
-        if self.is_certain()
-            && let Some(target) = self.symbols.text(target)
+    /// Annotate a possible binding without adding a navigable reference.
+    pub fn open_candidate(&mut self, at: usize, target: impl Into<Target>) {
+        if !self.is_certain() {
+            return;
+        }
+        let target = match target.into() {
+            Target::Symbol(key) => self.symbols.text(key),
+            // Match the file-qualified ID used by the reader. Local numbers repeat across files.
+            Target::Local(number) => Some(format!("local {}:local {number}", self.out.path)),
+        };
+        if let Some(target) = target
             && let Some(symbol) = self.push(crate::open_candidate_symbol(L::NAME, &target))
         {
             self.add(at..at, symbol, false);

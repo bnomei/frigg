@@ -559,7 +559,7 @@ impl<'u> Pruner<'u> {
         }
     }
 
-    fn finish(self, texts: &[&str]) -> (UnitFacts, Vec<u32>) {
+    fn finish(self, texts: &[&str]) -> (UnitFacts, Vec<u32>, Vec<u32>) {
         fn all<T>(new: Vec<Option<T>>, nothing: Vec<T>) -> Vec<T> {
             // IDs are allocated before the corresponding entries are populated.
             let mut all = Vec::with_capacity(new.len().max(1));
@@ -583,13 +583,25 @@ impl<'u> Pruner<'u> {
             texts: texts.collect(),
             unit: Unit {
                 decls: all(self.new_decls, nothing.decls),
+                function_properties: self
+                    .unit
+                    .function_properties
+                    .iter()
+                    .filter_map(|old| {
+                        self.decls
+                            .numbers
+                            .get(*old as usize)
+                            .copied()
+                            .filter(|n| *n != NONE)
+                    })
+                    .collect(),
                 types: all(self.new_types, nothing.types),
                 exprs: all(self.new_exprs, nothing.exprs),
                 contexts: all(self.new_contexts, nothing.contexts),
                 flows: all(self.new_flows, nothing.flows),
             },
         };
-        (facts, order)
+        (facts, order, self.decls.numbers)
     }
 }
 
@@ -676,9 +688,8 @@ impl<'u, 'a> ModulePruner<'u, 'a> {
         let mut units = Vec::new();
         let mut orders = Vec::with_capacity(self.units.len());
         for (unit, texts) in self.units.into_iter().zip(&self.module.texts) {
-            orders.push(unit.map(|mut unit| {
-                let in_facts = std::mem::take(&mut unit.decls.numbers);
-                let (facts, in_file) = unit.finish(texts);
+            orders.push(unit.map(|unit| {
+                let (facts, in_file, in_facts) = unit.finish(texts);
                 units.push(facts);
                 Order {
                     unit: units.len() as u32 - 1,

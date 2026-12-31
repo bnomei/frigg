@@ -38,6 +38,7 @@ pub(crate) fn system_time_to_unix_nanos(system_time: SystemTime) -> Option<u64> 
 #[derive(Debug)]
 pub(crate) struct LiveFiles {
     pub entries: Arc<Vec<FileMetadataDigest>>,
+    pub symlinks: Vec<PathBuf>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
     /// Per-entry states from a live walk, absent for lists supplied by the indexer.
     pub states: Option<Vec<Option<FileState>>>,
@@ -76,6 +77,7 @@ impl LiveFiles {
         });
         Some(Arc::new(Self {
             entries: Arc::new(entries.collect()),
+            symlinks: plan.symlinks.clone(),
             diagnostics: plan.diagnostics.entries.clone(),
             states: None,
             listed_at: Moment::now(),
@@ -196,6 +198,7 @@ fn walk_live_files(root: &Path, include_hidden: bool) -> FriggResult<Arc<LiveFil
         ManifestBuilder::default().build_metadata_with_states(root, include_hidden)?;
     Ok(Arc::new(LiveFiles {
         entries: Arc::new(output.entries),
+        symlinks: output.symlinks,
         diagnostics: output.diagnostics,
         states: Some(states),
         listed_at,
@@ -1362,6 +1365,7 @@ mod tests {
                 listed_at: Moment(0),
                 listed_at_seconds: 0,
                 entries: Arc::clone(&live_entries),
+                symlinks: Vec::new(),
                 diagnostics: vec![ManifestBuildDiagnostic {
                     path: Some(workspace_root.join("generated/unreadable.rs")),
                     kind: ManifestDiagnosticKind::Read,
@@ -1384,6 +1388,7 @@ mod tests {
                     listed_at: Moment(0),
                     listed_at_seconds: 0,
                     entries: Arc::clone(&live_entries),
+                    symlinks: Vec::new(),
                     diagnostics: vec![ManifestBuildDiagnostic {
                         path: Some(workspace_root.join("src/lib.rs")),
                         kind: ManifestDiagnosticKind::Read,
@@ -1404,6 +1409,7 @@ mod tests {
                     listed_at: Moment(0),
                     listed_at_seconds: 0,
                     entries: Arc::clone(&live_entries),
+                    symlinks: Vec::new(),
                     diagnostics: vec![ManifestBuildDiagnostic {
                         path: None,
                         kind: ManifestDiagnosticKind::Walk,

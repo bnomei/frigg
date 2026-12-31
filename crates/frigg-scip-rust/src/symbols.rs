@@ -270,6 +270,11 @@ pub(crate) fn write_links(
             of_type: of_type.and_then(|def| ids.def_key(def)),
         };
         out.define(range(*span), symbol, what);
+        if let Target::Local(number) = target
+            && links.incomplete_locals.contains(number)
+        {
+            out.open_candidate(span.start as usize, symbol);
+        }
     }
     for (span, target) in &links.references {
         match ids.symbol(*target) {

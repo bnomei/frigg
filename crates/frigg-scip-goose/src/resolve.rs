@@ -612,17 +612,21 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     }
 
     fn type_name(&mut self, node: Node<'a>, arguments: &[Type]) -> Type {
+        self.type_and_arity(node, arguments).0
+    }
+
+    fn type_and_arity(&mut self, node: Node<'a>, arguments: &[Type]) -> (Type, usize) {
         let (name, within, is_alone) = self.within(node);
         let text = self.text(name);
         if is_alone {
             if let Some(local) = self.scopes.type_parameter(text) {
                 let (number, ty) = (local.number, local.ty.clone());
                 self.say(name, Some(Target::Local(number)));
-                return ty;
+                return (ty, 0);
             }
             if self.is_hidden(text) {
                 self.open(name);
-                return Type::Unknown;
+                return (Type::Unknown, 0);
             }
         }
         let question = Question::Type {
@@ -633,15 +637,15 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         match self.view.ask(question) {
             Some(Answer::Type(info)) => {
                 self.link(name, info.key, info.is_outside);
-                info.ty.with(arguments)
+                (info.ty.with(arguments), info.parameters as usize)
             }
             Some(_) => {
                 self.open(name);
-                Type::Unknown
+                (Type::Unknown, 0)
             }
             None => {
                 self.nothing(name, &[Space::Types], within);
-                Type::Unknown
+                (Type::Unknown, 0)
             }
         }
     }
@@ -1221,20 +1225,17 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     fn structure(&mut self, node: Node<'a>) -> Type {
         let types = self.all_types(entries(node, "type_arguments"));
         let name = node.child_by_field_name("name");
-        let mut ty = name.map_or(Type::Unknown, |name| self.type_name(name, &types));
+        let (mut ty, arity) =
+            name.map_or((Type::Unknown, 0), |name| self.type_and_arity(name, &types));
         if let Some(variant) = node.child_by_field_name("variant") {
             ty = self.variant(&ty, variant);
         }
         let Some(body) = node.child_by_field_name("body") else {
             return ty;
         };
-        let count = match &ty {
-            Type::Named(named) => named.arguments.len(),
-            Type::Variant(variant) => variant.of.arguments.len(),
-            _ => 0,
-        };
-        let mut found = if types.is_empty() {
-            vec![Type::Unknown; count]
+        // Infer only parameters of the written name. An alias already fixes its target's arguments.
+        let mut found = if types.is_empty() && ty != Type::Unknown {
+            vec![Type::Unknown; arity]
         } else {
             Vec::new()
         };
@@ -1242,7 +1243,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         if found.is_empty() {
             return ty;
         }
-        // Infer generic arguments from the field initializers.
         match ty {
             Type::Named(mut named) => {
                 named.arguments = found.into();

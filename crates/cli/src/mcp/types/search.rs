@@ -54,7 +54,7 @@ pub struct ExploreLineWindow {
     pub end_line: usize,
 }
 
-/// Bounded source excerpt returned by explore zoom or match windows.
+/// Zoom and match windows join lines with LF and omit the last line's terminator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExploreWindow {
     pub start_line: usize,

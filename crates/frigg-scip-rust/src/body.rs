@@ -1,5 +1,7 @@
 //! Name resolution in Rust bodies, including pattern bindings and macro expansions.
 
+mod contracts;
+
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -28,6 +30,9 @@ pub(crate) struct Text<'t> {
 #[derive(Debug, Default)]
 pub(crate) struct Links {
     pub links: Vec<(Span, Target)>,
+    /// Rattle argument reads, which never participate in Rust path resolution.
+    pub contract_reads: Vec<(Span, Target)>,
+    pub incomplete_locals: FxHashSet<u32>,
     /// Declaration spans indexed by local ID.
     pub locals: Vec<Span>,
     /// Repeated macro substitutions of one span share a local ID.
@@ -218,6 +223,11 @@ impl<'b, 'p> Body<'b, 'p> {
             return;
         };
         let mut parameters = parameters.iter().cloned();
+        // Rattle contracts can refer to the written receiver just like any argument.
+        let receiver = |name: Option<Node<'_>>| {
+            name.filter(|_| contracts::has_clauses(node))
+                .map_or(Span::NONE, |name| s.origin.span(name.place()))
+        };
         if let Some(list) = node.field(Field::Parameters) {
             let mut removal = Removal::KEPT;
             for part in list.parts() {
@@ -238,7 +248,8 @@ impl<'b, 'p> Body<'b, 'p> {
                 match part.k() {
                     Kind::SelfParameter => {
                         let ty = parameters.next().unwrap_or(Ty::Unknown);
-                        self.add_variable(Name::SELF, Span::NONE, ty);
+                        let span = receiver(part.part(Kind::SelfValue));
+                        self.add_variable(Name::SELF, span, ty);
                     }
                     Kind::Parameter => {
                         let ty = parameters.next().unwrap_or(Ty::Unknown);
@@ -248,7 +259,7 @@ impl<'b, 'p> Body<'b, 'p> {
                         }
                         if let Some(pattern) = part.field(Field::Pattern) {
                             if *has_receiver && pattern.k() == Kind::SelfValue {
-                                self.add_variable(Name::SELF, Span::NONE, ty);
+                                self.add_variable(Name::SELF, receiver(Some(pattern)), ty);
                             } else {
                                 self.bind(s, pattern, &ty);
                             }
@@ -258,6 +269,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 }
             }
         }
+        self.contracts(s, node, 0);
         let mut result = result.clone();
         if let ItemData::Function { is_async: true, .. } = self.view.item(id).data
             && let Ty::Impl(bounds) = &result
@@ -462,7 +474,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 Found::One(variable) => {
                     let (number, ty) = (variable.number, variable.ty.clone());
                     self.behind = variable.behind.clone();
-                    if only.name != Name::SELF {
+                    if only.name != Name::SELF || !self.out.locals[number as usize].is_none() {
                         self.out.add(only.span, Target::Local(number));
                     }
                     return ty;
@@ -836,6 +848,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 block.map_or(Ty::Unknown, |block| self.block(s, block, expected))
             }
             Kind::AsyncBlock => {
+                self.contracts(s, node, self.variables.len());
                 let result = self.infer.fresh();
                 let outer = std::mem::replace(&mut self.result, result.clone());
                 if let Some(block) = node.part(Kind::Block) {
@@ -1832,6 +1845,7 @@ impl<'b, 'p> Body<'b, 'p> {
         for (pattern, ty) in patterns {
             self.bind(s, pattern, &ty);
         }
+        self.contracts(s, node, start);
         let is_async = node.has_token("async");
         let result = match node.field(Field::ReturnType) {
             Some(result) => self.read_type(s, result),

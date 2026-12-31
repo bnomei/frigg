@@ -63,7 +63,7 @@ impl ManifestBuilder {
             )));
         }
 
-        let (paths, _diagnostics) = walk_manifest_files(root, self.follow_symlinks, false, Ok);
+        let (paths, _, _) = walk_manifest_files(root, self.follow_symlinks, false, Ok);
         let mut out = paths
             .into_par_iter()
             .map(|path| hash_manifest_path(root, path))
@@ -85,7 +85,8 @@ impl ManifestBuilder {
         }
 
         let started_at_ns = system_time_to_unix_nanos(SystemTime::now());
-        let (paths, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, false, Ok);
+        let (paths, mut diagnostics, symlinks) =
+            walk_manifest_files(root, self.follow_symlinks, false, Ok);
         let mut entries = Vec::new();
         for result in paths
             .into_par_iter()
@@ -105,6 +106,7 @@ impl ManifestBuilder {
             entries,
             files_checked_at_ns: started_at_ns,
             diagnostics,
+            symlinks,
         })
     }
 
@@ -159,7 +161,7 @@ impl ManifestBuilder {
                 message: err.to_string(),
             }),
         };
-        let (mut entries, mut diagnostics) =
+        let (mut entries, mut diagnostics, symlinks) =
             walk_manifest_files(root, self.follow_symlinks, include_hidden, read);
         entries.par_sort_by(|(left, _), (right, _)| file_metadata_digest_order(left, right));
         entries.dedup_by(|(left, _), (right, _)| left.path == right.path);
@@ -169,6 +171,7 @@ impl ManifestBuilder {
         let output = ManifestMetadataBuildOutput {
             entries,
             diagnostics,
+            symlinks,
         };
         Ok((output, states))
     }
@@ -305,6 +308,7 @@ impl ManifestBuilder {
             entries,
             files_checked_at_ns,
             diagnostics,
+            symlinks: metadata_output.symlinks,
         })
     }
 }
@@ -352,15 +356,23 @@ fn walk_manifest_files<T: Send>(
     follow_symlinks: bool,
     include_hidden: bool,
     read: impl Fn(PathBuf) -> Result<T, ManifestBuildDiagnostic> + Sync,
-) -> (Vec<T>, Vec<ManifestBuildDiagnostic>) {
+) -> (Vec<T>, Vec<ManifestBuildDiagnostic>, Vec<PathBuf>) {
     let files = Mutex::new(Vec::new());
     let diagnostics = Mutex::new(Vec::new());
+    let symlinks = Mutex::new(Vec::new());
     frigg_walk_builder(root, follow_symlinks, include_hidden)
         .build_parallel()
         .run(|| {
             Box::new(|entry| {
                 let file = match entry {
                     Ok(entry) if !entry.file_type().is_some_and(|kind| kind.is_file()) => {
+                        // Only Rattle looks up linked modules. Never index their contents twice.
+                        if entry.file_type().is_some_and(|kind| kind.is_symlink())
+                            && entry.path().extension().is_some_and(|ext| ext == "rt")
+                            && !hard_excluded_runtime_path(root, entry.path())
+                        {
+                            lock(&symlinks).push(entry.into_path());
+                        }
                         return WalkState::Continue;
                     }
                     Ok(entry) if hard_excluded_runtime_path(root, entry.path()) => {
@@ -382,9 +394,14 @@ fn walk_manifest_files<T: Send>(
         });
     let files = files.into_inner();
     let diagnostics = diagnostics.into_inner();
+    let mut symlinks = symlinks
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    symlinks.sort_unstable();
     (
         files.unwrap_or_else(PoisonError::into_inner),
         diagnostics.unwrap_or_else(PoisonError::into_inner),
+        symlinks,
     )
 }
 

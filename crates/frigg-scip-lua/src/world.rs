@@ -124,7 +124,7 @@ impl Join for Field {
 }
 
 /// Fallback lookup through parent tables and metatables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Link {
     pub parents: Parents,
     pub metatables: Vals,
@@ -132,6 +132,10 @@ pub(crate) struct Link {
     pub is_class: bool,
     /// Computed keys may shadow inherited fields.
     pub is_computed: bool,
+    /// Raw writes and scalar deletions can replace a field without changing the metatable.
+    pub dynamic_fields: bool,
+    /// A removal or an escaped metatable prevents proving implicit dispatch.
+    pub dynamic_metatable: bool,
 }
 
 impl Join for Link {
@@ -140,6 +144,8 @@ impl Join for Link {
         self.metatables.join(later.metatables);
         self.is_class |= later.is_class;
         self.is_computed |= later.is_computed;
+        self.dynamic_fields |= later.dynamic_fields;
+        self.dynamic_metatable |= later.dynamic_metatable;
     }
 }
 

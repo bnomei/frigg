@@ -37,8 +37,9 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         mentions: Vec::new(),
         declared: FxHashSet::default(),
         imported: FxHashMap::default(),
-        functions: FxHashSet::default(),
+        functions: FxHashMap::default(),
         given: Vec::new(),
+        function_assignments: Vec::new(),
         module_writes: FxHashSet::default(),
         constants: FxHashMap::default(),
         module: 0,
@@ -73,7 +74,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     lowerer.mention_rest(tree.root_node());
     // `Menu.Item = Item` gives a function another member.
     for (object, member) in &lowerer.given {
-        if lowerer.functions.contains(object) {
+        if lowerer.functions.contains_key(object) {
             lowerer.declared.insert(*member);
         }
     }
@@ -84,7 +85,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
     };
     let declared = sorted(&lowerer.declared);
     let lost = sorted(&lowerer.hidden);
-    let mut modules = lowerer.modules;
+    let modules = &mut lowerer.modules;
     let is_module = modules[0].names.kind == ModuleKind::Module;
     // A gap may contain another declaration that merges with a visible one.
     let units = modules.iter_mut().flat_map(|module| &mut module.units);
@@ -108,8 +109,17 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         }
     }
     read_pragmas(text, &mut modules[0].names);
-    for (number, module) in (0..).zip(&mut modules) {
+    for (number, module) in (0..).zip(modules) {
         module.names.locals.sort_by_key(|(name, _)| *name);
+        // A later import or export can make the whole file a module. Restrict
+        // script globals to `.d.ts`: moduleDetection can force `.ts` into a module.
+        if (module.names.kind == ModuleKind::Script && path.ends_with(".d.ts"))
+            || (module.names.kind == ModuleKind::Global && is_module)
+        {
+            module.names.ambient_vars.sort_unstable();
+        } else {
+            module.names.ambient_vars.clear();
+        }
         module.names.exports.sort_by_key(|(name, _)| *name);
         // Imported aliases affect other files only when re-exported.
         for (_, export) in &module.names.exports {
@@ -120,10 +130,17 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
             }
         }
     }
+    if is_module
+        && !lowerer.function_assignments.is_empty()
+        && lowerer.gaps.places.is_empty()
+        && lowerer.left_out.is_empty()
+    {
+        lowerer.function_properties();
+    }
     let mut mentions = lowerer.mentions;
     mentions.sort_by_key(|mention| mention.span);
     Some(FileIr {
-        modules,
+        modules: lowerer.modules,
         mentions,
         declared,
         lost,
@@ -304,9 +321,12 @@ struct Lowerer<'a> {
     declared: FxHashSet<Name>,
     /// Original names keyed by module and local import alias.
     imported: FxHashMap<(u32, Name), Own>,
-    /// Match function names with assignments such as `Menu.Item = Item` in `given`.
-    functions: FxHashSet<Name>,
+    /// Match possible functions with `given`. For a direct module `const f = () => ...`,
+    /// also keep its exact unit and declaration; a name alone cannot prove ownership.
+    functions: FxHashMap<Name, Option<(u32, u32)>>,
     given: Vec<(Name, Name)>,
+    /// Receiver mention, owner and property of a standalone `f.key = function ...`.
+    function_assignments: Vec<(usize, Name, Name)>,
     module_writes: FxHashSet<Name>,
     /// Name mask per constant initializer, used for aliased conditions.
     constants: FxHashMap<Name, u64>,
@@ -499,6 +519,85 @@ impl<'a> Lowerer<'a> {
 
     fn unit_number(&self) -> u32 {
         self.modules[self.module as usize].units.len() as u32
+    }
+
+    /// Assignment and sequence expressions can lower to the same value as their
+    /// last operand. Accept only a directly written function, not a possible alias.
+    fn direct_function(&self, node: Option<Node<'_>>, value: u32) -> bool {
+        let Expr::Declared(index) = self.unit.exprs[value as usize] else {
+            return false;
+        };
+        node.is_some_and(|node| {
+            matches!(self.k(node), Kind::FunctionExpression | Kind::ArrowFunction)
+        }) && !self.unit.decls[index as usize].has(flags::DYNAMIC_FUNCTION | flags::GENERATOR)
+    }
+
+    /// Attach only names to the owner's unit. The function expression keeps its
+    /// own scope and body in the assignment unit, not in the owner's signature.
+    fn function_properties(&mut self) {
+        let module = &mut self.modules[0];
+        let mut receivers = FxHashSet::default();
+        let mut unique = FxHashMap::default();
+        for &(index, owner, name) in &self.function_assignments {
+            receivers.insert(index);
+            unique
+                .entry((owner, name))
+                .and_modify(|once| *once = false)
+                .or_insert(true);
+        }
+        // Bare calls and read-only receivers are distinct mentions. Any other
+        // use may alias the object, write through it, or delete a property.
+        for (index, mention) in self.mentions.iter().enumerate() {
+            if mention.module != 0 || receivers.contains(&index) {
+                continue;
+            }
+            let expr = match mention.what {
+                Mention::Value(expr) | Mention::Callee { expr, .. } => expr,
+                _ => continue,
+            };
+            if let Expr::Name { binding, .. } =
+                module.units[mention.unit as usize].exprs[expr as usize]
+                && binding.local == NONE
+            {
+                if binding.name == WORDS.eval {
+                    return;
+                }
+                if matches!(mention.what, Mention::Value(_)) {
+                    self.module_writes.insert(binding.name);
+                }
+            }
+        }
+        let mut properties = FxHashMap::<u32, Vec<u32>>::default();
+        for &(index, owner, name) in &self.function_assignments {
+            let [(_, Local::Decl { unit, decl })] = *module.names.locals_of(owner) else {
+                continue;
+            };
+            let key = &mut self.mentions[index + 1];
+            if !unique[&(owner, name)] || self.module_writes.contains(&owner) || unit >= key.unit {
+                continue;
+            }
+            let source = &mut module.units[unit as usize];
+            let function = &source.decls[decl as usize];
+            if !function.is_stable_function()
+                && self.functions.get(&owner) != Some(&Some((unit, decl)))
+            {
+                continue;
+            }
+            let number = source.decls.len() as u32;
+            source.decls.push(Decl::new(
+                DeclKind::Function,
+                flags::NAMED | flags::STATIC,
+                name,
+                decl,
+            ));
+            module.texts[unit as usize].push(&self.text[key.span.range()]);
+            properties.entry(unit).or_default().push(number);
+            key.unit = unit;
+            key.what = Mention::Declaration(number);
+        }
+        for (unit, numbers) in properties {
+            module.units[unit as usize].function_properties = numbers.into();
+        }
     }
 
     fn module_statements(&mut self, body: Node<'_>) {
@@ -1988,7 +2087,7 @@ impl<'a> Lowerer<'a> {
                 let name = node.child_by_field_name("name");
                 let text = name.map_or("", |name| self.text(name));
                 let decl = self.add_decl(DeclKind::Function, text, flags);
-                self.functions.insert(Name::of(text));
+                self.functions.entry(Name::of(text)).or_default();
                 if let Some(name) = name {
                     self.place(name, decl);
                     self.bind(decl, self.walk.scope);
@@ -2076,6 +2175,10 @@ impl<'a> Lowerer<'a> {
             let decl = self.add_decl(DeclKind::Variable, self.text(name), flags);
             self.place(name, decl);
             self.bind(decl, scope);
+            if kind == "var" && self.walk.scope == 0 && self.walk.is_ambient {
+                let name = self.decl(decl).name;
+                self.names().ambient_vars.push(name);
+            }
             if flags & flags::EXPORTED != 0 {
                 self.export_local(decl);
             }
@@ -2089,12 +2192,25 @@ impl<'a> Lowerer<'a> {
                     this.decl(decl).flags |= flags::HAS_BODY;
                 }
             });
+            let initializer = value;
             let (ty, value) = (self.decl(decl).ty, self.decl(decl).value);
             self.constant(decl);
             if let Expr::Declared(inner) = self.unit.exprs[value as usize]
                 && self.decl(inner).kind == DeclKind::Function
             {
-                self.functions.insert(Name::of(self.text(name)));
+                let name = Name::of(self.text(name));
+                if self.module == 0
+                    && scope == 0
+                    && kind == "const"
+                    && ty == NONE
+                    && self.direct_function(initializer, value)
+                    && !self.decl(inner).has(flags::NAMED)
+                {
+                    self.functions
+                        .insert(name, Some((self.unit_number(), decl)));
+                } else {
+                    self.functions.entry(name).or_default();
+                }
             }
             if ty != NONE && value != NONE {
                 let target = self.name(self.text(name));
@@ -3372,6 +3488,12 @@ impl<'a> Lowerer<'a> {
                     let value = self.entity(inner, Meaning::VALUE);
                     return self.add_type(Type::ValueOf(value));
                 }
+                if self.k(inner) == Kind::Identifier {
+                    // A type query reads the binding but cannot pass its value to an alias.
+                    let value = self.name(self.text(inner));
+                    self.mention(span_of(inner), Mention::Receiver(value));
+                    return self.add_type(Type::Query(value));
+                }
                 Type::Query(self.expr(inner, NONE))
             }
             Kind::ObjectType => return self.object_type(node),
@@ -3842,9 +3964,37 @@ impl<'a> Lowerer<'a> {
                         value
                     }
                     Some(left) => {
+                        let first = self.mentions.len();
                         let target = self.expr(left, NONE);
                         let context = self.add_context(Context::Target(target));
                         let value = right.map_or(NONE, |right| self.expr(right, context));
+                        if self.module == 0
+                            && self.direct_function(right, value)
+                            && self.k(left) == Kind::Member
+                            && let Expr::Member {
+                                object,
+                                name,
+                                is_chain: false,
+                                ..
+                            } = self.unit.exprs[target as usize]
+                            && let Expr::Name { binding, .. } = self.unit.exprs[object as usize]
+                            && left
+                                .child_by_field_name("object")
+                                .is_some_and(|node| self.k(node) == Kind::Identifier)
+                            && let Some(key) = left.child_by_field_name("property")
+                            && self.k(key) == Kind::PropertyIdentifier
+                            && !matches!(
+                                self.text(key),
+                                "__proto__" | "name" | "length" | "arguments" | "caller"
+                            )
+                            && let Some(statement) = node.parent()
+                            && self.k(statement) == Kind::ExpressionStatement
+                            && statement
+                                .parent()
+                                .is_some_and(|node| self.k(node) == Kind::Program)
+                        {
+                            self.function_assignments.push((first, binding.name, name));
+                        }
                         self.assigned(left, target, value);
                         value
                     }

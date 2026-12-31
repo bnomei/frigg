@@ -1652,9 +1652,21 @@ impl<'p> Eval<'p> {
             parents: others,
             metatables,
             is_class,
-            is_computed: false,
+            ..Link::default()
         };
         self.out.links.add(child, link);
+    }
+
+    // Value inference can retain useful candidates after a removal or escape,
+    // but they no longer establish which function is actually called.
+    fn invalidate_dispatch(&mut self, table: Val) {
+        self.out.links.add(
+            table,
+            Link {
+                dynamic_metatable: true,
+                ..Link::default()
+            },
+        );
     }
 
     /// Resolves `__index` delegates. The flag identifies a class acting as its own
@@ -1788,6 +1800,10 @@ impl<'p> Eval<'p> {
             }
             if table.has_fields() && !metatables.list().contains(table) {
                 self.link(*table, parents, metatables, false);
+                // `setmetatable(t, nil)` removes the metatable; `Vals` omits nil.
+                if metatables.is_empty() {
+                    self.invalidate_dispatch(*table);
+                }
             } else if metatables.list().contains(table) {
                 self.link(*table, Parents::NOTHING, metatables, false);
             }
@@ -1848,15 +1864,32 @@ impl<'p> Eval<'p> {
                     _ => self.element(arguments.get(0)),
                 })
             }
+            Known::RawSet => {
+                self.computed_write(arguments.get(0), false);
+                self.call_value(Val::EXTERNAL, id, call, arguments)
+            }
             Known::Remove | Known::Unpack => Results::all(self.element(arguments.get(0))),
             Known::Require => Results::one(self.required(arguments.expr(0)).1),
             Known::Metatable => {
                 let mut out = Vals::NOTHING;
                 for table in self.escape(arguments.get(0)).list() {
                     let link = self.world.link(*table);
+                    // A fresh factory result shares its source table's metatable
+                    // with other results. An escape can affect all of them.
+                    if matches!(table.kind(), Kind::Made(..))
+                        && let Some(parent) = link.and_then(|link| link.parents.single())
+                        && let Some(meta) = self
+                            .world
+                            .link(parent)
+                            .and_then(|link| link.metatables.single())
+                    {
+                        self.computed_write(Vals::one(meta), false);
+                    }
                     match link.filter(|link| link.metatables != Vals::NOTHING) {
                         Some(link) => {
                             let metatables = self.escape(link.metatables);
+                            // An exposed metatable can be changed via rawset or a dynamic key.
+                            self.invalidate_dispatch(*table);
                             out.join(metatables);
                         }
                         None => out.join(self.unknown()),
@@ -1958,6 +1991,23 @@ impl<'p> Eval<'p> {
         }
     }
 
+    // Even `mt[k] = nil` can remove a raw field. Only computed writes with
+    // inferred values participate in ordinary inherited field lookup.
+    fn computed_write(&mut self, tables: Vals, is_computed: bool) {
+        for table in self.escape(tables).list() {
+            if is_computed || matches!(table.kind(), Kind::Table(..)) {
+                self.out.links.add(
+                    *table,
+                    Link {
+                        is_computed,
+                        dynamic_fields: true,
+                        ..Link::default()
+                    },
+                );
+            }
+        }
+    }
+
     fn set(&mut self, id: u32, export: Option<Val>) {
         let set = self.facts.sets[id as usize];
         let value_expr = self.facts.exprs[set.value as usize];
@@ -1978,16 +2028,8 @@ impl<'p> Eval<'p> {
                 more.iter().for_each(|value| all.join(*value));
                 value.join(self.escape(all));
             }
-            if set.kind == SetKind::Computed && !value.is_empty() {
-                for table in self.escape(tables).list() {
-                    let link = Link {
-                        parents: Parents::NOTHING,
-                        metatables: Vals::NOTHING,
-                        is_class: false,
-                        is_computed: true,
-                    };
-                    self.out.links.add(*table, link);
-                }
+            if set.kind == SetKind::Computed {
+                self.computed_write(tables, !value.is_empty());
             }
             return self.add_element(tables, value);
         }

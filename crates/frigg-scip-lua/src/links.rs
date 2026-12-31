@@ -6,12 +6,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Lua;
 use crate::eval::{Eval, Meaning};
-use crate::facts::{Expr, ExprId, Facts, LocalKind, NONE, Name, Type};
+use crate::facts::{Expr, ExprId, Facts, LocalKind, NONE, Name, TableId, Type};
 use crate::library::Known;
 use crate::lower::Places;
 use crate::project::{Project, Target};
 use crate::syntax::Span;
 use crate::value::{Kind, Val, Vals};
+use crate::world::{Clarity, Field};
 
 written! {
     /// File-local fact ID, independent of byte offsets.
@@ -28,6 +29,7 @@ written! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Link {
         Key(Key),
+        Dispatch(Key),
         Outside,
         Open,
         OpenAs(Box<str>),
@@ -89,6 +91,120 @@ fn class_of(project: &Project, value: Vals) -> Option<Key> {
         Kind::Class(name) => project.keys.get(Target::Class(name)),
         _ => None,
     }
+}
+
+/// A scalar overwrite may be absent from `Vals`, so check the actual writes.
+fn raw_field(project: &Project, table: Val, name: Name) -> Option<&Field> {
+    let field = project.world.fields.get(&(table, name))?;
+    let link = project.world.links.get(&table);
+    let facts = &project.files[field.file as usize].facts;
+    let set = facts.sets[field.set as usize];
+    let owner = match facts.exprs[set.table as usize] {
+        Expr::Local(id) => facts.exprs[facts.initializer(id)? as usize],
+        expr => expr,
+    };
+    (matches!(owner, Expr::Table(id) if table == Val::table(field.file, id))
+        && field.home_sets == 1
+        && field.setters == Default::default()
+        && field.alias.is_none()
+        && field.rank.0 == Clarity::Only
+        && !link.is_some_and(|link| link.dynamic_fields))
+    .then_some(field)
+}
+
+/// Lua reads metamethods raw, never via inherited `__index` fields.
+fn raw_call(project: &Project, file: u32, table: TableId, meta: TableId) -> Option<Key> {
+    let facts = &project.files[file as usize].facts;
+    let link = project.world.links.get(&Val::table(file, table))?;
+    let owner = Val::table(file, meta);
+    let name = project.words.call;
+    let field = raw_field(project, owner, name)?;
+    let set = facts.sets[field.set as usize];
+    if !link.dynamic_metatable
+        && link.metatables.single() == Some(owner)
+        && project.world.links.get(&owner).is_none()
+        && let Expr::Function(id) = facts.exprs[set.value as usize]
+        && field.value().single() == Some(Val::function(file, id))
+        && (facts.callable_export == Some((table, meta))
+            || facts.functions[id as usize].is_module_declaration)
+    {
+        return project.keys.get(Target::Field(owner, name));
+    }
+    None
+}
+
+/// A direct local or a raw field of a stable module binding. Don't follow
+/// aliases, inherited fields, or the inferred values of competing writers.
+fn binding(project: &Project, file: u32, expr: ExprId) -> Option<(u32, ExprId)> {
+    let facts = &project.files[file as usize].facts;
+    let expr = facts.exprs[expr as usize];
+    if let Expr::Local(id) = expr {
+        return Some((file, facts.initializer(id)?));
+    }
+    if let Expr::Field { base, name } = expr
+        && let Expr::Local(local) = facts.exprs[base as usize]
+        && let Some(owner) = project.world.files[file as usize].locals[local as usize].single()
+        && let Kind::Table(home, table) = owner.kind()
+    {
+        let source = &project.files[home as usize].facts;
+        let initial = facts.exprs[facts.initializer(local)? as usize];
+        let field = raw_field(project, owner, name)?;
+        let value = source.sets[field.set as usize].value;
+        if file == home && initial == Expr::Table(table) {
+            return Some((home, value));
+        }
+        if let Expr::Call(call) = initial
+            && call.is_direct
+            && let Expr::Global(name) = facts.exprs[call.callee as usize]
+            && project.text(name) == "require"
+            && !project.globals.contains_key(&name)
+            && let [arg] = facts.values[call.arguments.range()]
+            && matches!(facts.exprs[arg as usize], Expr::Text(_))
+            && source.direct_result(0) == Some(Expr::Table(table))
+        {
+            return Some((home, value));
+        }
+    }
+    None
+}
+
+/// `Made` points to a fresh copy of the factory's table, not to its metatable.
+/// Prove the exact return and installation before using that parent for dispatch.
+fn factory_call(project: &Project, file: u32, callee: ExprId, made: Val) -> Option<Key> {
+    let Kind::Made(site, origin) = made.kind() else {
+        return None;
+    };
+    let link = project.world.links.get(&made)?;
+    if link.dynamic_metatable
+        || link.is_class
+        || link.metatables != Vals::NOTHING
+        || binding(project, file, callee)? != (site, origin)
+    {
+        return None;
+    }
+    let Expr::Call(create) = project.files[site as usize].facts.exprs[origin as usize] else {
+        return None;
+    };
+    let (home, expr) = binding(project, site, create.callee)?;
+    let facts = &project.files[home as usize].facts;
+    if create.is_direct
+        && let Expr::Function(id) = facts.exprs[expr as usize]
+        && facts.functions[id as usize].is_module_declaration
+        && let Expr::Call(install) = facts.direct_result(id)?
+        && install.is_direct
+        && let Expr::Global(name) = facts.exprs[install.callee as usize]
+        && project.text(name) == "setmetatable"
+        && !project.globals.contains_key(&name)
+        && let [base, meta] = facts.values[install.arguments.range()]
+        && let Expr::Table(table) = facts.exprs[base as usize]
+        && link.parents.single() == Some(Val::table(home, table))
+        && let Expr::Local(local) = facts.exprs[meta as usize]
+        && let Expr::Table(meta) = facts.exprs[facts.initializer(local)? as usize]
+        && facts.tables[meta as usize].is_top_level
+    {
+        return raw_call(project, home, table, meta);
+    }
+    None
 }
 
 impl Linker<'_> {
@@ -161,26 +277,35 @@ impl Linker<'_> {
         }
     }
 
-    /// Module strings and calls through local bindings of literal imports.
+    /// Module strings, calls through imports, and callable factory results.
     fn modules(&mut self, id: ExprId, call: crate::facts::Call) {
         let project = self.eval.project;
         let facts = self.eval.facts;
-        let known = |linker: &mut Self, expr| {
-            let callee = linker.eval.eval(expr);
-            match callee.single().map(Val::kind) {
-                Some(Kind::Library(id)) => Some(project.library[id as usize]),
-                _ => None,
-            }
+        let known = |value: Vals| match value.single().map(Val::kind) {
+            Some(Kind::Library(id)) => Some(project.library[id as usize]),
+            _ => None,
         };
         let arguments = &facts.values[call.arguments.range()];
-        let Some(library) = known(self, call.callee) else {
+        let callee = self.eval.eval(call.callee);
+        let Some(library) = known(callee) else {
+            if project.world.is_complete
+                && let Some(value) = callee.single()
+                && let Some(key) = factory_call(project, self.eval.id, call.callee, value)
+            {
+                self.out
+                    .spots
+                    .push((Spot::Expr(call.callee), Link::Dispatch(key)));
+            }
             self.imported_call(call.callee);
             return;
         };
         let argument = match library.known {
             Known::Require => arguments.first(),
             Known::ProtectedCall => {
-                let Some(inner) = arguments.first().and_then(|inner| known(self, *inner)) else {
+                let Some(inner) = arguments
+                    .first()
+                    .and_then(|inner| known(self.eval.eval(*inner)))
+                else {
                     return;
                 };
                 if inner.known != Known::Require {
@@ -195,15 +320,18 @@ impl Linker<'_> {
             && let Some(key) = project.keys.get(Target::File(file))
         {
             self.out.spots.push((Spot::Expr(argument), Link::Key(key)));
-            // Only the first result of a real `require` can be the function itself.
+            // Only the first result of a real `require` can be the callable itself.
             // `pcall` returns a status first; `@module` synthesizes an unnamed call.
             let source = &project.files[file as usize].facts;
-            if library.known == Known::Require
-                && call.entity != NONE
-                && !call.is_method
-                && matches!(facts.exprs[call.callee as usize], Expr::Global(_))
-                && matches!(facts.exprs[argument as usize], Expr::Text(_))
-                && let Some(local) = source.function_export
+            if library.known != Known::Require
+                || call.entity == NONE
+                || call.is_method
+                || !matches!(facts.exprs[call.callee as usize], Expr::Global(_))
+                || !matches!(facts.exprs[argument as usize], Expr::Text(_))
+            {
+                return;
+            }
+            if let Some(local) = source.function_export
                 && let Some(key) = project.keys.get(Target::Local(file, local))
             {
                 let binding = source.locals[local as usize];
@@ -219,6 +347,13 @@ impl Linker<'_> {
                             == Some(value)
                 });
                 self.imports.insert(id, (key, binding.name, function));
+            } else if project.world.is_complete
+                && let Some((table, meta)) = source.callable_export
+                && export.single() == Some(Val::table(file, table))
+                && let Some(key) = raw_call(project, file, table, meta)
+            {
+                self.imports
+                    .insert(id, (key, project.words.call, export.single()));
             }
         }
     }
@@ -240,16 +375,24 @@ impl Linker<'_> {
             if !self.eval.spend(1) {
                 return;
             }
-            let Some(&(key, name, function)) = self.imports.get(value) else {
+            let Some(&(key, name, export)) = self.imports.get(value) else {
                 continue;
             };
-            let link = if let Some(function) = function
+            let dispatch = matches!(export.map(Val::kind), Some(Kind::Table(..)));
+            let link = if let Some(export) = export
                 && local.kind == LocalKind::Variable
                 && !local.is_reassigned
                 && values.len() == 1
-                && self.eval.local(id).single() == Some(function)
+                && self.eval.local(id).single() == Some(export)
             {
-                Link::Key(key)
+                if dispatch {
+                    Link::Dispatch(key)
+                } else {
+                    Link::Key(key)
+                }
+            } else if dispatch {
+                // An uncertain table call is not a written use of `__call`.
+                continue;
             } else {
                 // Keep uncertain coverage under the export's original spelling,
                 // even when the caller chose a different name for its alias.
@@ -472,6 +615,7 @@ pub(crate) fn write(
         if let Some(span) = place(*spot) {
             match link {
                 Link::Key(key) => out.refer(range(span), *key),
+                Link::Dispatch(key) => out.implicit_call(range(span), *key),
                 Link::Outside => out.outside(range(span)),
                 Link::Open => out.open(range(span)),
                 Link::OpenAs(name) => out.open_as(range(span), name),

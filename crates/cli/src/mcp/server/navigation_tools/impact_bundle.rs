@@ -1,6 +1,7 @@
 //! `impact_bundle` combines symbols, references, callers, implementations, and test mentions.
 
 use super::*;
+use crate::mcp::server::navigation_precise::KOTLIN_DELEGATE_CHECK;
 use crate::mcp::types::{
     FindImplementationsParams, FindReferencesParams, ImpactBundleParams, ImpactBundleResponse,
     ImpactProofRowTarget, ImpactProofTarget, ImpactSection, ImpactSectionExecution,
@@ -808,6 +809,14 @@ impl FriggMcpServer {
         } else if used.iter().any(|used| used.announces_precise_data()) {
             recovery.announce_precise_data(false);
         }
+        // Both sections can offer the same delegate check. Keep one search, not a proof row.
+        if let Some(check) = used
+            .iter()
+            .flat_map(|child| &child.next_actions)
+            .find(|action| action.id.0 == KOTLIN_DELEGATE_CHECK)
+        {
+            actions.push(check.clone());
+        }
         recovery.set_next_actions(actions);
         if used.iter().any(|used| used.announces_missing_index()) {
             let symbols = symbols_response.matches.iter();
@@ -816,7 +825,7 @@ impl FriggMcpServer {
         }
         if test_response.is_some() {
             recovery.correction_hint.get_or_insert_with(|| {
-                "test_mention searches test paths only. For inline tests in other files, check callers or use search_text with word=true.".to_owned()
+                "test_mention searches test paths only and includes substrings. Use search_text with word=true for whole names or to check inline tests in other files.".to_owned()
             });
         }
         self.validate_recovery_actions(&mut recovery);

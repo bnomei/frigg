@@ -295,7 +295,7 @@ impl Module<'_> {
             let condition = child.child_by_field_name("condition");
             let condition = condition.map_or("", |condition| text(condition, source));
             // Prefer the native branch over JavaScript and NimScript alternatives.
-            if ["defined(js)", "defined(nimscript)"]
+            if ["defined(js)", "defined(nimscript)", "defined(nimconfig)"]
                 .iter()
                 .any(|word| condition.starts_with(word))
             {

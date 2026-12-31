@@ -358,6 +358,118 @@ dispatch({ type: 'add', payload: { n: 1 } }); // type = Add#type., payload = Add
 }
 
 #[test]
+fn assigned_functions_require_the_original_receiver_and_one_unconditional_write() {
+    links(&[
+        (
+            "factory.ts",
+            "\
+function make() { return 1 }
+make.run(); // run = ?
+make.run = function <T>(x: T) { return x }; // make = make()., run = make().run().
+make.extra = () => 1; // extra = make().extra().
+make.run(1); // run = make().run().
+export default make;
+export const other = () => 2;
+other.run = () => 3; // run = other.run().
+",
+        ),
+        (
+            "use.ts",
+            "\
+import build, { other as second } from './factory';
+build.run('x'); // build = make()., run = make().run().
+build(); // build = make().
+build.extra(); // extra = make().extra().
+second.run(); // run = other.run().
+function shadow(build: typeof second) { build.run() } // run = ?
+",
+        ),
+        (
+            "changed.ts",
+            "\
+import first from './factory';
+import same from './factory';
+if (flag) same.run = () => 2; // run = ?
+first.run(); // run = ?
+",
+        ),
+        (
+            "alias.ts",
+            "\
+import first from './factory';
+const alias = first;
+alias.run(); // run = ?
+alias.run = () => 2;
+first.run(); // run = ?
+",
+        ),
+        (
+            "unsafe.ts",
+            "\
+export function replaced() {}
+replaced.run = () => 1; // run = ?
+replaced.run = () => 2; // run = ?
+replaced.run(); // run = ?
+export function conditional() {}
+if (flag) conditional.run = () => 1;
+conditional.run(); // run = ?
+export function nested() {}
+nested.run = () => 1;
+function change() { nested.run = () => 2; }
+nested.run(); // run = ?
+export function indexed() {}
+indexed.run = () => 1;
+indexed[key] = () => 2;
+indexed.run(); // run = ?
+export function escaped() {}
+escaped.run = () => 1;
+const alias = escaped; alias.run = () => 2;
+escaped.run(); // run = ?
+export function changed() {}
+changed.run = () => 1;
+changed = () => 2;
+changed.run(); // run = ?
+export function indirect() {}
+indirect.run = () => 1;
+indirect.run = replacement;
+indirect.run(); // run = ?
+let saved;
+export const shared = saved = () => 1;
+shared.run = () => 1;
+saved.run = () => 2;
+shared.run(); // run = ?
+export function chained() {}
+chained.run = saved = () => 1;
+chained.run(); // run = ?
+",
+        ),
+    ]);
+}
+
+#[test]
+fn overwriting_an_assigned_function_invalidates_imported_callers() {
+    let mut files = texts(&[
+        (
+            "factory.ts",
+            "export function make() {}\nmake.run = () => 1;\n",
+        ),
+        ("use.ts", "import { make } from './factory';\nmake.run();\n"),
+    ]);
+    let first = check::run(&TypeScript, &files, None);
+    assert_eq!(
+        said(&first, "use.ts", 1, 5),
+        BTreeSet::from(["make().run().".into()])
+    );
+    files
+        .get_mut("factory.ts")
+        .expect("factory")
+        .push_str("delete make.run;\n");
+    let changed = check::run(&TypeScript, &files, Some(&first));
+    assert_eq!(changed.summary.unfinished, 0);
+    assert_eq!(said(&changed, "use.ts", 1, 5), BTreeSet::from(["?".into()]));
+}
+
+#[test]
 fn conditions_say_which_type_is_left() {
     links(&[(
         "a.ts",
@@ -1469,7 +1581,7 @@ declare global { var cache: 1 | undefined }
 import type { Request } from 'installed';
 import * as old from './old';
 import { settings } from '@/old';
-globalThis.cache; // cache = ?
+globalThis.cache; // cache = global/cache.
 window['cache']; // cache = ?
 globalThis.unheard; // unheard = -
 function handle(request: Request<{ title: string }>, plain: Request) {
@@ -2100,6 +2212,84 @@ fn additions_count_where_the_settings_include_them() {
         ),
         ("web/b.ts", "import '../tools/b';\n"),
     ]);
+}
+
+#[test]
+fn global_this_requires_an_unshadowed_receiver_and_a_visible_ambient_var() {
+    links(&[
+        ("tsconfig.base.json", r#"{"files":["./globals.d.ts"]}"#),
+        (
+            "globals.d.ts",
+            "declare var version: string, twice: string;\n\
+            declare let lexical: string; declare const fixed: string; interface Shape {}\n",
+        ),
+        (
+            "app/tsconfig.json",
+            r#"{"extends":"../tsconfig.base.json","include":["src"]}"#,
+        ),
+        ("app/excluded.d.ts", "declare var excluded: string;\n"),
+        ("app/src/other.d.ts", "declare var twice: string;\n"),
+        (
+            "app/src/private.d.ts",
+            "declare var hidden: string; export {};\n",
+        ),
+        (
+            "app/src/main.ts",
+            "\
+export function read() {
+  if (typeof globalThis.version === 'string') // version = version.
+    return globalThis.version; // version = version.
+}
+globalThis.version = 'v'; // version = version.
+globalThis.excluded; // excluded = ?
+globalThis.twice; globalThis.lexical; globalThis.fixed; // twice = ?, lexical = ?, fixed = ?
+globalThis.Shape; globalThis.hidden; // Shape = ?, hidden = -
+function shadow(globalThis: any) { return globalThis.version } // version = ?
+",
+        ),
+        (
+            "app/src/import.ts",
+            "import globalThis from 'installed';\n\
+            globalThis.version; // version = ?\n",
+        ),
+        ("app/excluded.ts", "globalThis.version; // version = ?\n"),
+        ("other/tsconfig.json", "{}"),
+        ("other/index.ts", "globalThis.version; // version = ?\n"),
+    ]);
+}
+
+#[test]
+fn global_this_tracks_changes_to_inherited_files_and_declarations() {
+    let base = "tsconfig.base.json";
+    let vars = "globals.d.ts";
+    let mut files = texts(&[
+        (
+            "app/tsconfig.json",
+            r#"{"extends":"../tsconfig.base.json","include":["."]}"#,
+        ),
+        ("app/main.ts", "globalThis.version;\n"),
+        (vars, "declare var version: string;"),
+    ]);
+    let mut last = None;
+    for (path, text, target) in [
+        (base, "{}", "?"),
+        (base, r#"{"files":["globals.d.ts"]}"#, "version."),
+        (vars, "declare let version: string;", "?"),
+        (vars, "declare var version: string;", "version."),
+        ("app/also.d.ts", "declare var version: string;", "?"),
+        ("app/also.d.ts", "declare var globalThis: any;", "?"),
+        ("app/also.d.ts", "", "version."),
+        (base, "{}", "?"),
+    ] {
+        files.insert(path.into(), text.into());
+        let run = check::run(&TypeScript, &files, last.as_ref());
+        assert_eq!(run.summary.unfinished, 0);
+        assert_eq!(
+            said(&run, "app/main.ts", 0, 11),
+            BTreeSet::from([target.into()])
+        );
+        last = Some(run);
+    }
 }
 
 /// Apply the consuming project's settings even to types imported from elsewhere.

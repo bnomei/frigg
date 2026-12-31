@@ -160,6 +160,239 @@ fn a_rebound_import_leaves_the_call_open_under_the_exported_name() {
 }
 
 #[test]
+fn callable_imports_dispatch_without_naming_the_metamethod() {
+    let install = "setmetatable(M, {__call = function(_, ...) return M.check_files(...) end})";
+    let module = format!("local M = {{}}\nfunction M.check_files() end\n{install}\nreturn M\n");
+    let main = "local run = require 'reader'\nprint(run)\nrun.check_files()\nrun({})\nrun 'x'\ndo local function run() end run() end\n";
+    let mut files = texts(&[("reader.lua", &module), ("main.lua", main)]);
+    let before = run(&Lua, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    let reader = &before.documents["reader.lua"];
+    let method = reader
+        .declarations
+        .iter()
+        .find(|d| d.name == "__call")
+        .expect("metamethod");
+    let target = &reader.symbols[method.symbol as usize];
+    let dispatches = |result: &Run| {
+        let doc = &result.documents["main.lua"];
+        doc.occurrences
+            .iter()
+            .filter_map(|o| {
+                let symbol = &doc.symbols[o.symbol as usize];
+                symbol
+                    .strip_suffix(frigg_scip::IMPLICIT_CALL_SUFFIX)
+                    .map(|name| {
+                        assert_eq!(name, target);
+                        (o.place.start_line + 1, o.place.start_column + 1)
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(dispatches(&before), [(4, 1), (5, 1)]);
+    assert!(field_references(&before, "reader.lua", 3).is_empty());
+    assert_eq!(field_references(&before, "reader.lua", 2).len(), 2);
+
+    // None of these alternatives proves a single raw __call, even if the
+    // evaluator sees only one function after discarding nil or false.
+    for changed in [
+        format!("if flag then {install} end"),
+        format!("goto skip\n{install}\n::skip::"),
+        format!("{install}\nsetmetatable(M, nil)"),
+        format!("{install}\nsetmetatable(M, {{__call = function() end}})"),
+        format!("{install}\ngetmetatable(M).__call = nil"),
+        format!("{install}\ngetmetatable(M)[key] = nil"),
+        format!("{install}\nrawset(getmetatable(M), '__call', other)"),
+        format!("{install}\nif flag then return nil end"),
+        format!("{install}\nif flag then M = nil end"),
+        install.replace("function(", "flag and function("),
+        install.replace("__call", "[key]"),
+        install.replace("__call", "[key] = nil, __call"),
+        "setmetatable(M, make_meta())".into(),
+    ] {
+        files.insert("reader.lua".into(), module.replace(install, &changed));
+        let after = run(&Lua, &files, Some(&before));
+        assert!(dispatches(&after).is_empty(), "{changed}");
+        assert_eq!(after.documents, run(&Lua, &files, None).documents);
+    }
+    files.insert("reader.lua".into(), module);
+    for changed in [
+        "if flag then run = nil end",
+        "setmetatable(run, nil)",
+        "getmetatable(run)[key] = nil",
+    ] {
+        files.insert("main.lua".into(), main.replace("print(run)", changed));
+        assert!(
+            dispatches(&run(&Lua, &files, Some(&before))).is_empty(),
+            "{changed}"
+        );
+    }
+}
+
+fn implicit_calls(run: &Run) -> Vec<(&str, u32, u32, &str)> {
+    let mut calls = Vec::new();
+    for (path, doc) in &run.documents {
+        for o in &doc.occurrences {
+            let symbol = &doc.symbols[o.symbol as usize];
+            if let Some(target) = symbol.strip_suffix(frigg_scip::IMPLICIT_CALL_SUFFIX) {
+                let place = o.place;
+                calls.push((
+                    path.as_str(),
+                    place.start_line + 1,
+                    place.start_column + 1,
+                    target,
+                ));
+            }
+        }
+    }
+    calls
+}
+
+#[test]
+fn callable_factory_results_keep_their_own_references_and_dispatch_to_the_raw_method() {
+    let module = "\
+local M = {}
+local mt = {}
+function mt.__call(class, ...) return setmetatable({}, class) end
+function M.make()
+  local class = setmetatable({}, mt)
+  class.__index = class
+  return class
+end
+M.Stack = M.make()
+local Other = M.make()
+Other()
+print(Other, mt.__call)
+setmetatable(M, {__call = function() end})
+return M
+";
+    let main = "\
+local utils = require 'utils'
+local C = utils.make()
+print(C, utils.Stack)
+C()
+utils.Stack()
+utils()
+do local function C() end C() end
+";
+    let run = resolve(&[("utils.lua", module), ("main.lua", main)]);
+    let doc = &run.documents["utils.lua"];
+    let mut methods = doc
+        .declarations
+        .iter()
+        .filter(|d| d.name == "__call")
+        .map(|d| doc.symbols[d.symbol as usize].as_str());
+    let class = methods.next().expect("factory metamethod");
+    let module = methods.next().expect("module metamethod");
+    assert_ne!(class, module);
+    assert_eq!(
+        implicit_calls(&run),
+        [
+            ("main.lua", 4, 1, class),
+            ("main.lua", 5, 7, class),
+            ("main.lua", 6, 1, module),
+            ("utils.lua", 11, 1, class)
+        ]
+    );
+    assert_eq!(
+        field_references(&run, "utils.lua", 3),
+        [("utils.lua", 12, 17)]
+    );
+    assert_eq!(
+        field_references(&run, "utils.lua", 9),
+        [("main.lua", 3, 16), ("main.lua", 5, 7)]
+    );
+    let main = &run.documents["main.lua"];
+    let local = main
+        .declarations
+        .iter()
+        .find(|d| d.name == "C")
+        .expect("class binding");
+    let uses = main.occurrences.iter().filter(|o| o.symbol == local.symbol);
+    assert_eq!(
+        uses.map(|o| o.place.start_line + 1).collect::<Vec<_>>(),
+        [2, 3, 4]
+    );
+}
+
+#[test]
+fn uncertain_factories_and_overwrites_do_not_dispatch() {
+    let module = "\
+local M = {}
+local mt = {}
+function mt.__call() end
+function M.make()
+  local t = setmetatable({}, mt)
+  return t
+end
+M.X = M.make()
+return M
+";
+    let main = "local M = require 'lib'\nlocal C = M.make()\nC()\nM.X()\n";
+    let mut files = texts(&[("lib.lua", module), ("main.lua", main)]);
+    let before = run(&Lua, &files, None);
+    let dispatches = |run: &Run| {
+        implicit_calls(run)
+            .into_iter()
+            .map(|(_, line, ..)| line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(dispatches(&before), [3, 4]);
+    for (old, new) in [
+        (
+            "function mt.__call() end",
+            "if flag then function mt.__call() end end",
+        ),
+        (
+            "function mt.__call() end",
+            "mt.__call = flag and function() end",
+        ),
+        (
+            "function mt.__call() end",
+            "setmetatable(mt, {__index = {__call = function() end}})",
+        ),
+        ("return t", "if flag then return end return t"),
+        ("return t", "if flag then return nil end return t"),
+        ("return t", "return flag and t"),
+        ("return t", "if flag then t = nil end return t"),
+        ("return t", "setmetatable(t, {}) return t"),
+        ("{}, mt", "{}, flag and mt"),
+        ("return M", "if flag then return nil end return M"),
+        ("return M", "if flag then M.make = nil end return M"),
+        ("return M", "mt.__call = nil return M"),
+        ("return M", "mt[key] = nil return M"),
+        ("return M", "rawset(mt, '__call', nil) return M"),
+        ("return M", "if flag then mt = nil end return M"),
+    ] {
+        files.insert("lib.lua".into(), module.replace(old, new));
+        let after = run(&Lua, &files, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        assert!(dispatches(&after).is_empty(), "{new}");
+        assert_eq!(after.documents, run(&Lua, &files, None).documents);
+    }
+    files.insert("lib.lua".into(), module.into());
+    for (changed, expected) in [
+        ("if flag then C = nil end", vec![4]),
+        ("setmetatable(C, nil)", vec![4]),
+        ("debug.setmetatable(C, nil)", vec![4]),
+        ("M.X = nil", vec![3]),
+        ("setmetatable(M.X, {})", vec![3]),
+        ("if flag then M = nil end", vec![]),
+        ("getmetatable(C)[key] = nil", vec![]),
+        ("debug.getmetatable(C).__call = nil", vec![]),
+        ("getmetatable(M.X).__call = other", vec![]),
+    ] {
+        files.insert(
+            "main.lua".into(),
+            main.replace("C()", &format!("{changed}; C()")),
+        );
+        let after = run(&Lua, &files, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        assert_eq!(dispatches(&after), expected, "{changed}");
+    }
+}
+
+#[test]
 fn classes_find_the_methods_of_their_parents() {
     let run = resolve(&[
         (

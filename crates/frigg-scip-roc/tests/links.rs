@@ -516,6 +516,186 @@ check = (hidden, both, omitted)
 }
 
 #[test]
+fn a_legacy_app_uses_its_imported_siblings_exposed_values() {
+    let app = "examples/blog/server.roc";
+    let sibling = "examples/blog/Pages.roc";
+    let pages = r#"# Generated
+interface Pages
+    exposes [
+        blogPost,
+        home,
+    ]
+    imports []
+
+blogPost = \model -> model
+home = "index"
+"#;
+    let mut files = texts(&[
+        (
+            app,
+            r#"app "server"
+    packages { pf: "https://example.org/web.tar.br" }
+    imports [
+        pf.Task.{ Task },
+        pf.Http.{ Request, Response },
+        Pages,
+    ]
+    provides [main] to pf
+
+main = \req ->
+    when req is
+        Ok post -> Pages.blogPost { post, }
+        _ -> Pages.home
+"#,
+        ),
+        (sibling, pages),
+        ("docs/examples/blog/Pages.roc", pages),
+    ]);
+    let first = run(&Roc, &files, None);
+    assert_eq!(first.summary.unfinished, 0);
+    assert_eq!(
+        names(&first, app, 12..),
+        "12: examples/blog/Pages/blogPost.\n13: examples/blog/Pages/home."
+    );
+
+    // Losing the proof in the sibling must invalidate the unchanged caller,
+    // never redirect it to the copy under docs/.
+    for changed in [
+        pages.replace("blogPost,", ""),
+        pages.replace("interface Pages", "interface Other"),
+        format!("{pages}blogPost = 0\n"),
+    ] {
+        files.insert(sibling.to_owned(), changed);
+        let next = run(&Roc, &files, Some(&first));
+        assert_eq!(next.documents, run(&Roc, &files, None).documents);
+        assert_eq!(names(&next, app, 12..=12), "12: ?blogPost");
+    }
+    files.remove(sibling);
+    let next = run(&Roc, &files, Some(&first));
+    assert_eq!(names(&next, app, 12..=12), "12: ?blogPost");
+}
+
+#[test]
+fn legacy_bang_calls_keep_the_written_span_and_the_same_file_definition() {
+    let path = "app/main.roc";
+    let app = r#"app "demo" packages { pf: "https://example.org/package" }
+    imports [pf.Task.{ Task }, pf.Stderr, pf.File]
+    provides [main] to pf
+taskAll : List a, (a -> Task b err) -> Task (List b) err
+taskAll = \items, task -> Task.ok items
+line = \s -> Task.ok s
+writeUtf8 = \s -> Task.ok s
+
+main =
+    when Arg.list! is
+        [_, "--help"] | [_, "-h"] ->
+            Stderr.line! "start"
+            Stderr.line! "next"
+            templates =
+                taskAll! paths \path ->
+                    File.readUtf8 path
+                    |> Task.onErr \err ->
+                        Stderr.line! "oops"
+                        Task.err 1
+            File.writeUtf8! "out" templates
+        _ -> Task.err 1
+"#;
+    let run = resolve(&[(path, app), ("docs/app/main.roc", app)]);
+    let document = &run.documents[path];
+    let sites: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|occurrence| document.symbols[occurrence.symbol as usize].ends_with("/taskAll()."))
+        .map(|occurrence| {
+            let place = occurrence.place;
+            (
+                place.start_line + 1,
+                place.start_column,
+                place.end_column,
+                occurrence.is_definition,
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [(4, 0, 7, false), (5, 0, 7, true), (15, 16, 24, false)]
+    );
+    assert_eq!(names(&run, path, 15..=15), "15: app/main/taskAll().");
+    assert!(!names(&run, path, 12..).contains("/line."));
+    assert!(!names(&run, path, 12..).contains("/writeUtf8."));
+    assert!(!Roc.can_guess(&Guess {
+        symbol: "frigg roc . . Other/`line!`().",
+        name: "line!",
+        before: "Stderr.",
+        written: "line!",
+        after: " \"oops\"",
+    }));
+}
+
+#[test]
+fn legacy_bang_requires_an_unambiguous_application_and_not_a_literal_name() {
+    let app = r#"interface Work exposes [run] imports []
+run = work! input
+pipe = input |> work!
+held = work!
+passed = pass work! input
+qualified = Other.work! input
+shadowed = \work -> work! input
+unrelated = data! input
+notATask = plain! input
+missing = declared! input
+data = 1
+plain : Str -> Str
+plain = \s -> s
+declared : Str -> Task Str err
+work = \input -> Task.ok input
+"#;
+    let path = "Work.roc";
+    let run = resolve(&[(path, app)]);
+    assert_eq!(names(&run, path, 2..=3), "2: Work/work.\n3: Work/work.");
+    assert!(!names(&run, path, 4..=10).contains("Work/"));
+    for extra in ["work = \\x -> Task.ok x", "work! = |x| x"] {
+        let other = format!("{app}{extra}\n");
+        let run = resolve(&[(path, &other)]);
+        assert!(!names(&run, path, 2..=3).contains("Work/work."));
+    }
+    let modern = "module [run]\nwork = |x| x\nwork! = |x| x\nrun = work!(1)\nheld = work!\n";
+    let run = resolve(&[(path, modern)]);
+    assert_eq!(names(&run, path, 4..), "4: Work/work!().\n5: Work/work!().");
+}
+
+#[test]
+fn legacy_imports_distinguish_packages_conflicts_and_missing_imports() {
+    for (imports, expected) in [
+        ("pf.Pages", ""),
+        ("pf.Http.{ Request, Pages, Response }", ""),
+        ("pf.Http.{ Pages }, Pages", "5: ?render"),
+        ("Pages, pf.Pages", "5: ?render"),
+        ("pf.Pages, Pages", "5: ?render"),
+        ("# Pages", "5: ?render"),
+        ("", "5: ?render"),
+        ("Pages", "5: Pages/render."),
+    ] {
+        let app = format!(
+            r#"app "demo" packages {{ pf: "https://example.org/package" }}
+    imports [{imports}
+    ]
+    provides [main] to pf
+main = Pages.render
+"#
+        );
+        let run = resolve(&[
+            ("main.roc", &app),
+            (
+                "Pages.roc",
+                "interface Pages exposes [render] imports []\nrender = 1\n",
+            ),
+        ]);
+        assert_eq!(names(&run, "main.roc", 5..), expected, "{imports}");
+    }
+}
+
+#[test]
 fn package_and_module_exports_link_each_step_of_a_forwarded_value() {
     let app = "examples/batch.roc";
     let wrapper = "src/Pg/Batch.roc";
@@ -1234,6 +1414,40 @@ partial = |combine| { combine <-
     assert_eq!(names(&run, app, 13..=13), "13: 13:11");
     assert!(names(&run, app, 14..=14).ends_with("src/Pg/Result/str()."));
     assert!(!names(&run, app, 15..=15).contains("/u8()."));
+}
+
+#[test]
+fn a_triple_quoted_template_links_interpolations_but_not_generated_code() {
+    let path = "Template.roc";
+    let run = resolve(&[(
+        path,
+        r#"actual = "ok"
+generate = """
+    # Generated
+    \"""
+    escapeHtml : Str -> Str
+    escapeHtml = \\input ->
+        input |> Str.replaceEach "&" "&amp;"
+    $(actual) ${actual} \$(ignored) \${ignored}
+    """
+escapeHtml = |input| input
+ordinary = "${escapeHtml(generate)}"
+"#,
+    )]);
+    assert!(
+        !run.documents[path]
+            .occurrences
+            .iter()
+            .any(|occurrence| (3..=7).contains(&(occurrence.place.start_line + 1)))
+    );
+    assert_eq!(
+        names(&run, path, 8..=8),
+        "8: Template/actual. Template/actual."
+    );
+    assert_eq!(
+        names(&run, path, 11..),
+        "11: Template/escapeHtml(). Template/generate."
+    );
 }
 
 #[test]

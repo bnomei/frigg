@@ -20,6 +20,7 @@ pub(crate) struct FileLinks {
     pub definitions: Vec<(Span, Target)>,
     /// Sorted by span. Outside markers yield to other meanings at the same location.
     pub references: Vec<(Span, Target)>,
+    pub incomplete_locals: FxHashSet<u32>,
 }
 
 struct FileResolver<'v, 'p> {
@@ -386,11 +387,15 @@ impl<'v, 'p> FileResolver<'v, 'p> {
             }
         }
         self.add_unseen(text, root, &seen, &mut references);
+        // A dot ending a proof binder is not Rust member access. In particular,
+        // `not_understood` must not turn a possible local after it into `Outside`.
+        references.extend(self.out.contract_reads);
         definitions.sort_unstable();
         references.sort_unstable();
         FileLinks {
             definitions,
             references,
+            incomplete_locals: self.out.incomplete_locals,
         }
     }
 
@@ -423,6 +428,10 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         seen: &FxHashSet<Span>,
         references: &mut Vec<(Span, Target)>,
     ) {
+        // The name of a Rattle clause is a proof label, not a program reference.
+        if node.k() == Kind::ContractClause {
+            return;
+        }
         if node.k().is_name() {
             let span = node.place();
             let is_lifetime = text[..span.start as usize].ends_with('\'');

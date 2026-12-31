@@ -48,6 +48,8 @@ stored! {
         Top { module: Key, name: Name, meaning: u8, config: Name },
         /// Global binding visible under this configuration.
         Global { config: Name, name: Name, meaning: u8 },
+        /// Unique ambient `var` visible through the file's `globalThis`.
+        GlobalVar { module: Key, name: Name },
         /// Resolve a module specifier relative to its importer.
         Target { module: Key, specifier: Name },
         Export { module: Key, name: Name, config: Name },
@@ -74,6 +76,7 @@ written! {
         File(Rc<FileAnswer<'p>>),
         Unit(&'p UnitInfo),
         CallbackName(&'p str),
+        GlobalVar(Key),
         Entity(Entity),
         Yes,
         Known {
@@ -176,6 +179,8 @@ struct ModuleInfo {
     units: u32,
     unit_count: u32,
     config: Option<u32>,
+    /// The file is included by `config`, not just below its directory.
+    is_included: bool,
     /// File module enclosing an ambient block.
     around: Option<u32>,
     targets: Vec<Target>,
@@ -483,6 +488,7 @@ impl Builder<'_> {
                 units,
                 unit_count,
                 config: None,
+                is_included: false,
                 around: (number > first).then_some(first),
                 targets: Vec::new(),
                 jsx: JsxSource::Module(Target::Unknown),
@@ -558,7 +564,8 @@ impl Builder<'_> {
         let library_end = self.project.library_end;
         for (module, path) in &self.paths {
             if *module >= library_end {
-                self.project.modules[*module as usize].config = resolver.config_of(path);
+                let file = &mut self.project.modules[*module as usize];
+                (file.config, file.is_included) = resolver.config_of(path);
             }
         }
         // Ambient blocks augment existing modules in module files and declare them in scripts.
@@ -1356,6 +1363,9 @@ impl Project {
                 let config = self.configs_by_name.get(&config).copied();
                 Some(finder.global(name, config, None, Meaning(meaning)))
             }
+            Question::GlobalVar { module, name } => {
+                return self.global_var(module, name, budget).map(Answer::GlobalVar);
+            }
             Question::Target { module, specifier } => {
                 let module = *self.modules_by_key.get(&module)?;
                 let number = self.modules[module as usize].specifiers.get(&specifier)?;
@@ -1441,6 +1451,43 @@ impl Project {
 
     fn decl(&self, (unit, decl): Place) -> Option<&Decl> {
         self.units.get(unit as usize)?.unit.decls.get(decl as usize)
+    }
+
+    /// Unlike bare globals, never fall back to a unique spelling elsewhere in the repo.
+    fn global_var(&self, module: Key, name: Name, budget: &Budget) -> Option<Key> {
+        let file = &self.modules[*self.modules_by_key.get(&module)? as usize];
+        let config = &self.configs[file.config? as usize];
+        let all = self.globals.get(&name)?;
+        let visible = |m: &u32| config.modules.contains(m);
+        let mut shadows = self.globals.get(&WORDS.global_this).into_iter().flatten();
+        if !file.is_included
+            || self.is_unsure(name)
+            || self.is_unsure(WORDS.global_this)
+            || shadows.any(|m| !budget.spend(1) || visible(m))
+            || self.library.contains_key(&name)
+            || !budget.spend(all.len())
+        {
+            return None;
+        }
+        let mut sources = all.iter().copied().filter(visible);
+        let (Some(number), None) = (sources.next(), sources.next()) else {
+            return None;
+        };
+        let source = &self.modules[number as usize];
+        let owner = &self.modules[source.around.unwrap_or(number) as usize];
+        let [(_, Local::Decl { unit, decl })] = *source.names.locals_of(name) else {
+            return None;
+        };
+        if (owner.config == file.config && !owner.is_included)
+            || owner.names.is_broken
+            || source.names.is_broken
+            || source.names.ambient_vars.binary_search(&name).is_err()
+            || unit >= source.unit_count
+        {
+            return None;
+        }
+        let info = &self.units[(source.units + unit) as usize];
+        *info.keys.get(decl as usize)?
     }
 
     /// Visible sources of a global, or `None` if project boundaries are ambiguous.

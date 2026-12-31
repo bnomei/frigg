@@ -246,7 +246,7 @@ Important outputs:
 Default behavior:
 - 10 lines of context before the hit
 - 10 lines of context after the hit
-- text-first output by default: selected source bytes only, with no `structuredContent`
+- plain text by default, with no `structuredContent`. Like other windows, it joins lines with LF and omits the last terminator.
 - use `presentation_mode=json` for repository, path, line window, byte, metadata, or machine-readable `content` fields
 - every `result_handle` + `match_id` pair is bound to the source revision observed when it was
   issued
@@ -300,7 +300,8 @@ Notes:
 - paths are canonical repository-relative paths
 - line numbers are 1-based
 - reads reflect live disk state; unlike `read_match`, `read_file` does not claim historical proof
-- default output is text-first: selected source bytes only, with no `structuredContent`
+- default output is plain text, with no `structuredContent`
+- omit all line bounds to preserve line endings in UTF-8 text. `bytes` counts file bytes for whole reads and normalized UTF-8 bytes for windows.
 - use `presentation_mode=json` for repository, path, byte, metadata, or machine-readable `content` fields
 
 ## Completeness and v2 paging
@@ -359,7 +360,7 @@ Important inputs:
 
 Important outputs:
 - `probe` and `refine`: structured `scan_scope`, `window`, `matches`, `truncated`, legacy `resume_from`, canonical `completeness`, and `metadata`
-- `zoom` default: selected source bytes only
+- `zoom` default: plain text with the same line normalization as `read_match`
 - `zoom` with `presentation_mode=json`: structured window and metadata fields
 - `zoom` with `presentation_mode=json`: the structured compatibility payload
 

@@ -192,7 +192,8 @@ pub enum ResponseMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadPresentationMode {
-    /// Return the selected source bytes as MCP text without headers or line numbers.
+    /// Return source text without headers or line numbers. Windows join lines with LF
+    /// and omit the last line's terminator. Only whole-file reads preserve line endings.
     Text,
     /// Return a structured JSON object with explicit `content`, path, byte, and metadata fields.
     Json,

@@ -73,9 +73,15 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
                 source.get(name.byte_range())?.to_owned(),
             ))
         },
-        "method_definition" | "method_signature" | "abstract_method_signature" => {
-            |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Method, name))
-        }
+        "method_definition" | "method_signature" | "abstract_method_signature" => |source, node| {
+            let raw = node_name_text(node, source)?;
+            let name = if is_well_known_symbol(&raw) {
+                raw
+            } else {
+                normalize_name(&raw)?
+            };
+            Some((SymbolKind::Method, name))
+        },
         "public_field_definition" | "property_signature" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::Property, name))
         },
@@ -109,6 +115,29 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         _ => return None,
     };
     Some(reader)
+}
+
+/// Keep SCIP's bracketed spelling for well-known symbol methods. Computed
+/// object keys with arrow values are still anonymous callbacks, not methods.
+pub(crate) fn is_well_known_symbol(name: &str) -> bool {
+    matches!(
+        name,
+        "[Symbol.asyncDispose]"
+            | "[Symbol.asyncIterator]"
+            | "[Symbol.dispose]"
+            | "[Symbol.hasInstance]"
+            | "[Symbol.isConcatSpreadable]"
+            | "[Symbol.iterator]"
+            | "[Symbol.match]"
+            | "[Symbol.matchAll]"
+            | "[Symbol.replace]"
+            | "[Symbol.search]"
+            | "[Symbol.species]"
+            | "[Symbol.split]"
+            | "[Symbol.toPrimitive]"
+            | "[Symbol.toStringTag]"
+            | "[Symbol.unscopables]"
+    )
 }
 
 /// An unnamed expression can still have an outline identity through its binding.
@@ -203,6 +232,11 @@ fn variable_declarator_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKin
         Some("class") => SymbolKind::Class,
         _ => match variable_declaration_kind(source, node) {
             Some(VariableDeclarationKind::Const) => SymbolKind::Const,
+            Some(VariableDeclarationKind::Let | VariableDeclarationKind::Var)
+                if node.parent()?.parent()?.kind() == "ambient_declaration" =>
+            {
+                SymbolKind::Variable
+            }
             Some(VariableDeclarationKind::Let | VariableDeclarationKind::Var) | None => {
                 return None;
             }

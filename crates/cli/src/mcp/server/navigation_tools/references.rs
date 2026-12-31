@@ -832,6 +832,14 @@ impl FriggMcpServer {
                         );
                     }
 
+                    let delegate = Self::kotlin_delegate_recovery(
+                        &direct_precise_target.graph,
+                        &direct_precise_target.root,
+                        Some(&direct_precise_target.precise_target),
+                        &mut direct_precise_target.coverage_mode,
+                        "find_references",
+                        matches.is_empty(),
+                    );
                     let precision = if open_places.unwrap_or_default() > 0 {
                         "precise_partial"
                     } else {
@@ -913,9 +921,9 @@ impl FriggMcpServer {
                         target_selection: Some(target_selection),
                         metadata,
                         note,
-                        recovery: Self::field_reference_recovery(
+                        recovery: delegate.unwrap_or_else(|| Self::field_reference_recovery(
                             precision, &direct_precise_target.graph, Some(&direct_precise_target.precise_target),
-                        ),
+                        )),
                     }));
                     }
                 };
@@ -990,7 +998,7 @@ impl FriggMcpServer {
 
                 let heuristic_scip_signature =
                     Self::scip_signature(&cached_precise_graph.discovery.artifact_digests);
-                let precise_coverage = covered(cached_precise_graph.coverage_mode);
+                let mut precise_coverage = covered(cached_precise_graph.coverage_mode);
                 let graph = cached_precise_graph.graph;
                 let target_precise_stats = cached_precise_graph.ingest_stats;
                 precise_artifacts_discovered = target_precise_stats.artifacts_discovered;
@@ -1222,6 +1230,14 @@ impl FriggMcpServer {
                     }
                     total_matches = precise_reference_count + heuristic_supplement_match_count;
 
+                    let delegate = Self::kotlin_delegate_recovery(
+                        &graph,
+                        &target.root,
+                        precise_target.as_ref(),
+                        &mut precise_coverage,
+                        "find_references",
+                        matches.is_empty(),
+                    );
                     let precision = if heuristic_supplement_match_count > 0
                         || open_places.unwrap_or_default() > 0
                     {
@@ -1312,7 +1328,9 @@ impl FriggMcpServer {
                         target_selection: target_selection.clone(),
                         metadata,
                         note,
-                        recovery: Self::field_reference_recovery(precision, &graph, precise_target.as_ref()),
+                        recovery: delegate.unwrap_or_else(|| {
+                            Self::field_reference_recovery(precision, &graph, precise_target.as_ref())
+                        }),
                     }));
                 }
 

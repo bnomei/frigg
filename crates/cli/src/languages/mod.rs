@@ -61,6 +61,7 @@ pub(crate) use resolvers::{
     RESOLVERS, ReadText, Resolver, resolver_for, resolver_named, resolver_of_outside_name,
     resolver_of_symbol,
 };
+pub(crate) use roc::{extend_roc_lambda, legacy_roc_header};
 #[allow(unused_imports)]
 pub(crate) use rust::{
     ImplementationMatchCandidate, RustEnclosingSymbolContext, RustExternalModule,
@@ -79,6 +80,7 @@ pub(crate) use rust::{
 };
 pub(crate) use typescript::{
     is_anonymous_callback as typescript_is_anonymous_callback, is_tsx_path,
+    is_well_known_symbol as typescript_is_well_known_symbol,
 };
 
 #[cfg(test)]

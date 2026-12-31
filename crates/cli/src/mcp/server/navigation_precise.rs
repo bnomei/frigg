@@ -12,7 +12,12 @@ use crate::languages::{
     Resolver, RustSelf, blood_path_at, blood_path_prefix, is_blood_path, lua_is_called,
     resolver_of_outside_name, resolver_of_symbol, rust_impl_type_of_member, rust_whole_item_macro,
 };
-use crate::mcp::types::{AnonymousCallbackLocation, PRECISE_DATA_HINT, ResultUnit, UndeclaredType};
+use crate::mcp::types::{
+    AnonymousCallbackLocation, NextActionRole, NextActionTarget, PRECISE_DATA_HINT, ResultUnit,
+    UndeclaredType, canonical_next_action,
+};
+
+pub(super) const KOTLIN_DELEGATE_CHECK: &str = "kotlin-delegate-properties";
 
 pub(super) enum GradleInput {
     Catalog { path: &'static str, key: String },
@@ -590,6 +595,36 @@ impl FriggMcpServer {
         Ok((data, symbols))
     }
 
+    /// A TypeScript function outline can start at `async` or `function`. Use the
+    /// indexed name for display without treating the cursor as a precise reference.
+    pub(super) fn fallback_definition_column(
+        graph: &SymbolGraph,
+        corpus: &RepositorySymbolCorpus,
+        symbol: &SymbolDefinition,
+        resolution_source: &str,
+    ) -> usize {
+        let start = symbol.span.start_column;
+        if resolution_source != "location_enclosing_symbol"
+            || symbol.language != SymbolLanguage::TypeScript
+            || symbol.kind != SymbolKind::Function
+        {
+            return start;
+        }
+        let id = &corpus.repository_id;
+        let file = Self::relative_display_path(&corpus.root, &symbol.path);
+        let mut names = graph
+            .precise_definitions_in_line(id, &file, symbol.line)
+            .filter_map(|site| {
+                let target = graph.precise_symbol(id, &site.symbol)?;
+                let outline = Self::annotated_outline(corpus, graph, &target, &site)?;
+                (outline.stable_id == symbol.stable_id).then_some(site.range.start_column)
+            });
+        match (names.next(), names.next()) {
+            (Some(column), None) => column,
+            _ => start,
+        }
+    }
+
     /// A matching token or enclosing symbol alone cannot establish cursor identity.
     /// A line-only query can select the target directly. In built-in indexes a cursor
     /// before the name on its declaration line can also select it.
@@ -949,24 +984,32 @@ impl FriggMcpServer {
             }
             // A word in a comment, literal or embedded code is not the enclosing declaration.
             let language = SymbolLanguage::from_path(&file)?;
+            // Keep the scoped spelling, including an asset extension or effect suffix.
+            if language == SymbolLanguage::Roc
+                && resolved.as_ref().is_ok_and(|target| {
+                    matches!(target.selection, NavigationTargetSelection::Unresolved(_))
+                })
+            {
+                return None;
+            }
             if language == SymbolLanguage::Kotlin {
                 let text = Self::read_source_line_for_navigation(&corpus.root, &file, line).ok()?;
                 let offset = byte_offset_for_line_column(&text, 1, column)?;
                 let identifier = |ch: char| ch == '_' || ch.is_alphanumeric();
                 let suffix = text.get(offset..)?;
-                if !suffix.starts_with(identifier) {
-                    return None;
-                }
                 // Package segments have no declaration span. A class or imported member
                 // with a precise link already resolved before this fallback.
                 let rest = suffix.trim_start_matches(identifier);
                 let prefix = text[..offset].trim_end_matches(identifier);
                 let name = &text[prefix.len()..text.len() - rest.len()];
                 let directive = prefix.split_whitespace().next();
-                return (matches!(name, "it" | "field")
-                    || directive == Some("package")
-                    || directive == Some("import") && rest.trim_start().starts_with('.'))
-                .then(|| name.to_owned());
+                if suffix.starts_with(identifier)
+                    && (matches!(name, "it" | "field")
+                        || directive == Some("package")
+                        || directive == Some("import") && rest.trim_start().starts_with('.'))
+                {
+                    return Some(name.to_owned());
+                }
             }
             if language == SymbolLanguage::Rust && resolved.is_err() {
                 // A comment outside any symbol has no navigation anchor to correct.
@@ -976,8 +1019,10 @@ impl FriggMcpServer {
                 language,
                 SymbolLanguage::Nim
                     | SymbolLanguage::Blade
+                    | SymbolLanguage::Kotlin
                     | SymbolLanguage::Php
                     | SymbolLanguage::Python
+                    | SymbolLanguage::Roc
                     | SymbolLanguage::Rust
                     | SymbolLanguage::Rattle
                     | SymbolLanguage::Blood
@@ -987,18 +1032,9 @@ impl FriggMcpServer {
             }
             let source = read_text(&corpus.root, &file)?;
             let mut offset = byte_offset_for_line_column(&source, line, column)?;
-            if language == SymbolLanguage::Blood {
-                // A quoted search anchors on the delimiter, outside `string_content`.
-                if source.as_bytes().get(offset) == Some(&b'"') {
-                    offset += 1;
-                }
-                // The token helper can skip punctuation and pick up a later interpolation.
-                let byte = *source.as_bytes().get(offset)?;
-                if !(byte.is_ascii_alphanumeric() || byte == b'_')
-                    || !source.get(..offset)?.contains('"')
-                {
-                    return None;
-                }
+            // A quoted search anchors on the delimiter, outside `string_content`.
+            if language == SymbolLanguage::Blood && source.as_bytes().get(offset) == Some(&b'"') {
+                offset += 1;
             }
             if language == SymbolLanguage::Blade {
                 let (before, after) = source.split_at_checked(offset)?;
@@ -1061,7 +1097,7 @@ impl FriggMcpServer {
                 }
                 let mut parser = crate::languages::parser_for_path(language, &file).ok()?;
                 let tree = parser.parse(&source)?;
-                tree.root_node().descendants().find(|node| {
+                let fragment = tree.root_node().descendants().find(|node| {
                     if !node.byte_range().contains(&offset) {
                         return false;
                     }
@@ -1070,6 +1106,22 @@ impl FriggMcpServer {
                     {
                         return node.parent().is_some_and(|parent| {
                             matches!(parent.kind(), "switch_case" | "switch_default")
+                        });
+                    }
+                    if language == SymbolLanguage::Roc
+                        && matches!(node.kind(), "string" | "multiline_string")
+                    {
+                        // Roc has no content nodes for the literal text between interpolations.
+                        return !node.named_children().any(|part| {
+                            part.kind() == "interpolation_char"
+                                && part.byte_range().contains(&offset)
+                        });
+                    }
+                    if language == SymbolLanguage::Python && node.kind() == "format_specifier" {
+                        // In `{value:{width}.1f}`, `width` is code and `.1f` is not.
+                        return !node.named_children().any(|part| {
+                            part.kind() == "format_expression"
+                                && part.byte_range().contains(&offset)
                         });
                     }
                     // Interpolated strings also contain code. Only match the literal fragments.
@@ -1082,8 +1134,20 @@ impl FriggMcpServer {
                                 | "interpreted_string_literal"
                         ) | (SymbolLanguage::Php, "string" | "string_content")
                             | (
+                                SymbolLanguage::Kotlin,
+                                "string_content" | "line_comment" | "multiline_comment"
+                            )
+                            | (
                                 SymbolLanguage::Python,
-                                "string_start" | "string_content" | "comment"
+                                "string_start"
+                                    | "string_content"
+                                    | "type_conversion"
+                                    | "comment"
+                                    | "integer"
+                                    | "float"
+                                    | "true"
+                                    | "false"
+                                    | "none"
                             )
                             | (
                                 SymbolLanguage::TypeScript,
@@ -1096,10 +1160,15 @@ impl FriggMcpServer {
                                     | "string_literal"
                                     | "raw_string_literal"
                             )
-                            | (SymbolLanguage::Rattle, "proof_block")
+                            // A named clause is not its function or a same-named parameter.
+                            | (SymbolLanguage::Rattle, "contract_clause" | "proof_block")
                             | (
                                 SymbolLanguage::Blood,
-                                "string_content"
+                                "number"
+                                    | "boolean"
+                                    | "char"
+                                    | "escape_sequence"
+                                    | "string_content"
                                     | "raw_string"
                                     | "block_string"
                                     | "bytes_string"
@@ -1107,6 +1176,20 @@ impl FriggMcpServer {
                             )
                     )
                 })?;
+                if language == SymbolLanguage::Blood {
+                    let literal = &source[fragment.byte_range()];
+                    if matches!(
+                        fragment.kind(),
+                        "number" | "boolean" | "char" | "escape_sequence"
+                    ) {
+                        return Some(literal.to_owned());
+                    }
+                    // Skip leading punctuation in `--version`, but never cross into `$value`.
+                    return Self::identifier_token_around_offset(
+                        literal,
+                        offset - fragment.start_byte(),
+                    );
+                }
             }
             Self::identifier_token_around_offset(&source, offset)
         };
@@ -1280,6 +1363,17 @@ impl FriggMcpServer {
         let repository_id = &corpus.repository_id;
         let choices = Self::shared_reference_choices(corpus, &graph, &symbols);
         let (precise_target, definition) = symbols.into_iter().find_map(|symbol| {
+            // Nim shares a SCIP identity between a forward declaration and its body.
+            // A cursor on either declaration must keep that site's own outline span.
+            if SymbolLanguage::Nim.matches_path(Path::new(&path))
+                && let Some(site) = graph
+                    .precise_definitions_in_line(repository_id, &path, line)
+                    .find(|site| {
+                        site.symbol == symbol.symbol && site.contains_location(line, Some(column))
+                    })
+            {
+                return Some((symbol, site));
+            }
             let definition =
                 graph.precise_definition_occurrence_for_symbol(repository_id, &symbol.symbol)?;
             Some((symbol, definition))
@@ -1310,6 +1404,62 @@ impl FriggMcpServer {
             SymbolLanguage::from_path(Path::new(path)),
             Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
         ) && graph.is_file_of_own_index(repository_id, path)
+    }
+
+    /// The JVM resolver infers a delegated property's type without recording the
+    /// implicit operator calls. Only the use list is partial, not the explicit rows.
+    pub(super) fn kotlin_delegate_recovery(
+        graph: &SymbolGraph,
+        root: &Path,
+        target: Option<&crate::graph::PreciseSymbolRecord>,
+        coverage: &mut PreciseCoverageMode,
+        tool: &'static str,
+        empty: bool,
+    ) -> Option<RecoveryFields> {
+        let target = target?;
+        let name = target.display_name.as_str();
+        if !matches!(name, "getValue" | "setValue" | "provideDelegate")
+            || !matches!(target.kind.as_str(), "method" | "function")
+            || *coverage == PreciseCoverageMode::None
+            || resolver_of_symbol(&target.symbol)?.name() != "jvm"
+        {
+            return None;
+        }
+        let id = &target.repository_id;
+        let site = graph.precise_definition_occurrence_for_symbol(id, &target.symbol)?;
+        let path = Path::new(&site.path);
+        if !SymbolLanguage::Kotlin.matches_path(path) || !graph.is_file_of_own_index(id, &site.path)
+        {
+            return None;
+        }
+        let source = Self::generated_name_input(root, path)?;
+        let mut parser = crate::languages::parser_for_path(SymbolLanguage::Kotlin, path).ok()?;
+        let tree = parser.parse(&source)?;
+        let owner = kotlin_delegate_owner(tree.root_node(), &source, site.range, name)?;
+        *coverage = PreciseCoverageMode::Partial;
+        let mut recovery = if empty {
+            RecoveryFields::query_miss(tool, Some(name))
+        } else {
+            RecoveryFields::default()
+        };
+        recovery.correction_hint = Some(format!(
+            "The Kotlin index can miss implicit `{name}` calls. Check properties delegated with `by {owner}` and follow references to each property."
+        ));
+        recovery.next_actions.push(canonical_next_action(
+            KOTLIN_DELEGATE_CHECK,
+            NextActionRole::VerifyExact,
+            0,
+            NextActionTarget::SearchText(SearchTextParams {
+                query: format!("by {owner}"),
+                repository_id: Some(id.clone()),
+                pattern_type: Some(SearchPatternType::Literal),
+                path_regex: Some(r"\.kts?$".to_owned()),
+                case_sensitive: Some(true),
+                ..Default::default()
+            }),
+            "check for Kotlin delegated properties; a declaration alone does not prove an operator call",
+        ));
+        Some(recovery)
     }
 
     /// A modifier or a type annotation can precede the name in the outline.
@@ -2565,6 +2715,7 @@ pub(in crate::mcp::server) struct CallSources {
     files: OccurrenceSources,
     parsed_path: String,
     callees: BTreeSet<PreciseRange>,
+    uncertain_applications: BTreeSet<PreciseRange>,
     anonymous_callbacks: BTreeMap<PreciseRange, AnonymousCallbackLocation>,
     pattern_ends: BTreeSet<(usize, usize)>,
 }
@@ -2627,12 +2778,18 @@ impl CallSources {
                     })
             }
             Some(SymbolLanguage::Roc) => {
+                let written = source.text_at(range);
                 matches!(
-                    source.text_at(range),
+                    written,
                     Some(
                         "." | "\"" | "${" | "(" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-"
                     )
-                )
+                ) || target.is_some_and(|callee| {
+                    // Only a proven legacy application links `f!` to `f`, not `f!`.
+                    callee.symbol == occurrence.symbol
+                        && written.and_then(|name| name.strip_suffix('!'))
+                            == Some(callee.display_name.as_str())
+                })
             }
             Some(SymbolLanguage::Kotlin) => {
                 matches!(source.text_at(range), Some("(" | "{"))
@@ -2653,6 +2810,19 @@ impl CallSources {
             return true;
         }
         let looks_called = source.calls(range);
+        let lua_indirect = source.is_lua
+            && !looks_called
+            && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
+            && source
+                .line(range.end_line.saturating_sub(1))
+                .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
+                .is_some_and(|suffix| {
+                    let rest = suffix.trim_start();
+                    rest.is_empty()
+                        || rest.starts_with(')')
+                        || rest.starts_with("--")
+                        || rest.starts_with("or")
+                });
         // Kotlin permits a trailing lambda in place of a parenthesized argument list.
         let kotlin_lambda = language == Some(SymbolLanguage::Kotlin)
             && !looks_called
@@ -2710,19 +2880,17 @@ impl CallSources {
             })
             && !looks_called
             && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path);
-        // Only the AST distinguishes a builder from `x <-1` and a parenthesized
-        // callee `(record.field)(x)` from an argument in `f(record.field)(x)`.
+        // A legacy application has no opening punctuation. The syntax tree also
+        // distinguishes a builder from `x <-1` and `(f)(x)` from `g(f)(x)`.
         let roc_indirect = language == Some(SymbolLanguage::Roc)
-            && !looks_called
             && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
             && source
                 .line(range.end_line.saturating_sub(1))
                 .and_then(|line| line.get(range.end_column.saturating_sub(1)..))
                 .is_some_and(|suffix| {
-                    let suffix = suffix.trim_start();
                     suffix.starts_with("<-")
                         || suffix.is_empty()
-                        || suffix.starts_with(['#', '\\', ')'])
+                        || suffix.starts_with([' ', '\t', '#', '\\', ')'])
                 });
         // `Variant(x)` can construct or destructure.
         let possible_constructor = matches!(
@@ -2739,6 +2907,7 @@ impl CallSources {
         if let Some(language) = language
             && (language == SymbolLanguage::TypeScript
                 || kotlin_lambda
+                || lua_indirect
                 || go_instantiation
                 || nim_callee_candidate
                 || roc_indirect
@@ -2747,6 +2916,7 @@ impl CallSources {
             if self.parsed_path != occurrence.path {
                 self.parsed_path.clone_from(&occurrence.path);
                 self.callees.clear();
+                self.uncertain_applications.clear();
                 self.anonymous_callbacks.clear();
                 self.pattern_ends.clear();
                 if let Ok(mut parser) = crate::languages::parser_for_path(language, path)
@@ -2755,6 +2925,16 @@ impl CallSources {
                     let nodes = tree.root_node().descendants();
                     if possible_constructor || roc_indirect {
                         // Both checks share parsed_path, regardless of which site comes first.
+                        if language == SymbolLanguage::Roc
+                            && crate::languages::legacy_roc_header(tree.root_node(), &source.text)
+                        {
+                            collect_legacy_roc_calls(
+                                tree.root_node(),
+                                &source.text,
+                                &mut self.callees,
+                                &mut self.uncertain_applications,
+                            );
+                        }
                         for node in nodes {
                             if let Some(end) = constructor_pattern_end(node) {
                                 self.pattern_ends.insert(end);
@@ -2764,6 +2944,8 @@ impl CallSources {
                                 self.callees.insert(call_name_range(name));
                             }
                         }
+                    } else if lua_indirect {
+                        collect_lua_callees(nodes, &mut self.callees);
                     } else if kotlin_lambda {
                         self.callees.extend(nodes.filter_map(|call| {
                             if call.kind() != "call_expression" {
@@ -2807,6 +2989,11 @@ impl CallSources {
                     .pattern_ends
                     .contains(&(range.end_line, range.end_column));
             }
+            // The ordinary suffix check accepts spaces before parentheses. In
+            // `pass f (arg)` those parentheses need not belong to `f`.
+            if roc_indirect && looks_called {
+                return !self.uncertain_applications.contains(range);
+            }
             return self.callees.contains(range);
         }
         // Another mention on the same line may be a call even when this one isn't.
@@ -2823,6 +3010,173 @@ impl CallSources {
                 .unwrap_or(looks_called);
         }
         looks_called
+    }
+}
+
+/// In `(condition and f or g)(x)` both `f` and `g` can be called. The left operand
+/// of `and` only becomes the result when it is false or nil, neither callable.
+fn collect_lua_callees<'a>(
+    nodes: impl Iterator<Item = frigg_syntax::Node<'a>>,
+    callees: &mut BTreeSet<PreciseRange>,
+) {
+    let mut stack = Vec::new();
+    for call in nodes.filter(|node| node.kind() == "function_call") {
+        let Some(name) = call.child_by_field_name("name") else {
+            continue;
+        };
+        if name.kind() != "parenthesized_expression" || name.has_error() {
+            continue;
+        }
+        stack.push(name);
+        while let Some(expr) = stack.pop() {
+            match expr.kind() {
+                "parenthesized_expression" => {
+                    stack.extend(expr.named_children().find(|node| !node.is_extra()));
+                }
+                "binary_expression" => {
+                    let op = expr.child_by_field_name("operator").map(|op| op.kind());
+                    if op == Some("or") {
+                        stack.extend(expr.child_by_field_name("left"));
+                    }
+                    if matches!(op, Some("or" | "and")) {
+                        stack.extend(expr.child_by_field_name("right"));
+                    }
+                }
+                "dot_index_expression" => stack.extend(expr.child_by_field_name("field")),
+                "identifier" => {
+                    callees.insert(call_name_range(expr));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Inspect only the selected overload. Overrides of Kotlin's standard delegates
+/// inherit `operator`, but a same-named ordinary method is not a delegate.
+fn kotlin_delegate_owner<'s>(
+    root: frigg_syntax::Node<'_>,
+    source: &'s str,
+    range: PreciseRange,
+    name: &str,
+) -> Option<&'s str> {
+    let text = |node: frigg_syntax::Node<'_>| &source[node.byte_range()];
+    let ident = root.descendants().find(|node| {
+        node.kind() == "simple_identifier" && text(*node) == name && call_name_range(*node) == range
+    })?;
+    let method = ident
+        .parent()
+        .filter(|node| node.kind() == "function_declaration")?;
+    let child = |kind| method.named_children().find(|node| node.kind() == kind);
+    let modifiers = child("modifiers")?;
+    let has = |word| modifiers.named_children().any(|node| text(node) == word);
+    let params = child("function_value_parameters")?;
+    let mut params = params
+        .named_children()
+        .filter(|node| node.kind() == "parameter");
+    let property = params.nth(1)?;
+    if params.count() != usize::from(name == "setValue") {
+        return None;
+    }
+    let type_name = |node: frigg_syntax::Node<'_>| {
+        node.named_children()
+            .find(|part| part.kind() == "user_type")?
+            .named_children()
+            .filter(|part| part.kind() == "type_identifier")
+            .last()
+            .map(text)
+    };
+    if let Some(receiver) = method.child_by_field_name("receiver") {
+        return has("operator").then(|| type_name(receiver)).flatten();
+    }
+    let class = method
+        .parent()
+        .filter(|node| node.kind() == "class_body")?
+        .parent()?;
+    if !has("operator") {
+        let inherits = class.named_children().any(|node| {
+            node.kind() == "delegation_specifier"
+                && matches!(
+                    (name, type_name(node)),
+                    ("getValue" | "setValue", Some("ReadWriteProperty"))
+                        | ("getValue", Some("ReadOnlyProperty"))
+                        | ("provideDelegate", Some("PropertyDelegateProvider"))
+                )
+        });
+        if !has("override") || !inherits || type_name(property) != Some("KProperty") {
+            return None;
+        }
+    }
+    class
+        .named_children()
+        .find(|node| node.kind() == "type_identifier")
+        .map(text)
+}
+
+/// Recovery splits `pattern -> Pages.render { post, }` just before the argument.
+/// Require an expression head: in `pass Pages.render data` the same adjacency
+/// does not establish that `render` is called. An arrow alone supplies no argument.
+fn collect_legacy_roc_calls(
+    root: frigg_syntax::Node<'_>,
+    source: &str,
+    callees: &mut BTreeSet<PreciseRange>,
+    uncertain: &mut BTreeSet<PreciseRange>,
+) {
+    let mut parts = root
+        .named_children()
+        .skip_while(|part| part.kind() != "value_declaration")
+        .peekable();
+    while let Some(part) = parts.next() {
+        let body = part.child_by_field_name("body").unwrap_or(part);
+        if body.kind() != "expr_body" {
+            continue;
+        }
+        let Some(mut value) = body.named_children().next() else {
+            continue;
+        };
+        if value.kind() == "bin_op_expr" {
+            let Some(last) = value.named_children().last() else {
+                continue;
+            };
+            value = last;
+        }
+        if value.kind() != "variable_expr" || value.has_error() {
+            continue;
+        }
+        let Some(name) = value.named_children().find(|n| n.kind() == "identifier") else {
+            continue;
+        };
+        let before = source[..value.start_byte()].trim_end();
+        if before.ends_with("|>") {
+            callees.insert(call_name_range(name));
+            continue;
+        }
+        let Some(arg) = parts.peek().filter(|arg| arg.kind() == "expr_body") else {
+            continue;
+        };
+        let space = &source[value.end_byte()..arg.start_byte()];
+        if space.is_empty()
+            || !space.trim().is_empty()
+            || matches!(
+                &source[value.byte_range()],
+                "when" | "if" | "is" | "then" | "else"
+            )
+            || matches!(&source[arg.byte_range()], "is" | "then" | "else")
+        {
+            continue;
+        }
+        if space.contains('\n') {
+            if arg.start_position().column > value.start_position().column {
+                uncertain.insert(call_name_range(name));
+            }
+        } else if !arg.has_error()
+            && (before.ends_with("->")
+                || part.kind() == "value_declaration" && value.parent() == Some(body))
+        {
+            callees.insert(call_name_range(name));
+        } else {
+            uncertain.insert(call_name_range(name));
+        }
     }
 }
 
@@ -3106,6 +3460,7 @@ impl FriggMcpServer {
         smallest
     }
 
+    /// The flag reports possible applications of this target omitted from the edges.
     pub(in crate::mcp::server) fn precise_incoming_matches_from_occurrences(
         graph: &SymbolGraph,
         target_corpus: &RepositorySymbolCorpus,
@@ -3114,13 +3469,16 @@ impl FriggMcpServer {
         precision: &str,
         precise_target: &crate::graph::PreciseSymbolRecord,
         occurrences: Vec<crate::graph::PreciseOccurrenceRecord>,
-    ) -> Vec<CallHierarchyMatch> {
+    ) -> (Vec<CallHierarchyMatch>, bool) {
         let mut sources = CallSources::default();
+        let mut uncertain = false;
         let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = occurrences
             .into_iter()
             .filter_map(|occurrence| {
                 if !sources.calls(graph, root, &occurrence, Some(precise_target)) {
+                    uncertain |= sources.parsed_path == occurrence.path
+                        && sources.uncertain_applications.contains(&occurrence.range);
                     return None;
                 }
                 let enclosing_symbol = Self::precise_enclosing_symbol_for_occurrence(
@@ -3197,15 +3555,21 @@ impl FriggMcpServer {
                 && left.call_end_line == right.call_end_line
                 && left.call_end_column == right.call_end_column
         });
-        matches
+        (matches, uncertain)
     }
 
     pub(in crate::mcp::server) fn precise_symbol_label(
         precise_symbol: &crate::graph::PreciseSymbolRecord,
     ) -> String {
-        // In an operator name such as Nim's `:=`, punctuation is not a SCIP separator.
+        // Punctuation in `:=` or `[Symbol.dispose]` belongs to the name, not the SCIP path.
         let display = &precise_symbol.display_name;
-        if !display.is_empty() && display.as_bytes().iter().all(u8::is_ascii_punctuation) {
+        if !display.is_empty() && display.as_bytes().iter().all(u8::is_ascii_punctuation)
+            || crate::languages::typescript_is_well_known_symbol(display)
+                && matches!(
+                    precise_symbol.kind.as_str(),
+                    "method" | "static_method" | "getter" | "setter"
+                )
+        {
             return display.clone();
         }
         crate::graph::precise_navigation_identifier(display)
@@ -3381,10 +3745,19 @@ impl FriggMcpServer {
                     return None;
                 }
 
-                let callee_symbol =
+                let mut callee_symbol =
                     graph.precise_symbol(&target_corpus.repository_id, &occurrence.symbol)?;
                 if !sources.calls(graph, root, occurrence, Some(&callee_symbol)) {
                     return None;
+                }
+                // The marker has no declaration of its own. Redirect this edge,
+                // leaving incoming calls to the lexical binding intact.
+                if source.language == SymbolLanguage::Lua
+                    && matches!(callee_symbol.kind.as_str(), "variable" | "object")
+                    && graph.is_file_of_own_index(id, &occurrence.path)
+                    && let Some(method) = graph.lua_dispatch_at(occurrence)
+                {
+                    callee_symbol = method;
                 }
                 // Destructuring keeps the local reference, but only the callback
                 // gets an outgoing edge. An inline arrow has just the property key.
@@ -3411,7 +3784,7 @@ impl FriggMcpServer {
                 let callee_definition = Self::precise_definition_occurrence_for_symbol(
                     graph,
                     &target_corpus.repository_id,
-                    &occurrence.symbol,
+                    &callee_symbol.symbol,
                 )?;
                 // Coordinates alone can select the property or the class instead.
                 let target_stable_symbol_id = (shorthand

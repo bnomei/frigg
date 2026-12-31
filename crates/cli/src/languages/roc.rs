@@ -5,7 +5,7 @@ use std::path::Path;
 
 use frigg_syntax::Node;
 
-use crate::indexer::SymbolKind;
+use crate::indexer::{SourceSpan, SymbolKind};
 
 use super::registry::{SymbolReader, node_field_text, node_name_text};
 
@@ -13,6 +13,55 @@ pub(crate) fn is_roc_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("roc"))
+}
+
+/// The grammar splits pre-`module` headers into separate top-level expressions.
+pub(crate) fn legacy_roc_header(root: Node<'_>, source: &str) -> bool {
+    let mut parts = root
+        .named_children()
+        .filter(|node| !matches!(node.kind(), "line_comment" | "doc_comment"))
+        .map(|node| &source[node.byte_range()]);
+    matches!(
+        (parts.next(), parts.nth(1), parts.nth(1)),
+        (Some("app"), Some("packages"), Some("imports"))
+            | (Some("interface"), Some("exposes"), Some("imports"))
+    )
+}
+
+/// A recovered `name = \arg ->` often ends at the first word of the body.
+/// Include its indented continuation, but never the following top-level value.
+pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan) {
+    if span.start_column != 1 {
+        return;
+    }
+    let declaration = &source[span.start_byte..];
+    let Some((left, body)) = declaration
+        .lines()
+        .next()
+        .and_then(|line| line.split_once('='))
+    else {
+        return;
+    };
+    if left.trim_end() != name || !body.trim_start().starts_with('\\') || !body.contains("->") {
+        return;
+    }
+    let mut start = span.start_byte;
+    for (index, line) in declaration.split('\n').enumerate() {
+        let line_start = start;
+        start += line.len() + 1;
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        if index > 0 && !line.starts_with([' ', '\t']) {
+            break;
+        }
+        if line_start + line.len() > span.end_byte {
+            span.end_byte = line_start + line.len();
+            span.end_line = span.start_line + index;
+            span.end_column = line.len() + 1;
+        }
+    }
 }
 
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {

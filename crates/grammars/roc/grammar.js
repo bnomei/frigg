@@ -1009,7 +1009,29 @@ module.exports = grammar({
     string: ($) =>
       seq('"', optional($._string_text), repeat(seq($.interpolation_char, optional($._string_text))), '"'),
 
+    // Legacy templates can contain source code. Only interpolations re-enter the
+    // expression grammar. One or two quotes and escaped delimiters are literal text.
     multiline_string: ($) =>
+      choice(
+        seq(
+          '"""',
+          repeat(
+            choice(
+              imm(/[^"\\$]+/),
+              imm('"'),
+              imm(/\$/),
+              $.escape_char,
+              $.interpolation_char,
+              alias($._legacy_interpolation, $.interpolation_char),
+            ),
+          ),
+          imm('"""'),
+        ),
+        $._line_string,
+      ),
+    // Legacy application arguments are separated by whitespace, as in $(renderNodes body).
+    _legacy_interpolation: ($) => seq(imm("$("), repeat1($._expr_inner), ")"),
+    _line_string: ($) =>
       prec.right(
         repeat1(
           seq(

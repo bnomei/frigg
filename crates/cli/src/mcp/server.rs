@@ -2257,7 +2257,7 @@ impl FriggMcpServer {
     /// Auto-adopts when a single sensible repository is available; scope is path under that root.
     #[tool(
         name = "read_file",
-        description = "Read current source at a known path/line window. After a search hit, prefer read_match for revision-bound proof. Text/JSON/citation modes.",
+        description = "Read current source by path. Only whole files preserve line endings. Use read_match for revision-bound proof.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2276,7 +2276,7 @@ impl FriggMcpServer {
     /// Proof-handle read: revises source via `result_handle` + `match_id`; fails closed on stale anchors.
     #[tool(
         name = "read_match",
-        description = "Read revision-bound source by result_handle and match_id. Stale or unverifiable source returns RESOURCE_NOT_FOUND/STALE_PROOF_ANCHOR.",
+        description = "Read revision-bound lines by result_handle and match_id. LF between lines only. Stale anchors return STALE_PROOF_ANCHOR.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

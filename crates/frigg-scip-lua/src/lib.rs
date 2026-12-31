@@ -40,7 +40,7 @@ stored! {
 
 impl Language for Lua {
     const NAME: &'static str = "lua";
-    const VERSION: u64 = 33;
+    const VERSION: u64 = 35;
 
     type Facts = Facts;
     type Project = Project;

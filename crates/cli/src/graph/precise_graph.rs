@@ -98,6 +98,21 @@ impl SymbolGraph {
             .collect()
     }
 
+    /// Implicit dispatches count as calls but never as written uses of `__call`.
+    pub(crate) fn precise_call_candidates(
+        &self,
+        repository_id: &str,
+        target: &PreciseSymbolRecord,
+    ) -> Vec<PreciseOccurrenceRecord> {
+        let mut sites = self.precise_references_for_symbol(repository_id, &target.symbol);
+        if target.display_name == "__call" && target.symbol.starts_with("frigg lua ") {
+            let marker = format!("{}{}", target.symbol, frigg_scip::IMPLICIT_CALL_SUFFIX);
+            sites
+                .extend(self.occurrences_of(repository_id, &marker, |roles| !is_definition(roles)));
+        }
+        sites
+    }
+
     fn occurrences_of<'g>(
         &'g self,
         repository_id: &'g str,
@@ -146,6 +161,27 @@ impl SymbolGraph {
                     && name.end_line as usize + 1 == range.end_line
                     && name.end_column as usize + 1 == range.end_column
             })
+    }
+
+    /// Only the exact callee range can redirect the binding's outgoing edge.
+    pub(crate) fn lua_dispatch_at(
+        &self,
+        site: &PreciseOccurrenceRecord,
+    ) -> Option<PreciseSymbolRecord> {
+        let id = &site.repository_id;
+        let mut targets =
+            self.references_at(id, &site.path, site.range)
+                .filter_map(|(part, name)| {
+                    let symbol = part.symbols.text(name.symbol);
+                    let target = symbol.strip_suffix(frigg_scip::IMPLICIT_CALL_SUFFIX)?;
+                    if !target.starts_with("frigg lua ") {
+                        return None;
+                    }
+                    self.precise_symbol(id, target)
+                        .filter(|method| method.display_name == "__call")
+                });
+        let target = targets.next()?;
+        targets.next().is_none().then_some(target)
     }
 
     /// A single name can reference both a class and a constructor. Inspect every kind
@@ -537,6 +573,15 @@ impl SymbolGraph {
         repository_id: &str,
         target: &PreciseSymbolRecord,
     ) -> Option<usize> {
+        // Only the parameter in scope at the contract can have missing reads.
+        // Using the spelling would also mark unrelated locals and later shadows.
+        if let Some(path) = local_symbol_file(&target.symbol)
+            && SymbolLanguage::Rattle.matches_path(Path::new(path))
+        {
+            let marker = frigg_scip::open_candidate_symbol("rattle", &target.symbol);
+            let part = self.part_with_symbol(repository_id, &marker)?;
+            return Some(part.positions_of(&marker).len());
+        }
         let name = &target.display_name;
         let outside = resolver_of_outside_name(&target.symbol);
         let resolver = outside.or_else(|| resolver_of_symbol(&target.symbol))?;

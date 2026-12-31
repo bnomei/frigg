@@ -4777,6 +4777,104 @@ async fn navigation_incoming_calls_requires_the_typescript_callee_at_each_site()
 }
 
 #[tokio::test]
+async fn typescript_assigned_function_has_its_own_target_and_callers_across_imports() {
+    let root = temp_workspace_root("navigation-typescript-assigned-function");
+    fs::create_dir_all(&root).expect("create fixture");
+    fs::write(
+        root.join("plugin.ts"),
+        "function createPlugin() {}\n\
+         createPlugin.withOptions = function <T>(value: T) { return value }\n\
+         export default createPlugin\n",
+    )
+    .expect("write owner");
+    fs::write(
+        root.join("use.ts"),
+        "import plugin from './plugin'\nexport function use() {\n  plugin()\n  plugin.withOptions(1)\n}\n",
+    )
+    .expect("write consumer");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable TypeScript");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate TypeScript index");
+    server.finish_precise_generation(run);
+
+    let outline = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "withOptions".into(),
+            ..Default::default()
+        }))
+        .await
+        .expect("find the assignment outline")
+        .0
+        .matches
+        .into_iter()
+        .find(|hit| hit.path == "plugin.ts" && hit.line == 2)
+        .and_then(|hit| hit.target_ref)
+        .expect("assignment target");
+    let text = server
+        .search_text(Parameters(SearchTextParams {
+            query: "withOptions".into(),
+            ..Default::default()
+        }))
+        .await
+        .expect("find the assignment key")
+        .0
+        .matches
+        .into_iter()
+        .find(|hit| hit.path == "plugin.ts" && (hit.line, hit.column) == (2, 14))
+        .and_then(|hit| hit.target_ref)
+        .expect("key target");
+    for (column, definition, site) in [(10, (2, 14), (4, 10)), (3, (1, 10), (3, 3))] {
+        let response = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some("use.ts".into()),
+                line: Some(4),
+                column: Some(column),
+                ..Default::default()
+            }))
+            .await
+            .expect("resolve the property separately from its receiver")
+            .0;
+        assert_eq!(response.mode, NavigationMode::Precise);
+        assert_eq!(response.matches.len(), 1);
+        let found = &response.matches[0];
+        assert_eq!(found.path, "plugin.ts");
+        assert_eq!((found.line, found.column), definition);
+        let mut targets = vec![
+            None,
+            Some(found.target_ref.clone().expect("definition target")),
+        ];
+        if definition == (2, 14) {
+            targets.extend([Some(outline.clone()), Some(text.clone())]);
+        }
+        for target in targets {
+            let calls = server
+                .incoming_calls(Parameters(IncomingCallsParams {
+                    path: target.is_none().then(|| "plugin.ts".into()),
+                    line: target.is_none().then_some(definition.0),
+                    column: target.is_none().then_some(definition.1),
+                    target,
+                    ..Default::default()
+                }))
+                .await
+                .expect("only this callee's callers")
+                .0;
+            assert_eq!(calls.mode, NavigationMode::Precise);
+            assert_eq!(calls.completeness.total, Some(1));
+            assert_eq!(calls.matches.len(), 1);
+            let call = &calls.matches[0];
+            assert_eq!(call.call_path.as_deref(), Some("use.ts"));
+            assert_eq!(
+                (call.call_line, call.call_column),
+                (Some(site.0), Some(site.1))
+            );
+        }
+    }
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
 async fn typescript_destructured_calls_reach_the_inline_arrow_but_navigate_to_each_binding() {
     let root = temp_workspace_root("navigation-typescript-inline-arrow");
     fs::create_dir_all(&root).expect("create fixture");
@@ -4858,6 +4956,67 @@ function createOutput() {
         matches!(call.call_line, Some(4 | 8)).then_some((call.line, call.column))
     });
     assert_eq!(targets.collect::<Vec<_>>(), [(16, 20), (16, 20)]);
+    cleanup_workspace_root(&root);
+}
+
+#[tokio::test]
+async fn typescript_async_arrow_cursor_and_text_target_skip_a_finished_sibling() {
+    let root = temp_workspace_root("navigation-typescript-async-arrow");
+    fs::create_dir_all(&root).expect("create fixture");
+    let source = r#"function watch(cb: () => Promise<void>) { return cb }
+export async function handle() {
+  async function rebuild() {}
+  function stop() {}
+  watch(async () => { await rebuild() })
+}"#;
+    fs::write(root.join("build.ts"), source).expect("write callbacks");
+    let server = server_for_workspace_root(&root).await;
+    fs::remove_file(root.join(".frigg/precise.json")).expect("enable TypeScript");
+    let run = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("generate TypeScript index");
+    server.finish_precise_generation(run);
+
+    for (word, line, column, expected) in [
+        ("async", 5, 9, ("handle", 2, 23)),
+        ("async", 3, 3, ("rebuild", 3, 18)),
+        ("watch", 5, 3, ("watch", 1, 10)),
+    ] {
+        let issued = server
+            .search_text(Parameters(SearchTextParams {
+                query: word.into(),
+                word: Some(true),
+                ..Default::default()
+            }))
+            .await
+            .expect("search source")
+            .0
+            .matches
+            .into_iter()
+            .find(|hit| (hit.line, hit.column) == (line, column))
+            .and_then(|hit| hit.target_ref)
+            .expect("target at the cursor");
+        for target in [None, Some(issued)] {
+            let direct = target.is_none();
+            let definition = server
+                .go_to_definition(Parameters(GoToDefinitionParams {
+                    path: direct.then(|| "build.ts".into()),
+                    line: direct.then_some(line),
+                    column: direct.then_some(column),
+                    target,
+                    ..Default::default()
+                }))
+                .await
+                .expect("resolve occurrence")
+                .0;
+            assert_eq!(definition.matches.len(), 1);
+            let row = &definition.matches[0];
+            assert_eq!((row.symbol.as_str(), row.line, row.column), expected);
+            if direct && expected.0 == "handle" {
+                assert_eq!(row.precision.as_deref(), Some("heuristic"));
+            }
+        }
+    }
     cleanup_workspace_root(&root);
 }
 

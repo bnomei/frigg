@@ -105,10 +105,15 @@ impl<'a> RepositoryFiles<'a> {
         }
     }
 
+    fn listed(&self) -> Option<&LiveFiles> {
+        self.listed
+            .get_or_init(|| live_files(self.root).ok())
+            .as_deref()
+    }
+
     fn all(&self) -> impl Iterator<Item = &FileMetadataDigest> {
-        let listed = self.listed.get_or_init(|| live_files(self.root).ok());
-        let listed = listed
-            .as_ref()
+        let listed = self
+            .listed()
             .map_or(&[][..], |files| files.entries.as_slice());
         // Ignore rules can explicitly include hidden manifests in the regular listing.
         let settings = self.settings().iter();
@@ -146,6 +151,8 @@ fn digest_of_regular_file(path: PathBuf) -> Option<FileMetadataDigest> {
 
 struct Sources {
     files: Vec<frigg_scip::File>,
+    /// Virtual manifest to repository-relative target. Never read source through a link.
+    links: BTreeMap<String, String>,
     /// Digest of paths, sizes, and change times in path order.
     signature: String,
     latest_change: Option<(i64, i64)>,
@@ -649,10 +656,69 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
+    /// A Rattle module may be a file link while its children are ordinary files beside
+    /// the link. Only expose links to already listed, non-excluded Rattle sources.
+    fn source_links(&self, files: &RepositoryFiles<'_>) -> BTreeMap<String, String> {
+        if self.resolver.name() != "rattle" {
+            return BTreeMap::new();
+        }
+        let Some(listed) = files.listed().filter(|files| !files.symlinks.is_empty()) else {
+            return BTreeMap::new();
+        };
+        let Ok(root) = self.root.canonicalize() else {
+            return BTreeMap::new();
+        };
+        let config = FriggMcpServer::load_workspace_precise_config(self.root);
+        let excluded = FriggMcpServer::compile_workspace_precise_exclude_matcher(
+            self.root,
+            &config.generation_excludes,
+        );
+        let source = |path: &Path| {
+            let relative = path.strip_prefix(self.root).ok()?.to_str()?;
+            if cfg!(unix) && relative.contains('\\') {
+                return None;
+            }
+            let name = relative.replace('\\', "/");
+            if self.resolver.role_of(&name) != Some(Role::Source)
+                || FriggMcpServer::workspace_precise_excludes_path(
+                    self.root,
+                    path,
+                    excluded.as_ref(),
+                    false,
+                )
+            {
+                return None;
+            }
+            Some(name)
+        };
+        listed
+            .symlinks
+            .iter()
+            .filter_map(|link| {
+                let alias = source(link)?;
+                let target = link.canonicalize().ok()?;
+                let target = self.root.join(target.strip_prefix(&root).ok()?);
+                listed
+                    .entries
+                    .binary_search_by(|file| file.path.cmp(&target))
+                    .ok()?;
+                Some((frigg_scip_rattle::source_link(&alias), source(&target)?))
+            })
+            .collect()
+    }
+
     /// Use change time to detect edits and permission changes that preserve modification time.
     fn sources(&self, files: &RepositoryFiles<'_>) -> Sources {
         let mut sources = Vec::new();
         let mut latest = None;
+        let signature_of = |state: &str| {
+            let hash = blake3::hash(state.as_bytes());
+            let (first, _) = hash
+                .as_bytes()
+                .split_first_chunk()
+                .expect("a hash is longer");
+            u64::from_le_bytes(*first)
+        };
         for (path, file) in self.covered(files) {
             // A shared file listing may predate the latest edit.
             let found = file.path.metadata().ok();
@@ -660,17 +726,18 @@ impl<'a> OwnIndex<'a> {
             let changed = found.as_ref().and_then(change_time);
             latest = latest.max(changed);
             let state = format!("{bytes} {changed:?}");
-            let hash = blake3::hash(state.as_bytes());
-            let (first, _) = hash
-                .as_bytes()
-                .split_first_chunk()
-                .expect("a hash is longer");
             sources.push(frigg_scip::File {
                 path,
                 bytes,
-                signature: u64::from_le_bytes(*first),
+                signature: signature_of(&state),
             });
         }
+        let links = self.source_links(files);
+        sources.extend(links.iter().map(|(link, target)| frigg_scip::File {
+            path: link.clone(),
+            bytes: target.len() as u64,
+            signature: signature_of(target),
+        }));
         sources.sort_by(|one, other| one.path.cmp(&other.path));
         let mut signature = DeterministicSignatureHasher::new();
         for file in &sources {
@@ -679,6 +746,7 @@ impl<'a> OwnIndex<'a> {
         }
         Sources {
             files: sources,
+            links,
             signature: signature.finish_hex(),
             latest_change: latest,
         }
@@ -848,6 +916,9 @@ impl<'a> OwnIndex<'a> {
             threads,
             &sources.files,
             &|path| {
+                if let Some(target) = sources.links.get(path) {
+                    return Some(target.clone());
+                }
                 let path = self.root.join(path);
                 let is_too_large = fs::metadata(&path).ok()?.len() > MAX_SOURCE_BYTES;
                 (!is_too_large).then(|| read_text(self.root, &path))?
@@ -981,6 +1052,23 @@ impl FriggMcpServer {
                 mtime_ns: digests[0].mtime_ns,
             };
             digests.extend_from_slice(files.settings());
+            // A link-only edit leaves the regular-file corpus unchanged. Reuse the
+            // request's walk when available; a watched root can rely on edit events.
+            if own.resolver.name() == "rattle"
+                && let Some(listed) = crate::manifest_validation::list_of_request(root)
+            {
+                digests.extend(listed.symlinks.iter().filter_map(|path| {
+                    let found = fs::symlink_metadata(path).ok()?;
+                    Some(FileMetadataDigest {
+                        path: path.clone(),
+                        size_bytes: found.len(),
+                        mtime_ns: found
+                            .modified()
+                            .ok()
+                            .and_then(Self::system_time_to_unix_nanos),
+                    })
+                }));
+            }
             let check = || {
                 if own.is_too_large(&files) {
                     own.set_active(self, repository_id, false);
@@ -1139,7 +1227,8 @@ impl FriggMcpServer {
             };
             changed_paths.iter().any(|path| {
                 concerns(own, path)
-                    && last_change(&root.join(path)).is_none_or(|changed| changed >= written)
+                    // A newly linked module can point to an older source.
+                    && fs::symlink_metadata(root.join(path)).ok().as_ref().and_then(change_time).is_none_or(|changed| changed >= written)
             })
         };
         let mut outdated = OwnIndex::all(root).filter(is_outdated).collect::<Vec<_>>();
@@ -1702,6 +1791,52 @@ mod tests {
         assert_eq!(repository.run(), "files=2 read=1 resolved=2");
         assert!(repository.is_current());
         assert!(repository.has_same_documents_as_a_new_index());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rattle_module_links_require_a_listed_target_and_track_retargeting() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Repository::new("rattle-module");
+        let outside = Repository::new("rattle-outside");
+        let own = OwnIndex {
+            root: &repo.0,
+            resolver: &frigg_scip_rattle::Rattle,
+        };
+        repo.write("src/lib.rt", "mod collect;");
+        repo.write("src/collect/blocks.rt", "pub fn read() {}");
+        repo.write("shared/first.rt", "pub mod blocks;");
+        repo.write("shared/other.rt", "");
+        repo.write(".ignore", "shared/hidden.rt\n");
+        repo.write("shared/hidden.rt", "pub mod blocks;");
+        outside.write("other.rt", "pub mod blocks;");
+        let link = repo.0.join("src/collect.rt");
+        let fresh = || RepositoryFiles::new(&repo.0);
+        let sources = || own.sources(&fresh());
+        let no_link = sources().signature;
+        for target in [outside.0.join("other.rt"), repo.0.join("shared/hidden.rt")] {
+            symlink(target, &link).expect("link to unlisted target");
+            assert_eq!(sources().signature, no_link);
+            fs::remove_file(&link).expect("unlink");
+        }
+        symlink("../shared/first.rt", &link).expect("module link");
+        own.write(2).expect("Rattle index");
+        assert!(own.is_current(&fresh()));
+        let mut index = own.open_intact().expect("Rattle index");
+        assert!(!index.parts.contains_key("src/collect.rt"));
+        let read = b"frigg rattle root . lib/collect/blocks/read().";
+        let doc = index.document("src/collect/blocks.rt").expect("child");
+        assert!(doc.windows(read.len()).any(|part| part == read));
+        fs::remove_file(&link).expect("unlink");
+        symlink("../shared/other.rt", &link).expect("retarget");
+        assert!(!own.is_current(&fresh()));
+        own.write(2).expect("updated Rattle index");
+        let mut index = own.open_intact().expect("updated Rattle index");
+        let doc = index
+            .document("src/collect/blocks.rt")
+            .expect("unclaimed child");
+        assert!(!doc.windows(read.len()).any(|part| part == read));
     }
 
     #[cfg(unix)]

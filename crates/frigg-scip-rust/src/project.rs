@@ -476,6 +476,8 @@ struct Builder<'w> {
     /// Shared by all targets of each package.
     dependencies_of: FxHashMap<usize, Arc<Dependencies>>,
     file_numbers: FxHashMap<String, FileId>,
+    /// For `#[path]` inside a module loaded through a link.
+    linked_paths: FxHashMap<FileId, String>,
     imports: Vec<PendingImport>,
     calls: Vec<(ModuleId, DefId)>,
     /// Opaque item calls awaiting conservative name reservation.
@@ -544,6 +546,7 @@ impl Project {
             library_of: FxHashMap::default(),
             dependencies_of: FxHashMap::default(),
             file_numbers: FxHashMap::default(),
+            linked_paths: FxHashMap::default(),
             imports: Vec::new(),
             calls: Vec::new(),
             unread: Vec::new(),
@@ -558,6 +561,11 @@ impl Project {
             builder.file_numbers.insert(path.clone(), number);
             builder.project.files.push(path);
             builder.add_file(number, items);
+        }
+        for (link, target) in std::mem::take(&mut builder.project.workspace.source_links) {
+            if let Some(&file) = builder.file_numbers.get(&target) {
+                builder.file_numbers.entry(link).or_insert(file);
+            }
         }
         builder.add_crates();
         builder.fill_scopes();
@@ -1453,7 +1461,7 @@ impl Builder<'_> {
         for number in order {
             let root = self.project.crates[number].root;
             if let Some(file) = self.project.module(root).file {
-                self.load_file(file, root, Removal::KEPT);
+                self.load_file(file, &targets[number - FIRST].root, root, Removal::KEPT);
             }
         }
     }
@@ -1548,21 +1556,24 @@ impl Builder<'_> {
                 self.link_dependencies(number as usize);
             }
             let root = self.project.crates[number as usize].root;
-            self.load_file(file, root, Removal::KEPT);
+            self.load_file(file, &path, root, Removal::KEPT);
         }
     }
 
-    fn load_file(&mut self, file: FileId, module: ModuleId, removal: Removal) {
+    fn load_file(&mut self, file: FileId, path: &str, module: ModuleId, removal: Removal) {
         if self.project.module_of_file[file as usize].is_some() {
             return;
         }
         self.project.module_of_file[file as usize] = Some(module);
-        let path = self.project.files[file as usize].clone();
+        // Resolve child modules beside the link, but keep the one indexed source's identity.
+        if path != self.project.files[file as usize] {
+            self.linked_paths.insert(file, path.to_owned());
+        }
         let is_root = self.project.module(module).parent.is_none();
-        let name = file_name(&path);
+        let name = file_name(path);
         let extension = self.project.dialect.extension;
         let directory = if is_root || name.strip_suffix(extension) == Some("mod") {
-            parent(&path).to_owned()
+            parent(path).to_owned()
         } else {
             path.trim_end_matches(extension).to_owned()
         };
@@ -1802,9 +1813,9 @@ impl Builder<'_> {
             Some(path) => {
                 let file = self.project.file_of(def);
                 let base = self
-                    .project
-                    .files
-                    .get(file as usize)
+                    .linked_paths
+                    .get(&file)
+                    .or_else(|| self.project.files.get(file as usize))
                     .map(|file| parent(file));
                 let is_nested = self.project.item(def).parent.is_some();
                 let base = if is_nested {
@@ -1821,18 +1832,18 @@ impl Builder<'_> {
         };
         let mut matches = candidates
             .iter()
-            .filter_map(|path| self.file_numbers.get(path));
+            .filter_map(|path| Some((*self.file_numbers.get(path)?, path)));
         let found = matches
             .next()
-            .copied()
             .filter(|_| extension == ".rs" || matches.next().is_none());
         // Multiple targets can include a file, but resolution assigns it one module.
-        if let Some(existing) = found.and_then(|file| self.project.module_of_file[file as usize]) {
+        let file = found.map(|(file, _)| file);
+        if let Some(existing) = file.and_then(|file| self.project.module_of_file[file as usize]) {
             return existing;
         }
-        let module = self.add_module(new(found));
-        if let Some(file) = found {
-            self.load_file(file, module, removal);
+        let module = self.add_module(new(file));
+        if let Some((file, path)) = found {
+            self.load_file(file, path, module, removal);
         }
         module
     }

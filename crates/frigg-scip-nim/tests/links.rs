@@ -635,6 +635,55 @@ when isMainModule:
 }
 
 #[test]
+fn a_local_dirty_template_requires_the_same_parameter_at_every_call() {
+    let code = r#"import std/streams
+proc readChunk(stream: Stream, missedEscape: var bool): string =
+  template takeChunk: untyped {.dirty.} =
+    missedEscape = false
+    let chunk = stream.readStr(1)
+    if chunk.len > 0:
+      result.add(stream.readStr(2))
+  if missedEscape:
+    takeChunk()
+  while true:
+    let c = stream.readStr(1)
+    case c[0]
+    of 'x':
+      take_chunk()
+    else:
+      return
+proc exec() =
+  var missedEscape = false
+  discard missedEscape
+"#;
+    let run = resolve(&[("app.nim", code)]);
+    let lines = |line| names(&run, "app.nim", line..=line);
+    assert_eq!(lines(4), "4: app.nim/readChunk().(missedEscape)");
+    assert_eq!(lines(5), "5: app.nim/readChunk().(stream)");
+    assert_eq!(lines(7), "7: app.nim/readChunk().(stream)");
+    assert_eq!(lines(19), "19: 18:6");
+
+    // Only one parameter is shadowed at the second expansion.
+    let shadow = code.replace(
+        "take_chunk()",
+        "var missed_escape = true\n      take_chunk()",
+    );
+    let run = resolve(&[("app.nim", &shadow)]);
+    assert_eq!(
+        names(&run, "app.nim", 4..=5),
+        "4: ?missedescape\n5: app.nim/readChunk().(stream)"
+    );
+
+    // A use passed as syntax is not a proven expansion in the proc's scope.
+    let forwarded = code.replace("take_chunk()", "discard compiles(take_chunk())");
+    let run = resolve(&[("app.nim", &forwarded)]);
+    assert_eq!(
+        names(&run, "app.nim", 4..=5),
+        "4: ?missedescape\n5: ?stream"
+    );
+}
+
+#[test]
 fn a_dirty_template_does_not_lend_uncertain_bindings() {
     let code = "\
 type Skip = object
@@ -1344,6 +1393,31 @@ both(s = paths, it = words("in"))
 8: ?both app.nim/paths. streams.nim/unsure().
 9: ?both
 10: ?both ?s app.nim/paths. ?it streams.nim/words()."
+    );
+}
+
+#[test]
+fn only_scripts_get_the_implicit_exec_overload() {
+    let code = r#"proc exec(args: varargs[string], exe = "tool", liveOutput = false) = discard
+exec("stable")
+exec("stable", liveOutput = true)
+exec(@["stable"])
+"#;
+    let run = resolve(&[
+        ("app.nim", code),
+        ("build.nims", code),
+        ("other.nim", "proc exec*(command: string) = discard\n"),
+        ("client.nim", &format!("import other\n{code}")),
+    ]);
+    assert_eq!(
+        names(&run, "app.nim", 2..),
+        "2: app.nim/exec().\n3: app.nim/exec(). app.nim/exec().(liveOutput)\n4: app.nim/exec()."
+    );
+    // A real `exec(string)` beats a scalar packed into `varargs[string]`.
+    assert_eq!(names(&run, "client.nim", 3..=3), "3: other.nim/exec().");
+    assert_eq!(
+        names(&run, "build.nims", 2..),
+        "3: build.nims/exec(). build.nims/exec().(liveOutput)\n4: build.nims/exec()."
     );
 }
 

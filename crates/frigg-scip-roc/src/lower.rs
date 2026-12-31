@@ -2,6 +2,7 @@
 
 use frigg_scip::{Budget, Name};
 use frigg_syntax::{Node, Tree};
+use rustc_hash::FxHashSet;
 
 use crate::facts::{
     Annotation, Facts, FieldCode, Header, HeaderKind, Ident, Import, Item, Mark, Package,
@@ -10,19 +11,25 @@ use crate::facts::{
 use crate::syntax::{Kind, NodeExt, parse, words};
 
 /// Returns `None` if parsing fails or extraction exhausts the work budget.
-pub(crate) fn declare(text: &str, budget: &Budget) -> Option<Facts> {
+pub(crate) fn declare(module: &str, text: &str, budget: &Budget) -> Option<Facts> {
     let tree = parse(text)?;
-    declare_tree(text, &tree, budget)
+    declare_tree(module, text, &tree, budget).map(|(facts, _)| facts)
 }
 
-pub(crate) fn declare_tree(text: &str, tree: &Tree, budget: &Budget) -> Option<Facts> {
+/// Also reports whether qualified values use the legacy module syntax.
+pub(crate) fn declare_tree(
+    module: &str,
+    text: &str,
+    tree: &Tree,
+    budget: &Budget,
+) -> Option<(Facts, bool)> {
     let mut lower = Lower::new(text, budget);
     let root = tree.root_node();
     let mut facts = Facts {
         header: None,
         imports: Vec::new(),
         items: Vec::new(),
-        broken: broken_words(text, root, budget),
+        broken: Vec::new(),
         inner: inner_values(text, root, budget),
         is_cut: false,
     };
@@ -35,10 +42,20 @@ pub(crate) fn declare_tree(text: &str, tree: &Tree, budget: &Budget) -> Option<F
             _ => {}
         }
     }
+    let mut recovered = 0;
+    if facts.header.is_none()
+        && facts.imports.is_empty()
+        && let Some((header, imports, end)) = lower.legacy_header(module, root)
+    {
+        facts.header = Some(header);
+        facts.imports = imports;
+        recovered = end;
+    }
+    facts.broken = broken_words(text, root, recovered, budget);
     let items = lower.items(root);
     facts.items.extend(items);
     facts.is_cut = lower.is_cut;
-    (!budget.is_spent()).then_some(facts)
+    (!budget.is_spent()).then_some((facts, recovered != 0))
 }
 
 /// Function-local members can rule out a unique project-wide method match.
@@ -78,8 +95,8 @@ fn inner_values(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     found
 }
 
-/// Words in parse errors are potential declarations.
-fn broken_words(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
+/// Words in parse errors outside a recovered header are potential declarations.
+fn broken_words(text: &str, root: Node<'_>, recovered: usize, budget: &Budget) -> Vec<Name> {
     let mut found = Vec::new();
     if !root.has_error() {
         return found;
@@ -88,6 +105,9 @@ fn broken_words(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     while let Some(node) = waiting.pop() {
         if !budget.spend(1) {
             break;
+        }
+        if node.end_byte() <= recovered {
+            continue;
         }
         if node.is_error() {
             let code = node.text(text);
@@ -101,6 +121,77 @@ fn broken_words(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
     found.sort_unstable();
     found.dedup();
     found
+}
+
+/// `pf.Http.{ Request, Response }` can span several error nodes in a list.
+/// Consume the entire list or none of it: a skipped import could conflict with
+/// a sibling, and a comma inside braces does not start another module.
+fn legacy_imports(list: &str) -> Option<Vec<Import>> {
+    fn skip(mut text: &str) -> &str {
+        while let Some(comment) = text.trim_start().strip_prefix('#') {
+            text = comment.split_once('\n').map_or("", |(_, rest)| rest);
+        }
+        text.trim_start()
+    }
+    fn word<'a>(text: &mut &'a str) -> Option<&'a str> {
+        let end = text.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        let (word, rest) = text.split_at(end.unwrap_or(text.len()));
+        *text = rest;
+        word.starts_with(char::is_alphabetic).then_some(word)
+    }
+
+    let mut text = skip(list.strip_prefix('[')?.strip_suffix(']')?);
+    let mut imports = Vec::new();
+    let mut exposed = FxHashSet::default();
+    while !text.is_empty() {
+        let first = word(&mut text)?;
+        let (root, module) = if first.starts_with(char::is_lowercase) {
+            text = text.strip_prefix('.')?;
+            (Root::Shorthand(first.into()), word(&mut text)?)
+        } else {
+            (Root::Up(0), first)
+        };
+        if !module.starts_with(char::is_uppercase) {
+            return None;
+        }
+        let mut exposing = Vec::new();
+        if let Some(names) = text.strip_prefix(".{") {
+            text = skip(names);
+            while !text.starts_with('}') {
+                let name = word(&mut text)?;
+                if name != module {
+                    exposed.insert(Name::of(name));
+                }
+                exposing.push(Name::of(name));
+                text = skip(text);
+                let Some(rest) = text.strip_prefix(',') else {
+                    break;
+                };
+                text = skip(rest);
+            }
+            text = text.strip_prefix('}')?;
+        }
+        imports.push(Import {
+            root,
+            directories: Vec::new(),
+            module: module.into(),
+            nested: Vec::new(),
+            dotted: Some(module.into()),
+            name: Name::of(module),
+            exposing,
+        });
+        text = skip(text);
+        if !text.is_empty() {
+            text = skip(text.strip_prefix(',')?);
+        }
+    }
+    // `A.{ B }, B` has two possible qualifiers for `B.value`, unlike `B.{ B }`.
+    for import in &mut imports {
+        if exposed.contains(&import.name) {
+            import.dotted = None;
+        }
+    }
+    Some(imports)
 }
 
 pub(crate) struct Lower<'a> {
@@ -151,6 +242,70 @@ impl<'a> Lower<'a> {
     }
 
     // ---- headers and imports ----
+
+    /// The grammar reads pre-`module` headers as a sequence of expressions.
+    /// Match the file prefix, never a list in an arbitrary expression or string.
+    fn legacy_header(&self, module: &str, root: Node<'_>) -> Option<(Header, Vec<Import>, usize)> {
+        let mut parts = root.parts();
+        let first = parts.next()?.text(self.text);
+        if !matches!(first, "app" | "interface") {
+            return None;
+        }
+        let name = parts.next()?;
+        let keyword = parts.next()?.text(self.text);
+        let entries = parts.next()?;
+        if entries.has_error() || parts.next()?.text(self.text) != "imports" {
+            return None;
+        }
+        // Depending on the recovery the whole bracketed list may be an error.
+        let list = parts.next()?;
+        if !self.budget.spend(1 + list.end_byte()) {
+            return None;
+        }
+        let mut packages = Vec::new();
+        let mut exposes = Vec::new();
+        let kind = match (first, keyword) {
+            ("app", "packages") => {
+                name.part(Kind::Const)?.part(Kind::String)?;
+                if parts.next()?.text(self.text) != "provides" {
+                    return None;
+                }
+                parts.next()?.part(Kind::List)?;
+                for field in entries.part(Kind::Record)?.parts() {
+                    let path = field
+                        .part(Kind::Body)?
+                        .part(Kind::Const)?
+                        .part(Kind::String)?;
+                    packages.push(Package {
+                        name: self.ident(field.part(Kind::FieldName)?),
+                        path: self.path_text(path),
+                    });
+                }
+                HeaderKind::App
+            }
+            ("interface", "exposes") if name.part(Kind::TagValue)?.text(self.text) == module => {
+                for entry in entries.part(Kind::List)?.parts() {
+                    if !matches!(entry.k(), Kind::TagValue | Kind::Variable) {
+                        return None;
+                    }
+                    exposes.push(self.copy(entry));
+                }
+                HeaderKind::Module
+            }
+            _ => return None,
+        };
+        let header = Header {
+            kind,
+            packages,
+            exposes,
+            requires: Vec::new(),
+        };
+        Some((
+            header,
+            legacy_imports(list.text(self.text))?,
+            list.end_byte(),
+        ))
+    }
 
     /// Platform requirements introduce names in the platform's own scope.
     fn header(&mut self, node: Node<'_>, items: &mut Vec<Item>) -> Header {

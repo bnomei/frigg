@@ -11,6 +11,13 @@ mod bazel;
 /// Resolver for `.rt` sources. Neither Bazel nor the proof checker runs.
 pub struct Rattle;
 
+/// Virtual manifest for an in-repository file link. Supply its indexed target's path as
+/// the text, so retargeting invalidates the project without emitting a second document.
+/// A NUL cannot occur in a real path.
+pub fn source_link(path: &str) -> String {
+    format!("\0{path}")
+}
+
 fn dialect() -> Dialect {
     Dialect {
         grammar: frigg_grammar_rattle::LANGUAGE.into(),
@@ -22,7 +29,7 @@ fn dialect() -> Dialect {
 impl Language for Rattle {
     const NAME: &'static str = "rattle";
     // The shared resolver and the Rattle-specific workspace rules can change independently.
-    const VERSION: u64 = (Rust::VERSION << 32) | 2;
+    const VERSION: u64 = (Rust::VERSION << 32) | 4;
 
     type Facts = Facts;
     type Project = Known;
@@ -30,6 +37,9 @@ impl Language for Rattle {
     type Answer<'p> = Answer<'p>;
 
     fn role(&self, path: &str) -> Option<Role> {
+        if path.starts_with('\0') {
+            return Some(Role::Manifest);
+        }
         match path.rsplit('/').next()? {
             "BUILD.bazel" | "BUILD" | "MODULE.bazel" => Some(Role::Manifest),
             name if name.ends_with(".rt") => Some(Role::Source),

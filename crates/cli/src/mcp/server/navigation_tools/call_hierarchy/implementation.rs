@@ -499,16 +499,19 @@ impl FriggMcpServer {
                             })?;
                         let target = &uses.precise_target;
                         let (graph, coverage) = (&uses.graph, uses.coverage_mode);
-                        let mut matches = Self::precise_incoming_matches_from_occurrences(
-                            graph,
-                            corpus,
-                            &uses.root,
-                            &symbol_query,
-                            Self::precise_match_precision(coverage),
-                            target,
-                            graph
-                                .precise_references_for_symbol(&uses.repository_id, &target.symbol),
-                        );
+                        let (mut matches, uncertain) =
+                            Self::precise_incoming_matches_from_occurrences(
+                                graph,
+                                corpus,
+                                &uses.root,
+                                &symbol_query,
+                                Self::precise_match_precision(coverage),
+                                target,
+                                graph.precise_references_for_symbol(
+                                    &uses.repository_id,
+                                    &target.symbol,
+                                ),
+                            );
                         production_first(&mut matches, |row| &row.path);
                         if include_follow_up_structural {
                             Self::populate_call_hierarchy_match_follow_up_structural(
@@ -518,6 +521,11 @@ impl FriggMcpServer {
                         }
                         let open_places =
                             graph.open_places_with_name_of(&uses.repository_id, target);
+                        let coverage = if uncertain && coverage == PreciseCoverageMode::Full {
+                            PreciseCoverageMode::Partial
+                        } else {
+                            coverage
+                        };
                         let precision = Self::precision_with_open_places(coverage, open_places);
                         let mode = Self::navigation_mode_from_precision_label(Some(precision));
                         selected_precise_symbol = Some(target.symbol.clone());
@@ -612,7 +620,7 @@ impl FriggMcpServer {
                 selected_symbol_id = Some(target.id.clone());
 
                 let target_corpus = target_resolution.corpus;
-                let precise_coverage = cached_precise_graph.coverage_mode;
+                let mut precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
                 precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
@@ -644,15 +652,18 @@ impl FriggMcpServer {
                         None
                     };
                     let callee = primary.as_ref().unwrap_or(precise_target);
-                    let matches = Self::precise_incoming_matches_from_occurrences(
+                    let (matches, uncertain) = Self::precise_incoming_matches_from_occurrences(
                         &graph,
                         target_corpus.as_ref(),
                         &target.root,
                         &target.symbol.name,
                         Self::precise_match_precision(precise_coverage),
                         callee,
-                        graph.precise_references_for_symbol(id, &callee.symbol),
+                        graph.precise_call_candidates(id, callee),
                     );
+                    if uncertain && precise_coverage == PreciseCoverageMode::Full {
+                        precise_coverage = PreciseCoverageMode::Partial;
+                    }
                     if !matches.is_empty() {
                         selected_precise_symbol = Some(precise_target.symbol.clone());
                         precise_matches = matches;
@@ -662,7 +673,7 @@ impl FriggMcpServer {
                 production_first(&mut precise_matches, |row| &row.path);
                 if let Some(precise_target) = precise_targets.first() {
                     selected_precise_symbol.get_or_insert_with(|| precise_target.symbol.clone());
-                    precise_matches.extend(Self::precise_incoming_matches_from_occurrences(
+                    let (guesses, _) = Self::precise_incoming_matches_from_occurrences(
                         &graph,
                         target_corpus.as_ref(),
                         &target.root,
@@ -675,7 +686,8 @@ impl FriggMcpServer {
                             &target.root,
                             precise_target,
                         ),
-                    ));
+                    );
+                    precise_matches.extend(guesses);
                 }
 
                 // An indexed target can have only non-call references. Keep coverage and
@@ -707,6 +719,16 @@ impl FriggMcpServer {
                             &mut precise_matches,
                         );
                     }
+                    let delegate = Self::kotlin_delegate_recovery(
+                        &graph,
+                        &target.root,
+                        precise_targets.iter().find(|method| {
+                            Some(&method.symbol) == selected_precise_symbol.as_ref()
+                        }),
+                        &mut precise_coverage,
+                        "incoming_calls",
+                        precise_matches.is_empty(),
+                    );
                     let precision =
                         Self::precision_with_open_places(precise_coverage, open_places).to_owned();
                     resolution_precision = Some(precision.clone());
@@ -762,8 +784,7 @@ impl FriggMcpServer {
                         target_selection: target_selection.clone(),
                         metadata,
                         note,
-
-                        recovery: RecoveryFields::default(),
+                        recovery: delegate.unwrap_or_default(),
                     }));
                 }
 

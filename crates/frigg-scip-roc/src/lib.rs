@@ -58,7 +58,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 24;
+    const VERSION: u64 = 27;
 
     type Facts = Facts;
     type Project = Project;
@@ -86,11 +86,14 @@ impl Language for Roc {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
-        !guess.before.ends_with('@') && !library::mentions(guess.name)
+        // Proximity cannot distinguish a legacy task from a literal effectful name.
+        !guess.before.ends_with('@')
+            && !guess.written.ends_with('!')
+            && !library::mentions(guess.name)
     }
 
-    fn declare(&self, _: &str, text: &str, budget: &Budget) -> Option<Facts> {
-        lower::declare(text, budget)
+    fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Facts> {
+        lower::declare(module_name(path), text, budget)
     }
 
     fn project(
@@ -118,8 +121,9 @@ impl Language for Roc {
         let root = tree.root_node();
         let file = Name::of(path);
         let mut reader = Reader::new(view, file, text);
-        let facts = lower::declare_tree(text, &tree, view.budget());
-        if let (Some(mut facts), Some(Answer::File(answer))) =
+        let name = module_name(path);
+        let facts = lower::declare_tree(name, text, &tree, view.budget());
+        if let (Some((mut facts, is_legacy)), Some(Answer::File(answer))) =
             (facts, view.ask(Question::File(file)))
         {
             // Replay declaration order to recover the project's symbol keys.
@@ -128,8 +132,6 @@ impl Language for Roc {
                 let (known, key) = keys.next()?;
                 (*known == Name::of(name)).then_some(*key)
             });
-            let name = path.rsplit('/').next().unwrap_or(path);
-            let name = name.strip_suffix(".roc").unwrap_or(name);
             out.define(
                 0..0,
                 answer.module,
@@ -140,10 +142,16 @@ impl Language for Roc {
                 _ => false,
             });
             reader.module = is_module.then(|| Name::of(name));
+            reader.is_legacy = is_legacy;
             reader.read(root, &facts);
         }
         write(root, reader, out);
     }
+}
+
+fn module_name(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".roc").unwrap_or(name)
 }
 
 fn range((start, end): At) -> Range<usize> {
@@ -254,7 +262,10 @@ fn names(root: Node<'_>, reader: &Reader<'_, '_, '_>, each: &mut dyn FnMut(At, O
         let sort = match node.k() {
             Kind::Identifier => match around_kind {
                 Kind::Variable => {
-                    let has_type = around.is_some_and(|around| around.parts().count() > 1);
+                    // A legacy `Module.value` can name an ambiguous top-level
+                    // value even if no type has a method with that name.
+                    let has_type = !reader.is_legacy
+                        && around.is_some_and(|around| around.parts().count() > 1);
                     if has_type { Sort::Method } else { Sort::Value }
                 }
                 Kind::Tag => {

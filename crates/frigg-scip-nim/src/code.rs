@@ -334,7 +334,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    fn item(&self, name: Node<'_>) -> Option<(&'a Item, &'p Decl)> {
+    pub(crate) fn item(&self, name: Node<'_>) -> Option<(&'a Item, &'p Decl)> {
         let name = match name.k() {
             Kind::Exported => name.parts().next()?,
             _ => name,
@@ -579,14 +579,15 @@ impl<'a, 'p> Engine<'a, 'p> {
                 .extend(parameters.map(|parameter| (parameter.name, parameter.id)));
         }
         if let Some(body) = node.field("body") {
-            if kind == RoutineKind::Template
-                && self.is_dirty
-                && !decl.is_exported
-                && !routine.declares_any()
-                && self.frames.is_empty()
-                && let Some(captures) = self.main_captures(node, decl)
-            {
-                for (name, (id, ty)) in captures {
+            if kind == RoutineKind::Template && self.is_dirty && !decl.is_exported {
+                let captures = match self.frames.len() {
+                    0 if !routine.declares_any() => self.main_captures(node, decl),
+                    1 if was.0 == Again::Never && routine.parameters.is_empty() => {
+                        self.parameter_captures(node, decl)
+                    }
+                    _ => None,
+                };
+                for (name, (id, ty)) in captures.into_iter().flatten() {
                     self.bind(name, Binding::Implicit(ty, Mention::Refer(id)));
                 }
             }

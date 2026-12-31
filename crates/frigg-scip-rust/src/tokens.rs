@@ -361,9 +361,24 @@ pub(crate) fn captured_names(literal: &str) -> Vec<(usize, usize)> {
                     let dollar = name_end + dollar;
                     let before = literal[name_end..dollar].char_indices().rev();
                     let before = before.take_while(|(_, c)| *c == '_' || c.is_alphanumeric());
-                    if let Some((first, _)) = before.last() {
-                        add(name_end + first, dollar);
+                    let Some((offset, head)) = before.last() else {
+                        continue;
+                    };
+                    let mut first = name_end + offset;
+                    if head == '0' && literal[first + 1..dollar].starts_with(is_ident_start) {
+                        // Only `[[fill]align][sign][#]0` can prefix a width name.
+                        // A precision or a numeric count never loses a leading digit.
+                        let flags = &literal[name_end + 1..first];
+                        let flags = flags.strip_suffix('#').unwrap_or(flags);
+                        let flags = flags.strip_suffix(['+', '-']).unwrap_or(flags);
+                        let aligned = flags
+                            .strip_suffix(['<', '^', '>'])
+                            .is_some_and(|fill| fill.chars().nth(1).is_none());
+                        if flags.is_empty() || aligned {
+                            first += 1;
+                        }
                     }
+                    add(first, dollar);
                 }
                 at = end + 1;
             }
@@ -1535,6 +1550,19 @@ mod tests {
             }
             None => "no rule".to_owned(),
         }
+    }
+
+    #[test]
+    fn zero_padding_only_precedes_a_width_capture() {
+        let literal = r##"r#"{n0:é^+#0width0$.p0$} {:0>0w$} {:x0$} {{:0escaped$}}"#"##;
+        let names = captured_names(literal)
+            .into_iter()
+            .map(|(start, end)| &literal[start..end])
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["n0", "width0", "p0", "w", "x0"]);
+        let no_names =
+            r#""\u{ab} {{:0w$}} {:08} {:0$} {:01$} {:.0p$} {:00w$} {:10w$} {:##0w$} {:bad>0w$}""#;
+        assert!(captured_names(no_names).is_empty());
     }
 
     #[test]
