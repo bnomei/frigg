@@ -347,10 +347,15 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.collect(root, [].into(), &mut steps);
         if let Some(mut legacy) = legacy
             && root.has_error()
-            && self
-                .budget
-                .spend(steps.len() + legacy.annotations.len() + legacy.wildcards.len())
+            && self.budget.spend(
+                steps.len() + legacy.annotations.len() + legacy.wildcards.len() + legacy.open.len(),
+            )
         {
+            for site in legacy.open {
+                if self.legacy_locals.insert(site) {
+                    self.say(site, Mention::Open);
+                }
+            }
             for (_, start) in &legacy.wildcards {
                 if let Some(&Id::Key(key)) = self.idents.get(start) {
                     self.wildcard_keys.insert(key);
@@ -457,7 +462,23 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.type_names(ty);
                 }
                 Kind::Annotation | Kind::DerivedMethod | Kind::Value | Kind::Var => {
-                    self.top_value(node);
+                    // A lifted test local has no project scheme to consume its annotation.
+                    if node.k() == Kind::Annotation
+                        && let Some(value) = steps.peek().map(|step| step.node)
+                        && value.k() == Kind::Value
+                        && let Some(binding) = single_name(value)
+                        && let Some(&id @ Id::Local(_)) = self.idents.get(&at(binding).0)
+                        && let Some(label) = node.part(Kind::AnnotatedName)
+                        && label.start_position().column == binding.start_position().column
+                        && label.text(self.text) == binding.text(self.text)
+                    {
+                        self.say(at(label), Mention::Refer(id));
+                        self.scoped(|reader| {
+                            reader.type_names(node.parts().find(|part| part.is_type()))
+                        });
+                    } else {
+                        self.top_value(node);
+                    }
                 }
                 Kind::Alias | Kind::Nominal | Kind::Opaque => {
                     let name = node.part(Kind::ApplyType);

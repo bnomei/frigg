@@ -3352,10 +3352,7 @@ impl CallSources {
                             for (colon, span) in
                                 frigg_scip_roc::legacy_record_callees(root, &source.text)
                             {
-                                let mut range = call_name_range(colon);
-                                range.start_column += span.start - colon.start_byte();
-                                range.end_column = range.start_column + span.len();
-                                self.callees.insert(range);
+                                self.callees.insert(roc_callee_range(colon, span));
                             }
                         }
                         for node in nodes {
@@ -3821,6 +3818,14 @@ fn kotlin_delegate_owner<'s>(
         .map(text)
 }
 
+/// The parser retained only a delimiter on the same line as the recovered name.
+fn roc_callee_range(anchor: frigg_syntax::Node<'_>, span: std::ops::Range<usize>) -> PreciseRange {
+    let mut range = call_name_range(anchor);
+    range.start_column += span.start - anchor.start_byte();
+    range.end_column = range.start_column + span.len();
+    range
+}
+
 /// Recovery splits `pattern -> Pages.render { post, }` just before the argument.
 /// Require an expression head: in `pass Pages.render data` the same adjacency
 /// does not establish that `render` is called. An arrow alone supplies no argument.
@@ -3835,18 +3840,30 @@ fn collect_legacy_roc_calls(
             && source[node.byte_range()].starts_with('{')
             && source[node.byte_range()].ends_with('}')
     };
+    // Bound reparsing across nested, overlapping conditional arms to one file pass.
+    let mut remaining = source.len() + root.descendants().len();
     // A broken record update flattens the next functions into a block. Within
     // that block, `when f x`, `-> f { ... }` and `(f x y)` still have a head.
     for block in root.descendants().filter(|node| {
         matches!(
             node.kind(),
             "match_branch" | "bin_op_expr" | "variable_expr"
-        ) || matches!(node.kind(), "body_expression" | "match_expr") && node.has_error()
+        ) || matches!(node.kind(), "body_expression" | "match_expr" | "if_expr") && node.has_error()
             || node.is_error()
                 && node
                     .parent()
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
+        if block.kind() == "if_expr" {
+            if let Some((open, span)) = frigg_scip_roc::legacy_nested_callee(source, block, |n| {
+                let available = remaining >= n;
+                remaining = remaining.saturating_sub(n);
+                available
+            }) {
+                callees.insert(roc_callee_range(open, span));
+            }
+            continue;
+        }
         if block.kind() == "variable_expr" {
             let start = block.start_byte();
             let prefix = &source[start - block.start_position().column..start];

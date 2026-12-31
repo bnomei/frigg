@@ -8946,6 +8946,36 @@ pass = \x -> List.map prepare (prepare x)
 }
 
 #[test]
+fn roc_legacy_recursive_calls_in_conditional_arms_are_visible_both_ways() {
+    let source = r#"interface Traverse exposes [walk] imports []
+walk = \items, i, j ->
+    if i > 0 then
+        Seq.push (walk items (i - 1) j) { item: i }
+    else if j > 0 then
+        Seq.push (walk items i (j - 1)) { item: j }
+    else
+        []
+"#;
+    with_indexed_files(&[("Traverse.roc", source)], |server| {
+        let q = json!({"path":"Traverse.roc","line":2,"column":1});
+        for (tool, answer) in navigation_answers(server, &q) {
+            if matches!(tool, "incoming_calls" | "outgoing_calls") {
+                let calls = answer["matches"].as_array().expect("recursive calls");
+                let sites: Vec<_> = calls
+                    .iter()
+                    .map(|c| (&c["call_line"], &c["call_column"]))
+                    .collect();
+                assert_eq!(
+                    sites,
+                    [(&json!(4), &json!(19)), (&json!(6), &json!(19))],
+                    "{tool}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_continuation_keeps_the_outline_and_passes_the_handler_without_calling_it() {
     use crate::mcp::types::DocumentSymbolsParams;
 

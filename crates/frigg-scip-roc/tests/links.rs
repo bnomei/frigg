@@ -1916,6 +1916,83 @@ outside = next
 }
 
 #[test]
+fn split_legacy_expects_keep_their_own_bindings() {
+    let path = "Steps.roc";
+    let code = r#"interface Steps exposes [x, step] imports []
+x = 7
+step = |n| (n, n)
+expect
+    (s, x) = step x
+    (_s, y) = step s
+    (x, y) == (7, 7)
+expect
+    xs = step x
+        |> List.first
+    xs == x
+expect
+    limit = 3
+    x = step limit
+    (step x limit) == x
+expect
+    limit = 4
+    xs = List.map [limit] (\x -> x + limit)
+    List.all xs (\x -> x < limit)
+expect x == 7
+outside = (x, y, xs, limit)
+"#;
+    let run = resolve(&[(path, code)]);
+    // The first RHS still reads the module value. The next initializer and
+    // final result can see only declarations in this test, never a later one.
+    assert_eq!(
+        names(&run, path, 5..=7),
+        "5: Steps/step(). Steps/x.\n6: Steps/step(). 5:5\n7: 5:8 6:9"
+    );
+    assert_eq!(names(&run, path, 11..=11), "11: 9:4 Steps/x.");
+    assert_eq!(names(&run, path, 14..=14), "14: Steps/step(). 13:4");
+    assert!(names(&run, path, 15..=15).ends_with(" 14:4 13:4 14:4"));
+    assert_eq!(
+        names(&run, path, 18..),
+        "18: 17:4 18:28 17:4\n19: 18:4 19:18 17:4\n20: Steps/x.\n21: Steps/x."
+    );
+
+    let shadow = code.replace("limit = 4", "x = 4");
+    let run = resolve(&[(path, &shadow)]);
+    // The lambda parameter wins, and `limit` cannot escape the previous test.
+    assert_eq!(names(&run, path, 19..=19), "19: 18:4 19:18 ?limit");
+    let duplicate = code.replace("limit = 3", "x = 3");
+    let run = resolve(&[(path, &duplicate)]);
+    assert!(names(&run, path, 15..=15).ends_with(" ?x"));
+    assert_eq!(names(&run, path, 20..), "20: Steps/x.\n21: Steps/x.");
+}
+
+#[test]
+fn split_expects_keep_local_annotations_and_nested_record_values() {
+    let path = "Steps.roc";
+    let code = r#"interface Steps exposes [Count] imports []
+Count : U64
+expect
+    input = 1
+    wanted : Count
+    wanted = 2
+    input != wanted
+expect
+    state = 1
+    List.range { start: At 0, end: Before 10 }
+    |> List.walk { state: state, items: [] } \{ state, items }, _ ->
+        (next, x) = step state
+        { state: next, items: List.append items x }
+    |> .items
+    |> List.isEmpty
+outside = (next, x, wanted)
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(names(&run, path, 5..=5), "5: 6:4 Steps/Count#");
+    assert_eq!(names(&run, path, 7..=7), "7: 4:4 6:4");
+    assert_eq!(names(&run, path, 13..=13), "13: ?state 12:9 ?items 12:15");
+    assert_eq!(names(&run, path, 16..), "16: ?x");
+}
+
+#[test]
 fn legacy_split_tuple_bindings_belong_to_their_own_arm() {
     let path = "Steps.roc";
     let code = r#"interface Steps exposes [take] imports []

@@ -160,6 +160,7 @@ fn recover_explicit_backpass(root: Node<'_>, text: &str) -> Option<Tree> {
 /// Sites without a usable syntax node. Only the file declarations go into facts.
 pub(crate) struct Legacy {
     pub locals: Vec<BranchLocal>,
+    pub open: Vec<At>,
     pub annotations: Vec<(At, u32)>,
     pub wildcards: Vec<(At, u32)>,
 }
@@ -222,7 +223,8 @@ pub(crate) fn declare_tree(
             start == 0 || text.as_bytes()[start - 1] == b'\n'
         });
     }
-    let legacy = (recovered != 0).then(|| branch_locals(text, root, budget));
+    let mut open = Vec::new();
+    let legacy = (recovered != 0).then(|| branch_locals(text, root, budget, &mut open));
     if let Some(locals) = &legacy
         && !locals.is_empty()
         && budget.spend(facts.items.len() + locals.len())
@@ -254,6 +256,7 @@ pub(crate) fn declare_tree(
         }
         Legacy {
             locals,
+            open,
             annotations,
             wildcards,
         }
@@ -1753,7 +1756,12 @@ fn split_continuation(
 /// In `then outer (inner x (n - 1)) ...` recovery can drop `inner x`
 /// entirely. Only reparse between sibling parentheses in the first argument;
 /// neither a later error in this arm nor one in `else` can bind its callee.
-pub(crate) fn nested_callee(text: &str, node: Node<'_>, budget: &Budget) -> Option<At> {
+/// Return the opening delimiter and the same-line byte range of the callee.
+pub fn legacy_nested_callee<'t>(
+    text: &str,
+    node: Node<'t>,
+    mut spend: impl FnMut(usize) -> bool,
+) -> Option<(Node<'t>, std::ops::Range<usize>)> {
     let mut parts = node.children();
     let guard = parts.nth(1)?;
     let keyword = parts.next()?;
@@ -1796,11 +1804,11 @@ pub(crate) fn nested_callee(text: &str, node: Node<'_>, budget: &Budget) -> Opti
         return None;
     }
     let close = children
-        .take_while(|_| budget.spend(1))
+        .take_while(|_| spend(1))
         .find(|part| part.k() == Kind::Token && part.text(text) == ")")?;
     let start = open.end_byte();
     let call = text.get(start..close.start_byte())?;
-    if outer.start_position().row != close.end_position().row || !budget.spend(1 + call.len()) {
+    if outer.start_position().row != close.end_position().row || !spend(1 + call.len()) {
         return None;
     }
     let tree = parse(call)?;
@@ -1832,10 +1840,8 @@ pub(crate) fn nested_callee(text: &str, node: Node<'_>, budget: &Budget) -> Opti
         }
         end = body.end_byte();
     }
-    (end > callee.end_byte()).then_some((
-        (start + callee.start_byte()) as u32,
-        (start + callee.end_byte()) as u32,
-    ))
+    (end > callee.end_byte())
+        .then_some((open, start + callee.start_byte()..start + callee.end_byte()))
 }
 
 /// In `if flag then f Tag x else ...`, the grammar can keep either `f` or `x`
@@ -2284,10 +2290,15 @@ fn record_helper(text: &str, binding: Node<'_>, budget: &Budget) -> Option<Branc
     })
 }
 
-/// In a split `\args ->` body the parser can lift a declaration to file
+/// In a split lambda or `expect` body the parser can lift a declaration to file
 /// scope, or keep only its `=` in an error. Visit these shapes in source
 /// order, never the blocks the reader can scope normally.
-fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal> {
+fn branch_locals(
+    text: &str,
+    root: Node<'_>,
+    budget: &Budget,
+    open: &mut Vec<At>,
+) -> Vec<BranchLocal> {
     let mut locals = Vec::new();
     let mut split = false;
     let mut parts = root.children();
@@ -2299,6 +2310,11 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
             continue;
         }
         if part.start_position().column == 0 {
+            if part.k() == Kind::Expect
+                && let Some(bindings) = expect_locals(text, part, parts.clone(), budget, open)
+            {
+                locals.extend(bindings);
+            }
             let head = text[part.start_byte()..].lines().next().unwrap_or_default();
             split = part.k() == Kind::Value
                 && part.has_error()
@@ -2343,6 +2359,239 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
         }
     }
     locals
+}
+
+/// `expect` takes the first pattern as its result and leaves `=` and the
+/// remaining statements at file scope. Only the next aligned statement sees
+/// a binding: trailing arguments and pipeline stages still belong to its RHS.
+fn expect_locals(
+    text: &str,
+    expect: Node<'_>,
+    mut rest: frigg_syntax::Children<'_>,
+    budget: &Budget,
+    open: &mut Vec<At>,
+) -> Option<Vec<BranchLocal>> {
+    let first = expect.field("body")?;
+    let pos = first.start_position();
+    let equal = rest.next()?;
+    let rhs = rest.clone().next()?;
+    if pos.column == 0
+        || pos.row == expect.start_position().row
+        || !equal.is_error()
+        || equal.text(text) != "="
+        || equal.start_position().row != pos.row
+        || rhs.k() != Kind::Body
+        || rhs.start_position().column <= pos.column
+    {
+        return None;
+    }
+    // Check the detached head as a declaration, not an expression containing
+    // some names. This also distinguishes discards from named tuple elements.
+    let head = text.get(first.start_byte()..rhs.end_byte())?;
+    if !budget.spend(head.len()) {
+        return None;
+    }
+    let tree = parse(head)?;
+    let left = tree
+        .root_node()
+        .part(Kind::Value)?
+        .part(Kind::DeclaredPattern)?;
+    if left.has_error() || left.byte_range() != (0..first.byte_range().len()) {
+        return None;
+    }
+    let mut locals: Vec<BranchLocal> = Vec::new();
+    let mut names = FxHashMap::default();
+    let mut nested: FxHashMap<&str, Option<usize>> = FxHashMap::default();
+    let mut result = None;
+    let mut visible = 0;
+    let mut end = first.start_byte();
+    let mut row = None;
+    for part in std::iter::once(first).chain(rest) {
+        let here = part.start_position();
+        let span = text.get(end..part.end_byte())?;
+        if !budget.spend(1 + span.len() + part.descendants().len())
+            || span.lines().skip(1).any(|line| {
+                let code = line.trim_start();
+                !code.is_empty() && !code.starts_with('#') && line.len() - code.len() < pos.column
+            })
+        {
+            break;
+        }
+        end = part.end_byte();
+        if matches!(part.k(), Kind::LineComment | Kind::DocComment) {
+            continue;
+        }
+        if here.column == pos.column {
+            visible = locals.len();
+            row = Some(here.row);
+        }
+        // A tuple inside a split lambda may feed its immediate record result.
+        // Never make those names visible in the surrounding test or pipeline.
+        if result == Some((here.row, here.column))
+            && let Some(record) = part
+                .descendants()
+                .find(|node| node.start_byte() == part.start_byte() && node.k() == Kind::Record)
+            && record.end_position().row == here.row
+        {
+            let mut mention = |site: At| {
+                if let Some(&Some(index)) = nested.get(&text[crate::range(site)]) {
+                    locals[index].uses.push(site);
+                }
+            };
+            record_values(record, text, 0, budget, &mut mention);
+            // A final space-separated application may leave its arguments in an error.
+            if let Some(error) = record.parts().last().filter(Node::is_error)
+                && let Some(field) = record.parts().filter(|n| n.k() == Kind::RecordField).last()
+                && let Some(body) = field.part(Kind::Body)
+                && let Some(call) = text.get(body.start_byte()..error.end_byte())
+                && let Some(args) = flat_arguments(call, body.start_byte(), false)
+            {
+                args.into_iter().for_each(mention);
+            }
+            continue;
+        }
+        let pattern = if part == first {
+            Some((left, first.start_byte()))
+        } else {
+            part.part(Kind::DeclaredPattern)
+                .filter(|_| part.k() == Kind::Value)
+                .map(|p| (p, 0))
+        };
+        if let Some((left, base)) = pattern {
+            nested.clear();
+            result = (here.column > pos.column && left.part(Kind::TuplePattern).is_some())
+                .then_some((here.row + 1, here.column));
+            // Even a nested or duplicate binding must not become a module value.
+            for name in declared_names(left, budget) {
+                let name = (
+                    (base + name.start_byte()) as u32,
+                    (base + name.end_byte()) as u32,
+                );
+                let word = &text[crate::range(name)];
+                if word.starts_with('$') {
+                    continue;
+                }
+                if !left.has_error() {
+                    let scope = if here.column == pos.column {
+                        &mut names
+                    } else {
+                        &mut nested
+                    };
+                    scope
+                        .entry(word)
+                        .and_modify(|i| *i = None)
+                        .or_insert(Some(locals.len()));
+                }
+                locals.push(BranchLocal {
+                    name,
+                    kind: SymbolKind::Variable,
+                    uses: Vec::new(),
+                });
+            }
+        }
+        if part == first {
+            continue;
+        }
+        // A deeper statement or a split arrow may shadow the binding. Don't
+        // let a bare variable there fall through to a namesake in the module.
+        if !matches!(part.k(), Kind::Body | Kind::Value) {
+            row = None;
+            continue;
+        }
+        let mut skip = 0;
+        for site in part.descendants() {
+            if site.start_byte() < skip {
+                continue;
+            }
+            let aligned = row == Some(site.start_position().row);
+            let mut mention = |at: At| match names.get(&text[crate::range(at)]) {
+                Some(Some(index)) if *index >= visible => (),
+                Some(Some(index)) if aligned => locals[*index].uses.push(at),
+                Some(_) => open.push(at),
+                None => (),
+            };
+            match site.k() {
+                Kind::Lambda | Kind::Block | Kind::Match | Kind::For | Kind::DeclaredPattern => {
+                    skip = site.end_byte();
+                }
+                Kind::Parenthesized if site.has_error() => {
+                    skip = site.end_byte();
+                    if let Some(arg) = expect_argument(text, site, budget, mention) {
+                        locals.push(arg);
+                    }
+                }
+                Kind::Error => {
+                    skip = site.end_byte();
+                    row = None;
+                }
+                Kind::Operator if matches!(site.text(text), "->" | "<-") => row = None,
+                Kind::Variable if !site.has_error() => mention(at(site)),
+                _ => {}
+            }
+        }
+    }
+    Some(locals)
+}
+
+/// A broken `(f x y)` can lose `x` entirely. In `(\x -> ...)`, validate the
+/// parameter and reparse just the body; the parameter shadows any test local.
+fn expect_argument(
+    text: &str,
+    node: Node<'_>,
+    budget: &Budget,
+    mut mention: impl FnMut(At),
+) -> Option<BranchLocal> {
+    let inner = node.text(text).strip_prefix('(')?.strip_suffix(')')?;
+    if inner.contains('\n') || !budget.spend(inner.len()) {
+        return None;
+    }
+    let Some(lambda) = inner.strip_prefix('\\') else {
+        for arg in flat_arguments(inner, node.start_byte() + 1, false)? {
+            mention(arg);
+        }
+        return None;
+    };
+    let (arg, body) = lambda.split_once("->")?;
+    let arg = arg.trim_end();
+    if !arg.starts_with(char::is_lowercase)
+        || !arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || body.contains("->")
+        || body.contains("<-")
+    {
+        return None;
+    }
+    let tree = parse(body)?;
+    let root = tree.root_node();
+    if root.has_error()
+        || root.children().any(|part| part.k() != Kind::Body)
+        || root.descendants().any(|part| {
+            matches!(
+                part.k(),
+                Kind::Lambda | Kind::Block | Kind::Match | Kind::For
+            )
+        })
+    {
+        return None;
+    }
+    let start = (node.start_byte() + 2) as u32;
+    let base = node.end_byte() - 1 - body.len();
+    let mut uses = Vec::new();
+    for value in root.descendants().filter(|part| part.k() == Kind::Variable) {
+        let site = (
+            (base + value.start_byte()) as u32,
+            (base + value.end_byte()) as u32,
+        );
+        if value.text(body) == arg {
+            uses.push(site);
+        } else {
+            mention(site);
+        }
+    }
+    Some(BranchLocal {
+        name: (start, start + arg.len() as u32),
+        kind: SymbolKind::Parameter,
+        uses,
+    })
 }
 
 fn pattern_bindings<'s>(

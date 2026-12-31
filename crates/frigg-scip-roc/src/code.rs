@@ -1295,7 +1295,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     fn condition(&mut self, node: Node<'t>, ty: &Ty) {
         if node.has_error()
-            && let Some(at) = crate::lower::nested_callee(self.text, node, self.budget)
+            && let Some(at) = crate::legacy_nested_callee(self.text, node, |n| self.budget.spend(n))
+                .map(|(_, span)| (span.start as u32, span.end as u32))
             && !self.legacy_locals.contains(&at)
         {
             let id = self.nested_target(node, at);
@@ -1414,8 +1415,6 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     fn read_pattern(&mut self, node: Node<'t>, ty: &Ty, kind: SymbolKind) {
         match node.k() {
-            // A lifted tuple pattern already has its branch-local symbols.
-            Kind::NamePattern if self.legacy_locals.contains(&at(node)) => {}
             Kind::NamePattern => {
                 if let Some(name) = node.part(Kind::Identifier) {
                     self.declare(name, ty, kind, false);
@@ -1566,6 +1565,10 @@ impl<'p, 't> Reader<'_, 'p, 't> {
 
     fn declare(&mut self, node: Node<'t>, ty: &Ty, kind: SymbolKind, is_new: bool) {
         let place = at(node);
+        // A lifted pattern already has its local symbols, including field puns.
+        if self.legacy_locals.contains(&place) {
+            return;
+        }
         if let Some(Id::Key(key)) = self.idents.get(&place.0) {
             return self.set_own_type(*key, ty.clone());
         }
