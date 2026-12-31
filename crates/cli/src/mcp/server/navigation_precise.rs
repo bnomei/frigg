@@ -3885,12 +3885,17 @@ fn collect_legacy_roc_calls(
                     && block
                         .parent()
                         .is_some_and(|node| matches!(node.kind(), "then" | "else"));
-            let tuple = prefix.trim_start().starts_with('(')
-                && prefix
-                    .trim_end()
-                    .strip_suffix('=')
-                    .is_some_and(|left| left.trim_end().ends_with(')'));
-            if !(backpass || branch || conditional || tuple) || block.has_error() {
+            // The first local can be split at `=` even when its pattern is a single name.
+            let initializer = prefix.trim_end().strip_suffix('=').is_some_and(|left| {
+                let pattern = left.trim();
+                pattern.starts_with('(') && pattern.ends_with(')')
+                    || left.starts_with([' ', '\t'])
+                        && pattern.starts_with(char::is_lowercase)
+                        && pattern
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            });
+            if !(backpass || branch || conditional || initializer) || block.has_error() {
                 continue;
             }
             let Some(name) = block.named_children().find(|n| n.kind() == "identifier") else {

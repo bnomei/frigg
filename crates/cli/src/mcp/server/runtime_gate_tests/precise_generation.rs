@@ -9159,6 +9159,35 @@ handler = \err -> log "other" err
 }
 
 #[test]
+fn roc_legacy_local_initializers_belong_to_the_enclosing_value() {
+    let steps = r#"interface Steps exposes [start, advance] imports []
+start = \seed -> seed
+advance = \state, f -> f state
+"#;
+    let source = r#"interface Demo exposes [job] imports [Steps]
+job =
+    seed = Steps.start 7
+    sample seed Steps.advance 2
+sample = \initial, f, count ->
+    (first, x) = Steps.advance initial f
+    (second, y) = Steps.advance first f
+    (second, x, y)
+"#;
+    with_indexed_files(&[("Steps.roc", steps), ("Demo.roc", source)], |server| {
+        for (line, caller, sites) in [(2, "job", &[3][..]), (3, "sample", &[6, 7][..])] {
+            let answers =
+                navigation_answers(server, &json!({"path":"Steps.roc","line":line,"column":1}));
+            let calls = answers[4].1["matches"].as_array().expect("incoming calls");
+            assert_eq!(calls.len(), sites.len(), "{calls:?}");
+            for (call, site) in calls.iter().zip(sites) {
+                assert_eq!(call["call_line"], *site);
+                assert_eq!(call["source_symbol"], caller);
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_backpasses_call_the_head_and_keep_the_indented_owner() {
     let steps = r#"interface Steps exposes [run, action] imports []
 run = \label, callback, next -> next (callback label)

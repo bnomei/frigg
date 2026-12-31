@@ -333,11 +333,17 @@ fn collect_symbols_from_tree(
                     span.start_line = left.start_position().row + 1;
                     span.start_column = 1;
                 }
-                if legacy_roc
-                    && node.kind() == "value_declaration"
-                    && crate::languages::extend_roc_value(source, &name, &mut span)
-                {
-                    kind = SymbolKind::Function;
+                if legacy_roc && node.kind() == "value_declaration" {
+                    if crate::languages::extend_roc_value(source, &name, &mut span) {
+                        kind = SymbolKind::Function;
+                    } else if span.start_column > 1
+                        && kind == SymbolKind::Const
+                        && let Some(left) = node.named_children().find(|n| n.kind() == "decl_left")
+                    {
+                        // Recovery lifts locals to file scope. Only the pattern belongs
+                        // to the local; the enclosing function calls the initializer.
+                        span = source_span(left);
+                    }
                 }
                 // A destructuring pattern can begin with a discard or a field label.
                 // Keep the declaration extent but navigate to the name it binds.
