@@ -610,6 +610,7 @@ fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
             (3, SymbolKind::Enum, "Status"),
             (3, SymbolKind::EnumCase, "Open"),
             (3, SymbolKind::EnumCase, "Paid"),
+            (3, SymbolKind::Field, "at"),
             (4, SymbolKind::TypeAlias, "Percent"),
             (5, SymbolKind::Const, "LIMIT"),
             (6, SymbolKind::Trait, "Priced"),

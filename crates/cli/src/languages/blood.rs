@@ -73,6 +73,7 @@ fn collect_declarations(
                 | "service_item"
                 | "layer_item"
                 | "enum_item"
+                | "variant"
                 | "struct_item"
         ) {
             collect_declarations(source, node, true, declarations);
@@ -278,7 +279,7 @@ pub(crate) fn blood_symbol_names(
                 .map(|owner| format!("{owner}.{written}")),
             None => full_name(&written),
         };
-        if is_owner_kind(symbol.kind) {
+        if is_owner_kind(symbol.kind) || symbol.kind == SymbolKind::EnumCase {
             open_owners.push((symbol.span.end_byte, name.clone()));
         }
         names.extend(name.map(|name| (index, name)));
