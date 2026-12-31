@@ -2312,6 +2312,72 @@ fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLo
     Some(local)
 }
 
+/// An aligned `if` immediately following a binding can return
+/// `(f x (...), ...)` or `(x, ...)`. The first tuple may be split across
+/// errors, even losing `x`. Reparse only the flat application prefix;
+/// the parenthesized argument can introduce an entirely different scope.
+pub(crate) fn tuple_result(
+    text: &str,
+    name: At,
+    end: usize,
+    node: Node<'_>,
+    budget: &Budget,
+) -> Option<Vec<At>> {
+    let indent = node.start_position().column;
+    let before = text.get(..name.0 as usize)?.rsplit_once('\n')?.1;
+    let gap = text.get(end..node.start_byte())?;
+    let guard = node.field("guard")?;
+    let then = node.part(Kind::Then)?;
+    let otherwise = node.part(Kind::Else)?;
+    let tuple = otherwise.part(Kind::Tuple)?;
+    // The parser can swallow a sibling arm. Check both results for a
+    // dedent, not just the column of the `else` keyword.
+    let indented = |arm: &str| {
+        arm.lines()
+            .skip(1)
+            .all(|line| line.trim().is_empty() || line.len() - line.trim_start().len() > indent)
+    };
+    if !budget.spend(before.len() + gap.len() + node.byte_range().len())
+        || indent == 0
+        || before.len() != indent
+        || !before.trim().is_empty()
+        || !gap.contains('\n')
+        || !gap.trim().is_empty()
+        || guard.has_error()
+        || text.get(guard.end_byte()..then.start_byte())?.trim() != "then"
+        || !then.has_error()
+        || otherwise.has_error()
+        || otherwise.start_position().column != indent
+        || !indented(text.get(node.start_byte()..otherwise.start_byte())?)
+        || !indented(otherwise.text(text))
+    {
+        return None;
+    }
+    let call = then.text(text).strip_prefix('(')?.trim_start();
+    let offset = then.end_byte() - call.len();
+    let mut uses = Vec::new();
+    if let Some(error) = then.parts().next()?.part(Kind::Error)
+        && let Some((prefix, _)) = call.split_once('(')
+        && prefix.ends_with([' ', '\t'])
+        && !prefix.contains('\n')
+        && let Some(args) = flat_arguments(prefix, offset, false)
+    {
+        uses.extend(
+            args.into_iter().filter(|&(a, b)| {
+                error.start_byte() <= a as usize && b as usize <= error.end_byte()
+            }),
+        );
+    }
+    uses.extend(
+        tuple
+            .fields("expr")
+            .filter(|part| part.k() == Kind::Variable)
+            .map(at),
+    );
+    uses.retain(|site| text[crate::range(*site)] == text[crate::range(name)]);
+    (!uses.is_empty()).then_some(uses)
+}
+
 /// A legacy `Tag A | Tag B ->` can swallow the following `when` into a
 /// file-level error. Reparse two overlapping slices at the last `=`: the
 /// `when` must end in a block returning the next binding's name, and the
@@ -2320,7 +2386,7 @@ pub(crate) fn lost_branch(
     text: &str,
     error: Node<'_>,
     budget: &Budget,
-) -> Option<(Option<At>, Vec<At>)> {
+) -> Option<(Option<[At; 2]>, Vec<At>)> {
     if error.parent()?.k() != Kind::File
         || error.children().next()?.text(text) != "|"
         || !budget.spend(1 + error.byte_range().len())
@@ -2371,11 +2437,13 @@ pub(crate) fn lost_branch(
         && branch.start_position().column > when.start_position().column
         && name.start_position().column > branch.start_position().column
         && name.start_position().column == next.start_position().column;
-    let at = (
-        (start + name.start_byte()) as u32,
-        (start + name.end_byte()) as u32,
-    );
-    Some((local.then_some(at), values))
+    let bindings = [name, next].map(|node| {
+        (
+            (start + node.start_byte()) as u32,
+            (start + node.end_byte()) as u32,
+        )
+    });
+    Some((local.then_some(bindings), values))
 }
 
 /// In a legacy result record the parser can read `field: f x` as an

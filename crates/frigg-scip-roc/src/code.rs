@@ -1032,6 +1032,23 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             }
             match statements.peek() {
                 None if !is_declaration(statement) => self.expression(statement, ty),
+                // `cuts` proved this damaged `when` binding is a flat call.
+                // Resolve it normally before attaching its tuple result.
+                Some(&result)
+                    if result.k() == Kind::If
+                        && result.has_error()
+                        && statement.k() == Kind::Value
+                        && statement
+                            .field("body")
+                            .is_some_and(|body| self.legacy_calls.contains_key(&body.id())) =>
+                {
+                    self.assignment(statement);
+                    if let Some(name) = single_name(statement)
+                        && let Some(&id @ Id::Local(_)) = self.idents.get(&at(name).0)
+                    {
+                        self.tuple_result(at(name), statement.end_byte(), result, Some(id));
+                    }
+                }
                 _ => self.statement(statement),
             }
         }

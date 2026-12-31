@@ -1775,6 +1775,79 @@ fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
 }
 
 #[test]
+fn legacy_conditional_tuples_keep_their_own_branch_binding() {
+    let path = "Ranges.roc";
+    let code = r#"when prev is
+    Ok Match ->
+        when elem.op is
+            _ ->
+                prevRange = (start, idx - 1)
+                updated = List.concat ranges prevRange
+
+                if done then
+                    (List.append updated (idx, idx), idx)
+                else
+                    (updated, idx)
+    Ok Insertion | Ok Deletion ->
+        when elem.op is
+            Match ->
+                prevRange = (start, idx - 1)
+                updated = List.append ranges prevRange
+                if done then
+                    (List.concat updated (trim (idx, idx) idx size), idx)
+                else
+                    (updated, idx)
+"#;
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    // Only the first `updated` survives as a declaration. In both arms
+    // the parser loses the argument in `then` and keeps the one in `else`.
+    let position = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+    for (line, expected) in [(6, [(9, 33), (11, 21)]), (16, [(18, 33), (20, 21)])] {
+        let binding = doc
+            .occurrences
+            .iter()
+            .find(|o| o.is_definition && position(o) == (line, 16))
+            .expect("a branch binding");
+        let refs: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|o| !o.is_definition && o.symbol == binding.symbol)
+            .map(position)
+            .collect();
+        assert_eq!(refs, expected, "references to line {line}");
+    }
+    for changed in [
+        code.replace("updated = List.append", "other = List.append"),
+        code.replace(
+            "                    (updated, idx)",
+            "            (updated, idx)",
+        ),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 18..=20);
+        assert!(
+            !refs.contains(" 6:16") && !refs.contains(" 16:16"),
+            "{refs}"
+        );
+    }
+    for arg in [
+        "item.updated",
+        "\"updated\"",
+        "(\\updated -> updated)",
+        "x # updated",
+    ] {
+        let changed = code.replace("List.concat updated", &format!("List.concat {arg}"));
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 18..=18);
+        assert!(
+            !refs.contains(" 6:16") && !refs.contains(" 16:16"),
+            "{refs}"
+        );
+    }
+}
+
+#[test]
 fn legacy_parenthesized_calls_keep_the_recursive_callee_in_each_arm() {
     let path = "Traverse.roc";
     let code = r#"interface Traverse exposes [start] imports []

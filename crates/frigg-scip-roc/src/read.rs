@@ -432,7 +432,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
         }
         let mut imports = 0;
-        for Step { node, around } in steps {
+        let mut steps = steps.into_iter().peekable();
+        while let Some(Step { node, around }) = steps.next() {
             if !self.budget.spend(1) {
                 break;
             }
@@ -475,12 +476,12 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 Kind::WhereAlias => self.scoped(|reader| reader.where_alias(node)),
                 Kind::Error => {
                     self.alone(node);
-                    if let Some((binding, values)) =
+                    if let Some((bindings, values)) =
                         crate::lower::lost_branch(self.text, node, self.budget)
                     {
-                        // Only this binding is proven. Never install it at file
-                        // scope or consult another branch for the other names.
-                        let local = binding.map(|at| {
+                        // The first binding is visible in the second initializer.
+                        // Neither binding belongs at file scope.
+                        let local = bindings.map(|[at, _]| {
                             let id = Id::Local(self.symbol());
                             self.define_at(at, id, SymbolKind::Variable, None);
                             (&self.text[crate::range(at)], id)
@@ -493,6 +494,13 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                                 target.map_or(Mention::Open, |(_, id)| Mention::Refer(id)),
                             );
                         }
+                        if let Some([_, name]) = bindings
+                            && let Some(next) = steps.peek()
+                            && next.node.k() == Kind::Body
+                            && let Some(result) = next.node.part(Kind::If)
+                        {
+                            self.tuple_result(name, node.end_byte(), result, None);
+                        }
                     }
                 }
                 _ => self.alone(node),
@@ -502,6 +510,24 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             && (self.text.contains('!') || self.text.contains("|>") || self.retried_backpasses)
         {
             self.legacy_calls(root);
+        }
+    }
+
+    /// Reuse the lexical binding when the block survived. A disjunction
+    /// can instead leave the assignment inside a file-level error.
+    pub(crate) fn tuple_result(&mut self, name: At, end: usize, node: Node<'t>, id: Option<Id>) {
+        let Some(uses) = crate::lower::tuple_result(self.text, name, end, node, self.budget) else {
+            return;
+        };
+        let id = id.unwrap_or_else(|| {
+            let id = Id::Local(self.symbol());
+            self.define_at(name, id, SymbolKind::Variable, None);
+            id
+        });
+        for site in uses {
+            if self.legacy_locals.insert(site) {
+                self.say(site, Mention::Refer(id));
+            }
         }
     }
 
