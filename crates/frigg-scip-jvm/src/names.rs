@@ -1904,7 +1904,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 if self.doubt == Doubt::Library
                     && !self.is_operator
                     && let Some(level) = self.levels.last()
-                    && level.is_possible
+                    && !level.is_written
                     && level.proto.is_none()
                     && matches!(&meaning, Meaning::Outside(path) if path.len() == 1)
                     && tiers.len() == 1
@@ -1917,7 +1917,10 @@ impl<'p> Coder<'_, '_, 'p> {
                     && only.info.package == self.view.keys.package
                     && !calling.passed.is_empty()
                     && (calling.passed.iter().all(|arg| arg.name.is_some())
-                        || calling.count() > 1
+                        && (level.is_possible
+                            || matches!(&level.ty, Ty::Outside(path, _) if path.len() > 1))
+                        || level.is_possible
+                            && calling.count() > 1
                             && calling.count() == only.info.values.len()
                             && matches!(self.levels.as_slice(), [.., outer, _]
                                 if outer.is_possible && outer.proto.is_none())

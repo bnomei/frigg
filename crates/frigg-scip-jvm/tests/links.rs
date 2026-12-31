@@ -2508,7 +2508,8 @@ fun Card§card(item: String, onClick: () -> Unit) = Result()
 fun Rival(item: String) {}
 fun Rival(item: Int) {}
 fun Shared(item: String) {}
-class ScopeWithMember { fun Shared(item: String) {} }";
+class ScopeWithMember { fun Shared(item: String) {} }
+fun layout(content: lib.Scope.() -> Unit) {}";
     let feed = r#"package ui
 import lib.Scope
 import lib.items
@@ -2533,7 +2534,13 @@ fun Scope.shadow() = items(itemContent = { item ->
   fun Card§local(item: String, onClick: () -> Unit) {}
   Card§local(item = "local", onClick = {})
 })
-fun preview() = Card§card(item = "", onClick = {})"#;
+fun preview() = Card§card(item = "", onClick = {})
+fun render() = layout {
+  Card§?(item = "one", onClick = {}).consume§?()
+  Card("two", {})
+  Card(other = "three", onClick = {})
+  Shared§?(item = "four")
+}"#;
     let files = [("Cards.kt", cards), ("Feed.kt", feed)];
     check(&files);
 
@@ -2559,7 +2566,10 @@ fun preview() = Card§card(item = "", onClick = {})"#;
         assert_eq!(p.start_column, p.end_column);
         (p.start_line + 1, p.start_column + 1, s)
     });
-    assert_eq!(hints.collect::<Vec<_>>(), [(7, 5, &hint), (19, 3, &hint)]);
+    assert_eq!(
+        hints.collect::<Vec<_>>(),
+        [(7, 5, &hint), (19, 3, &hint), (27, 3, &hint)]
+    );
     assert_eq!(sites.filter(|(_, s)| *s == symbol).count(), 1);
 }
 
