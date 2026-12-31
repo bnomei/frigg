@@ -4238,7 +4238,24 @@ fn collect_legacy_roc_calls(
                     && source[node.byte_range()].ends_with(')'))
         });
         if space.contains('\n') {
-            if arg.start_position().column > value.start_position().column {
+            // In `result = parse` the argument must be indented relative to
+            // the binding, not the position of `parse` after the equals sign.
+            let line =
+                &source[value.start_byte() - value.start_position().column..value.start_byte()];
+            let prefix = line.trim_start_matches([' ', '\t']);
+            let binding = prefix.trim_end().strip_suffix('=').map(str::trim_end);
+            if binding.is_some_and(|name| {
+                name.starts_with(char::is_lowercase)
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) && arg.start_position().column > line.len() - prefix.len()
+                && arg.start_position().row == value.end_position().row + 1
+                && !arg.has_error()
+                && head.is_some_and(|node| {
+                    node.kind() == "const" && node.byte_range() == arg.byte_range()
+                })
+            {
+                callees.insert(call_name_range(name));
+            } else if arg.start_position().column > value.start_position().column {
                 uncertain.insert(call_name_range(name));
             }
         } else if (!arg.has_error()

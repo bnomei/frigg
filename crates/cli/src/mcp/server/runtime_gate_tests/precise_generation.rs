@@ -9433,6 +9433,35 @@ handler = \err -> log "other" err
 }
 
 #[test]
+fn roc_legacy_initializer_calls_accept_an_indented_multiline_literal() {
+    let source = r#"interface Demo exposes [parse] imports []
+parse = \text -> text
+expect
+    result = parse "short"
+    result == "short"
+expect
+    result = parse
+        """
+        long
+        """
+    result == "long"
+expect
+    handler = parse
+    "separate" == "separate"
+expect
+    result = apply parse
+        "argument"
+    result == "argument"
+"#;
+    with_indexed_files(&[("Demo.roc", source)], |server| {
+        let answers = navigation_answers(server, &json!({"path":"Demo.roc","line":2,"column":1}));
+        let calls = answers[4].1["matches"].as_array().expect("incoming calls");
+        let lines: Vec<_> = calls.iter().map(|c| &c["call_line"]).collect();
+        assert_eq!(lines, [&json!(4), &json!(7)]);
+    });
+}
+
+#[test]
 fn roc_legacy_local_initializers_belong_to_the_enclosing_value() {
     let steps = r#"interface Steps exposes [start, advance] imports []
 start = \seed -> seed
