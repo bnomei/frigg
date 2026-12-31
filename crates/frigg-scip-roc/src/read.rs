@@ -786,6 +786,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let mut pipes = FxHashSet::default();
         let mut last_pipe = None;
         let mut owner = None;
+        let mut file_heads = None;
         let mut start = 0;
         let mut seen = FxHashSet::default();
         let mut fields = (self.retried_backpasses
@@ -804,7 +805,16 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 seen = FxHashSet::default();
                 backpass = false;
             }
+            let split_list = node.k() == Kind::Body
+                && node.parent() == Some(root)
+                && node.text(self.text).starts_with('[')
+                && owner.is_some_and(|decl| {
+                    decl.has_error()
+                        && decl.end_position().row == node.start_position().row
+                        && self.budget.spend(node.start_byte() - decl.start_byte())
+                });
             if (node.k() == Kind::OperatorFunction && node.has_error()
+                || split_list
                 || node.is_error()
                     && node.parent() == Some(root)
                     && node.text(self.text).starts_with('['))
@@ -814,6 +824,27 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 && let Some(names) = crate::legacy_list_callees(node, owner, self.text)
                 && let Some(prefix) = self.value_prefix(names[0].start_byte())
             {
+                if split_list {
+                    // A later error can swallow a duplicate declaration entirely.
+                    // Count column-zero assignments once, only as a veto.
+                    if file_heads.is_none() && !self.budget.spend(self.text.len()) {
+                        return;
+                    }
+                    let heads = file_heads.get_or_insert_with(|| {
+                        let mut counts = FxHashMap::default();
+                        for line in self.text.lines() {
+                            if line.starts_with(char::is_lowercase)
+                                && let Some((left, _)) = line.split_once('=')
+                            {
+                                *counts.entry(left.trim_end()).or_insert(0usize) += 1;
+                            }
+                        }
+                        counts
+                    });
+                    if heads.get(names[0].text(self.text)) != Some(&1) {
+                        continue;
+                    }
+                }
                 // The list escaped its scope. Earlier `(f "...")`
                 // calls are not binders, but keep other possible shadows open.
                 let mut shadowed = FxHashSet::default();
@@ -826,8 +857,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     }
                 }
                 for name in names {
-                    // A head still in the declaration gets ordinary lexical lookup.
-                    if name.start_byte() >= node.start_byte()
+                    // Only a broken lambda cuts off lookup of a head in the declaration.
+                    if (split_list || name.start_byte() >= node.start_byte())
                         && !shadowed.contains(name.text(self.text))
                         && !self.legacy_locals.contains(&at(name))
                         && let Some(id) = self.recovered_callee(name)

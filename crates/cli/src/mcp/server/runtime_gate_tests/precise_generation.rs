@@ -9136,6 +9136,10 @@ shadow = \test -> item == 0 || test item
 pass = \item -> item == 0 || apply test item
 test = \n -> n == 1
 allow = \n -> n != 3
+same = \x, y ->
+    if test x == test y then Yes else No
+bare = \x ->
+    if x == test then Yes else No
 "#;
     with_indexed_files(&[("Checks.roc", source)], |server| {
         let at =
@@ -9148,7 +9152,7 @@ allow = \n -> n != 3
             .map(|row| row["source_symbol"].as_str().expect("caller"))
             .collect::<Vec<_>>();
         callers.sort_unstable();
-        assert_eq!(callers, ["accept", "check"]);
+        assert_eq!(callers, ["accept", "check", "same", "same"]);
         let check = at(3);
         let calls = check[5].1["matches"].as_array().expect("outgoing");
         assert_eq!(calls.len(), 2);

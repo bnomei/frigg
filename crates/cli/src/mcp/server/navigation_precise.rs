@@ -3949,14 +3949,21 @@ fn collect_legacy_roc_calls(
                                 .child_by_field_name("expr")
                                 .is_some_and(|expr| expr.byte_range() == block.byte_range())
                     });
-            // A guarded arm can parse as `if (condition -> f) x`, with
-            // the first argument of `f` in the slot for `then`.
-            let guarded = block.parent().is_some_and(|guard| {
-                guard.kind() == "bin_op_expr"
-                    && guard.field_name() == Some("guard")
-                    && !guard.has_error()
-                    && guard.end_byte() == block.end_byte()
-                    && source[guard.start_byte()..start].trim_end().ends_with("->")
+            // Recovery can split at `f` in `pattern if condition -> f x`
+            // or `if g y == f x then`, leaving the argument outside the node.
+            let guarded = block.parent().is_some_and(|expr| {
+                if expr.kind() != "bin_op_expr"
+                    || expr.has_error()
+                    || expr.end_byte() != block.end_byte()
+                {
+                    return false;
+                }
+                let before = source[expr.start_byte()..start].trim_end();
+                match expr.field_name() {
+                    Some("guard") => before.ends_with("->"),
+                    Some("then") => before.ends_with("==") || before.ends_with("!="),
+                    _ => false,
+                }
             });
             let conditional = block.field_name() == Some("guard")
                 && block.parent().is_some_and(|node| node.kind() == "if_expr")

@@ -2030,6 +2030,36 @@ decode = \s -> s
 }
 
 #[test]
+fn legacy_piped_list_call_split_after_a_lambda_head() {
+    let code = r#"interface Case exposes [run] imports []
+run = \input ->
+    scan input ['a', 'b']
+    |> Result.try skip
+    |> Result.try \rest -> scan rest ['c', 'd']
+scan = \s, chars -> s
+"#;
+    let calls = |source: &str, lines| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", lines)
+    };
+    assert_eq!(calls(code, 3..=5), "3: Case/scan().\n5: Case/scan().");
+    for changed in [
+        code.replace("\\input ->", "\\scan ->"),
+        code.replace("scan = \\s, chars -> s", "scan = 0"),
+        format!("{code}scan = \\x -> x\n"),
+        format!("{code}broken = (\nscan = \\x -> x\n"),
+        code.replace("scan input", "Other.scan input"),
+        code.replace("scan input", "scan is"),
+        code.replace("scan input", "scan extra input"),
+        code.replace("scan input", "scan\n        input"),
+        code.replace("scan input ['a', 'b']", "scan"),
+        code.replace("|> Result.try skip", "-> Result.try skip"),
+    ] {
+        assert_eq!(calls(&changed, 3..=3), "3: ?scan", "{changed}");
+    }
+}
+
+#[test]
 fn legacy_bare_list_applications_split_after_the_declaration_head() {
     let code = r#"interface Case exposes [run] imports []
 choose = \items -> items
@@ -3212,7 +3242,7 @@ choose = \choices ->
 }
 
 #[test]
-fn legacy_guarded_recursion_keeps_the_call_before_a_grouped_argument() {
+fn legacy_guarded_recursion_keeps_the_local_and_the_call_before_a_grouped_argument() {
     let code = r#"interface Case exposes [step] imports []
 step = \xs, ys ->
     next = List.first ys
@@ -3221,6 +3251,14 @@ step = \xs, ys ->
         [v, .. as tail] if Ok v == next || v == 0 -> step tail (List.dropFirst ys 1)
         _ -> No
 "#;
+    let reads = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 6..).matches(" 3:4").count()
+    };
+    assert_eq!(reads(&format!("{code}outside = next\nnext = No\n")), 1);
+    assert_eq!(reads(&code.replace("as tail", "as next")), 0);
+    assert_eq!(reads(&code.replace("== next", "== obj.next")), 0);
+    assert_eq!(reads(&code.replace("== next", "== \"next\"")), 0);
     let recurses = |source: &str| {
         let run = resolve(&[("Case.roc", source)]);
         names(&run, "Case.roc", 6..=6).contains("Case/step().")

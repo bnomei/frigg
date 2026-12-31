@@ -1909,7 +1909,8 @@ pub(crate) fn split_lambda<'t>(
     let row = outer.start_position().row;
     let indent = function.start_position().column;
     if marker.text(text) == "=" && marker.start_position().row == row + 1 {
-        return split_continuation(text, args, function, budget);
+        return split_continuation(text, args, function, budget)
+            .or_else(|| split_guard_local(text, args, function, parts, budget));
     }
     if !args.contains('@') {
         let (depth, valid) = helper_head(text, args, function, marker, |n| budget.spend(n))?;
@@ -2031,6 +2032,90 @@ pub(crate) fn split_lambda<'t>(
             (at(function), SymbolKind::Function),
             (at(parameter), SymbolKind::Parameter),
         ],
+        uses,
+    })
+}
+
+/// After `lastArg -> local` the grammar can split both the assignment and
+/// the following `when`. Only bind bare variables in unshadowed arm guards.
+fn split_guard_local<'t>(
+    text: &str,
+    args: &str,
+    local: Node<'t>,
+    parts: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+) -> Option<SplitLambda> {
+    let name = local.text(text);
+    let indent = local.start_position().column;
+    let mut seen = FxHashSet::default();
+    if !args
+        .split(',')
+        .map(str::trim)
+        .chain([name])
+        .all(|arg| legacy_operand(arg) && seen.insert(arg))
+    {
+        return None;
+    }
+    let mut offset = local.start_byte();
+    let mut lines = text[offset..].split_inclusive('\n');
+    let binding = lines.next()?;
+    binding_call(text, offset, offset + binding.trim_end().len(), budget)?;
+    offset += binding.len();
+    for line in lines.by_ref() {
+        if !budget.spend(line.len()) {
+            return None;
+        }
+        offset += line.len();
+        let code = line.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let subject = code.trim_end().strip_prefix("when ")?.strip_suffix(" is")?;
+        if line.len() - code.len() != indent || !legacy_operand(subject) || subject == name {
+            return None;
+        }
+        break;
+    }
+    let mut sites = parts
+        .flat_map(|node| node.descendants())
+        .take_while(|_| budget.spend(1))
+        .filter(|node| node.k() == Kind::Variable && !node.has_error() && node.text(text) == name)
+        .peekable();
+    let mut arm_depth = None;
+    let mut uses = Vec::new();
+    for line in lines {
+        if !budget.spend(line.len()) {
+            return None;
+        }
+        let start = offset;
+        offset += line.len();
+        let code = line.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let depth = line.len() - code.len();
+        if depth <= indent {
+            break;
+        }
+        if depth != *arm_depth.get_or_insert(depth) {
+            continue;
+        }
+        let (head, _) = line.split_once("->")?;
+        let Some((pattern, guard)) = head.split_once(" if ") else {
+            continue;
+        };
+        if head.contains(['#', '\\', '"']) || words(pattern).any(|(_, word)| word == name) {
+            continue;
+        }
+        let end = start + head.len();
+        while let Some(site) = sites.next_if(|site| site.start_byte() < end) {
+            if site.start_byte() >= end - guard.len() {
+                uses.push(at(site));
+            }
+        }
+    }
+    (!uses.is_empty()).then(|| SplitLambda {
+        bindings: vec![(at(local), SymbolKind::Variable)],
         uses,
     })
 }
@@ -4664,7 +4749,7 @@ pub fn legacy_field_callees<'t>(record: Node<'t>, source: &str) -> impl Iterator
     })
 }
 
-/// Return the call heads in `f [x, y]` or `f [g 'x', h 'y']`, outer first.
+/// Return the call heads in `f [x, y]`, `f x [..] |> ...` or `f [g 'x', h 'y']`, outer first.
 /// Pass the preceding declaration when recovery splits the list from `f`.
 pub fn legacy_list_callees<'t>(
     expr: Node<'t>,
@@ -4687,23 +4772,50 @@ pub fn legacy_list_callees<'t>(
     };
     let mut parts = expr.children();
     let (outer, list) = if expr.is_error() || expr.k() == Kind::Body {
-        // The entire RHS must be the unqualified head, not `pass f [..]`,
-        // a lambda, or a pattern.
         let decl = previous?;
         if expr.parent()?.k() != Kind::File
             || decl.parent() != expr.parent()
             || decl.k() != Kind::Value
             || decl.start_position().column != 0
-            || decl.has_error()
             || decl.end_position().row != expr.start_position().row
         {
             return None;
         }
         let binding = single_name(decl)?;
         let body = decl.field("body")?;
+        if binding.start_byte() != decl.start_byte() {
+            return None;
+        }
+        // `run = \x -> f x [..] |> ...` can split into a broken declaration
+        // ending at `f`, a bare argument and an intact piped list. Check the
+        // entire gap so neither `pass f x` nor a qualified head can match.
+        if decl.has_error() {
+            if expr.has_error() {
+                return None;
+            }
+            let (_, head) = split_arrow(body, source)?;
+            let outer = head.part(Kind::Identifier)?;
+            let rhs = source.get(binding.end_byte()..decl.end_byte())?;
+            let arg = source.get(decl.end_byte()..expr.start_byte())?;
+            let mut stages = expr.part(Kind::BinaryOperators)?.parts();
+            let (list, pipe) = (stages.next()?, stages.next()?);
+            return (head.k() == Kind::Variable
+                && outer.byte_range() == head.byte_range()
+                && legacy_operand(outer.text(source))
+                && legacy_lambda(rhs)
+                && rhs.split_once("->")?.1.trim() == outer.text(source)
+                && arg.starts_with([' ', '\t'])
+                && arg.ends_with([' ', '\t'])
+                && legacy_operand(arg.trim_matches([' ', '\t']))
+                && list.k() == Kind::List
+                && list.start_byte() == expr.start_byte()
+                && pipe.text(source) == "|>"
+                && gap(list, pipe, true))
+            .then(|| vec![outer]);
+        }
+        // Otherwise the entire RHS must be the unqualified head.
         let outer = body.part(Kind::Variable)?.part(Kind::Identifier)?;
-        if binding.start_byte() != decl.start_byte()
-            || source.get(binding.end_byte()..outer.start_byte())?.trim() != "="
+        if source.get(binding.end_byte()..outer.start_byte())?.trim() != "="
             || outer.byte_range() != body.byte_range()
             || outer.end_byte() != decl.end_byte()
             || !legacy_operand(outer.text(source))
