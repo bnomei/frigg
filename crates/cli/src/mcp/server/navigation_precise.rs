@@ -3294,7 +3294,7 @@ impl CallSources {
                 .is_some_and(|suffix| {
                     suffix.starts_with("<-")
                         || suffix.is_empty()
-                        || suffix.starts_with([' ', '\t', '#', '\\', ')'])
+                        || suffix.starts_with([' ', '\t', '#', '\\', ')', ',', ']', '}', '|'])
                 });
         // `Variant(x)` can construct or destructure.
         let possible_constructor = matches!(
@@ -3394,10 +3394,15 @@ impl CallSources {
                         for node in nodes {
                             if let Some(end) = constructor_pattern_end(node) {
                                 self.non_call_ends.insert(end);
-                            } else if language == SymbolLanguage::Roc
-                                && let Some(name) = roc_indirect_callee(node)
-                            {
-                                self.callees.insert(call_name_range(name));
+                            } else if language == SymbolLanguage::Roc {
+                                if node.kind() == "bin_op_expr" {
+                                    self.callees.extend(
+                                        frigg_scip_roc::legacy_pipe_callees(node, &source.text)
+                                            .map(call_name_range),
+                                    );
+                                } else if let Some(name) = roc_indirect_callee(node) {
+                                    self.callees.insert(call_name_range(name));
+                                }
                             }
                         }
                     } else if lua_indirect {
@@ -4040,7 +4045,6 @@ fn collect_legacy_roc_calls(
             continue;
         }
         if block.kind() == "bin_op_expr" {
-            callees.extend(frigg_scip_roc::legacy_pipe_callees(block, source).map(call_name_range));
             if !block.has_error() {
                 continue;
             }

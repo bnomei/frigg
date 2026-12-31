@@ -8433,6 +8433,40 @@ main =
 }
 
 #[test]
+fn roc_bare_pipeline_stages_are_calls_but_passed_functions_are_not() {
+    let source = "module [run]
+step = |x| x
+run = |x| [x |> step, step]
+expect
+    result = [1] |> List.map(step) |> step
+    result == [1]
+";
+    with_indexed_files(&[("Steps.roc", source)], |server| {
+        let at = |line| {
+            navigation_answers(
+                server,
+                &json!({"path":"Steps.roc", "line":line, "column":1}),
+            )
+        };
+        let step = at(2);
+        let incoming = step[4].1["matches"].as_array().expect("call sites");
+        assert_eq!(incoming.len(), 2);
+        for (line, column) in [(3, 17), (5, 39)] {
+            assert!(
+                incoming
+                    .iter()
+                    .any(|hit| hit["call_line"] == line && hit["call_column"] == column),
+                "{incoming:?}"
+            );
+        }
+        let run = at(3);
+        let outgoing = run[5].1["matches"].as_array().expect("called stages");
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(outgoing[0]["call_column"], 17);
+    });
+}
+
+#[test]
 fn roc_parenthesized_field_is_called_only_in_callee_position() {
     let source = "module [run, pass]\nApi : { apply : U64 -> U64 }\n\
                   run : Api -> U64\nrun = |api| (api.apply)(1)\n\
