@@ -3311,7 +3311,7 @@ impl CallSources {
                 matches!(
                     target.kind.as_str(),
                     "struct" | "enum_member" | "constructor" | "unknown"
-                )
+                ) || (language == Some(SymbolLanguage::Roc) && target.kind == "enum")
             });
         if let Some(language) = language
             && (language == SymbolLanguage::TypeScript

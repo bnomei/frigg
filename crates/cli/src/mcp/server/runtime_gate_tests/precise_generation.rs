@@ -8289,6 +8289,26 @@ fn roc_operators_do_not_navigate_to_an_operand_without_a_hook() {
 }
 
 #[test]
+fn roc_opaque_union_parameters_are_references_but_not_constructors() {
+    let source = "module [repack]\nPacket := [Data U8, Empty]\nrepack = |@Packet(x)| @Packet(x)\n";
+    with_indexed_files(&[("Packet.roc", source)], |server| {
+        let packet = navigation_answers(
+            server,
+            &json!({"path":"Packet.roc", "line":2, "column":1, "include_definition":false}),
+        );
+        let refs = packet[2].1["matches"].as_array().expect("wrapper uses");
+        assert_eq!(refs.len(), 2);
+        let repack =
+            navigation_answers(server, &json!({"path":"Packet.roc", "line":3, "column":1}));
+        for answer in [&packet[4].1, &repack[5].1] {
+            let calls = answer["matches"].as_array().expect("wrapper calls");
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["call_column"], 24);
+        }
+    });
+}
+
+#[test]
 fn an_untyped_roc_pattern_offers_declarations_without_choosing_a_union() {
     let source = "ConnectErr : [TimedOut, Refused]\nStreamErr : [TimedOut, Busy]\n\
                   show = |err| match err {\n    TimedOut => 0\n    Busy => 1\n}\n";
