@@ -77,10 +77,11 @@ Both `glob='Cargo.toml'` and `glob='**/Cargo.toml'` match root and nested manife
 
 ## Check impact before editing
 
-Select the declaration by path, kind and owner. Prefer its `target_ref` over a bare name. Outlines can omit fields and locals. Find a specific occurrence with `search_text` and `word=true`. If `explore` or `search_structural` gives no `target_ref`, pass the file `path` and the name’s 1-based `line` and byte `column` to `go_to_definition`. Check `ambiguous_location` and `location_warning` before trusting a line-only lookup.
+Select the declaration by path, kind and owner. Prefer its `target_ref` over a bare name. For a missing local or field, use `search_text` with `word=true`. Without a `target_ref`, pass the file `path` and the name’s 1-based `line` and byte `column` to `go_to_definition`. A column in whitespace can select the enclosing function. Check the selected name before counting uses, and check `ambiguous_location` and `location_warning` for line-only lookups.
 
 - For a broad change use `impact_bundle(target=...)`. In `sections`, distinguish whether the section ran, how trustworthy it is and whether it is complete. An unresolved target can leave every section unrun. Follow each relevant `proof_targets[].action_id` to its `next_actions` entry.
 - For one relationship use the corresponding navigation tool directly. Pass `include_definition=false` to count other references. If `incoming_calls` is empty, check `find_references` for callbacks passed to schedulers and handlers registered elsewhere.
+- For an `extern` or exported function, use `search_text` on the literal linking name. Check bindings and build scripts even when the graph shows no callers.
 - Follow an alias and its function separately. An alias can have only test callers while production code calls the function. For interfaces, inspect the implementation selected by the runtime wiring. Compare implementation paths with `list_files` under the package root to separate shipped classes from test doubles.
 - `include_test_mentions=true` finds substrings in test paths. Check whole names with `search_text` and `word=true`. Read the test and its annotations for skipped cases or expected failures such as `@pytest.mark.xfail` before claiming coverage.
 - Check outgoing calls separately. Even after source confirmation, the tool’s `trust=provisional` describes the graph edge.
