@@ -1602,6 +1602,21 @@ run = 0
 }
 
 #[test]
+fn record_updates_and_nested_strings_preserve_module_calls() {
+    let path = "Steps.roc";
+    let code = r#"module [start]
+start = |state, data|
+    Ok({ state & value: render(data) })
+
+render = |data| "[$(join(data, ""))]"
+join = |data, sep| Str.join_with(data, sep)
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(names(&run, path, 3..=3), "3: 2:9 Steps/render(). 2:16");
+    assert_eq!(names(&run, path, 5..=5), "5: Steps/join(). 5:10");
+}
+
+#[test]
 fn a_legacy_record_update_cannot_swallow_the_following_functions() {
     let code = r#"app "sim" packages { pf: "https://example.org/sim" } imports [] provides [main] to pf
 main = \w, p ->

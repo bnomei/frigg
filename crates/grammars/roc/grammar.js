@@ -68,6 +68,7 @@ module.exports = grammar({
     $._block_line,
     $._block_start,
     $._when_if,
+    $._record_update,
   ],
 
   extras: ($) => [$.line_comment, $.doc_comment, /[ \s\f\uFEFF\u2060\u200B]|\\\r?n/],
@@ -478,6 +479,7 @@ module.exports = grammar({
 
     record_expr: ($) =>
       choice(
+        seq("{", field("base", $._variable_expr), alias($._record_update, "&"), $._record_expr_fields, "}"),
         // Legacy builders name a combining function before the fields.
         seq("{", field("builder", $._variable_expr), "<", imm("-"), $._record_expr_fields, "}"),
         seq(
@@ -1037,7 +1039,7 @@ module.exports = grammar({
     literal_type_suffix: ($) => imm(/(\.[\p{Lu}][\p{XID_Continue}]*)+/),
     multiline_literal_type_suffix: ($) => /(\.[\p{Lu}][\p{XID_Continue}]*)+/,
     string: ($) =>
-      seq('"', optional($._string_text), repeat(seq($.interpolation_char, optional($._string_text))), '"'),
+      seq('"', optional($._string_text), repeat(seq($._interpolation, optional($._string_text))), '"'),
 
     // Legacy templates can contain source code. Only interpolations re-enter the
     // expression grammar. One or two quotes and escaped delimiters are literal text.
@@ -1051,14 +1053,14 @@ module.exports = grammar({
               imm('"'),
               imm(/\$/),
               $.escape_char,
-              $.interpolation_char,
-              alias($._legacy_interpolation, $.interpolation_char),
+              $._interpolation,
             ),
           ),
           imm('"""'),
         ),
         $._line_string,
       ),
+    _interpolation: ($) => choice($.interpolation_char, alias($._legacy_interpolation, $.interpolation_char)),
     // Legacy application arguments are separated by whitespace, as in $(renderNodes body).
     _legacy_interpolation: ($) => seq(imm("$("), repeat1($._expr_inner), ")"),
     _line_string: ($) =>

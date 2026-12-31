@@ -217,7 +217,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     };
                     match part.k() {
                         Kind::Interpolation if part.parent().is_some_and(is_own) => {
-                            first.get_or_insert(at(part).0);
+                            first.get_or_insert(part);
                             values.extend(part.parts().map(|value| self.any(value)));
                         }
                         Kind::LiteralSuffix if part.parent() == Some(inner) => {
@@ -233,7 +233,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 let quote = match first {
                     // Legacy templates contain expressions, but don't dispatch modern string hooks.
                     _ if inner.text(self.text).starts_with("\"\"\"") => None,
-                    Some(start) if !inner.has_error() => {
+                    Some(part) if !inner.has_error() && part.text(self.text).starts_with("${") => {
+                        let start = at(part).0;
                         let at = (start, start + 2);
                         self.apply(owner, Use::Interpolation { at, values });
                         None
@@ -886,6 +887,10 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             None => ty,
         };
         let mut is_whole = true;
+        if let Some(base) = node.field("base") {
+            is_whole = false;
+            self.expression(base, ty);
+        }
         let mut fields = Vec::new();
         for part in node.parts() {
             if !self.budget.spend(1) {

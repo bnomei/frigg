@@ -19,18 +19,21 @@ const TYPE_PARAM_SPACE: u16 = 14;
 const BLOCK_LINE: u16 = 15;
 const BLOCK_START: u16 = 16;
 const WHEN_IF: u16 = 17;
+const RECORD_UPDATE: u16 = 18;
 
 struct Scanner {
     /// Indent stack, outermost zero first.
     indents: Vec<u16>,
     /// Source-only lookahead from the earliest scanned comma, excluded from serialized state.
     ahead: Vec<Ahead>,
+    legacy_header: Option<bool>,
 }
 
 pub(crate) fn create() -> Box<dyn ExternalScanner> {
     Box::new(Scanner {
         indents: vec![0],
         ahead: Vec::new(),
+        legacy_header: None,
     })
 }
 
@@ -328,7 +331,7 @@ impl Scanner {
             valid(TIGHT_BINARY_MINUS) || valid(ELSE_IF_START) || valid(RECORD_FUNCTION_PARAM_COMMA);
         // After `then`, a block can start even if the word could also be an identifier.
         let layout = comments || valid(END_NEWLINE) || valid(BLOCK_LINE) || valid(BLOCK_START);
-        if has_word && !layout {
+        if has_word && !layout && !valid(RECORD_UPDATE) {
             return None;
         }
 
@@ -372,6 +375,30 @@ impl Scanner {
                 _ => break,
             }
             lexer.advance(true);
+        }
+        if valid(RECORD_UPDATE) && !valid(INDENT) && sees(lexer, b'&') {
+            // The old application grammar uses whitespace between arguments.
+            // Let its recovery keep the arguments on both sides of an update.
+            let legacy = self.legacy_header.get_or_insert_with(|| {
+                let mut head = lexer.read_from(0).trim_ascii_start();
+                while head.starts_with(b"#") {
+                    let Some(end) = head.iter().position(|&b| b == b'\n') else {
+                        return false;
+                    };
+                    head = head[end..].trim_ascii_start();
+                }
+                head.strip_prefix(b"interface")
+                    .is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
+                    || head
+                        .strip_prefix(b"app")
+                        .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"\""))
+            });
+            lexer.advance(false);
+            if *legacy || sees(lexer, b'&') {
+                return None;
+            }
+            lexer.mark_end();
+            return Some(RECORD_UPDATE);
         }
         if !line_ended {
             return None;
