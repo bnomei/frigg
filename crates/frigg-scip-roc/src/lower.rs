@@ -89,23 +89,11 @@ pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
         }
         let start = node.start_byte() - pos.column;
         let prefix = text.get(start..node.start_byte())?;
-        let Some((name, wildcard)) = prefix
-            .trim()
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .and_then(|s| s.split_once(','))
-        else {
-            continue;
-        };
-        let name = name.trim();
         let Some(rest) = text.get(node.start_byte()..)?.strip_prefix("<-") else {
             continue;
         };
         let rhs = rest.trim_start_matches([' ', '\t', '\r']);
-        if prefix.starts_with([' ', '\t'])
-            && wildcard.trim() == "_"
-            && name.starts_with(char::is_lowercase)
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        if backpass_name(prefix).is_some()
             && rest.starts_with([' ', '\t', '\r', '\n'])
             && !rhs.is_empty()
             && !rhs.starts_with('#')
@@ -119,6 +107,16 @@ pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
     }
     let retry = parse(std::str::from_utf8(&masked?).ok()?)?;
     (retry.root_node().k() == Kind::File).then_some(retry)
+}
+
+fn backpass_name(prefix: &str) -> Option<&str> {
+    let (name, wildcard) = prefix
+        .trim()
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    let name = name.trim();
+    (prefix.starts_with([' ', '\t']) && wildcard.trim() == "_" && simple_name(name)).then_some(name)
 }
 
 /// In `bind (task x) \arg ->`, the parser can put the real `)` and `\` in
@@ -5157,6 +5155,83 @@ pub(crate) fn lost_branch(
     Some((local.then_some(bindings), values))
 }
 
+/// A retry leaves `(name, _) <-` in the gap before each RHS. Require a
+/// single chain of aligned, distinct bindings ending in `Tag { ... }`.
+pub(crate) fn split_backpasses<'t>(
+    text: &str,
+    root: Node<'t>,
+    mut nodes: impl DoubleEndedIterator<Item = Node<'t>>,
+    budget: &Budget,
+) -> Option<SplitLambda> {
+    let outer = nodes.next()?;
+    let record = nodes.next_back()?.part(Kind::Record)?;
+    let tag = nodes.next_back()?.part(Kind::TagValue)?;
+    let indent = tag.start_position().column;
+    if outer.k() != Kind::Value
+        || outer.has_error()
+        || outer.parent() != Some(root)
+        || outer.start_position().column != 0
+        || single_name(outer).is_none()
+        || tag.end_position().row != record.start_position().row
+        || !budget.spend(record.end_byte() - outer.start_byte() + record.descendants().len())
+        || !record.text(text).ends_with('}')
+        || record
+            .text(text)
+            .lines()
+            .skip(1)
+            .any(|line| !line.trim().is_empty() && line.len() - line.trim_start().len() < indent)
+    {
+        return None;
+    }
+    let mut end = outer.children().find(|n| n.kind() == "=")?.end_byte();
+    let mut bindings = Vec::new();
+    let mut names = FxHashSet::default();
+    for part in std::iter::once(outer.field("body")?).chain(nodes) {
+        let gap = text.get(end..part.start_byte())?;
+        let rhs = part.text(text);
+        if part.k() != Kind::Body
+            || part.start_position().column <= indent
+            || rhs.contains(['=', '\\'])
+            || rhs.contains("->")
+            || rhs.contains("<-")
+            || rhs
+                .lines()
+                .skip(1)
+                .any(|line| line.len() - line.trim_start().len() <= indent)
+        {
+            return None;
+        }
+        // The parser splits application arguments into same-line siblings.
+        if bindings.is_empty() || gap.contains('\n') {
+            let (left, right) = gap.split_once("<-")?;
+            let (before, pattern) = left.rsplit_once('\n')?;
+            let name = backpass_name(pattern)?;
+            if !before.trim().is_empty()
+                || !right.trim().is_empty()
+                || pattern.len() - pattern.trim_start().len() != indent
+                || !legacy_operand(name)
+                || !names.insert(name)
+                || part.part(Kind::Variable).is_none()
+            {
+                return None;
+            }
+            let start = (end + before.len() + 1 + pattern.find(name)?) as u32;
+            bindings.push(((start, start + name.len() as u32), SymbolKind::Variable));
+        } else if !gap.trim().is_empty() {
+            return None;
+        }
+        end = part.end_byte();
+    }
+    if !text.get(end..tag.start_byte())?.trim().is_empty() {
+        return None;
+    }
+    let uses: Vec<_> = legacy_record_fields(root, text, record.descendants())
+        .map(|(_, _, value)| value)
+        .filter(|&site| names.contains(&text[crate::range(site)]))
+        .collect();
+    (!uses.is_empty()).then_some(SplitLambda { bindings, uses })
+}
+
 /// In a legacy result record the parser can read `field: f x` as an
 /// annotation, or drop both words after the colon. Return the real colon
 /// and the same-line byte range of the head, not the field or argument.
@@ -5165,6 +5240,16 @@ pub fn legacy_record_callees<'t>(
     root: Node<'t>,
     source: &str,
 ) -> impl Iterator<Item = (Node<'t>, std::ops::Range<usize>)> {
+    legacy_record_fields(root, source, root.descendants())
+        .filter_map(|(colon, head, _)| Some((colon, head?)))
+}
+
+/// Accept `label: f x` and `label: x`, keeping the optional head separate.
+fn legacy_record_fields<'t>(
+    root: Node<'t>,
+    source: &str,
+    tokens: impl Iterator<Item = Node<'t>>,
+) -> impl Iterator<Item = (Node<'t>, Option<std::ops::Range<usize>>, At)> {
     let bare = |s: &str| {
         s.starts_with(char::is_lowercase)
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -5172,7 +5257,7 @@ pub fn legacy_record_callees<'t>(
     };
     let mut end = 0;
     let mut last_row = None;
-    root.descendants().filter_map(move |token| {
+    tokens.filter_map(move |token| {
         if token.is_missing() {
             return None;
         }
@@ -5231,10 +5316,17 @@ pub fn legacy_record_callees<'t>(
         let label = before.rsplit(['{', ',']).next()?.trim();
         let field = source.get(token.end_byte()..end)?.split(',').next()?;
         let rhs = field.trim_start_matches([' ', '\t']).trim_end();
-        let (head, arg) = rhs.split_once([' ', '\t'])?;
         let start = token.end_byte() + field.len() - field.trim_start().len();
-        (bare(label) && bare(head) && bare(arg.trim_start_matches([' ', '\t'])))
-            .then_some((token, start..start + head.len()))
+        let (head, value) = match rhs.split_once([' ', '\t']) {
+            Some((head, arg)) if bare(head) => (
+                Some(start..start + head.len()),
+                arg.trim_start_matches([' ', '\t']),
+            ),
+            None => (None, rhs),
+            _ => return None,
+        };
+        let end = (start + rhs.len()) as u32;
+        (bare(label) && bare(value)).then_some((token, head, (end - value.len() as u32, end)))
     })
 }
 
@@ -5779,10 +5871,42 @@ pub fn legacy_predicate_callees<'t>(
         })
 }
 
-/// In `M.map xs \p ->` followed by `f p` and `|> ...`, recovery can
-/// swallow `xs \p` and insert an empty operator between `f` and `p`.
+/// Recover an application just before a piped callback or inside its body.
 pub fn legacy_callback_callee<'t>(expr: Node<'t>, source: &str) -> Option<Node<'t>> {
     let mut parts = expr.children();
+    // In `outer (...) (f x) |> M.run \p ->` the pipe can become a pattern
+    // separator. Require the actual callback, not just a broken `|` arm.
+    if expr.k() == Kind::MatchBranch {
+        let pattern = parts.next().filter(|p| p.k() == Kind::EitherPattern)?;
+        let arrow = parts.next()?;
+        let group = pattern.children().next()?;
+        let head = group.part(Kind::Error)?.part(Kind::NamePattern)?;
+        let name = head.part(Kind::Identifier)?;
+        let arg = source
+            .get(name.end_byte()..group.end_byte())?
+            .strip_suffix(')')?;
+        let (stage, param) = source
+            .get(group.end_byte()..arrow.start_byte())?
+            .trim_start()
+            .strip_prefix("|>")?
+            .split_once('\\')?;
+        let (module, method) = stage.trim().split_once('.')?;
+        let before = source.get(..group.start_byte())?;
+        return (group.k() == Kind::ParenthesizedPattern
+            && before.ends_with([' ', '\t'])
+            && before.trim_end_matches([' ', '\t']).ends_with(')')
+            && source.get(group.start_byte()..name.start_byte())? == "("
+            && legacy_operand(name.text(source))
+            && arg.starts_with([' ', '\t'])
+            && legacy_operand(arg.trim_start_matches([' ', '\t']))
+            && capital_name(module)
+            && legacy_operand(method)
+            && legacy_operand(param.trim_end_matches([' ', '\t']))
+            && arrow.text(source) == "->")
+            .then_some(name);
+    }
+    // In `M.map xs \p ->` followed by `f p` and `|> ...`, recovery can
+    // swallow `xs \p` and insert an empty operator between `f` and `p`.
     let (call, params, arrow) = (parts.next()?, parts.next()?, parts.next()?);
     if expr.k() != Kind::BinaryOperators
         || call.k() != Kind::Variable

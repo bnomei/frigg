@@ -438,6 +438,11 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                         }
                     }
                     pipe.local
+                } else if self.retried_backpasses
+                    && let Some(bindings) =
+                        crate::lower::split_backpasses(self.text, root, nodes.clone(), self.budget)
+                {
+                    bindings
                 } else if let Some(local) =
                     crate::lower::split_lambda(self.text, nodes, self.budget, &mut legacy.open)
                 {
@@ -993,7 +998,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             // lost binding. The declaration's own name is outside that prefix.
             let head = match node.k() {
                 Kind::Variable => crate::legacy_grouped_callee(node, self.text),
-                Kind::BinaryOperators if node.has_error() => {
+                Kind::BinaryOperators | Kind::MatchBranch if node.has_error() => {
                     crate::legacy_callback_callee(node, self.text)
                         .filter(|name| assignments(name.text(self.text)) == Some(1))
                 }

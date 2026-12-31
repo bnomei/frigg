@@ -4026,7 +4026,9 @@ fn collect_legacy_roc_calls(
             continue;
         }
         if block.kind() == "match_branch" {
-            if let Some(name) = frigg_scip_roc::legacy_branch_callee(block, source) {
+            if let Some(name) = frigg_scip_roc::legacy_branch_callee(block, source)
+                .or_else(|| frigg_scip_roc::legacy_callback_callee(block, source))
+            {
                 callees.insert(call_name_range(name));
             }
             continue;

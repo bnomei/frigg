@@ -2052,6 +2052,36 @@ decode = \bytes -> bytes
             sites,
             [(12, 14, 20, false), (13, 14, 20, false), (16, 0, 6, true)]
         );
+        // The retry masks all three patterns. Only the value after each
+        // colon belongs to its local, never the identically spelled label.
+        for (line, value) in [(3, (12, 21)), (6, (13, 21)), (9, (14, 14))] {
+            let binding = doc
+                .occurrences
+                .iter()
+                .find(|o| {
+                    o.is_definition && o.place.start_line + 1 == line && o.place.start_column == 5
+                })
+                .expect("a tuple binding");
+            assert!(doc.symbols[binding.symbol as usize].starts_with("local "));
+            let uses: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|o| !o.is_definition && o.symbol == binding.symbol)
+                .map(|o| (o.place.start_line + 1, o.place.start_column))
+                .collect();
+            assert_eq!(uses, [value]);
+        }
+    }
+    for changed in [
+        code.replace("(list, _)", "(item, _)"),
+        code.replace("    Pair {", "    item = other\n    Pair {"),
+        code.replace("    Pair {", "    Pair\n    (item, _) <-\n        {"),
+        code.replace("        list: decode", "list: decode"),
+        code.replace("decode item,", "\"decode item\","),
+        code.replace("decode item,", "decode obj.item,"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 12..=15).contains(" 3:5"));
     }
     // The parser treats the first head as a type variable and drops the
     // second one entirely. Neither can disappear when the proof fails.
@@ -3621,6 +3651,43 @@ main =
         format!("{app}render = 1\n"),
     ] {
         assert!(!linked(&changed, pages), "{changed}");
+    }
+}
+
+#[test]
+fn legacy_piped_callback_keeps_the_grouped_argument_call() {
+    let code = r#"interface Case exposes [main] imports []
+main =
+    when Arg.list! is
+        _ ->
+            if bad then
+                Stderr.line! "Error"
+                Task.err 1
+            else
+                templates = read! paths
+                if empty then
+                    Stdout.line "None"
+                else
+                    File.writeUtf8! (Path.fromStr "Pages.roc") (compile templates)
+                        |> Task.onErr \e -> Task.err e
+
+compile = \templates -> templates
+"#;
+    let refs = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 13..=13)
+    };
+    assert!(refs(code).contains("Case/compile()."));
+    for changed in [
+        code.replace("_ ->", "compile ->"),
+        code.replace("main =", "main = |compile|"),
+        code.replace("templates =", "compile ="),
+        code.replace("(compile templates)", "(pass compile)"),
+        code.replace("|> Task.onErr \\e", "| Err e"),
+        code.replace("\\templates -> templates", "0"),
+        format!("{code}compile = \\x -> x\n"),
+    ] {
+        assert!(!refs(&changed).contains("Case/compile"), "{changed}");
     }
 }
 
