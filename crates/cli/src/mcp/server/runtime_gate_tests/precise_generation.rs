@@ -9899,6 +9899,57 @@ fun value() = BuildConfig.VALUE_ONLY";
 }
 
 #[test]
+fn kotlin_generated_imports_offer_input_searches_only_for_project_packages() {
+    let path = "app/src/main/kotlin/Screen.kt";
+    let source = "package ui
+import sample.options.keys.GeneratedOption
+import vendor.model.GeneratedItem
+fun current() = GeneratedOption.USE_GRID
+fun other() = GeneratedItem.USE_GRID";
+    let plugin = "buildSrc/Generate.kt";
+    let catalog = "config/options.json";
+    let files = [
+        (path, source),
+        (
+            "options/Option.kt",
+            "package sample.options\ninterface Option",
+        ),
+        (plugin, r#"val className = "GeneratedOption""#),
+        (catalog, r#"[{"key":"use_grid"}]"#),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, name, expected) in [
+            (2, "GeneratedOption", Some(plugin)),
+            (3, "GeneratedItem", None),
+            (4, "GeneratedOption", Some(plugin)),
+            (4, "USE_GRID", Some(catalog)),
+            (5, "GeneratedItem", None),
+            (5, "USE_GRID", None),
+        ] {
+            let input = json!({"path":path, "line":line, "column":column_of(source, line, name)});
+            for (_, answer) in navigation_answers(server, &input).into_iter().take(2) {
+                let Some(expected) = expected else {
+                    assert_eq!(answer["error_code"], "OUTSIDE_REPOSITORY");
+                    continue;
+                };
+                assert_eq!(answer["completeness"]["complete"], false, "{name}");
+                assert_eq!(answer["target_selection"]["status"], "unresolved");
+                let action = &answer["next_actions"][0];
+                assert_eq!(action["tool"], "search_text");
+                let params = serde_json::from_value(action["arguments"].clone()).expect("search");
+                let hits = runtime
+                    .block_on(server.search_text(Parameters(params)))
+                    .expect("check possible generator input")
+                    .0;
+                assert_eq!(hits.matches.len(), 1);
+                assert_eq!(hits.matches[0].path, expected);
+            }
+        }
+    });
+}
+
+#[test]
 fn kotlin_view_binding_offers_only_the_owning_layout_and_direct_view_ids() {
     use crate::mcp::types::SearchTextParams;
 

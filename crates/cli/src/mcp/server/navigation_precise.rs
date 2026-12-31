@@ -24,6 +24,8 @@ pub(super) enum GradleInput {
     BuildConfig { script: String },
     ComposeValues { src: String },
     ViewBinding { layout: String, id: Option<String> },
+    GeneratedClass,
+    GeneratedKey,
 }
 
 /// A candidate SCIP definition for a name query.
@@ -744,7 +746,7 @@ impl FriggMcpServer {
         source: &str,
         (line, column): (usize, usize),
         name: &str,
-        index: Option<(&SymbolGraph, &str)>,
+        index: Option<(&SymbolGraph, &RepositorySymbolCorpus)>,
     ) -> Option<GradleInput> {
         if !path.ends_with(".gradle.kts") && !path.ends_with(".kt") {
             return None;
@@ -778,7 +780,7 @@ impl FriggMcpServer {
                     "BuildConfig" | "Res.string" | "Res.plurals" | "Res.array"
                 )
             {
-                return None;
+                return kotlin_generated_input(index?.1, path, source, offset, receiver, name);
             }
             // Only the module owning src/<set>/{java,kotlin} can corroborate this import.
             let path = Path::new(path);
@@ -862,7 +864,7 @@ impl FriggMcpServer {
         source: &str,
         offset: usize,
         name: &str,
-        index: Option<(&SymbolGraph, &str)>,
+        index: Option<(&SymbolGraph, &RepositorySymbolCorpus)>,
     ) -> Option<GradleInput> {
         let groovy = src.with_file_name("build.gradle");
         let kotlin = src.with_file_name("build.gradle.kts");
@@ -889,7 +891,8 @@ impl FriggMcpServer {
         let tree = parser.parse(source)?;
         // Follow only a unique binding field in the already parsed file, never a namesake.
         let field_definition = |site: PreciseRange| {
-            let (graph, id) = index?;
+            let (graph, corpus) = index?;
+            let id = &corpus.repository_id;
             let path = path.to_str()?;
             if !graph.is_file_of_own_index(id, path) {
                 return None;
@@ -978,7 +981,7 @@ impl FriggMcpServer {
                 &source.text,
                 (line, *column),
                 name,
-                Some((graph, repository_id)),
+                Some((graph, corpus)),
             )
             .is_some()
                 || path.ends_with(".kt")
@@ -3425,6 +3428,83 @@ fn collect_lua_callees<'a>(
             }
         }
     }
+}
+
+/// Only suggest a generator for a direct import in or just below a project package.
+fn kotlin_generated_input(
+    corpus: &RepositorySymbolCorpus,
+    path: &str,
+    source: &str,
+    offset: usize,
+    receiver: &str,
+    name: &str,
+) -> Option<GradleInput> {
+    let class = if name.starts_with("Generated") {
+        name
+    } else {
+        receiver
+    };
+    if !class
+        .strip_prefix("Generated")?
+        .starts_with(|c: char| c.is_ascii_uppercase())
+        || class.contains('.')
+        || source.len() > crate::settings::DEFAULT_MAX_FILE_BYTES
+    {
+        return None;
+    }
+    let input = if class == name {
+        GradleInput::GeneratedClass
+    } else if name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        GradleInput::GeneratedKey
+    } else {
+        return None;
+    };
+    let local = |package: &str| {
+        corpus.symbols_by_name().named(package).any(|i| {
+            let item = &corpus.symbols[i];
+            item.language == SymbolLanguage::Kotlin && item.kind == SymbolKind::Module
+        })
+    };
+    let mut parser =
+        crate::languages::parser_for_path(SymbolLanguage::Kotlin, Path::new(path)).ok()?;
+    let tree = parser.parse(source)?;
+    let mut package = None;
+    for node in tree
+        .root_node()
+        .descendants()
+        .take_while(|n| n.start_byte() <= offset)
+    {
+        if node.kind() == "import_header" {
+            let mut parts = node.named_children();
+            let import = &source[parts.next()?.byte_range()];
+            if let Some((prefix, imported)) = import.rsplit_once('.')
+                && imported == class
+            {
+                if parts.next().is_some() || package.is_some() {
+                    return None;
+                }
+                package = Some(prefix);
+            }
+        } else if matches!(node.kind(), "simple_identifier" | "type_identifier")
+            && node.byte_range().contains(&offset)
+            && &source[node.byte_range()] == name
+        {
+            let package = package?;
+            if class == name && !receiver.is_empty() && receiver != package {
+                return None;
+            }
+            return (local(package)
+                || package
+                    .rsplit_once('.')
+                    .is_some_and(|(parent, _)| local(parent)))
+            .then_some(input);
+        }
+    }
+    None
 }
 
 /// An imported type alone says nothing about `binding` in another class. For inherited

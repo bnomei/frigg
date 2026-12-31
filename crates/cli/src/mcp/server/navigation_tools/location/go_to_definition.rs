@@ -1129,6 +1129,7 @@ impl FriggMcpServer {
                         line.contains("libs.")
                     } else {
                         line.contains("BuildConfig.")
+                            || line.contains("Generated")
                             || line.contains("Res.")
                             || line.contains("binding")
                             || selection.symbol_query.ends_with("Binding")
@@ -1140,11 +1141,30 @@ impl FriggMcpServer {
                     &source.read_file_content(),
                     cursor,
                     &selection.symbol_query,
-                    graph.map(|graph| (graph, corpus.repository_id.as_str())),
+                    graph.map(|graph| (graph, corpus.as_ref())),
                 )
             {
                 let name = &selection.symbol_query;
+                let word = !matches!(input, GradleInput::GeneratedClass);
                 let (id, message, reason, query, path_regex) = match input {
+                    GradleInput::GeneratedClass => (
+                        "search-kotlin-generator",
+                        format!(
+                            "`{name}` may be generated in a project package. Frigg could not locate its declaration."
+                        ),
+                        "check Kotlin build logic for the generated class name",
+                        format!("\"{name}\""),
+                        r"\.kts?$".into(),
+                    ),
+                    GradleInput::GeneratedKey => (
+                        "search-kotlin-generator-key",
+                        format!(
+                            "`{name}` may come from a project catalog. Frigg could not locate its declaration."
+                        ),
+                        "check configuration files for a possible generator input",
+                        name.to_ascii_lowercase(),
+                        r"\.(json|toml|ya?ml|properties)$".into(),
+                    ),
                     GradleInput::Catalog { path, key } => (
                         "search-gradle-catalog",
                         format!(
@@ -1219,7 +1239,7 @@ impl FriggMcpServer {
                         repository_id: Some(corpus.repository_id.clone()),
                         query,
                         path_regex: Some(path_regex),
-                        word: Some(true),
+                        word: Some(word),
                         case_sensitive: Some(true),
                         limit: Some(10),
                         ..Default::default()
