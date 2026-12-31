@@ -176,20 +176,42 @@ pub fn passed(signature: &Signature, types: &[Type]) -> Option<Vec<Type>> {
     Some(receives.iter().map(|ty| ty.with(types)).collect())
 }
 
-/// Returns the possible match ranks and inferred type arguments, or `None` for a mismatch.
-fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
+/// Functions follow the positional arguments, even when defaults were omitted.
+fn value_count(signature: &Signature, arguments: &[Type]) -> Option<usize> {
     let parameters = &signature.parameters;
-    let arguments = &call.arguments;
     let required = parameters
         .iter()
         .take_while(|parameter| !parameter.has_default)
         .count();
-    // Functions come after all other arguments.
     let mut given = arguments.len().min(parameters.len());
     while given > required && arguments[given - 1] == Type::Function {
         given -= 1;
     }
-    if given < required || call.types.len() > signature.type_parameters.len() {
+    (given >= required).then_some(given)
+}
+
+/// Map trailing function arguments to type slots of an already selected overload.
+/// An unknown inferred type can still be mentioned by a value parameter.
+pub fn callbacks<'a>(
+    signature: &'a Signature,
+    explicit: usize,
+    arguments: &'a [Type],
+) -> impl Iterator<Item = (usize, u32)> + 'a {
+    let given = value_count(signature, arguments).unwrap_or(arguments.len());
+    let slots = (explicit..signature.type_parameters.len()).filter(move |&slot| {
+        !signature.parameters[..given]
+            .iter()
+            .any(|p| p.ty.as_ref().is_some_and(|ty| ty.mentions(slot as u32)))
+    });
+    (given..arguments.len()).zip(slots.map(|slot| slot as u32))
+}
+
+/// Returns the possible match ranks and inferred type arguments, or `None` for a mismatch.
+fn fit(signature: &Signature, call: &Call) -> Option<(Fit, Vec<Type>)> {
+    let parameters = &signature.parameters;
+    let arguments = &call.arguments;
+    let given = value_count(signature, arguments)?;
+    if call.types.len() > signature.type_parameters.len() {
         return None;
     }
     let mut fit = Fit::EXACT;

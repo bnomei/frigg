@@ -4365,6 +4365,50 @@ fn main() { var p = Pause {}; var c = ResetCut {}; publish(c, p); }
 }
 
 #[test]
+fn goose_callback_patterns_and_payloads_remain_possible_references() {
+    let source = r#"enum Done { Ready { value: i64 } }
+fn poll() -> Done { Done.Ready { 1 } }
+fn drive<F>() {
+    match F() { Ready p => print(p.value) }
+}
+fn main() { drive(poll); }
+"#;
+    with_indexed_files(&[("main.goose", source)], |server| {
+        for word in ["Ready", "value"] {
+            let at = |line| {
+                navigation_answers(
+                    server,
+                    &json!({
+                        "path":"main.goose", "line":line, "column":column_of(source, line, word),
+                        "include_definition":false
+                    }),
+                )
+            };
+            let forward = at(4);
+            let definition = &forward[0].1;
+            assert_eq!(definition["matches"], json!([]));
+            assert_eq!(definition["target_selection"]["candidate_count"], 1);
+            let reverse = at(1);
+            let uses = &reverse[2].1;
+            assert_eq!(uses["completeness"]["complete"], false);
+            let sites = uses["matches"].as_array().expect("references");
+            assert!(
+                sites
+                    .iter()
+                    .any(|site| site["line"] == 4 && site["precision"] == "heuristic")
+            );
+            if word == "Ready" {
+                assert!(
+                    sites
+                        .iter()
+                        .any(|site| site["line"] == 2 && site["precision"] == "precise")
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn goose_calls_with_type_arguments_link_only_the_invoked_name() {
     let source = "namespace math;
 fn pick<T>(item: T) -> T { return item; }

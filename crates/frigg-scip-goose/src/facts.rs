@@ -85,6 +85,10 @@ stored! {
         Direct,
         /// Position in the enclosing function's value parameters, not its type parameters.
         Parameter(u32),
+        /// A bare nonlocal name, not a copy or expression with the same inferred type.
+        Named,
+        /// Forwarded function value from the enclosing type parameter list.
+        Callback(u32),
     }
 
     pub struct TypeParameter {
@@ -250,6 +254,8 @@ enum Known<'a> {
     Call(Node<'a>, Gives),
     /// No local binding. Defer lookup to the function's namespace.
     Nonlocal,
+    /// A type parameter used as a value denotes a function.
+    Callback(u32),
     /// An untyped or ambiguous local must still shadow a global.
     Unclear,
 }
@@ -425,11 +431,12 @@ impl<'a> Reader<'a> {
         let Some(body) = node.child_by_field_name("body") else {
             return (parameters, forwarded);
         };
-        let can_forward = !node.has_error() && self.text(body).contains("::");
-        let can_specialize = !node.has_error() && self.text(body).contains('<');
-        if parameters.is_empty() && inputs.is_empty() && !can_forward && !can_specialize {
+        let can_pass = !node.has_error() && self.text(body).contains('(');
+        if parameters.is_empty() && !can_pass {
             return (parameters, forwarded);
         }
+        let can_forward = !node.has_error() && self.text(body).contains("::");
+        let can_specialize = !node.has_error() && self.text(body).contains('<');
         let mut calls = vec![None::<Vec<Vec<Written>>>; parameters.len()];
         let mut is_unclear = vec![false; parameters.len()];
         let mut variables = None;
@@ -472,17 +479,27 @@ impl<'a> Reader<'a> {
                 && entries(call, "type_arguments").any(|ty| {
                     ty.kind() == "named_type" && ty.child_by_field_name("arguments").is_none()
                 });
-            if call.start_byte() >= nested_end && (relay || scoped || explicit) {
+            let callback = named
+                && can_pass
+                && entries(call, "arguments")
+                    .last()
+                    .is_some_and(|arg| matches!(arg.kind(), "identifier" | "scoped_identifier"));
+            if call.start_byte() >= nested_end && (relay || scoped || explicit || callback) {
                 let variables = variables.get_or_insert_with(|| self.variables(node));
                 // Match the declaration itself, never just its name or generic type.
                 let args = entries(call, "arguments").enumerate();
                 let sources = args
                     .filter_map(|(position, arg)| {
+                        if callback && arg.kind() == "scoped_identifier" {
+                            return Some((position as u32, Origin::Named));
+                        }
                         if arg.kind() != "identifier" {
                             return None;
                         }
                         let binding = variables.get(self.text(arg), arg.start_byte(), self.budget);
                         let origin = match binding {
+                            Known::Nonlocal if callback => Origin::Named,
+                            Known::Callback(slot) if callback => Origin::Callback(slot),
                             Known::Call(_, Gives::Passed(_)) if scoped && in_block => {
                                 Origin::Direct
                             }
@@ -539,6 +556,8 @@ impl<'a> Reader<'a> {
             can_use_globals: !function.has_error(),
             ..Variables::default()
         };
+        let parameters = function.child_by_field_name("type_parameters");
+        let mut slot = 0;
         // Only nested function declarations introduce local names.
         for node in function.descendants().skip(1) {
             if !self.budget.spend(1) {
@@ -552,9 +571,19 @@ impl<'a> Reader<'a> {
             };
             let ty = node.child_by_field_name("type").map(Known::Type);
             match node.kind() {
+                "type_parameter" | "integer_parameter" => {
+                    if let Some(name) = node.child_by_field_name("name") {
+                        let own = node.parent() == parameters;
+                        let known = if own && node.kind() == "type_parameter" {
+                            Known::Callback(slot)
+                        } else {
+                            Known::Unclear
+                        };
+                        add(name, known);
+                        slot += u32::from(own);
+                    }
+                }
                 "function_declaration"
-                | "type_parameter"
-                | "integer_parameter"
                 | "const_for_statement"
                 | "const_for_initializer"
                 | "const_for_arms" => {
@@ -753,6 +782,7 @@ impl<'a> Reader<'a> {
                     },
                     Known::Call(call, gives) => given(call, gives),
                     Known::Nonlocal => Written::Variable(self.path(value)),
+                    Known::Callback(_) => Written::Function,
                     Known::Unclear => Written::Unknown,
                 }
             }

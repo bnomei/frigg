@@ -5,6 +5,10 @@ use super::precise_store::{StoredOccurrence, StoredRelationship};
 use super::*;
 use crate::languages::{SymbolLanguage, resolver_of_outside_name, resolver_of_symbol};
 
+fn goose_candidate_kind(kind: &str) -> bool {
+    matches!(kind, "function" | "field" | "enum_member")
+}
+
 impl SymbolGraph {
     fn precise_parts(&self, repository_id: &str) -> impl Iterator<Item = &PreciseRepository> {
         let parts = self.precise.get(repository_id).into_iter().flatten();
@@ -170,9 +174,7 @@ impl SymbolGraph {
         target: Option<&PreciseSymbolRecord>,
     ) -> impl Fn(&PreciseOccurrenceRecord) -> bool + use<'g> {
         let marker = target.and_then(|target| {
-            if !matches!(target.kind.as_str(), "function" | "field")
-                || !target.symbol.starts_with("frigg goose ")
-            {
+            if !goose_candidate_kind(&target.kind) || !target.symbol.starts_with("frigg goose ") {
                 return None;
             }
             let name = frigg_scip::open_candidate_symbol("goose", &target.symbol);
@@ -206,6 +208,9 @@ impl SymbolGraph {
         target: &PreciseSymbolRecord,
         (path, line, column): (&str, usize, Option<usize>),
     ) -> bool {
+        if !goose_candidate_kind(&target.kind) || !target.symbol.starts_with("frigg goose ") {
+            return false;
+        }
         let id = &target.repository_id;
         self.occurrence_at(id, path, line, column)
             .is_some_and(|(part, site)| {
@@ -363,13 +368,14 @@ impl SymbolGraph {
                 && is_jvm(selected.symbol);
             let roc_pattern = language == Some(SymbolLanguage::Roc) && kind == Some("field");
             let alternatives = kotlin_function
+                || language == Some(SymbolLanguage::Goose)
+                    && kind.is_some_and(goose_candidate_kind)
                 || matches!(
                     (kind, language),
                     (
                         Some("property"),
                         Some(SymbolLanguage::TypeScript | SymbolLanguage::Kotlin)
-                    ) | (Some("function" | "field"), Some(SymbolLanguage::Goose))
-                        | (Some("method"), Some(SymbolLanguage::Roc))
+                    ) | (Some("method"), Some(SymbolLanguage::Roc))
                 );
             let occurrences = precise.occurrences_in(path);
             let start = (selected.start_line, selected.start_column);
@@ -725,7 +731,7 @@ impl SymbolGraph {
         }
         // Goose marks possible generic specializations alongside their links, not
         // with an open name that would also affect unrelated overloads.
-        if resolver.name() == "goose" && matches!(target.kind.as_str(), "function" | "field") {
+        if resolver.name() == "goose" && goose_candidate_kind(&target.kind) {
             open += count(frigg_scip::open_candidate_symbol(
                 resolver.name(),
                 &target.symbol,

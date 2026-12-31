@@ -1524,6 +1524,94 @@ fn a_callback_cannot_inherit_a_type_from_just_one_program() {
 }
 
 #[test]
+fn callback_results_follow_the_selected_overload_without_typing_the_payload() {
+    let files = [
+        (
+            "api.goose",
+            "namespace api;
+enum Done<T> { Pending‹=pending›, Ready‹=ready› { value‹=value›: T } }
+enum Other { Pending, Ready‹=other› { value‹=foreign›: i64 } }
+fn take(x: i64) {}
+fn take(x: bool) {}
+fn drive‹=short›<R, S, Poll, Draw>(s: S, delay: i32 = 10) {
+    drive‹long›<R>(s, true, delay, Poll, Draw);
+}
+fn drive‹=long›<R, S, Poll, Draw>(s: S, flag: bool, delay: i32 = 10) {
+    fn step() {
+        match Poll() {
+            Pending‹pending+?pending› => print(0),
+            Ready‹ready+?ready› p‹=p› => take‹?›(p‹p›.value‹value+?value›),
+        }
+    }
+    step();
+}
+fn ordinary(event: Other) {
+    match event { Ready‹other› p => print(p.value‹foreign›), _ => print(0) }
+}
+",
+        ),
+        (
+            "main.goose",
+            "import api;
+fn first() -> api::Done<i64> { api::Done<i64>.Pending }
+fn second() -> api::Done<bool> { api::Done<bool>.Pending }
+fn other() -> api::Other { api::Other.Pending }
+fn main() {
+    api::drive‹short›<i64>(1, first, other);
+    api::drive‹long›<bool>(1, true, second, other);
+}
+",
+        ),
+    ];
+    check(&files);
+    // A caller-only change conflicts with the direct observer through the short overload.
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    let caller = texts["main.goose"].replace("first, other", "other, other");
+    texts.insert("main.goose".into(), caller);
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(before.documents["api.goose"], next.documents["api.goose"]);
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
+fn callback_results_require_unambiguous_named_evidence() {
+    check(&[(
+        "main.goose",
+        "enum A { Ready‹=a› { value‹=av›: i64 } }
+enum B { Ready‹=b› { value‹=bv›: bool }, Unique { missing: bool } }
+fn first() -> A { A.Ready { 1 } }
+fn second() -> B { B.Ready { true } }
+fn either() -> A { first() }
+fn either(n: i64) -> B { second() }
+fn hidden() -> A { first() }
+let hidden: fn() -> B = second;
+fn see‹=flag›<F>(x: bool) { match F() { Ready‹a+?a› p => print(p.value‹av+?av›) } }
+fn see‹=int›<F>(x: i64) { match F() { Ready‹b+?b› p => print(p.value‹bv+?bv›), _ => print(0) } }
+fn relay<G>() { see‹flag›(true, G); }
+fn conflict<F>() { match F() { Ready‹?› p => print(p.value‹?›), _ => print(0) } }
+fn ambiguous<F>() { match F() { Ready‹?› p => print(p.value‹?›) } }
+fn shadow<F>() { match F() { Ready‹?› p => print(p.value‹?›) } }
+fn global<F>() { match F() { Ready‹?› p => print(p.value‹?›), _ => print(0) } }
+fn unused<F>() { match F() { Unique‹?› p => print(p.missing‹?›) } }
+let ONE‹=one›: i64 = 1;
+fn number() -> i64 { 1 }
+fn numeric<F>() { match F() { ONE‹one› => print(1), _ => print(0) } }
+fn main() {
+    relay(first); see‹int›(1, second);
+    conflict(first); conflict(second);
+    ambiguous(first); ambiguous(either);
+    { let first = second; shadow(first); }
+    global(hidden);
+    numeric(number);
+}
+",
+    )]);
+}
+
+#[test]
 fn a_call_with_an_enum_means_the_functions_for_all_variants() {
     check(&[(
         "main.goose",

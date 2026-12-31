@@ -1557,9 +1557,7 @@ impl FriggMcpServer {
         cursor: (&str, usize, Option<usize>),
     ) -> Option<ResolvedNavigationTarget> {
         let first = symbols.first()?;
-        let possible_member = matches!(first.kind.as_str(), "field" | "function")
-            && first.symbol.starts_with("frigg goose ")
-            && graph.possible_goose_member_at(first, cursor);
+        let possible_member = graph.possible_goose_member_at(first, cursor);
         if !possible_member
             && (symbols.len() < 2
                 || !matches!(first.kind.as_str(), "property" | "function" | "method"))

@@ -162,6 +162,12 @@ struct Head<'a> {
     parameters: Vec<(Node<'a>, Type)>,
 }
 
+enum Matched {
+    Value(Type),
+    /// Never fall back to an unrelated, globally unique spelling for `match F()`.
+    Callback(Option<Key>),
+}
+
 enum Callee<'v> {
     Functions {
         all: Vec<Candidate<'v>>,
@@ -1529,6 +1535,57 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         agree(owner.ty.get_or_insert_with(|| ty.clone()));
     }
 
+    /// Observe only direct `F()` calls in the specialization declaring `F`.
+    fn callback_match(&self, call: Node<'a>) -> Option<Matched> {
+        let name = call.child_by_field_name("function")?;
+        if call.kind() != "call_expression"
+            || name.kind() != "identifier"
+            || call.child_by_field_name("type_arguments").is_some()
+            || call.child_by_field_name("trailing").is_some()
+            || entries(call, "arguments").next().is_some()
+        {
+            return None;
+        }
+        let Kind::TypeParameter(slot) = self.local(name)?.kind else {
+            return None;
+        };
+        let Some(&function) = self
+            .specialization
+            .and_then(|scope| self.functions.get(&scope))
+        else {
+            return Some(Matched::Callback(None));
+        };
+        let position = Argument::Callback(slot);
+        let owner = match self.view.ask(Question::Arguments { function, position }) {
+            Some(Answer::Arguments([key])) => Some(*key),
+            _ => None,
+        };
+        Some(Matched::Callback(owner))
+    }
+
+    fn possible_member(&mut self, owner: Option<Key>, name: Node<'a>) -> Option<Key> {
+        if let Some(local) = self.expression_local(name)
+            && matches!(local.kind, Kind::Variant(_) | Kind::Field(_))
+        {
+            self.say(name, Some(Target::Local(local.number)));
+            return None;
+        }
+        if let Some(of) = owner
+            && let Some(Answer::Member(member)) = self.view.ask(Question::Member {
+                of,
+                name: Name::of(self.text(name)),
+            })
+            && !member.is_outside
+        {
+            let at = self.reference_range(name)?;
+            self.out.refer(at.clone(), member.key);
+            self.out.open_candidate(at.start, member.key);
+            return Some(member.key);
+        }
+        self.open(name);
+        None
+    }
+
     fn selection(&mut self, node: Node<'a>) -> Type {
         let mut value = self.field(node, "value");
         if value == Type::Unknown
@@ -1539,6 +1596,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         {
             value = ty.clone();
         }
+        let value = node
+            .child_by_field_name("value")
+            .filter(|_| value == Type::Unknown)
+            .and_then(|call| self.callback_match(call))
+            .unwrap_or(Matched::Value(value));
         let mut ty = None;
         for arm in node
             .named_children()
@@ -1549,7 +1611,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         ty.unwrap_or(Type::Unknown)
     }
 
-    fn arm(&mut self, arm: Node<'a>, value: &Type, ty: &mut Option<Type>) {
+    fn arm(&mut self, arm: Node<'a>, value: &Matched, ty: &mut Option<Type>) {
         let start = self.scopes.open();
         match arm.kind() {
             "match_arm" => {
@@ -1585,14 +1647,22 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         self.scopes.close(start);
     }
 
-    fn pattern(&mut self, pattern: Node<'a>, value: &Type) {
+    fn pattern(&mut self, pattern: Node<'a>, value: &Matched) {
         if pattern.kind() == "variant_pattern" {
             let variant = pattern.child_by_field_name("variant");
-            let payload = variant.map_or(Type::Unknown, |variant| self.variant(value, variant));
-            let binding = pattern.child_by_field_name("binding");
-            binding
-                .into_iter()
-                .for_each(|name| self.variable(name, payload.clone()));
+            let (kind, payload) = match value {
+                Matched::Value(ty) => (
+                    Kind::Variable,
+                    variant.map_or(Type::Unknown, |name| self.variant(ty, name)),
+                ),
+                Matched::Callback(of) => {
+                    let key = variant.and_then(|name| self.possible_member(*of, name));
+                    (Kind::Payload(key), Type::Unknown)
+                }
+            };
+            if let Some(name) = pattern.child_by_field_name("binding") {
+                self.add_local(name, SymbolKind::Variable, kind, payload);
+            }
             return;
         }
         let mut pending = pattern.named_children().collect::<Vec<_>>();
@@ -1612,7 +1682,15 @@ impl<'a, 'v> Code<'a, 'v, '_> {
     }
 
     /// A name in a pattern is a variant if the value is an enum, and a constant if it is a number.
-    fn variant_or_constant(&mut self, name: Node<'a>, value: &Type, can_be_variant: bool) {
+    fn variant_or_constant(&mut self, name: Node<'a>, matched: &Matched, can_be_variant: bool) {
+        let value = match matched {
+            Matched::Value(ty) => ty,
+            Matched::Callback(Some(of)) if can_be_variant => {
+                self.possible_member(Some(*of), name);
+                return;
+            }
+            Matched::Callback(_) => &Type::Unknown,
+        };
         match value.target() {
             Type::Named(named) if named.is_enum => _ = self.variant(value, name),
             Type::Unknown | Type::Parameter(_) | Type::Element(_) if can_be_variant => {
@@ -1628,8 +1706,10 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         .ask_variable(text, Within::from(self.namespace))
                         .is_some();
                 match (self.view.ask(variant).is_some(), is_constant) {
-                    (true, false) => _ = self.variant(value, name),
-                    (true, true) => self.open(name),
+                    (true, false) if matches!(matched, Matched::Value(_)) => {
+                        _ = self.variant(value, name)
+                    }
+                    (true, _) => self.open(name),
                     _ => _ = self.name(name),
                 }
             }
@@ -1915,6 +1995,16 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
         let of = self.value(value);
         let of = if has_gap(node) { Type::Unknown } else { of };
+        if of == Type::Unknown
+            && value.kind() == "identifier"
+            && let Some(local) = self.local(value)
+            && let Kind::Payload(variant) = local.kind
+        {
+            if !has_gap(node) {
+                self.possible_member(variant, field);
+            }
+            return Type::Unknown;
+        }
         // Even a unique field name cannot establish which `T` was constructed.
         if of == Type::Unknown
             && let Some(receiver) = self.receiver(value)

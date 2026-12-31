@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use frigg_scip::Budget;
+use frigg_scip::{Budget, Key};
 use rustc_hash::FxHashMap;
 
 use crate::project::Signature;
@@ -11,6 +11,8 @@ use crate::types::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Variable,
+    /// Payload of a callback result; an observed variant is not a static type.
+    Payload(Option<Key>),
     /// Position in the declaring item's type parameter list.
     TypeParameter(u32),
     /// `const for` bindings carry the last block ID before entering the expansion.

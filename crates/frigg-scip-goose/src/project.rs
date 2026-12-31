@@ -7,7 +7,7 @@ use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, stored, written};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::builtins;
-use crate::calls::{Call, Choice, Rival, choose, passed};
+use crate::calls::{Call, Choice, Rival, callbacks, choose, passed};
 use crate::facts::{self, Called, Facts, Gives, Item, ItemKind, Origin, Path, Written as Spelled};
 use crate::programs::{FileNumber, Imported, LIBRARY, Programs, Unknown};
 use crate::types::{Named, Type};
@@ -22,7 +22,7 @@ stored! {
         /// A variable outside of functions.
         Variable { file: Name, within: Within, name: Name },
         Functions { file: Name, within: Within, name: Name },
-        /// Observed struct arguments to a generic parameter, not an exhaustive set.
+        /// Observed owners at a generic parameter, not an exhaustive set.
         Arguments { function: Key, position: Argument },
         Member { of: Key, name: Name },
         /// Requires a unique member visible in every program containing the file.
@@ -36,6 +36,8 @@ stored! {
     pub enum Argument {
         Value(u32),
         Type(u32),
+        /// Enum returned by a trailing function, indexed by type parameter.
+        Callback(u32),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -707,11 +709,13 @@ impl Project {
                     if !budget.spend(1 + edge.sources.len() + edge.call.types.len()) {
                         return;
                     }
-                    // Skip ordinary qualified calls before resolving their arguments.
+                    // Skip ordinary calls before resolving their arguments.
                     // A hit still needs normal visibility and overload selection.
                     let path = &edge.call.function;
-                    if let Some(ns) = path.namespace.as_deref()
-                        && !generic_paths.contains(&(ns, path.name.as_ref()))
+                    let ns = path.namespace.as_deref().unwrap_or(namespace);
+                    if !generic_paths.contains(&(ns, path.name.as_ref()))
+                        && (path.namespace.is_some()
+                            || !generic_paths.contains(&("", path.name.as_ref())))
                     {
                         continue;
                     }
@@ -737,10 +741,37 @@ impl Project {
                             && of.arguments.is_empty()
                             && !callee.signature.type_parameters[index].is_integer
                         {
-                            pending.push(((callee.key, Argument::Type(index as u32)), of.key));
+                            pending
+                                .push(((callee.key, Argument::Type(index as u32)), Some(of.key)));
+                        }
+                    }
+                    let signature = &callee.signature;
+                    let parameters = &signature.type_parameters;
+                    if !budget.spend(parameters.len().saturating_mul(arguments.len() + 1)) {
+                        return;
+                    }
+                    for (i, slot) in callbacks(signature, explicit.len(), &arguments) {
+                        if parameters[slot as usize].is_integer {
+                            continue;
+                        }
+                        let destination = (callee.key, Argument::Callback(slot));
+                        let source = edge.sources.iter().find(|(at, _)| *at as usize == i);
+                        match (source, &edge.call.arguments[i]) {
+                            (Some((_, Origin::Callback(input))), _) => forwards
+                                .entry((caller.key, Argument::Callback(*input)))
+                                .or_insert_with(Vec::new)
+                                .push(destination),
+                            (Some((_, Origin::Named)), Spelled::Variable(name)) => {
+                                let of = self.callback_enum(name, file, namespace, budget);
+                                pending.push((destination, of));
+                            }
+                            _ => pending.push((destination, None)),
                         }
                     }
                     for &(position, source) in &edge.sources {
+                        if matches!(source, Origin::Named | Origin::Callback(_)) {
+                            continue;
+                        }
                         let parameter = callee.signature.parameters.get(position as usize);
                         let ty = parameter.and_then(|p| p.ty.as_ref());
                         let Some(Type::Parameter(n)) = ty.map(Type::target) else {
@@ -759,7 +790,7 @@ impl Project {
                             (_, Type::Named(of))
                                 if !of.is_enum && !of.is_outside && of.arguments.is_empty() =>
                             {
-                                pending.push((destination, of.key));
+                                pending.push((destination, Some(of.key)));
                             }
                             (Origin::Parameter(input), Type::Parameter(_)) => forwards
                                 .entry((caller.key, Argument::Value(input)))
@@ -774,6 +805,7 @@ impl Project {
         // Follow only selected overloads, one hop per round regardless of file order.
         // A cycle or a second call with the same owner cannot add work twice.
         let mut arguments = FxHashMap::default();
+        let mut unclear = FxHashSet::default();
         for _ in 0..4 {
             if pending.is_empty() {
                 break;
@@ -783,10 +815,14 @@ impl Project {
                 if !budget.spend(1 + all.len()) {
                     return;
                 }
-                if all.contains(&owner) {
+                if let Some(key) = owner {
+                    if all.contains(&key) {
+                        continue;
+                    }
+                    all.push(key);
+                } else if !unclear.insert(parameter) {
                     continue;
                 }
-                all.push(owner);
                 if let Some(next) = forwards.get(&parameter) {
                     if !budget.spend(next.len()) {
                         return;
@@ -795,7 +831,45 @@ impl Project {
                 }
             }
         }
+        // An ambiguous callback cannot be outvoted by a known one.
+        for parameter in unclear {
+            arguments.remove(&parameter);
+        }
         self.arguments = arguments;
+    }
+
+    /// Only a unique, zero-argument callback can witness `match F()`. Retain
+    /// the enum declaration, never its caller-specific type arguments.
+    fn callback_enum(
+        &self,
+        name: &Path,
+        file: FileNumber,
+        namespace: &str,
+        budget: &Budget,
+    ) -> Option<Key> {
+        let within = within(name, namespace);
+        let lookup = |space| self.see(space, file, within, &name.name, budget);
+        let unknown = self.programs.unknown(file);
+        let seen = lookup(Space::Functions);
+        if !seen.covers_all
+            || seen.has_more(unknown)
+            || within.is_global && builtins::is_function(&name.name)
+            || lookup(Space::Variables).can_be_here(unknown)
+        {
+            return None;
+        }
+        let function = &self.functions[seen.certain(unknown)? as usize];
+        let signature = &function.signature;
+        let [Type::Named(of)] = &*signature.results else {
+            return None;
+        };
+        (!function.is_outside
+            && signature.parameters.is_empty()
+            && signature.type_parameters.is_empty()
+            && of.is_enum
+            && !of.is_outside
+            && !of.is_variable)
+            .then_some(of.key)
     }
 
     fn add_types(&mut self) {
