@@ -762,6 +762,8 @@ impl FriggMcpServer {
                     } else {
                         direct_precise_target.precise_target.display_name.clone()
                     };
+                    let possible = direct_precise_target.graph
+                        .possible_goose_references(Some(&direct_precise_target.precise_target));
                     let mut matches = precise_references
                         .into_iter()
                         .take(limit)
@@ -781,17 +783,16 @@ impl FriggMcpServer {
                             } else {
                                 ReferenceMatchKind::Reference
                             },
+                            precision: Some(if possible(&reference) {
+                                "heuristic"
+                            } else {
+                                Self::precise_match_precision(direct_precise_target.coverage_mode)
+                            }.to_owned()),
                             // A field and a variable can share one shorthand span. Replaying
                             // just its coordinates would always select the field.
                             stable_symbol_id: (outside_selection.is_none()
                                 && SymbolLanguage::of_names_in(Path::new(&reference.path)).is_some())
                                 .then_some(reference.symbol),
-                            precision: Some(
-                                Self::precise_match_precision(
-                                    direct_precise_target.coverage_mode,
-                                )
-                                .to_owned(),
-                            ),
                             fallback_reason: None,
                             container: None,
                             signature: None,
@@ -1060,6 +1061,7 @@ impl FriggMcpServer {
                         && precise_coverage == PreciseCoverageMode::Full
                         && indexed_local()
                 {
+                    let possible = graph.possible_goose_references(precise_target.as_ref());
                     let mut matches = precise_references
                         .into_iter()
                         .take(limit)
@@ -1091,10 +1093,11 @@ impl FriggMcpServer {
                                     } else {
                                         ReferenceMatchKind::Reference
                                     },
-                                    precision: Some(
+                                    precision: Some(if possible(&reference) {
+                                        "heuristic"
+                                    } else {
                                         Self::precise_match_precision(precise_coverage)
-                                            .to_owned(),
-                                    ),
+                                    }.to_owned()),
                                     fallback_reason: None,
                                 },
                             )

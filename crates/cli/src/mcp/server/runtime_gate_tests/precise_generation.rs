@@ -4210,6 +4210,71 @@ fn main() { var b = B {}; protocol::run(b); }
 }
 
 #[test]
+fn goose_observer_specializations_are_possible_calls_not_definite_uses() {
+    let source = r#"struct Pause {}
+struct ResetCut {}
+fn phase(p: Pause&, label: const u8[:], n: i64) {}
+fn phase(c: ResetCut&, label: const u8[:], n: i64) {}
+fn publish<S>(observer: S&, p: Pause&) {
+    phase(p, "ok", 0); observer.phase("copy", 0);
+}
+fn main() { var p = Pause {}; var c = ResetCut {}; publish(c, p); }
+"#;
+    with_indexed_files(&[("main.goose", source)], |server| {
+        let at = |line, column| {
+            let query = json!({"path": "main.goose", "line": line, "column": column, "include_definition": false});
+            navigation_answers(server, &query)
+                .into_iter()
+                .collect::<BTreeMap<_, _>>()
+        };
+        let forward = at(6, 33);
+        assert_eq!(forward["go_to_definition"]["matches"], json!([]));
+        assert_eq!(
+            forward["go_to_definition"]["target_selection"]["candidate_count"],
+            2
+        );
+
+        // Both calls share a line and caller. Keep their source order and distinct precision.
+        let pause = at(3, 4);
+        for (tool, column) in [
+            ("find_references", "column"),
+            ("incoming_calls", "call_column"),
+        ] {
+            assert_eq!(pause[tool]["mode"], "precise_partial", "{tool}");
+            let rows = pause[tool]["matches"].as_array().expect("Pause uses");
+            assert_eq!(rows.len(), 2, "{tool}: {rows:?}");
+            assert_eq!(rows[0][column], 5);
+            assert_eq!(rows[0]["precision"], "precise");
+            assert_eq!(rows[1][column], 33);
+            assert_eq!(rows[1]["precision"], "heuristic");
+        }
+        let publish = at(5, 4);
+        let outgoing = &publish["outgoing_calls"];
+        assert_eq!(outgoing["mode"], "precise_partial");
+        let calls = outgoing["matches"].as_array().expect("publish calls");
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["precision"], "precise");
+        assert!(calls[1..].iter().all(|row| row["precision"] == "heuristic"));
+
+        let target = pause["go_to_definition"]["matches"][0]["target_ref"].clone();
+        let impact = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(server.impact_bundle(Parameters(ImpactBundleParams {
+                target: serde_json::from_value(target).expect("Pause definition"),
+                ..Default::default()
+            })))
+            .expect("impact")
+            .0;
+        assert!(!impact.completeness.complete);
+        assert_eq!(impact.references[1].precision.as_deref(), Some("heuristic"));
+        assert_eq!(
+            impact.incoming_calls[1].precision.as_deref(),
+            Some("heuristic")
+        );
+    });
+}
+
+#[test]
 fn generic_goose_arguments_keep_only_compatible_overloads() {
     let source = "struct Box<T> { value: T }
 fn size(box: Box<bool>) -> u32 { return 1; }

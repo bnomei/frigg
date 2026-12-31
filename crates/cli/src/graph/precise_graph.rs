@@ -163,6 +163,41 @@ impl SymbolGraph {
             })
     }
 
+    /// A Goose specialization has a target-specific zero-width marker at the
+    /// name's start. Look up the marker once for all uses of this target.
+    pub(crate) fn possible_goose_references<'g>(
+        &'g self,
+        target: Option<&PreciseSymbolRecord>,
+    ) -> impl Fn(&PreciseOccurrenceRecord) -> bool + use<'g> {
+        let marker = target.and_then(|target| {
+            if target.kind != "function" || !target.symbol.starts_with("frigg goose ") {
+                return None;
+            }
+            let name = frigg_scip::open_candidate_symbol("goose", &target.symbol);
+            self.precise_parts(&target.repository_id)
+                .find_map(|part| Some((part, part.symbols.find(&name)?)))
+        });
+        move |site| {
+            let Some((part, symbol)) = marker else {
+                return false;
+            };
+            let line = (site.range.start_line - 1) as u32;
+            let column = (site.range.start_column - 1) as u32;
+            let key = ([line, column, line, column], symbol);
+            !site.is_definition()
+                && part
+                    .occurrences_in(&site.path)
+                    .binary_search_by_key(&key, |item| {
+                        let p = item.unpack(&part.wide);
+                        (
+                            [p.start_line, p.start_column, p.end_line, p.end_column],
+                            p.symbol,
+                        )
+                    })
+                    .is_ok()
+        }
+    }
+
     /// Only the exact callee range can redirect the binding's outgoing edge.
     pub(crate) fn lua_dispatch_at(
         &self,

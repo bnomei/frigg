@@ -1179,6 +1179,17 @@ impl FriggMcpServer {
 
                 if !precise_matches.is_empty() {
                     let total_outgoing_calls = precise_matches.len();
+                    // Open calls count omitted edges, not tentative ones. Check all pages.
+                    let precision = if precise_coverage == PreciseCoverageMode::Full
+                        && source.language == SymbolLanguage::Goose
+                        && precise_matches
+                            .iter()
+                            .any(|row| row.precision.as_deref() == Some("heuristic"))
+                    {
+                        "precise_partial".to_owned()
+                    } else {
+                        Self::precision_with_open_places(precise_coverage, open_calls).to_owned()
+                    };
                     if precise_matches.len() > limit {
                         precise_matches.truncate(limit);
                     }
@@ -1188,8 +1199,6 @@ impl FriggMcpServer {
                             &mut precise_matches,
                         );
                     }
-                    let precision =
-                        Self::precision_with_open_places(precise_coverage, open_calls).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(
                         precise_coverage,

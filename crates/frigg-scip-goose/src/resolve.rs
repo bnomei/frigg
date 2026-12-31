@@ -2109,15 +2109,23 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 Choice::One(..) | Choice::Nothing => continue,
                 _ => return None,
             }
-            // A common result can identify the generic body's protocol when no
-            // argument does. It must not select or exclude overloads (§7.1).
+            // Check the protocol only after overload selection (§7.1). Without
+            // a local named type, require a resultless callback sharing both a
+            // slice and a scalar. A name and scalar arguments alone are too weak.
+            let shared = &parameters[1..];
+            let observer = signature.results.is_empty()
+                && shared.iter().any(|p| matches!(p.ty, Some(Type::Scalar(_))))
+                && shared.iter().any(
+                    |p| matches!(&p.ty, Some(Type::List(list)) if list.kind == ListKind::Slice),
+                );
             if !protocol_argument
+                && !observer
                 && !matches!(signature.results.as_slice(), [Type::Named(result)]
                     if !result.is_outside && result.namespace == own && result.arguments.is_empty())
             {
                 return None;
             }
-            let contract = (&parameters[1..], &signature.results);
+            let contract = (shared, &signature.results);
             if common
                 .replace(contract)
                 .is_some_and(|first| first != contract)

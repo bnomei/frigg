@@ -816,12 +816,12 @@ impl FriggMcpServer {
                 .then(left.source_symbol.cmp(&right.source_symbol))
                 .then(left.target_symbol.cmp(&right.target_symbol))
                 .then(left.relation.cmp(&right.relation))
-                .then(left.precision.cmp(&right.precision))
                 .then(left.call_path.cmp(&right.call_path))
                 .then(left.call_line.cmp(&right.call_line))
                 .then(left.call_column.cmp(&right.call_column))
                 .then(left.call_end_line.cmp(&right.call_end_line))
                 .then(left.call_end_column.cmp(&right.call_end_column))
+                .then(left.precision.cmp(&right.precision))
         });
     }
 }

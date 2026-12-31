@@ -4163,6 +4163,7 @@ impl FriggMcpServer {
     ) -> (Vec<CallHierarchyMatch>, bool) {
         let mut sources = CallSources::default();
         let mut uncertain = false;
+        let possible = graph.possible_goose_references(Some(precise_target));
         let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = occurrences
             .into_iter()
@@ -4247,7 +4248,14 @@ impl FriggMcpServer {
                     target_container: None,
                     source_signature,
                     target_signature: None,
-                    precision: Some(precision.to_owned()),
+                    precision: Some(
+                        if possible(&occurrence) {
+                            "heuristic"
+                        } else {
+                            precision
+                        }
+                        .to_owned(),
+                    ),
                     call_path,
                     call_line,
                     call_column,
@@ -4473,7 +4481,7 @@ impl FriggMcpServer {
         occurrence_cache: &mut BTreeMap<String, Vec<crate::graph::PreciseOccurrenceRecord>>,
         sources: &mut CallSources,
     ) -> Vec<CallHierarchyMatch> {
-        let precision = Self::precise_match_precision(coverage_mode).to_owned();
+        let precision = Self::precise_match_precision(coverage_mode);
         let id = &target_corpus.repository_id;
         let source_path = if let Some(target) = precise_target {
             let Some(definition) =
@@ -4578,6 +4586,16 @@ impl FriggMcpServer {
                     Self::symbol_context_for_stable_id(target_corpus, source.stable_id);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, occurrence);
+                // Outgoing calls have different targets but share one sorted file.
+                let possible = source.language == SymbolLanguage::Goose && {
+                    let marker = frigg_scip::open_candidate_symbol("goose", &occurrence.symbol);
+                    let mut at = occurrence.range;
+                    at.end_line = at.start_line;
+                    at.end_column = at.start_column;
+                    file_occurrences
+                        .binary_search_by(|entry| (entry.range, &entry.symbol).cmp(&(at, &marker)))
+                        .is_ok()
+                };
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,
@@ -4597,7 +4615,7 @@ impl FriggMcpServer {
                     target_container: None,
                     source_signature,
                     target_signature: None,
-                    precision: Some(precision.clone()),
+                    precision: Some(if possible { "heuristic" } else { precision }.to_owned()),
                     call_path,
                     call_line,
                     call_column,

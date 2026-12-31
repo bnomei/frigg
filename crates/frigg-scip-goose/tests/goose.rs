@@ -627,6 +627,60 @@ fn main() {
 }
 
 #[test]
+fn generic_observers_can_share_a_slice_and_scalar_without_a_named_type() {
+    check(&[
+        (
+            "pager.goose",
+            "namespace pager;
+fn publish<S>(observer: S&, offset: i64) {
+    observer.phase‹pause+recovery+cut+?pause+?recovery+?cut›(\"synced\", 0);
+    observer.phase‹pause+recovery+cut+?pause+?recovery+?cut›(\"copy\", offset);
+}
+fn unused<S, T>(s: S&, n: T) {
+    s.phase‹?›(\"copy\", n);
+    s.move_by‹?›(0, 1);
+    s.note‹?›(\"synced\");
+    s.check‹?›(\"synced\", 0);
+}
+",
+        ),
+        (
+            "store.goose",
+            "namespace store;
+import pager;
+struct Recovery {}
+fn phase‹=recovery›(h: Recovery&, label: const u8[:], n: i64) {}
+fn move_by(h: Recovery&, x: i64, y: i64) {}
+fn note(h: Recovery&, label: const u8[:]) {}
+fn check(h: Recovery&, label: const u8[:], n: i64) -> bool { true }
+fn recover() { var h = Recovery {}; pager::publish(h, 1); }
+",
+        ),
+        (
+            "main.goose",
+            "import store;
+struct Pause {}
+struct ResetCut {}
+fn phase‹=pause›(p: Pause&, label: const u8[:], n: i64) {}
+fn phase‹=cut›(c: ResetCut&, label: const u8[:], n: i64) {}
+fn phase(c: ResetCut&, label: const u8[:], n: i32) {}
+fn move_by(p: Pause&, x: i64, y: i64) {}
+fn note(p: Pause&, label: const u8[:]) {}
+fn check(p: Pause&, label: const u8[:], n: i64) -> bool { false }
+fn main() {
+    var p = Pause {};
+    phase‹pause›(p, \"backfilled\", 0);
+    pager::publish(p, 1);
+    var c = ResetCut {};
+    pager::publish(c, 2);
+    store::recover();
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn an_unannotated_parameter_dispatches_across_visible_nominal_overloads() {
     check(&[
         (
