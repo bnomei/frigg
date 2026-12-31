@@ -8142,6 +8142,60 @@ fn roc_recovered_outline_stays_partial_through_its_last_page() {
 }
 
 #[test]
+fn roc_outline_recovers_a_signature_and_lambda_inside_a_file_error() {
+    use crate::mcp::types::DocumentSymbolsParams;
+
+    let source = r#"interface Emit exposes [render] imports []
+render = \words ->
+    text = words |> format |> format
+    format text
+merge = \parts, item ->
+    when inspect parts item is
+        ([.. as prefix, Word a], Word b) ->
+            joined = Str.concat a b |> Word
+            prefix |> List.append joined
+        _ -> List.append parts item
+
+format : Str -> Str
+format = \input ->
+    Str.trim input
+"#;
+    with_indexed_files(&[("Emit.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let outline = runtime
+            .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                path: "Emit.roc".into(),
+                ..Default::default()
+            })))
+            .expect("outline")
+            .0;
+        assert!(!outline.completeness.complete);
+        assert_eq!(outline.completeness.total, None);
+        let rows = outline.symbols.iter().map(|s| (s.symbol.as_str(), s.line));
+        assert_eq!(
+            rows.collect::<Vec<_>>(),
+            [("render", 2), ("merge", 5), ("format", 13)]
+        );
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                path: Some("Emit.roc".into()),
+                line: Some(13),
+                column: Some(1),
+                ..Default::default()
+            })))
+            .expect("format callers")
+            .0;
+        let mut sites = incoming
+            .matches
+            .iter()
+            .map(|row| (row.line, row.call_line))
+            .collect::<Vec<_>>();
+        sites.sort_unstable();
+        assert_eq!(sites, [(2, Some(3)), (2, Some(3)), (2, Some(4))]);
+    });
+}
+
+#[test]
 fn roc_legacy_record_update_keeps_lost_lambda_names_and_outlines_in_their_file() {
     use crate::mcp::types::DocumentSymbolsParams;
 

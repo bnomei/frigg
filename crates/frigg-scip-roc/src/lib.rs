@@ -26,8 +26,8 @@ use rustc_hash::FxHashSet;
 
 use facts::{Facts, Item};
 pub use lower::{
-    legacy_branch_callee, legacy_lambda, legacy_pipe_callees, legacy_record_callees,
-    legacy_record_declarations, recover_legacy_backpasses, tag_name,
+    legacy_branch_callee, legacy_error_declarations, legacy_lambda, legacy_pipe_callees,
+    legacy_record_callees, legacy_record_declarations, recover_legacy_backpasses, tag_name,
 };
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
@@ -61,7 +61,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 42;
+    const VERSION: u64 = 43;
 
     type Facts = Facts;
     type Project = Project;

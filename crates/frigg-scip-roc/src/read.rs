@@ -320,7 +320,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         &mut self,
         root: Node<'t>,
         facts: &Facts,
-        legacy: Option<Vec<crate::lower::BranchLocal>>,
+        legacy: Option<crate::lower::Legacy>,
     ) {
         let header = facts.header.as_ref();
         self.is_app = header.is_some_and(|header| header.kind == HeaderKind::App);
@@ -339,10 +339,15 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
         self.is_legacy = legacy.is_some();
-        if let Some(locals) = legacy
+        if let Some(legacy) = legacy
             && root.has_error()
-            && self.budget.spend(steps.len())
+            && self.budget.spend(steps.len() + legacy.annotations.len())
         {
+            for (annotation, start) in legacy.annotations {
+                if let Some(&id @ Id::Key(_)) = self.idents.get(&start) {
+                    self.say(annotation, Mention::Refer(id));
+                }
+            }
             // The enclosing match may itself be unreadable. Only an explicit
             // module export is independent of the missing lexical scope.
             for name in qualified {
@@ -359,7 +364,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.say(at(name), Mention::Refer(Id::Key(key)));
                 }
             }
-            for local in locals {
+            for local in legacy.locals {
                 let id = Id::Local(self.symbol());
                 self.define_at(local.name, id, local.kind, None);
                 self.legacy_locals.insert(local.name);

@@ -3854,7 +3854,15 @@ fn collect_legacy_roc_calls(
             }
         } else if !arg.has_error()
             && (before.ends_with("->")
-                || part.kind() == "value_declaration" && value.parent() == Some(body))
+                || part.kind() == "value_declaration" && value.parent() == Some(body)
+                // The last expression of a legacy lambda can become two file
+                // siblings. Only the line head in `f x`, never `f` in `pass f x`.
+                || part == body
+                    && body.byte_range() == value.byte_range()
+                    && value.start_position().column > 0
+                    && source[value.start_byte() - value.start_position().column..value.start_byte()]
+                        .trim().is_empty()
+                    && arg.named_children().next().is_some_and(|node| node.kind() == "variable_expr"))
         {
             callees.insert(call_name_range(name));
         } else {

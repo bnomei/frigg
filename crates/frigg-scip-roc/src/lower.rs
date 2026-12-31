@@ -82,13 +82,19 @@ pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
     (retry.root_node().k() == Kind::File).then_some(retry)
 }
 
+/// Sites without a usable syntax node. Only the file declarations go into facts.
+pub(crate) struct Legacy {
+    pub locals: Vec<BranchLocal>,
+    pub annotations: Vec<(At, u32)>,
+}
+
 /// A recovered header enables legacy module syntax and may have split locals.
 pub(crate) fn declare_tree(
     module: &str,
     text: &str,
     tree: &mut Tree,
     budget: &Budget,
-) -> Option<(Facts, Option<Vec<BranchLocal>>)> {
+) -> Option<(Facts, Option<Legacy>)> {
     let mut lower = Lower::new(text, budget);
     let root = tree.root_node();
     let mut facts = Facts {
@@ -153,6 +159,21 @@ pub(crate) fn declare_tree(
             .items
             .retain(|item| !starts.contains(&item.ident().mark.start));
     }
+    let legacy = legacy.map(|locals| {
+        let mut annotations = Vec::new();
+        if root.has_error() && budget.spend(root.descendants().len() + text.len()) {
+            for (colon, equal, name) in legacy_error_declarations(root, text) {
+                let item = recovered_lambda(equal, name);
+                let start = (colon.start_byte() - colon.start_position().column) as u32;
+                annotations.push(((start, start + name.len() as u32), item.ident().mark.start));
+                facts.items.push(item);
+            }
+        }
+        Legacy {
+            locals,
+            annotations,
+        }
+    });
     (!budget.is_spent()).then_some((facts, legacy))
 }
 
@@ -623,21 +644,7 @@ impl<'a> Lower<'a> {
                     items.push(Item::Value(value));
                 }
             } else {
-                let start = node.start_byte() - node.start_position().column;
-                let value = Value {
-                    name: Ident {
-                        text: name.into(),
-                        mark: Mark {
-                            start: start as u32,
-                            end: (start + name.len()) as u32,
-                            key: None,
-                        },
-                    },
-                    annotation: None,
-                    is_function: true,
-                    is_derived: false,
-                };
-                items.push(Item::Value(value));
+                items.push(recovered_lambda(node, name));
             }
         }
     }
@@ -960,6 +967,134 @@ pub(crate) fn is_lambda(declaration: Node<'_>) -> bool {
     let body = declaration.field("body");
     let value = body.and_then(|body| body.parts().next());
     value.is_some_and(|value| value.k() == Kind::Lambda)
+}
+
+fn recovered_lambda(equal: Node<'_>, name: &str) -> Item {
+    let start = equal.start_byte() - equal.start_position().column;
+    Item::Value(Value {
+        name: Ident {
+            text: name.into(),
+            mark: Mark {
+                start: start as u32,
+                end: (start + name.len()) as u32,
+                key: None,
+            },
+        },
+        annotation: None,
+        is_function: true,
+        is_derived: false,
+    })
+}
+
+/// A broken legacy arm can consume the next file declaration, losing both
+/// names but keeping `:` and `=`. Pass the legacy file root once. Each
+/// `(colon, equal, name)` anchors a column-zero signature and lambda.
+pub fn legacy_error_declarations<'t, 's>(
+    root: Node<'t>,
+    text: &'s str,
+) -> impl Iterator<Item = (Node<'t>, Node<'t>, &'s str)> {
+    let mut found = Vec::new();
+    for error in root.parts().filter(|part| {
+        root.k() == Kind::File && part.is_error() && part.start_position().column > 0
+    }) {
+        // Stop even at a dropped quote or brace, not just parsed literals
+        // and blocks. A pending pattern delimiter also precludes a dedent.
+        let stop = error
+            .text(text)
+            .find(['"', '\'', '#', '{', '}'])
+            .map_or(error.end_byte(), |i| error.start_byte() + i);
+        let mut delimiters = Vec::new();
+        let mut colon = None;
+        for token in error.descendants() {
+            if token.start_byte() >= stop || token.is_missing() {
+                break;
+            }
+            match token.kind() {
+                "(" => delimiters.push(")"),
+                "[" => delimiters.push("]"),
+                ")" | "]" if delimiters.pop() != Some(token.kind()) => break,
+                ":" if delimiters.is_empty() => colon = Some(token),
+                "=" if delimiters.is_empty() => {
+                    if let Some(signature) = colon.take()
+                        && signature.start_position().row + 1 == token.start_position().row
+                        && let Some(name) = annotated_lambda(error, signature, token, text)
+                    {
+                        found.push((signature, token, name));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // The same recovery can lose a competing binding. Admit only names whose
+    // other occurrences are in expression positions, not possible parameters,
+    // assignments or patterns (including ones split across several lines).
+    if !found.is_empty() {
+        let mut safe: FxHashMap<_, _> = found
+            .iter()
+            .map(|&(colon, _, name)| (name, colon.start_position().row))
+            .collect();
+        for (row, line) in text.lines().enumerate() {
+            let arrow = line.contains("->");
+            for (start, name) in words(line) {
+                let Some(&signature) = safe.get(name) else {
+                    continue;
+                };
+                if start == 0 && (row == signature || row == signature + 1) {
+                    continue;
+                }
+                let before = line[..start].trim_end();
+                let after = line[start + name.len()..].trim_start();
+                let call = before.is_empty() && !arrow && after.starts_with(char::is_alphanumeric);
+                let qualified = before.ends_with('.') && !before.ends_with("..");
+                if !call
+                    && !qualified
+                    && !before.ends_with('=')
+                    && !before.ends_with("->")
+                    && !before.ends_with("|>")
+                {
+                    safe.remove(name);
+                }
+            }
+        }
+        found.retain(|&(_, _, name)| safe.contains_key(name));
+    }
+    found.into_iter()
+}
+
+fn annotated_lambda<'s>(
+    error: Node<'_>,
+    colon: Node<'_>,
+    equal: Node<'_>,
+    text: &'s str,
+) -> Option<&'s str> {
+    // Only punctuation owned by the file error or a direct error fragment,
+    // never a nested value, pattern, annotation or string interpolation.
+    for token in [colon, equal] {
+        let parent = token.parent().filter(Node::is_error)?;
+        if parent != error && parent.parent() != Some(error) {
+            return None;
+        }
+    }
+    let start = colon.start_byte() - colon.start_position().column;
+    let value = equal.start_byte() - equal.start_position().column;
+    let name = text.get(start..colon.start_byte())?.trim_end();
+    if start <= error.start_byte()
+        || !name.starts_with(char::is_lowercase)
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || name != text.get(value..equal.start_byte())?.trim_end()
+        || !legacy_lambda(text.get(equal.start_byte()..error.end_byte())?)
+    {
+        return None;
+    }
+    // Reparse only the adjacent signature, never the rest of the file.
+    let line = text.get(start..value)?.trim_end();
+    let tree = parse(line)?;
+    let annotation = tree.root_node().part(Kind::Annotation)?;
+    (!annotation.has_error()
+        && annotation.byte_range() == (0..line.len())
+        && annotation.part(Kind::FunctionType).is_some())
+    .then_some(name)
 }
 
 /// A legacy `{ base & ... }` can parse as a block extending to EOF. Only

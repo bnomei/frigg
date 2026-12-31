@@ -125,12 +125,15 @@ impl FriggMcpServer {
                     Some(Path::new(&display_path)),
                     &source,
                 ).map_err(Self::map_frigg_error)?;
-                // A legacy Roc retry recovers real declarations, not proof that
-                // every declaration survived the original whole-file error.
+                // A multiline error can swallow the next legacy Roc declaration.
+                // Recovered names do not prove the whole outline survived.
                 let partial = tree.is_some_and(|tree| {
+                    let root = tree.root_node();
                     language == SymbolLanguage::Roc && (tree.parser_gave_up()
-                        || tree.root_node().is_error()
-                            && crate::languages::legacy_roc_header(tree.root_node(), &source))
+                        || root.has_error() && crate::languages::legacy_roc_header(root, &source)
+                            && (root.is_error() || root.named_children().any(|node| {
+                                node.is_error() && node.start_position().row != node.end_position().row
+                            })))
                 });
 
                 let follow_up_file = if params_for_blocking.include_follow_up_structural == Some(true) {

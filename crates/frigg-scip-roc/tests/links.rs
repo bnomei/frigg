@@ -924,6 +924,94 @@ again = \w, p ->
 }
 
 #[test]
+fn a_legacy_pattern_error_can_swallow_an_annotated_file_lambda() {
+    let code = r#"interface Demo exposes [render] imports []
+render = \rows ->
+    result = rows |> indent |> indent
+    indent result
+merge = \state, elem ->
+    when inspect state elem is
+        ([.. as rest, Text x], Text y) ->
+            combined = Str.concat x y |> Text
+            rest |> List.append combined
+        _ -> List.append state elem
+
+indent : Str -> Str
+indent = \input ->
+    Str.trim input
+"#;
+    let path = "example/Demo.roc";
+    let copy = "docs/example/Demo.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        let symbol = format!("frigg roc . . {}/indent().", path.trim_end_matches(".roc"));
+        let sites: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|occ| doc.symbols[occ.symbol as usize] == symbol)
+            .map(|occ| {
+                let place = occ.place;
+                assert_eq!(place.end_column - place.start_column, 6);
+                (place.start_line + 1, place.start_column, occ.is_definition)
+            })
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                (3, 21, false),
+                (3, 31, false),
+                (4, 4, false),
+                (12, 0, false),
+                (13, 0, true)
+            ]
+        );
+        assert!(
+            !doc.symbols
+                .iter()
+                .any(|symbol| symbol.contains("/combined"))
+        );
+    }
+
+    let (prefix, tail) = code.split_once("indent :").expect("indent signature");
+    for changed in [
+        code.replace(
+            "interface Demo exposes [render] imports []",
+            "module [render]",
+        ),
+        code.replace("indent :", "other :"),
+        code.replace("indent =", "    indent ="),
+        code.replace("\\input ->", "\\input, input ->"),
+        code.replace("    Str.trim input", "    # no body"),
+        format!("{prefix}    \"\"\"\nindent :{tail}    \"\"\"\n"),
+        format!("{prefix}    {{\nindent :{tail}    }}\n"),
+        format!("{prefix}# indent : Str -> Str\n# indent = \\s -> s\n"),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        assert!(
+            !run.documents[path]
+                .symbols
+                .iter()
+                .any(|s| s.contains("/indent")),
+            "{changed}"
+        );
+    }
+    for changed in [
+        code.replace("\\rows ->", "\\indent ->"),
+        code.replace("    result =", "    indent = \\s -> s\n    result ="),
+        code.replace(
+            "    result =",
+            "    (\n        indent,\n        other\n    ) = rows\n    result =",
+        ),
+        code.replacen("indent", "Other.indent", 3),
+        format!("{code}indent = 0\n"),
+    ] {
+        let run = resolve(&[(path, &changed), (copy, code)]);
+        assert!(!names(&run, path, 2..=8).contains("/indent"), "{changed}");
+    }
+}
+
+#[test]
 fn legacy_tuple_backpasses_keep_later_definitions_and_their_arguments_in_each_copy() {
     let path = "example/Parser.roc";
     let copy = "docs/example/Parser.roc";
