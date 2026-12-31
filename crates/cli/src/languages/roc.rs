@@ -30,24 +30,28 @@ pub(crate) fn legacy_roc_header(root: Node<'_>, source: &str) -> bool {
 
 /// Recovery can end a value before its lambda body or a callback on the next line.
 /// Include its indented continuation, but never the following top-level value.
-pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan, backpasses: bool) {
+/// Return true only if the value itself is a lambda, not a call taking one.
+pub(crate) fn extend_roc_lambda(
+    source: &str,
+    name: &str,
+    span: &mut SourceSpan,
+    backpasses: bool,
+) -> bool {
     if span.start_column != 1 {
-        return;
+        return false;
     }
     let declaration = &source[span.start_byte..];
     let mut lines = declaration.lines();
     let Some((left, body)) = lines.next().and_then(|line| line.split_once('=')) else {
-        return;
+        return false;
     };
     let lambda = |line: &str| line.trim_start().starts_with('\\') && line.contains("->");
-    if left.trim_end() != name
-        || !(lambda(body)
-            || backpasses && body.trim().is_empty()
-            || lines
-                .next()
-                .is_some_and(|line| line.starts_with([' ', '\t']) && lambda(line)))
-    {
-        return;
+    let direct = lambda(body);
+    let next_lambda = lines
+        .next()
+        .is_some_and(|line| line.starts_with([' ', '\t']) && lambda(line));
+    if left.trim_end() != name || !(direct || next_lambda || backpasses && body.trim().is_empty()) {
+        return false;
     }
     let mut start = span.start_byte;
     for (index, line) in declaration.split('\n').enumerate() {
@@ -66,6 +70,7 @@ pub(crate) fn extend_roc_lambda(source: &str, name: &str, span: &mut SourceSpan,
             span.end_column = line.len() + 1;
         }
     }
+    direct || body.trim().is_empty() && next_lambda
 }
 
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {

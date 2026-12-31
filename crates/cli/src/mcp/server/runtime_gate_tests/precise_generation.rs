@@ -8438,12 +8438,13 @@ other = \(a, b) -> b
             .expect("outline")
             .0;
         assert!(!outline.symbols.iter().any(|row| row.symbol == "result"));
-        for (name, start, end) in [("decode", 3, 7), ("other", 9, 9)] {
+        for (name, kind, start, end) in [("decode", "const", 3, 7), ("other", "function", 9, 9)] {
             let row = outline
                 .symbols
                 .iter()
                 .find(|row| row.symbol == name)
                 .expect("decoder declaration");
+            assert_eq!(row.kind, kind);
             assert_eq!((row.line, row.column, row.end_line), (start, 1, Some(end)));
         }
         let callers = runtime

@@ -1102,6 +1102,43 @@ again = \w, p ->
 }
 
 #[test]
+fn a_split_legacy_function_annotation_links_to_the_body() {
+    let code = r#"interface Ci exposes [step, setup] imports [Job]
+step : Str,
+    (a -> Task b Str),
+    (Input b -> Job)
+    -> Job where a implements Decoding, b implements Encoding
+step = \name, run, next ->
+    next name
+    |> Job.addStep run
+setup : a -> Job where a implements Encoding
+other = 42
+"#;
+    let job = "interface Job exposes [addStep] imports []\naddStep = \\step -> step\n";
+    let run = resolve(&[("Ci.roc", code), ("Job.roc", job)]);
+    let doc = &run.documents["Ci.roc"];
+    let sites: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|occ| occ.place.start_column == 0 && occ.place.start_line > 0)
+        .map(|occ| {
+            let symbol = doc.symbols[occ.symbol as usize].as_str();
+            (occ.place.start_line + 1, occ.is_definition, symbol)
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            (2, false, "frigg roc . . Ci/step()."),
+            (6, true, "frigg roc . . Ci/step()."),
+            (9, true, "frigg roc . . Ci/setup()."),
+            (10, true, "frigg roc . . Ci/other."),
+        ]
+    );
+    assert!(names(&run, "Ci.roc", 8..=8).contains("Job/addStep()."));
+}
+
+#[test]
 fn a_legacy_pattern_error_can_swallow_an_annotated_file_lambda() {
     let code = r#"interface Demo exposes [render] imports []
 render = \rows ->

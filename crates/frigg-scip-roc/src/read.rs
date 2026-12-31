@@ -340,8 +340,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             legacy.as_ref().map(|_| &mut branch_callees),
         );
         let mut steps = Vec::new();
-        self.collect(root, [].into(), &mut steps);
         self.is_legacy = legacy.is_some();
+        self.collect(root, [].into(), &mut steps);
         if let Some(legacy) = legacy
             && root.has_error()
             && self
@@ -811,18 +811,23 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     /// Collect top-level and nested declarations in source order.
     fn collect(&mut self, around: Node<'t>, keys: Rc<[Key]>, steps: &mut Vec<Step<'t>>) {
         let mut before: Option<(Name, Node<'t>)> = None;
-        for (node, unpack) in declarations(around, self.text, self.budget) {
+        for (node, unpack, in_annotation) in
+            declarations(around, self.text, self.budget, self.is_legacy)
+        {
             if !self.budget.spend(1) {
                 return;
             }
             if let Some(unpack) = unpack {
                 self.unpacks.insert(unpack.lambda, unpack);
             }
-            let annotated = before.take();
             steps.push(Step {
                 node,
                 around: keys.clone(),
             });
+            if in_annotation {
+                continue;
+            }
+            let annotated = before.take();
             match node.k() {
                 Kind::Annotation | Kind::DerivedMethod => {
                     let name = node.part(Kind::AnnotatedName);

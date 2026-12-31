@@ -270,7 +270,7 @@ fn collect_symbols_from_tree(
     }
     for node in root.descendants() {
         if let Some(read) = readers.get(node)
-            && let Some((kind, name)) = read(source, node)
+            && let Some((mut kind, name)) = read(source, node)
         {
             // Match the Python resolver: class bindings outrank __init__ assignments,
             // which outrank other methods. The first binding wins within a rank.
@@ -333,13 +333,16 @@ fn collect_symbols_from_tree(
                     span.start_line = left.start_position().row + 1;
                     span.start_column = 1;
                 }
-                if legacy_roc && node.kind() == "value_declaration" {
-                    crate::languages::extend_roc_lambda(
+                if legacy_roc
+                    && node.kind() == "value_declaration"
+                    && crate::languages::extend_roc_lambda(
                         source,
                         &name,
                         &mut span,
                         recovered.is_some(),
-                    );
+                    )
+                {
+                    kind = SymbolKind::Function;
                 }
                 // A destructuring pattern can begin with a discard or a field label.
                 // Keep the declaration extent but navigate to the name it binds.

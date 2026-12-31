@@ -599,9 +599,12 @@ impl<'a> Lower<'a> {
         let mut items = Vec::new();
         // An annotation belongs to the value that follows it.
         let mut annotated: Option<Value> = None;
-        for (part, _) in declarations(around, self.text, self.budget) {
+        for (part, _, in_annotation) in declarations(around, self.text, self.budget, self.legacy) {
             if !self.budget.spend(1) {
                 break;
+            }
+            if in_annotation {
+                continue;
             }
             let mut value = None;
             if part.k() == Kind::Value {
@@ -1364,10 +1367,33 @@ pub(crate) fn declarations<'t>(
     around: Node<'t>,
     text: &str,
     budget: &Budget,
-) -> impl Iterator<Item = (Node<'t>, Option<Unpack<'t>>)> {
+    legacy: bool,
+) -> impl Iterator<Item = (Node<'t>, Option<Unpack<'t>>, bool)> {
     let mut parts = around.parts().peekable();
+    let mut annotation_end = 0;
     std::iter::from_fn(move || {
         let part = parts.next()?;
+        // A legacy `where a implements Ability, ...` becomes an error and
+        // several expressions. Visit those names, but don't let them detach
+        // a file-level function annotation from the matching value below.
+        if legacy
+            && around.k() == Kind::File
+            && part.k() == Kind::Annotation
+            && part.start_position().column == 0
+            && part.part(Kind::FunctionType).is_some()
+            && parts.peek().is_some_and(|next| next.is_error())
+            && let Some((tail, rest)) = text[part.end_byte()..].split_once('\n')
+            && budget.spend(1 + tail.len())
+            && tail.split_whitespace().next() == Some("where")
+            && tail.split_whitespace().any(|word| word == "implements")
+            && let Some(name) = part.part(Kind::AnnotatedName)
+            && let Some(after_name) = rest.strip_prefix(name.text(text))
+            && after_name.trim_start_matches([' ', '\t']).starts_with('=')
+        {
+            annotation_end = part.end_byte() + tail.len();
+        }
+        let in_annotation =
+            part.end_byte() <= annotation_end && matches!(part.k(), Kind::Body | Kind::Error);
         let mut unpack = || {
             if around.k() != Kind::File || part.k() != Kind::Value || !part.has_error() {
                 return None;
@@ -1413,7 +1439,7 @@ pub(crate) fn declarations<'t>(
                 rest,
             })
         };
-        Some((part, unpack()))
+        Some((part, unpack(), in_annotation))
     })
 }
 
