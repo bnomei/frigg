@@ -324,6 +324,53 @@ impl S {
 }
 
 #[test]
+fn a_named_trait_proves_the_method_even_when_try_loses_the_receiver_type() {
+    let caller = "mod dial;
+use dial::{Step as Shift, Dial};
+fn update(mut known: Dial) {
+    let mut other = dial::load()?;
+    Shift::tick(&mut other);
+    Shift::tick(&mut known);
+    other.tick();
+    Shift::reset(&mut other);
+    Missing::tick(&mut other);
+}";
+    let api = "pub struct Dial;
+pub struct Result<T>(T);
+pub fn load() -> Result<Dial> { Result(Dial) }
+pub trait Step<level l> logic l { fn tick(&mut self) requires { True }; }
+impl Step for Dial { fn tick(&mut self) {} }
+pub trait Other { fn reset(&mut self); }";
+    let mut files = Texts::from([
+        ("lib.rt".into(), caller.into()),
+        ("dial.rt".into(), api.into()),
+    ]);
+    let index = run(&Rattle, &files, None);
+    let step = "frigg rattle root . lib/dial/Step#";
+    let tick = "frigg rattle root . lib/dial/Step#tick().";
+    let open = "frigg open rattle . tick.";
+    assert_eq!(references(&index, "lib.rt", 4)[..2], [step, tick]);
+    assert_eq!(
+        references(&index, "lib.rt", 5)[1],
+        "frigg rattle root . lib/dial/impl#[`Step for Dial`]tick()."
+    );
+    assert_eq!(references(&index, "lib.rt", 6)[1], open);
+    assert_eq!(
+        references(&index, "lib.rt", 7)[1],
+        "frigg open rattle . reset."
+    );
+    assert_eq!(references(&index, "lib.rt", 8)[1], open);
+
+    files.insert(
+        "dial.rt".into(),
+        api.replace("requires { True };", "; fn tick(&mut self);"),
+    );
+    let duplicate = run(&Rattle, &files, Some(&index));
+    assert_eq!(references(&duplicate, "lib.rt", 4)[..2], [step, open]);
+    assert_eq!(duplicate.documents, run(&Rattle, &files, None).documents);
+}
+
+#[test]
 fn known_traits_keep_their_impls_when_receiver_imports_are_missing() {
     let files = Texts::from([(
         "src/lib.rt".into(),

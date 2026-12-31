@@ -126,8 +126,7 @@ enum Found<'v> {
 /// Trait member awaiting impl selection.
 struct Waiting {
     span: Span,
-    member: DefId,
-    arguments: Vec<Ty>,
+    associated: Associated,
     /// Restore the use site's `cfg` context during deferred lookup.
     removal: Removal,
 }
@@ -320,13 +319,12 @@ impl<'b, 'p> Body<'b, 'p> {
         self.view.forget_made(0);
         for Waiting {
             span,
-            member,
-            arguments,
+            associated,
             removal,
         } in std::mem::take(&mut self.waiting)
         {
             let outer = self.view.set_removal(removal);
-            let found = self.infer.implementing(member, &arguments);
+            let found = self.infer.implementing(&associated);
             self.view.set_removal(outer);
             self.out.add(span, found.map_or(Target::Open, Target::Def));
         }
@@ -588,8 +586,7 @@ impl<'b, 'p> Body<'b, 'p> {
             Some(target) => self.out.add(span, Target::Def(target)),
             None => self.waiting.push(Waiting {
                 span,
-                member: found.item,
-                arguments: found.arguments.clone(),
+                associated: found.clone(),
                 removal: self.view.removal(),
             }),
         }

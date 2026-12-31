@@ -75,7 +75,7 @@ impl Written for Answer<'_> {
 
 impl Language for Rust {
     const NAME: &'static str = "rust";
-    const VERSION: u64 = 17;
+    const VERSION: u64 = 18;
 
     type Facts = Facts;
     type Project = Known;

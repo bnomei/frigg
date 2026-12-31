@@ -200,6 +200,44 @@ fn links_of(source: &str) -> Vec<String> {
 }
 
 #[test]
+fn only_explicit_trait_paths_can_fall_back_to_a_project_declaration() {
+    let found = links_of(
+        "trait Tune<T> { fn tune(&self, t: T); }
+         impl Tune<A> for B { fn tune(&self, t: A) {} }
+         impl Tune<B> for B { fn tune(&self, t: B) {} }
+         trait Preset: Tune<A> { const LEVEL: u8; }
+         trait Check { fn check(&self); }
+         impl<T: outside::Marker> Check for T { fn check(&self) {} }
+         impl From<A> for B { fn from(_: A) -> Self { B } }
+         fn run(b: B) {
+             Tune::<<tune>>(&b, unknown());
+             <B as Tune<_>>::<<tune>>(&b, unknown());
+             B::<<tune>>(&b, unknown());
+             b.<<tune>>(unknown());
+             Preset::<<tune>>(&b, unknown());
+             let _ = Preset::<<LEVEL>>;
+             Tune::<<tune>>(&b, A);
+             Check::<<check>>(&b);
+             From::<<from>>(A);
+         }",
+    );
+    assert_eq!(
+        found,
+        [
+            "lib/Tune#tune().",
+            "lib/Tune#tune().",
+            "open",
+            "open",
+            "open",
+            "open",
+            "lib/impl#[`Tune<A> for B`]tune().",
+            "lib/Check#check().",
+            "open",
+        ]
+    );
+}
+
+#[test]
 fn items_in_a_block_hide_variables_and_type_parameters_around_it() {
     let found = links_of(
         "fn one(x: A) { { static x: B = B; x.<<m>>(); } x.<<m>>(); }\n\

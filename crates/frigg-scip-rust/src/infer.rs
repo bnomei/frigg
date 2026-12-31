@@ -100,6 +100,8 @@ pub(crate) struct Associated {
     pub item: DefId,
     /// Link target, preferring an override. `None` defers impl selection.
     pub target: Option<DefId>,
+    /// The path itself names the project trait declaring this method.
+    can_link_declaration: bool,
     /// Type arguments of the enclosing trait or impl.
     pub arguments: Vec<Ty>,
 }
@@ -2072,6 +2074,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let found = Associated {
             item: candidate.member,
             target,
+            can_link_declaration: false,
             arguments,
         };
         (truth, Some(found))
@@ -2087,12 +2090,17 @@ impl<'v, 'p> Infer<'v, 'p> {
         Some(Associated {
             item: member,
             target: None,
+            can_link_declaration: container == implemented
+                && !self.view.is_std(member)
+                && matches!(self.view.item(member).data, ItemData::Function { .. }),
             arguments: self.fresh_list(count),
         })
     }
 
     /// Resolve a deferred link to an override or the trait member without binding variables.
-    pub(crate) fn implementing(&mut self, member: DefId, arguments: &[Ty]) -> Option<DefId> {
+    pub(crate) fn implementing(&mut self, associated: &Associated) -> Option<DefId> {
+        let member = associated.item;
+        let arguments = &associated.arguments;
         let implemented = self.view.def(member).container?;
         if !self.view.is_trait(implemented) {
             return Some(member);
@@ -2105,12 +2113,13 @@ impl<'v, 'p> Infer<'v, 'p> {
         };
         self.undo(mark);
         let found = match choice {
-            Choice::Impl(id, ..) => {
+            // A merely possible override must not displace an explicit declaration.
+            Choice::Impl(id, _, sure) if sure || !associated.can_link_declaration => {
                 let name = self.view.item(member).name;
                 Some(self.view.member(id, name, Space::Values).unwrap_or(member))
             }
             Choice::Bound(_) | Choice::Builtin => Some(member),
-            Choice::Unchecked | Choice::Maybe | Choice::No => None,
+            _ => associated.can_link_declaration.then_some(member),
         };
         found.filter(|_| !self.view.is_spent())
     }
