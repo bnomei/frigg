@@ -2084,15 +2084,26 @@ pub(crate) fn split_lambda<'t>(
     let tail = parts.clone();
     let Some((args, function, marker)) = split_head(text, outer, &mut parts, |n| budget.spend(n))
     else {
-        return split_parameters(text, outer, tail, budget);
+        return split_parameters(text, outer, tail.clone(), budget)
+            .or_else(|| interpolated_parameters(text, outer, tail, budget));
     };
     let row = outer.start_position().row;
     let indent = function.start_position().column;
     if marker.start_position().row == row + 1 {
         match marker.text(text) {
             "=" => {
-                return split_continuation(text, args, function, budget)
-                    .or_else(|| split_guard_local(text, args, function, parts, budget))
+                if let Some(mut local) = split_continuation(text, args, function, budget) {
+                    // The continuation parameter and the captured outer arguments
+                    // are distinct. Don't reinterpret an unresolved continuation.
+                    if matches!(local.bindings.as_slice(), [(_, SymbolKind::Parameter)])
+                        && let Some(captured) = interpolated_parameters(text, outer, tail, budget)
+                    {
+                        local.bindings.extend(captured.bindings);
+                        local.uses.extend(captured.uses);
+                    }
+                    return Some(local);
+                }
+                return split_guard_local(text, args, function, parts, budget)
                     .or_else(|| split_parameters(text, outer, tail, budget));
             }
             ":" => return split_parameters(text, outer, tail, budget),
@@ -2221,6 +2232,109 @@ pub(crate) fn split_lambda<'t>(
         ],
         uses,
     })
+}
+
+/// `arg -> M.print` and its string argument can be separate file expressions.
+/// With a record pattern the string itself can be the right operand of `->`.
+fn interpolated_parameters<'t>(
+    text: &str,
+    outer: Node<'t>,
+    parts: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+) -> Option<SplitLambda> {
+    let pos = outer.start_position();
+    if outer.k() != Kind::Value || pos.column != 0 || outer.parent()?.k() != Kind::File {
+        return None;
+    }
+    let mut parts = parts.take_while(|_| budget.spend(1));
+    let arrow = if outer.end_position().row == pos.row {
+        parts.find(|part| part.end_position().row > pos.row)?
+    } else {
+        outer.field("body")?
+    };
+    let (last, first) = split_arrow(arrow, text)?;
+    let indent = first.start_position().column;
+    if indent == 0
+        || first.start_position().row != pos.row + 1
+        || last.end_position().row != pos.row
+        || !matches!(first.k(), Kind::Variable | Kind::Const)
+    {
+        return None;
+    }
+    let string = std::iter::once(first).chain(parts).find_map(|part| {
+        if part.has_error() {
+            return None;
+        }
+        let literal = match part.k() {
+            Kind::Const => part,
+            Kind::Body => part
+                .part(Kind::Const)
+                .or_else(|| part.part(Kind::Crash)?.part(Kind::Body)?.part(Kind::Const))?,
+            _ => return None,
+        };
+        literal
+            .part(Kind::String)
+            .filter(|s| s.part(Kind::Interpolation).is_some())
+    })?;
+    let start = single_name(outer)?.end_byte();
+    let args = text.get(start..last.end_byte())?;
+    if !budget.spend(string.end_byte() - start)
+        || args.contains("->")
+        || !legacy_lambda_head(&text[start..first.end_byte()], true)
+        || text.get(last.end_byte()..first.start_byte())?.trim() != "->"
+    {
+        return None;
+    }
+    let mut names = FxHashSet::default();
+    let mut bindings = Vec::new();
+    for (offset, name) in words(args) {
+        if !legacy_operand(name) {
+            return None;
+        }
+        let at = (start + offset) as u32;
+        bindings.push(((at, at + name.len() as u32), SymbolKind::Parameter));
+        names.insert(name);
+    }
+    // A flat `when` subject reads arguments. Other mentions before the
+    // string could be binders, including payloads and nested parameters.
+    let mut uses = Vec::new();
+    let mut offset = first.start_byte() - indent;
+    for line in text[offset..string.start_byte()].split_inclusive('\n') {
+        let depth = line.len() - line.trim_start().len();
+        if depth < indent {
+            return None;
+        }
+        let code = line.trim();
+        let start = offset + depth;
+        offset += line.len();
+        if let Some(subject) = code
+            .strip_prefix("when ")
+            .and_then(|s| s.strip_suffix(" is"))
+            && let Some(args) = flat_arguments(subject, start + "when ".len(), Kind::Variable)
+        {
+            uses.extend(
+                args.into_iter()
+                    .filter(|site| names.contains(&text[crate::range(*site)])),
+            );
+            continue;
+        }
+        for (_, word) in words(code) {
+            names.remove(word);
+        }
+    }
+    for part in string.parts() {
+        if part.k() == Kind::Interpolation
+            && part.text(text).starts_with("$(")
+            && part.parts().all(|arg| arg.k() == Kind::Variable)
+        {
+            for arg in part.parts() {
+                if names.contains(arg.text(text)) {
+                    uses.push(at(arg));
+                }
+            }
+        }
+    }
+    (!uses.is_empty()).then_some(SplitLambda { bindings, uses })
 }
 
 /// `f = \a, b ->` can end at `a`, leaving `b -> ...` and the rest of the

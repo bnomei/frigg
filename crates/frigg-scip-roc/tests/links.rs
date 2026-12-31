@@ -1208,6 +1208,62 @@ inspect_binding = |val| val
 }
 
 #[test]
+fn split_legacy_parameters_reach_only_unshadowed_string_interpolations() {
+    let path = "Show.roc";
+    let code = r#"interface Show exposes [log, point, decode] imports []
+log = \msg, val ->
+    Stdout.line "$(msg): $(Inspect.toStr val) $(unknown) \$(msg)"
+handle = \err ->
+    Stdout.line "error: $(Inspect.toStr err)"
+point = \{ x, y, z } ->
+    "$(Num.toStr x),$(Num.toStr y),$(Num.toStr z)"
+decode = \bytes ->
+    when Str.fromUtf8 bytes is
+        Ok s -> s
+        Err _ ->
+            crash "input: $(Inspect.toStr bytes)"
+outside = "$(msg)"
+msg = "global"
+append = \msg, val ->
+    path = Path.fromStr "out"
+    Task.await Clock.now \now ->
+        stamp = Clock.toStr now
+        send path "$(msg) $(Inspect.toStr val)"
+"#;
+    let sugar = code
+        .replace(
+            "Task.await Clock.now \\now ->",
+            "now <- Clock.now |> Task.await",
+        )
+        .replace("        stamp", "    stamp")
+        .replace("        send", "    send")
+        .replace('\n', "\r\n");
+    let run = resolve(&[(path, code), ("docs/Show.roc", &sugar)]);
+    for path in [path, "docs/Show.roc"] {
+        assert_eq!(
+            names(&run, path, 2..=7),
+            "3: 2:7 2:12\n5: 4:10\n7: 6:11 6:14 6:17"
+        );
+        assert!(names(&run, path, 9..=9).contains(" 8:10"));
+        assert_eq!(names(&run, path, 12..=12), "12: 8:10");
+        assert_eq!(names(&run, path, 19..), "19: 15:10 15:15");
+    }
+    assert_eq!(names(&run, path, 13..=13), "13: Show/msg.");
+    for changed in [
+        code.replace("Err _ ->", "Err bytes ->"),
+        code.replace("crash", "bytes = other\n            crash"),
+        code.replace("crash", "map \\bytes ->\n                crash"),
+        code.replace("toStr bytes", "toStr Other.bytes"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 12..=13).contains(" 8:10"));
+    }
+    let duplicate = code.replace("\\msg, val", "\\msg, msg");
+    let run = resolve(&[(path, &duplicate)]);
+    assert_eq!(names(&run, path, 3..=3), "3: ?msg");
+}
+
+#[test]
 fn legacy_nested_lambdas_keep_their_parameter_and_record_uses_separate() {
     let path = "Demo.roc";
     let code = r#"interface Demo exposes [one, two] imports []
