@@ -2405,6 +2405,40 @@ run =
 }
 
 #[test]
+fn a_damaged_list_argument_keeps_the_values_passed_to_the_function() {
+    let code = r#"interface Case exposes [run] imports []
+join = \x, y ->
+    when (x, y) is
+        (_, Tag { a, b, c }) ->
+            List.append x (Tag { a, b, c: f c })
+        (_, End) ->
+            res = Done {
+            }
+            res
+run =
+    choose [
+        first,
+        second,
+        third,
+    ]
+first = 1
+second = 2
+third = 3
+choose = \items -> items
+"#;
+    let values = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 12..=14)
+    };
+    assert_eq!(
+        values(code),
+        "12: Case/first.\n13: Case/second.\n14: Case/third."
+    );
+    assert!(!values(&code.replace("second,", "Other.second,")).contains("Case/second."));
+    assert!(!values(&format!("{code}second = 4\n")).contains("Case/second."));
+}
+
+#[test]
 fn legacy_else_call_split_after_a_damaged_then_needs_an_unshadowed_lambda() {
     let code = r#"interface Case exposes [run] imports []
 run =

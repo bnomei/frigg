@@ -65,7 +65,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 73;
+    const VERSION: u64 = 74;
 
     type Facts = Facts;
     type Project = Project;

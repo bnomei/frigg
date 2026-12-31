@@ -485,12 +485,25 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         if self.retried_backpasses {
             self.protect_backpasses(root);
         }
-        // Keep the error cutoff for every other variable, including the
-        // argument. Let recovered locals and masked backpasses win first.
+        // Let recovered locals and masked backpasses win first.
         if self.is_legacy && root.has_error() && self.budget.spend(steps.len()) {
             for pair in steps.windows(2) {
-                if let Some((branch, name)) =
-                    crate::lower::split_else_callee(self.text, pair[0].node, pair[1].node)
+                // Recovery can drop the first item of `f [a, b, c]`. The list
+                // classifier checks the entire RHS and requires bare values.
+                let (decl, tail) = (pair[0].node, pair[1].node);
+                if decl.k() == Kind::Value
+                    && tail.k() == Kind::Body
+                    && tail.has_error()
+                    && tail.text(self.text).starts_with('[')
+                    && decl.end_byte() < tail.start_byte()
+                    && self.budget.spend(tail.end_byte() - decl.start_byte())
+                    && crate::legacy_list_callees(tail, Some(decl), self.text).is_some()
+                {
+                    for (_, site) in self.words(tail) {
+                        self.legacy_file_value(root, site);
+                    }
+                }
+                if let Some((branch, name)) = crate::lower::split_else_callee(self.text, decl, tail)
                     && let Some(id) = self.split_else_target(branch, name)
                 {
                     self.legacy_locals.insert(at(name));
