@@ -583,6 +583,67 @@ export function run() {
 }
 
 #[test]
+fn a_returned_named_function_expression_escapes_without_claiming_the_alias_call() {
+    let path = "incremental.ts";
+    let factory = "\
+export function createIncrementalBuild(ok: boolean) {
+  if (!ok) return null;
+  return function build(n: number) { return n; };
+}
+const other = function build() {};
+";
+    let caller = "\
+import { createIncrementalBuild } from './incremental';
+export function compile(enabled: boolean) {
+  let incremental = enabled ? createIncrementalBuild(enabled) : null;
+  return {
+    build(n: number) {
+      if (incremental) n++;
+      if (incremental) {
+        const result = incremental(n);
+        incremental = null;
+        return result;
+      }
+      return n;
+    }
+  };
+}
+compile(true).build(1);
+";
+    let files = texts(&[(path, factory), ("index.ts", caller)]);
+    let run = check::run(&TypeScript, &files, None);
+    assert_eq!(run.summary.unfinished, 0);
+    let origin = said(&run, path, 2, 18);
+    let symbol = origin.first().expect("returned function expression");
+    assert!(symbol.starts_with("local "));
+    let marker = frigg_scip::escape_symbol(TypeScript::NAME, &format!("local {path}:{symbol}"));
+    let open = run.documents.values().flat_map(|doc| {
+        doc.occurrences.iter().filter_map(move |o| {
+            let s = &doc.symbols[o.symbol as usize];
+            let p = o.place;
+            s.starts_with(OPEN_PREFIX).then_some((
+                doc.path.as_str(),
+                p.start_line,
+                p.start_column,
+                p.end_column,
+                s,
+            ))
+        })
+    });
+    assert_eq!(open.collect::<Vec<_>>(), [(path, 2, 18, 18, &marker)]);
+
+    let alias = said(&run, "index.ts", 2, 6);
+    assert_eq!(alias.len(), 1);
+    assert!(alias.first().is_some_and(|s| s.starts_with("local ")));
+    for (line, column) in [(5, 10), (6, 10), (7, 23), (8, 8)] {
+        assert_eq!(said(&run, "index.ts", line, column), alias);
+    }
+    let public = BTreeSet::from(["compile().build().".into()]);
+    assert_eq!(said(&run, "index.ts", 4, 4), public);
+    assert_eq!(said(&run, "index.ts", 15, 14), public);
+}
+
+#[test]
 fn storing_a_factory_result_marks_only_the_escaped_callback_not_the_readers() {
     let path = "cache.ts";
     let source = "\
@@ -1865,6 +1926,92 @@ texts[0].value; // value = Word#value.
 texts.push({ kind: 'text', value: '' }); // value = Word#value.
 ",
     )]);
+}
+
+#[test]
+fn contextual_object_arguments_mark_the_function_but_not_the_property_or_shadow() {
+    let path = "entries.ts";
+    let source = "\
+interface Entry { selectors: () => string[] }
+interface Other { render: () => string[] }
+declare function take(entry: Other): void;
+export function build() {
+  const list: Entry[] = [];
+  function selectors() {
+    let selectors: string[] = [];
+    return selectors;
+  }
+  list.push({ selectors });
+  take({ render: selectors });
+  return list;
+}
+build()[0].selectors();
+";
+    let run = check::run(&TypeScript, &texts(&[(path, source)]), None);
+    assert_eq!(run.summary.unfinished, 0);
+    let doc = &run.documents[path];
+    let callback = said(&run, path, 5, 11);
+    let symbol = callback.first().expect("local function");
+    assert!(symbol.starts_with("local "));
+    let marker = frigg_scip::escape_symbol(TypeScript::NAME, &format!("local {path}:{symbol}"));
+    let open = doc.occurrences.iter().filter_map(|o| {
+        let s = &doc.symbols[o.symbol as usize];
+        let p = o.place;
+        s.starts_with(OPEN_PREFIX)
+            .then_some((p.start_line, p.start_column, p.end_column, s))
+    });
+    assert_eq!(
+        open.collect::<Vec<_>>(),
+        [(9, 14, 14, &marker), (10, 9, 9, &marker)]
+    );
+    let array = said(&run, path, 6, 8);
+    assert_ne!(array, callback);
+    assert_eq!(said(&run, path, 7, 11), array);
+    let mut property = BTreeSet::from(["Entry#selectors.".into()]);
+    assert_eq!(said(&run, path, 13, 11), property);
+    assert_eq!(
+        said(&run, path, 10, 9),
+        BTreeSet::from(["Other#render.".into()])
+    );
+    assert_eq!(said(&run, path, 10, 17), callback);
+    property.extend(callback);
+    assert_eq!(said(&run, path, 9, 14), property);
+}
+
+#[test]
+fn returned_literals_and_unproven_object_arguments_do_not_mark_escapes() {
+    let path = "control.ts";
+    let source = "\
+interface Entry { run: () => void }
+export function make(): Entry {
+  function run() {}
+  return { run };
+}
+export function use(handler: () => void, sink: (input: unknown) => void) {
+  const fresh = make();
+  fresh.run();
+  function stable() {}
+  const kept: Entry = { run: stable };
+  sink({ run: stable });
+  function changed() {}
+  changed = () => {};
+  const list: Entry[] = [];
+  list.push({ run: changed });
+  list.push({ run: handler });
+}
+";
+    let run = check::run(&TypeScript, &texts(&[(path, source)]), None);
+    assert_eq!(run.summary.unfinished, 0);
+    let doc = &run.documents[path];
+    assert!(
+        !doc.occurrences
+            .iter()
+            .any(|o| !o.is_definition && o.place.start_column == o.place.end_column)
+    );
+    assert_eq!(
+        said(&run, path, 7, 8),
+        BTreeSet::from(["Entry#run.".into(), "make().run().".into()])
+    );
 }
 
 #[test]

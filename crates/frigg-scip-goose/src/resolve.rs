@@ -104,8 +104,8 @@ struct Code<'a, 'v, 'w> {
     specialization: Option<usize>,
     /// An unannotated copy has its own symbol but shares the source's static type.
     copies: FxHashMap<u32, u32>,
-    /// A reference can constrain `x` or `x.field` without identifying the owner of `field`.
-    owners: FxHashMap<(Receiver, Option<&'a str>), Type>,
+    /// A constraint on `x.a.b` identifies the owner of its suffix, not of `a` or `b`.
+    owners: FxHashMap<Receiver, Owner<'a>>,
     pending_fields: Vec<(Receiver, Node<'a>)>,
     /// Direct statement block, absent in deferred or repeated expressions.
     body: Option<Node<'a>>,
@@ -116,6 +116,13 @@ struct Code<'a, 'v, 'w> {
 
 /// Specialization and local symbol number, never the receiver's spelling.
 type Receiver = (usize, u32);
+
+#[derive(Default)]
+struct Owner<'a> {
+    /// `None` if only longer paths are constrained; `Some(Unknown)` on conflict.
+    ty: Option<Type>,
+    fields: FxHashMap<&'a str, Owner<'a>>,
+}
 
 struct Tag<'a> {
     block: Node<'a>,
@@ -260,7 +267,6 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             self.tags.clear();
             self.enum_fields.clear();
             self.copies.clear();
-            self.owners.clear();
             self.damaged = FxHashSet::default();
             self.broken_variables = FxHashMap::default();
             self.end = usize::MAX;
@@ -1324,10 +1330,22 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 "field_initializer" => {
                     let field = part.child_by_field_name("name");
                     let value = self.field(part, "value");
-                    if let Some((_, Some(generic))) =
+                    if let Some((expected, Some(generic))) =
                         field.map(|field| self.member_types(of, field))
                     {
                         generic.bind(&value, found);
+                        // A plain struct field fixes the type of a directly copied path.
+                        // Neither a conversion nor an inferred type argument proves it.
+                        if value == Type::Unknown
+                            && let Type::Named(named) = &expected
+                            && !named.is_enum
+                            && !named.is_variable
+                            && named.arguments.is_empty()
+                            && let Some(path) = part.child_by_field_name("value")
+                            && path.kind() == "field_expression"
+                        {
+                            self.constrain(path, &expected);
+                        }
                     }
                 }
                 "const_for_initializer" => {
@@ -1431,19 +1449,29 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         {
             agree(self.enum_fields.entry(key).or_insert_with(|| ty.clone()));
         }
-        let key = if let Some(receiver) = self.receiver(value) {
-            (receiver, None)
-        } else if value.kind() == "field_expression"
-            && let Some(base) = value.child_by_field_name("value")
-            && let Some(receiver) = self.receiver(base)
-            && let Some(field) = value.child_by_field_name("field")
-            && !self.said.contains(&field.start_byte())
-        {
-            (receiver, Some(self.text(field)))
-        } else {
+        let mut base = value;
+        let mut path = Vec::new();
+        while base.kind() == "field_expression" {
+            let Some(field) = base.child_by_field_name("field") else {
+                return;
+            };
+            if self.said.contains(&field.start_byte()) || !self.view.budget().spend(1) {
+                return;
+            }
+            path.push(self.text(field));
+            let Some(inner) = base.child_by_field_name("value") else {
+                return;
+            };
+            base = inner;
+        }
+        let Some(receiver) = self.receiver(base) else {
             return;
         };
-        agree(self.owners.entry(key).or_insert_with(|| ty.clone()));
+        let mut owner = self.owners.entry(receiver).or_default();
+        for field in path.into_iter().rev() {
+            owner = owner.fields.entry(field).or_default();
+        }
+        agree(owner.ty.get_or_insert_with(|| ty.clone()));
     }
 
     fn selection(&mut self, node: Node<'a>) -> Type {
@@ -1704,32 +1732,35 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         Some((scope, source))
     }
 
-    /// Wait for all calls, including later conflicting ones. Only revisit ambiguous
+    /// Wait for all constraints, including later conflicts. Only revisit ambiguous
     /// field chains, never use their inferred types to select another overload.
     fn link_pending_fields(&mut self) {
+        let owners = std::mem::take(&mut self.owners);
         for (receiver, mut node) in std::mem::take(&mut self.pending_fields) {
             if !self.view.budget().spend(1) {
                 break;
             }
-            let mut ty = if let Some(ty) = self.owners.get(&(receiver, None)) {
-                ty.clone()
-            } else if let Some(field) = node.child_by_field_name("field")
-                && let Some(ty) = self.owners.get(&(receiver, Some(self.text(field))))
-                && let Some(next) = node.parent().filter(|n| n.kind() == "field_expression")
-            {
-                // A call taking `x.field` by reference proves only the suffix's owner.
-                node = next;
-                ty.clone()
-            } else {
-                continue;
-            };
-            while let Type::Named(named) = ty.target()
-                && !named.is_enum
+            let mut owner = owners.get(&receiver);
+            let mut ty = None::<Type>;
+            while (owner.is_some() || ty.is_some())
                 && self.view.budget().spend(1)
                 && let Some(field) = node.child_by_field_name("field")
                 && !self.said.contains(&field.start_byte())
             {
-                ty = self.member(&ty, field);
+                // A shorter prefix may already have supplied a conflicting member type.
+                if let Some(expected) = owner.and_then(|owner| owner.ty.as_ref()) {
+                    if ty.as_ref().is_some_and(|of| of.target() != expected) {
+                        break;
+                    }
+                    ty = Some(expected.clone());
+                }
+                owner = owner.and_then(|owner| owner.fields.get(self.text(field)));
+                if let Some(of) = &ty {
+                    if !matches!(of.target(), Type::Named(named) if !named.is_enum) {
+                        break;
+                    }
+                    ty = Some(self.member(of, field));
+                }
                 let Some(next) = node.parent().filter(|n| n.kind() == "field_expression") else {
                     break;
                 };

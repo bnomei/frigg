@@ -913,6 +913,99 @@ colorizeText = |_, line| line
 }
 
 #[test]
+fn legacy_split_branches_keep_same_named_locals_out_of_the_module() {
+    let path = "Steps.roc";
+    let code = r#"interface Steps exposes [take, up, down] imports []
+take = \@Steps { data: xs, score } ->
+    answer =
+        first <- List.first xs |> Result.try
+        data = dropFirst xs
+        changed = @Steps { data, score }
+        (changed, first)
+    answer
+
+up = \{ data: xs, score } ->
+    step = \q, item, idx ->
+        if idx == 0 then
+            List.set q idx item
+        else
+            parent = List.get q idx
+            when parent is
+                Err Missing -> crash "missing"
+                Ok value ->
+                    if score item < score value then
+                        changed = List.set q idx value
+                        step changed item idx
+                    else
+                        List.set q idx item
+    step xs
+
+down = \{ data: xs, score } ->
+    step = \q, item, idx ->
+        left = List.get q idx
+        right = List.get q idx
+        when (left, right) is
+            (Err _, Ok _) -> crash "missing"
+            (Ok a, Err _) if score a < score item ->
+                changed = List.set q idx a
+                step changed item idx
+
+            (Ok a, Ok b) if score a < score item || score b < score item ->
+                if score a <= score b then
+                    changed = List.set q idx a
+                    step changed item idx
+                else
+                    changed = List.set q idx b
+                    step changed item idx
+
+            _ -> List.set q idx item
+    step xs
+
+outside = changed
+changed = 0
+"#;
+    let run = resolve(&[(path, code)]);
+    let targets = [
+        (7, "6:8"),
+        (21, "20:24"),
+        (34, "33:16"),
+        (39, "38:20"),
+        (42, "41:20"),
+    ];
+    for (line, target) in targets {
+        let refs = names(&run, path, line..=line);
+        assert!(refs.split_whitespace().any(|word| word == target), "{refs}");
+    }
+    assert_eq!(names(&run, path, 47..), "47: Steps/changed.");
+
+    // An inner lambda still owns its argument. No other use may borrow a
+    // declaration from the sibling arm or either of the earlier functions.
+    let last = "idx b\n                    step changed";
+    let shadow = code.replace(
+        last,
+        "idx b\n                    step (\\changed -> changed)",
+    );
+    let run = resolve(&[(path, &shadow)]);
+    assert!(names(&run, path, 42..=42).contains(" 42:27"));
+    for changed in [
+        code.replace("changed = List.set q idx b", "other = List.set q idx b"),
+        code.replace(last, "idx b\n                step changed"),
+        code.replace(last, "idx b\n                    step value.changed"),
+        code.replace("step changed", "step \"changed\""),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 42..=42);
+        for word in refs.split_whitespace() {
+            assert!(
+                word != "Steps/changed." && !targets.iter().any(|(_, target)| word == *target),
+                "{refs}"
+            );
+        }
+        assert_eq!(names(&run, path, 47..), "47: Steps/changed.");
+    }
+}
+
+#[test]
 fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
     let code = r#"when prev is
     Ok Match ->

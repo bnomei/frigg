@@ -12,7 +12,8 @@ use crate::checker::{At, Checker, Doubt, Meant, Sym};
 use crate::consumers;
 use crate::facts::prune;
 use crate::ir::{
-    Binding, DeclKind, Expr, FileIr, Local, Meaning, Mention, NONE, Type, WORDS, flags, some,
+    Binding, Context, DeclKind, Expr, FileIr, Local, Meaning, Mention, NONE, Type, WORDS, flags,
+    some,
 };
 use crate::lower::read_file;
 use crate::members::Lookup;
@@ -429,6 +430,11 @@ impl Resolver<'_, '_, '_, '_> {
         let Some(target) = self.target(at) else {
             return self.out.open(span);
         };
+        // `return function f() {}` exposes the value, not its private name.
+        // Other returns (e.g. null) need not identify the same callback.
+        if decl.kind == DeclKind::Function && decl.has(flags::RETURNED) {
+            self.out.escape(span.start, target);
+        }
         self.define(span, at, target);
     }
 
@@ -556,13 +562,28 @@ impl Resolver<'_, '_, '_, '_> {
             Some(Members::Unknown) => self.unknown(span.clone(), decl.name),
             Some(Members::Outside) | None => {}
         }
-        let is_attribute = self.checker.parent(at).is_some_and(|object| {
-            let object = self.checker.decl(object);
-            object.has(flags::ATTRIBUTES)
-        });
+        let object = self.checker.decl(at.to(decl.parent));
+        let is_attribute = object.has(flags::ATTRIBUTES);
         match self.expected_member(at) {
             Some(Members::Found(decls)) if !decls.contains(&at) => {
                 self.decls(span.clone(), &decls);
+                // `list.push({ run: local })` exposes the function, but later
+                // calls through the contract do not identify this particular value.
+                if decl.has(flags::BINDING_PROPERTY)
+                    && !is_attribute
+                    && let Context::Object { context, .. } =
+                        *self.checker.context_node(at.to(object.context))
+                    && matches!(
+                        self.checker.context_node(at.to(context)),
+                        Context::Argument { .. }
+                    )
+                    && let Some(local) = self.named_local(at.to(decl.value))
+                    && self.checker.decl(local).is_stable_function()
+                    && let Some(target) = self.target(local)
+                    && !self.checker.is_cut()
+                {
+                    self.out.escape(span.start, target);
+                }
                 // Reads name the contract property, but each accessor body has
                 // its own definition. A project property key would merge get/set.
                 if matches!(decl.kind, DeclKind::Getter | DeclKind::Setter)

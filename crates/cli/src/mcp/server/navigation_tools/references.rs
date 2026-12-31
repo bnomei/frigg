@@ -1041,20 +1041,24 @@ impl FriggMcpServer {
                 let open_places = precise_target.as_ref().and_then(|target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, target)
                 });
-                // Local IDs lack a resolver prefix. Trust the selected binding's own file,
-                // not a name-ranked candidate or a scan that would pick up sibling locals.
-                let local_file = target_resolution
-                    .precise_symbol
-                    .as_ref()
-                    .and_then(|symbol| crate::graph::local_symbol_file(&symbol.symbol));
+                // An outline can start before the indexed name. Trust an empty local
+                // result only for a direct binding or an exact round trip to that outline.
+                let indexed_local = || {
+                    let id = &target_corpus.repository_id;
+                    let Some(binding) = precise_target.as_ref() else { return false };
+                    let Some(path) = crate::graph::local_symbol_file(&binding.symbol) else { return false };
+                    graph.is_file_of_own_index(id, path)
+                        && (target_resolution.precise_symbol.is_some()
+                            || graph.precise_definition_occurrence_for_symbol(id, &binding.symbol)
+                                .and_then(|site| Self::annotated_outline(&target_corpus, &graph, binding, &site))
+                                .is_some_and(|outline| outline.stable_id == target.symbol.stable_id))
+                };
 
                 if !precise_references.is_empty()
                     || open_places.is_some()
                     || !include_definition
                         && precise_coverage == PreciseCoverageMode::Full
-                        && local_file.is_some_and(|path| {
-                            graph.is_file_of_own_index(&target_corpus.repository_id, path)
-                        })
+                        && indexed_local()
                 {
                     let mut matches = precise_references
                         .into_iter()

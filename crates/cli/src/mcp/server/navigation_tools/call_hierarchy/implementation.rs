@@ -1107,12 +1107,22 @@ impl FriggMcpServer {
                 let callable_outline =
                     matches!(source.kind, SymbolKind::Function | SymbolKind::Method)
                         && target_corpus.symbol_index(source.stable_id).is_some();
-                // An assigned callback can lack a SCIP declaration. A contextual method's
-                // declaration can be in a different file from its implementation.
-                let follow_body = (params_for_blocking.target.is_some() || separate_body)
-                    && target.symbol.language == SymbolLanguage::TypeScript
-                    && callable_outline
-                    && (precise_targets.is_empty() || target.symbol.kind == SymbolKind::Method);
+                let follow_body = callable_outline
+                    && match source.language {
+                        // Test titles own indexed calls but have no SCIP declaration.
+                        SymbolLanguage::Blood => {
+                            precise_targets.is_empty()
+                                && (source.name.starts_with("test \"")
+                                    || source.name.starts_with("prop \""))
+                        }
+                        // Assigned callbacks can lack a declaration. A contextual
+                        // method's declaration can be in another file.
+                        SymbolLanguage::TypeScript => {
+                            (params_for_blocking.target.is_some() || separate_body)
+                                && (precise_targets.is_empty() || source.kind == SymbolKind::Method)
+                        }
+                        _ => false,
+                    };
                 for precise_target in precise_targets
                     .iter()
                     .map(Some)

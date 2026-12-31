@@ -4598,6 +4598,50 @@ pub service Fake { fn text() -> str = "not_native"; }
 }
 
 #[test]
+fn blood_test_titles_own_their_outgoing_calls() {
+    let source = r#"namespace demo
+fn check() {}
+test "check twice" {
+    check()
+    check()
+}
+prop "check once" { check() }
+"#;
+    with_indexed_files(&[("demo_tests.blood", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let incoming = runtime
+            .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                symbol: Some("check".into()),
+                ..Default::default()
+            })))
+            .expect("check callers")
+            .0;
+        assert_eq!(incoming.matches.len(), 3);
+        for (line, sites) in [(3, &[4, 5][..]), (7, &[7][..])] {
+            let caller = incoming
+                .matches
+                .iter()
+                .find(|m| m.line == line)
+                .expect("test");
+            let outgoing = runtime
+                .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
+                    target: caller.target_ref.clone(),
+                    ..Default::default()
+                })))
+                .expect("calls from the test")
+                .0;
+            assert_eq!(outgoing.mode, NavigationMode::Precise);
+            let calls: Vec<_> = outgoing
+                .matches
+                .iter()
+                .filter_map(|m| m.call_line)
+                .collect();
+            assert_eq!(calls, sites);
+        }
+    });
+}
+
+#[test]
 fn blood_exports_offer_native_text_evidence_without_inventing_call_edges() {
     let source = "namespace api\n@export(\"ffi_read\")\npub fn read() {}\npub fn libs() {}\n";
     with_indexed_files(
@@ -4957,7 +5001,7 @@ fn report() {
 }
 fn retry() { send() catch { net.Error { kind: .UnknownCa, .. } => return } }
 @budget(max_steps: 60000000)
-fn unpack() { }
+fn unpack() { for _ in 0..3 { let _ = retry() } }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5026,6 +5070,8 @@ fn unpack() { }
             ("UnknownCa", "UnknownCa"),
             ("@budget", "budget"),
             ("budget", "budget"),
+            ("_ in", "_"),
+            ("_ =", "_"),
         ] {
             let quoted = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
@@ -5641,14 +5687,17 @@ end
 }
 
 #[test]
-fn lua_dynamic_registration_does_not_prove_a_function_has_no_callers() {
+fn lua_indirect_exports_do_not_prove_a_function_has_no_callers() {
     let source = "local function run() end
 local function unused() end
+local function lookup() end
 local plugin = class(require 'base')
 function plugin:init()
   self:register('start', run, unused)
   self.handlers.start()
 end
+local internal = { unused = unused }
+return { resolve = lookup }
 ";
     let base =
         "local M = {}\nfunction M:register(key, f, other) self.handlers[key] = f end\nreturn M";
@@ -5656,11 +5705,12 @@ end
     let files = [
         ("main.lua", source),
         ("base.lua", base),
+        ("use.lua", "require('main').resolve()"),
         ("large.lua", large.as_str()),
     ];
     with_indexed_files(&files, |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        for (line, complete) in [(1, false), (2, true)] {
+        for (line, complete) in [(1, false), (2, true), (3, false)] {
             let calls = runtime
                 .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
                     path: Some("main.lua".into()),
@@ -7105,6 +7155,45 @@ function changed(flag: boolean) {
 }
 
 #[test]
+fn typescript_unused_function_outline_does_not_borrow_namesake_references() {
+    let source = "function make() {
+  function build() {}
+}
+function build() {}
+build();";
+    with_indexed_files(&[("main.ts", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let symbols = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "build".into(),
+                ..Default::default()
+            })))
+            .expect("both functions")
+            .0;
+        for (line, expected) in [(2, &[][..]), (4, &[5])] {
+            let target = symbols
+                .matches
+                .iter()
+                .find(|row| row.line == line)
+                .expect("function outline");
+            let refs = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    target: target.target_ref.clone(),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("references to this outline only")
+                .0;
+            assert_eq!(refs.mode, NavigationMode::Precise);
+            assert_eq!(
+                refs.matches.iter().map(|row| row.line).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    });
+}
+
+#[test]
 fn typescript_factory_callers_separate_known_and_escaped_receivers() {
     let factory = "export function make() {
   function save() {}
@@ -8392,9 +8481,13 @@ fn kotlin_binding_prefixes_select_the_local_instead_of_the_enclosing_function() 
 }
 
 #[test]
-fn kotlin_literal_matches_are_distinct_from_interpolated_names() {
-    let source =
-        "fun log(value: Int) {\n    println(\"value: $value\")\n    // value\n    /* value */\n}\n";
+fn kotlin_labels_and_literals_are_distinct_from_interpolated_names() {
+    let source = r#"fun log(value: Int) {
+    println("value: $value")
+    // value
+    /* value */
+    listOf(1).forEach value@{ return@value }
+}"#;
     with_indexed_files(&[("Log.kt", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let hits = runtime
@@ -8406,7 +8499,7 @@ fn kotlin_literal_matches_are_distinct_from_interpolated_names() {
             )
             .expect("text search")
             .0;
-        assert_eq!(hits.matches.len(), 5);
+        assert_eq!(hits.matches.len(), 7);
         for hit in hits.matches.iter().filter(|hit| hit.line != 1) {
             for question in [
                 json!({"target":hit.target_ref}),

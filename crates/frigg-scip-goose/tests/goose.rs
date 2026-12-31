@@ -921,6 +921,56 @@ fn main() { var c = Server { .. }; abandon(c); }
 }
 
 #[test]
+fn a_struct_initializer_constrains_only_the_suffix_of_the_same_field_path() {
+    check(&[(
+        "main.goose",
+        "struct Handle { slot‹=handle›: i32 }
+struct MailAddress { box‹=box›: Handle, key: bool = false }
+struct Stream { later: MailAddress }
+struct Exchange { stream: Stream, fallback: Stream }
+struct H2Stream { x: Exchange, slot‹=stream›: i64 }
+struct OtherHandle { slot‹=other›: i64 }
+struct OtherAddress { box: OtherHandle }
+struct Peer { x: Peer&, stream: Peer&, fallback: Peer&, later: OtherAddress }
+fn key(boxed: bool) -> bool { boxed }
+fn answer<C, U>(c‹=c›: C&, other: U&, st: H2Stream&, slot‹=parameter›: i64) {
+    print(c.x.stream.later.box.slot‹handle›);
+    fn field_block() {
+        st.slot‹stream› = slot‹parameter›;
+        st.x.stream.later = MailAddress {
+            box‹box›: c‹c›.x‹?›.stream‹?›.later‹?›.box‹?›,
+            key: key(c.x‹?›.stream‹?›.later‹?›.box‹?›.slot‹handle› >= 0)
+        };
+        print(c.x.fallback.later.box.slot‹?›);
+        { let c‹=shadow› .= other; print(c‹shadow›.x.stream.later.box.slot‹?›); }
+    }
+    fn separate<T>(v: T) { print(c.x.stream.later.box.slot‹?›); }
+}
+fn conflict<C>(c: C&) {
+    let a = MailAddress { box: c.x.stream.later.box, .. };
+    print(c.x.stream.later.box.slot‹?›);
+    let alias .= c;
+    let b = OtherAddress { box: alias.x.stream.later.box };
+    let again = MailAddress { box: c.x.stream.later.box, .. };
+}
+fn accept(p: Peer&) {}
+fn conflicting_prefix<C>(c: C&) {
+    accept(c);
+    let a = MailAddress { box: c.x.stream.later.box, .. };
+    print(c.x.stream.later.box.slot‹?›);
+}
+fn convert(h: OtherHandle) -> Handle { Handle { slot: h.slot‹other› as i32 } }
+fn converted<C>(c: C&) {
+    let a = MailAddress { box: convert(c.x.stream.later.box), .. };
+    let b = MailAddress { box: c.x.stream.later.box as Handle, .. };
+    print(c.x.stream.later.box.slot‹?›);
+}
+fn main() {}
+",
+    )]);
+}
+
+#[test]
 fn case_dispatch_follows_straight_line_assignments_to_the_same_local() {
     check(&[(
         "main.goose",

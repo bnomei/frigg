@@ -3919,6 +3919,14 @@ impl<'a> Lowerer<'a> {
                 let decl = self.add_decl(DeclKind::Function, text, flags::EXPRESSION);
                 let scope = self.walk.scope;
                 if let Some(name) = name {
+                    if self.k(node) == Kind::FunctionExpression
+                        && self.walk.function != NONE
+                        && node
+                            .parent()
+                            .is_some_and(|part| self.k(part) == Kind::Return)
+                    {
+                        self.decl(decl).flags |= flags::RETURNED;
+                    }
                     self.walk.scope = self.add_scope(ScopeKind::Block, NONE);
                     self.place(name, decl);
                     self.bind(decl, self.walk.scope);

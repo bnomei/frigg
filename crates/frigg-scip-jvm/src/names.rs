@@ -1670,9 +1670,9 @@ impl<'p> Coder<'_, '_, 'p> {
                 return Ty::Unknown;
             }
             if let Some(ty) = self.try_call(found, Some(&receiver), calling, members.more()) {
-                // An unknown argument could select an unindexed base overload. Hint at
-                // the sole private method on the innermost receiver, never an outer
-                // class reached through a listener or a possible lambda receiver.
+                // An unknown argument could select an unindexed base overload. Hint only
+                // at the innermost class's own private method or protected abstract hook,
+                // never an outer receiver or a subclass implementation.
                 if self.last == Link::Open
                     && !self.is_operator
                     && members.more() == More::Library
@@ -1680,7 +1680,10 @@ impl<'p> Coder<'_, '_, 'p> {
                     && let Some(class) = level.class
                     && let [only] = members.found.as_slice()
                     && only.info.owner == Some(class)
-                    && only.info.flags.has(Flags::PRIVATE)
+                    && only.info.name == name.name
+                    && (only.info.flags.has(Flags::PRIVATE)
+                        || only.info.flags.has(Flags::PROTECTED)
+                            && only.info.flags.has(Flags::ABSTRACT))
                     && !only.is_doubtful
                     && self.local(name.name).is_none()
                     && only.info.parameters.is_empty()

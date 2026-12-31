@@ -270,7 +270,12 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         words
     }
 
-    pub(crate) fn read(&mut self, root: Node<'t>, facts: &Facts) {
+    pub(crate) fn read(
+        &mut self,
+        root: Node<'t>,
+        facts: &Facts,
+        legacy: Option<Vec<crate::lower::BranchLocal>>,
+    ) {
         let header = facts.header.as_ref();
         self.is_app = header.is_some_and(|header| header.kind == HeaderKind::App);
         for package in header.iter().flat_map(|header| &header.packages) {
@@ -280,7 +285,20 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.broken = cuts(self.text, root, self.budget, &mut self.legacy_calls);
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
-        if self.is_legacy && root.has_error() && self.budget.spend(steps.len()) {
+        self.is_legacy = legacy.is_some();
+        if let Some(locals) = legacy
+            && root.has_error()
+            && self.budget.spend(steps.len())
+        {
+            for local in locals {
+                let id = Id::Local(self.symbol());
+                self.define_at(local.name, id, SymbolKind::Variable, None);
+                self.legacy_locals.insert(local.name);
+                for site in local.uses {
+                    self.say(site, Mention::Refer(id));
+                    self.legacy_locals.insert(site);
+                }
+            }
             for group in steps.chunk_by(|_, next| next.node.start_position().column != 0) {
                 let nodes = group.iter().map(|step| step.node);
                 let Some(local) = crate::lower::split_lambda(self.text, nodes, self.budget) else {
@@ -1055,6 +1073,15 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let id = name.and_then(|name| self.idents.get(&at(name).0)).copied();
         match id {
             Some(Id::Key(key)) if self.own.contains_key(&key) => drop(self.own_scheme(key)),
+            // A lifted branch binding already has a local symbol. Read only
+            // its surviving initializer; don't define the name a second time.
+            Some(Id::Local(_))
+                if name.is_some_and(|name| self.legacy_locals.contains(&at(name))) =>
+            {
+                if let Some(body) = node.field("body") {
+                    self.alone(body);
+                }
+            }
             // The following value consumes its annotation.
             _ if matches!(node.k(), Kind::Annotation | Kind::DerivedMethod) => {}
             _ => self.alone(node),

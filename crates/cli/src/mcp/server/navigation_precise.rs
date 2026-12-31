@@ -1233,6 +1233,10 @@ impl FriggMcpServer {
                     if language == SymbolLanguage::Blood && node.kind() == "attribute" {
                         return !source.as_bytes()[node.start_byte()..offset].contains(&b'(');
                     }
+                    // A discard is a path in the syntax tree, but never binds a name.
+                    if language == SymbolLanguage::Blood && node.kind() == "path" {
+                        return &source[node.byte_range()] == "_";
+                    }
                     // Expression keywords aren't references to the enclosing function.
                     // Headers, punctuation and named identifiers keep their own targets.
                     if language == SymbolLanguage::Blood && !node.is_named() {
@@ -1254,7 +1258,13 @@ impl FriggMcpServer {
                         ) | (SymbolLanguage::Php, "string" | "string_content")
                             | (
                                 SymbolLanguage::Kotlin,
-                                "string_content" | "line_comment" | "multiline_comment"
+                                "string_content"
+                                    | "line_comment"
+                                    | "multiline_comment"
+                                    | "label"
+                                    | "return@"
+                                    | "break@"
+                                    | "continue@"
                             )
                             | (
                                 SymbolLanguage::Python,
@@ -1605,7 +1615,7 @@ impl FriggMcpServer {
     }
 
     /// Match the nearest preceding declaration by span, name, and kind to exclude shadowing locals.
-    fn annotated_outline<'c>(
+    pub(super) fn annotated_outline<'c>(
         corpus: &'c RepositorySymbolCorpus,
         graph: &SymbolGraph,
         target: &crate::graph::PreciseSymbolRecord,

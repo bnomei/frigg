@@ -241,11 +241,17 @@ impl Linker<'_> {
                 _ => {}
             }
         }
+        let exports = project.world.files[self.eval.id as usize].export;
         for (id, set) in (0..).zip(&facts.sets) {
+            // Calls through a returned table belong to the field, not to the
+            // lexical function named on its right-hand side.
+            let exported = set.kind == SetKind::Key
+                && matches!(facts.exprs[set.table as usize], Expr::Table(table)
+                    if exports.list().contains(&Val::table(self.eval.id, table)));
+            if set.kind == SetKind::Computed || exported {
+                self.escaped_function(set.value);
+            }
             if set.name == NONE {
-                if set.kind == SetKind::Computed {
-                    self.escaped_function(set.value);
-                }
                 continue;
             }
             let (meaning, is_definition) = self.eval.set_meaning(id);
@@ -295,7 +301,7 @@ impl Linker<'_> {
         }
     }
 
-    /// A computed store can expose a local function under an unrelated name.
+    /// A table can expose a local function under an unrelated name.
     /// Keep its lexical read, but don't claim to know where it will be called.
     fn escaped_function(&mut self, value: ExprId) {
         let facts = self.eval.facts;

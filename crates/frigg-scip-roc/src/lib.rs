@@ -58,7 +58,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 32;
+    const VERSION: u64 = 33;
 
     type Facts = Facts;
     type Project = Project;
@@ -123,7 +123,7 @@ impl Language for Roc {
         let mut reader = Reader::new(view, file, text);
         let name = module_name(path);
         let facts = lower::declare_tree(name, text, &tree, view.budget());
-        if let (Some((mut facts, is_legacy)), Some(Answer::File(answer))) =
+        if let (Some((mut facts, legacy)), Some(Answer::File(answer))) =
             (facts, view.ask(Question::File(file)))
         {
             // Replay declaration order to recover the project's symbol keys.
@@ -142,8 +142,7 @@ impl Language for Roc {
                 _ => false,
             });
             reader.module = is_module.then(|| Name::of(name));
-            reader.is_legacy = is_legacy;
-            reader.read(root, &facts);
+            reader.read(root, &facts, legacy);
         }
         write(root, reader, out);
     }

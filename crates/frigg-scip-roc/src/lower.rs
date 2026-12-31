@@ -17,13 +17,13 @@ pub(crate) fn declare(module: &str, text: &str, budget: &Budget) -> Option<Facts
     declare_tree(module, text, &tree, budget).map(|(facts, _)| facts)
 }
 
-/// Also reports whether qualified values use the legacy module syntax.
+/// A recovered header enables legacy module syntax and may have split locals.
 pub(crate) fn declare_tree(
     module: &str,
     text: &str,
     tree: &Tree,
     budget: &Budget,
-) -> Option<(Facts, bool)> {
+) -> Option<(Facts, Option<Vec<BranchLocal>>)> {
     let mut lower = Lower::new(text, budget);
     let root = tree.root_node();
     let mut facts = Facts {
@@ -56,7 +56,19 @@ pub(crate) fn declare_tree(
     let items = lower.items(root);
     facts.items.extend(items);
     facts.is_cut = lower.is_cut;
-    (!budget.is_spent()).then_some((facts, recovered != 0))
+    let legacy = (recovered != 0).then(|| branch_locals(text, root, budget));
+    if let Some(locals) = &legacy
+        && !locals.is_empty()
+        && budget.spend(facts.items.len() + locals.len())
+    {
+        // Recovery can promote a local to a file declaration. Remove only
+        // that span, not a real module value with the same name.
+        let starts: FxHashSet<_> = locals.iter().map(|local| local.name.0).collect();
+        facts
+            .items
+            .retain(|item| !starts.contains(&item.ident().mark.start));
+    }
+    (!budget.is_spent()).then_some((facts, legacy))
 }
 
 /// Function-local members can rule out a unique project-wide method match.
@@ -1370,6 +1382,150 @@ fn flat_arguments(line: &str, start: usize, binding: bool) -> Option<Vec<At>> {
         }
     }
     Some(values)
+}
+
+pub(crate) struct BranchLocal {
+    pub name: At,
+    pub uses: Vec<At>,
+}
+
+/// In a split `\args ->` body the parser can lift a declaration to file
+/// scope, or keep only its `=` inside an unreadable `when`. Visit these two
+/// shapes in source order, never the blocks the reader can scope normally.
+fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal> {
+    let mut locals = Vec::new();
+    let mut split = false;
+    for part in root.parts() {
+        if !budget.spend(1) {
+            break;
+        }
+        if part.start_position().column == 0 {
+            let head = text[part.start_byte()..].lines().next().unwrap_or_default();
+            split = part.k() == Kind::Value
+                && part.has_error()
+                && budget.spend(head.len())
+                && head.split_once('=').is_some_and(|(_, rhs)| {
+                    rhs.trim_start().starts_with('\\')
+                        && rhs.trim_end().ends_with("->")
+                        && !rhs.contains('#')
+                });
+            continue;
+        }
+        if !split {
+            continue;
+        }
+        if part.k() == Kind::Value
+            && single_name(part).is_some()
+            && let Some(equal) = part.children().find(|token| token.text(text) == "=")
+        {
+            locals.extend(branch_local(text, equal, budget));
+        } else if let Some(matched) = part.part(Kind::Match)
+            && matched.has_error()
+            && matched
+                .part(Kind::MatchWord)
+                .is_some_and(|word| word.text(text) == "when")
+        {
+            for error in matched.parts().filter(|node| node.is_error()) {
+                for token in error.descendants() {
+                    if !budget.spend(1) {
+                        return locals;
+                    }
+                    if token.k() == Kind::Token && token.text(text) == "=" {
+                        locals.extend(branch_local(text, token, budget));
+                    }
+                }
+            }
+        }
+    }
+    locals
+}
+
+/// Only an immediately following, aligned application or tuple can use the
+/// binding here. Reparse whole lines: a selector, comment or lambda is not a
+/// bare argument, even if an error dropped all the surrounding punctuation.
+fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLocal> {
+    let start = equal.start_byte() - equal.start_position().column;
+    let mut lines = text.get(start..)?.split('\n');
+    let (line, next) = (lines.next()?, lines.next()?);
+    let previous = text.get(..start)?.lines().next_back()?;
+    if !budget.spend(1 + previous.len() + line.len() + next.len()) {
+        return None;
+    }
+    let spaces = |line: &str| line.bytes().take_while(|b| *b == b' ').count();
+    let indent = spaces(line);
+    let name = text.get(start + indent..equal.start_byte())?.trim_end();
+    if indent == 0
+        || !name.starts_with(char::is_lowercase)
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    if line
+        .get(equal.end_byte() - start..)?
+        .trim_start()
+        .starts_with('@')
+    {
+        // `x = @Wrapper { ... }` survives as a declaration ending at
+        // `Wrapper` and a separate record. Require both on this line.
+        let binding = equal.parent().filter(|node| node.k() == Kind::Value)?;
+        let marker = binding.part(Kind::Error)?;
+        let tag = binding.field("body")?.part(Kind::TagValue)?;
+        let record = text.get(tag.end_byte()..start + line.len())?.trim();
+        let tree = parse(record)?;
+        let root = tree.root_node();
+        if marker.text(text) != "@"
+            || marker.end_byte() != tag.start_byte()
+            || root.has_error()
+            || root.part(Kind::Body)?.part(Kind::Record)?.byte_range() != (0..record.len())
+        {
+            return None;
+        }
+    } else {
+        let header = previous.trim();
+        if spaces(previous) >= indent
+            || header.contains(['#', '\\'])
+            || !(header.ends_with(" ->")
+                || header == "else"
+                || (header.starts_with("if ") && header.ends_with(" then")))
+        {
+            return None;
+        }
+        flat_arguments(line.get(indent..)?, start + indent, true)?;
+    }
+    // Even if the use is unreadable the declaration must stay local.
+    let from = (start + indent) as u32;
+    let mut local = BranchLocal {
+        name: (from, from + name.len() as u32),
+        uses: Vec::new(),
+    };
+    if spaces(next) != indent {
+        return Some(local);
+    }
+    let offset = start + line.len() + 1 + indent;
+    let next = next.get(indent..)?.trim_end();
+    if next.starts_with('(') {
+        if let Some(tree) = parse(next)
+            && !tree.root_node().has_error()
+            && let Some(tuple) = tree
+                .root_node()
+                .part(Kind::Body)
+                .and_then(|body| body.part(Kind::Tuple))
+            && tuple.byte_range() == (0..next.len())
+        {
+            for part in tuple.fields("expr") {
+                if part.k() == Kind::Variable && part.text(next) == name {
+                    local.uses.push((
+                        (offset + part.start_byte()) as u32,
+                        (offset + part.end_byte()) as u32,
+                    ));
+                }
+            }
+        }
+    } else if let Some(mut args) = flat_arguments(next, offset, false) {
+        args.retain(|site| text.get(crate::range(*site)) == Some(name));
+        local.uses = args;
+    }
+    Some(local)
 }
 
 /// A legacy `Tag A | Tag B ->` can swallow the following `when` into a

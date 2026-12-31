@@ -2165,7 +2165,7 @@ fun use(node: Node, hidden: Hidden, bounds: Int) {
 }
 
 #[test]
-fn unknown_arguments_hint_only_at_a_private_method_of_the_innermost_class() {
+fn unknown_arguments_hint_at_private_methods_and_protected_hooks_of_the_innermost_class() {
     let app = "package app
 import lib.Source
 class Result { fun consume() {} }
@@ -2204,19 +2204,58 @@ class Settings : lib.Base() {
   private fun many(vararg group: String) {}
   fun visible(group: String) {}
 }";
-    let files = [("App.kt", app), ("Settings.kt", settings)];
+    let receiver = "package app
+import java.util.Date
+abstract class Receiver : lib.Base() {
+  protected abstract fun onEvent§hook(id: Int, text: String?, start: Date): Result
+  protected fun concrete(id: Int, text: String?) {}
+  abstract fun exposed(id: Int, text: String?)
+  fun dispatch(id: Int, date: Date) {
+    onEvent§?(id, saved, start).consume§?()
+    onEvent§hook(id, null, date)
+    this.onEvent§?(id, saved, start)
+    onEvent§?(id, saved)
+    onEvent§?(id, 1, start)
+    onEvent§?(id, saved, start = start)
+    concrete§?(id, saved)
+    exposed§?(id, saved)
+  }
+  companion object {
+    private var saved: String? = null
+    private var start: Date = Date()
+  }
+}
+abstract class Inherited : Receiver() {
+  fun again(id: Int, source: lib.Source) { onEvent§?(id, source.text, source.start) }
+}";
+    let others = "package app
+import java.util.Date
+abstract class Child : Receiver() {
+  override fun onEvent(id: Int, text: String?, start: Date) = Result()
+}
+class Other { fun onEvent(id: Int, text: String?, start: Date) = Result() }";
+    let files = [
+        ("App.kt", app),
+        ("Settings.kt", settings),
+        ("Receiver.kt", receiver),
+        ("Others.kt", others),
+    ];
     check(&files);
 
     let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
     let run = run(&Jvm, &Texts::from(texts), None);
-    for (path, line) in [("App.kt", 6), ("Settings.kt", 4)] {
+    for (path, line, method) in [
+        ("App.kt", 6, "switchLanguage"),
+        ("Settings.kt", 4, "switchLanguage"),
+        ("Receiver.kt", 8, "onEvent"),
+    ] {
         let doc = &run.documents[path];
         let hint = |name: &str| {
             let target = doc
                 .declarations
                 .iter()
                 .find(|d| d.name == name && d.kind == frigg_scip::SymbolKind::Method)
-                .expect("private method in this class");
+                .expect("method in this class");
             frigg_scip::open_candidate_symbol(Jvm::NAME, &doc.symbols[target.symbol as usize])
         };
         let hints = doc.occurrences.iter().filter_map(|o| {
@@ -2227,7 +2266,7 @@ class Settings : lib.Base() {
                 (p.start_line + 1, p.start_column + 1, symbol.clone())
             })
         });
-        let mut expected = vec![(line, 5, hint("switchLanguage"))];
+        let mut expected = vec![(line, 5, hint(method))];
         if path == "Settings.kt" {
             expected.push((5, 5, hint("switchDebugMode")));
         }
