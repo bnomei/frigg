@@ -125,6 +125,8 @@ written! {
 
     pub struct Functions<'p> {
         pub all: Vec<Overload<'p>>,
+        /// A program with no overload can still call a built-in of this name.
+        pub covers_all: bool,
         /// Unavailable code may supply additional overloads.
         pub has_more: bool,
     }
@@ -183,6 +185,8 @@ struct Entry {
 struct Seen {
     /// Entry index and whether it occurs in every program with a match.
     all: Vec<(u32, bool)>,
+    /// Every program containing the caller has at least one match.
+    covers_all: bool,
     /// All matches came from the highest-priority namespace group.
     is_first: bool,
     /// Another program has a distinct candidate.
@@ -716,7 +720,7 @@ impl Project {
                         types,
                         explicit,
                         arguments,
-                    }) = self.select(&edge.call, file, namespace, budget)
+                    }) = self.select(&edge.call, &edge.sources, file, namespace, budget)
                     else {
                         continue;
                     };
@@ -838,6 +842,7 @@ impl Project {
     fn select(
         &self,
         call: &Called,
+        sources: &[(u32, Origin)],
         file: FileNumber,
         namespace: &str,
         budget: &Budget,
@@ -880,11 +885,19 @@ impl Project {
             return None;
         }
         let rival = if is_built_in {
-            Rival::BuiltIn
+            Rival::BuiltIn {
+                covers_all: seen.covers_all,
+            }
         } else {
             Rival::Nothing
         };
-        match choose(&call, &signatures, rival) {
+        let forwarded = |i: usize| {
+            matches!(&call.arguments[i], Type::Reference(of) if matches!(**of, Type::Parameter(_)))
+                && sources.iter().any(|&(position, origin)| {
+                    position as usize == i && matches!(origin, Origin::Parameter(_))
+                })
+        };
+        match choose(&call, &signatures, rival, forwarded) {
             Choice::One(position, types) if seen.all[position].1 => Some(Selected::Function {
                 callee: &self.functions[seen.all[position].0 as usize],
                 types,
@@ -905,7 +918,7 @@ impl Project {
         namespace: &str,
         budget: &Budget,
     ) -> Type {
-        match self.select(call, file, namespace, budget) {
+        match self.select(call, &[], file, namespace, budget) {
             Some(Selected::Function { callee, types, .. }) => {
                 let signature = &callee.signature;
                 match gives {
@@ -1028,6 +1041,7 @@ impl Project {
     ) -> Seen {
         let mut seen = Seen {
             all: Vec::new(),
+            covers_all: false,
             is_first: true,
             is_elsewhere: false,
             is_damaged: false,
@@ -1092,6 +1106,7 @@ impl Project {
             // in lower-priority namespaces are hidden.
             let matched = left.iter().map(|word| word.count_zeros() as usize);
             if found.len() > before && matched.sum::<usize>() == programs.len() {
+                seen.covers_all = true;
                 break;
             }
         }
@@ -1264,6 +1279,7 @@ impl Project {
                 });
                 Some(Answer::Functions(Rc::new(Functions {
                     all: all.collect(),
+                    covers_all: seen.covers_all,
                     has_more: seen.has_more(unknown) || of_packages || of_missing,
                 })))
             }

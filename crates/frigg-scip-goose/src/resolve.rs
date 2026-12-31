@@ -100,9 +100,8 @@ struct Code<'a, 'v, 'w> {
     locals: Vec<usize>,
     /// Top-level generic functions by specialization scope.
     functions: FxHashMap<usize, Key>,
-    /// By declaration offset: value slot of a `T`/`T&` parameter, type slot of a
-    /// local constructed as `T { .. }`, or `None` for an unannotated parameter.
-    generic_parameters: FxHashMap<usize, Option<Argument>>,
+    /// Generic bindings by declaration offset, not the identifier's spelling.
+    generic_parameters: FxHashMap<usize, Generic>,
     /// Runtime tags of unaliased enum locals, separate from their declared types.
     tags: FxHashMap<u32, Tag<'a>>,
     /// Static enum constraints by function, receiver binding and direct field.
@@ -124,6 +123,14 @@ struct Code<'a, 'v, 'w> {
 
 /// Specialization and local symbol number, never the receiver's spelling.
 type Receiver = (usize, u32);
+
+struct Generic {
+    /// Value slot of a `T`/`T&` parameter, type slot of a local constructed as
+    /// `T { .. }`, or `None` for an unannotated parameter.
+    position: Option<Argument>,
+    /// `T&` becomes unknown inside the body but can bind another generic reference.
+    is_reference: bool,
+}
 
 #[derive(Default)]
 struct Owner<'a> {
@@ -810,7 +817,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     let position = ty
                         .as_ref()
                         .map(|_| Argument::Value(signature.parameters.len() as u32));
-                    self.generic_parameters.insert(name.start_byte(), position);
+                    let generic = Generic {
+                        position,
+                        is_reference: matches!(ty, Some(Type::Reference(_))),
+                    };
+                    self.generic_parameters.insert(name.start_byte(), generic);
                 }
                 let inside = ty.as_ref().map_or(Type::Unknown, |ty| ty.with(&[]));
                 parameters.push((name, inside));
@@ -1036,8 +1047,11 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     && let Some(parameter) = self.scopes.type_parameter(self.text(target))
                     && let Kind::TypeParameter(index) = parameter.kind
                 {
-                    self.generic_parameters
-                        .insert(name.start_byte(), Some(Argument::Type(index)));
+                    let generic = Generic {
+                        position: Some(Argument::Type(index)),
+                        is_reference: false,
+                    };
+                    self.generic_parameters.insert(name.start_byte(), generic);
                 }
             }
             self.variable(name, ty);
@@ -1756,7 +1770,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             .functions(text, name.start_byte(), self.level, self.view.budget())
     }
 
-    fn receiver(&self, name: Node<'a>) -> Option<Receiver> {
+    fn direct_receiver(&self, name: Node<'a>) -> Option<Receiver> {
         let scope = self.specialization?;
         if name.kind() != "identifier" || !self.said.contains(&name.start_byte()) {
             return None;
@@ -1765,16 +1779,21 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         if local.kind != Kind::Variable || local.ty != Type::Unknown {
             return None;
         }
-        let source = self
-            .copies
-            .get(&local.number)
-            .copied()
-            .unwrap_or(local.number);
+        Some((scope, local.number))
+    }
+
+    fn receiver(&self, name: Node<'a>) -> Option<Receiver> {
+        let (scope, number) = self.direct_receiver(name)?;
+        let source = self.copies.get(&number).copied().unwrap_or(number);
         Some((scope, source))
     }
 
-    fn argument(&self, (_, number): Receiver) -> Option<Argument> {
-        *self.generic_parameters.get(&self.locals[number as usize])?
+    fn generic(&self, (_, number): Receiver) -> Option<&Generic> {
+        self.generic_parameters.get(&self.locals[number as usize])
+    }
+
+    fn argument(&self, receiver: Receiver) -> Option<Argument> {
+        self.generic(receiver)?.position
     }
 
     fn constructed(&self, receiver: Receiver) -> bool {
@@ -2053,8 +2072,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let mut generic = entries(call, "arguments")
             .enumerate()
             .filter_map(|(i, arg)| {
-                let (_, number) = self.receiver(arg)?;
-                let position = self.generic_parameters.get(&self.locals[number as usize])?;
+                let position = self.generic(self.receiver(arg)?)?.position;
                 (!matches!(position, Some(Argument::Type(_)))).then_some((i, position.is_none()))
             });
         let Some((position, untyped)) = generic.next() else {
@@ -2232,7 +2250,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 return None;
             }
             call.arguments[0] = receiver.as_ref().clone();
-            match choose(call, &signatures, Rival::Nothing) {
+            match choose(call, &signatures, Rival::Nothing, |_| false) {
                 Choice::One(index, _) if visible.all[index].function.key == method.key => {}
                 Choice::One(..) | Choice::Nothing => continue,
                 _ if observed.is_some() => continue,
@@ -2364,7 +2382,14 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     };
                 // A lone method or generic wrapper is not a definite match for `T`.
                 let choice = if can_choose && !binding.is_some_and(|r| self.constructed(r)) {
-                    choose(&call, &signatures, rival)
+                    choose(&call, &signatures, rival, |i| {
+                        // Only a direct parameter keeps its reference, not an inferred copy.
+                        entries(node, "arguments")
+                            .nth(i)
+                            .and_then(|arg| self.direct_receiver(arg))
+                            .and_then(|r| self.generic(r))
+                            .is_some_and(|generic| generic.is_reference)
+                    })
                 } else {
                     Choice::Unclear
                 };
@@ -2413,7 +2438,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                                 .for_each(|(_, case)| self.say(name, all[*case].target));
                         }
                     }
-                    Choice::Nothing if rival == Rival::BuiltIn => {
+                    Choice::Nothing if matches!(rival, Rival::BuiltIn { .. }) => {
                         self.say(name, None);
                         results = builtins::results(text, &call.types, &call.arguments);
                     }
@@ -2515,7 +2540,9 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 let rival = if functions.has_more {
                     Rival::Unknown
                 } else if is_built_in {
-                    Rival::BuiltIn
+                    Rival::BuiltIn {
+                        covers_all: functions.covers_all,
+                    }
                 } else {
                     Rival::Nothing
                 };

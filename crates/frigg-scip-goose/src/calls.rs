@@ -33,8 +33,10 @@ impl Call {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rival {
     Nothing,
-    /// Built-in fallback when no project overload matches.
-    BuiltIn,
+    /// Without a visible overload in every program the built-in may win in some.
+    BuiltIn {
+        covers_all: bool,
+    },
     /// Unavailable sources may contribute overloads.
     Unknown,
 }
@@ -53,7 +55,12 @@ pub enum Choice {
 
 /// Assumes a valid call: the sole remaining candidate wins even with incomplete types.
 /// Otherwise its worst possible rank must beat every rival's best rank.
-pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
+pub fn choose(
+    call: &Call,
+    all: &[&Signature],
+    rival: Rival,
+    is_forwarded_reference: impl FnOnce(usize) -> bool,
+) -> Choice {
     let fits = all.iter().enumerate();
     let mut fits = fits
         .filter_map(|(position, signature)| {
@@ -66,7 +73,9 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
         && let Some(cases) = cases(call, all)
     {
         // An unknown overload could handle another variant.
-        return if fits.is_empty() && rival != Rival::Unknown {
+        return if fits.is_empty()
+            && matches!(rival, Rival::Nothing | Rival::BuiltIn { covers_all: true })
+        {
             cases
         } else {
             Choice::Unclear
@@ -88,7 +97,13 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
     };
     let is_certain = match rival {
         Rival::Nothing => is_alone || worst.is_some_and(is_best),
-        Rival::BuiltIn => worst.is_some_and(|worst| worst < TO_FLOAT && is_best(worst)),
+        Rival::BuiltIn { covers_all: false } => false,
+        Rival::BuiltIn { covers_all: true } => {
+            worst.is_some_and(|worst| worst < TO_FLOAT && is_best(worst))
+                || is_alone
+                    && worst.is_none()
+                    && forwarded_slot(call, all[fits[0].0]).is_some_and(is_forwarded_reference)
+        }
         // Valid signatures cannot duplicate an exact match. External code can accept
         // project types only through generic parameters.
         Rival::Unknown => worst.is_some_and(|worst| {
@@ -117,6 +132,39 @@ pub fn choose(call: &Call, all: &[&Signature], rival: Rival) -> Choice {
     }
     let (position, _, types) = fits.swap_remove(best);
     Choice::One(position, types)
+}
+
+/// In `f<T>(x: T&, ticket: Ticket)`, a forwarded `S&` binds the fresh `T`
+/// regardless of its owner. Require an exact project argument and no other
+/// uncertainty before ruling out the built-in fallback (§7.1).
+fn forwarded_slot(call: &Call, signature: &Signature) -> Option<usize> {
+    if call.has_receiver
+        || call.has_block
+        || !call.types.is_empty()
+        || signature.parameters.len() != call.arguments.len()
+        || signature.type_parameters.len() != 1
+        || signature.type_parameters[0].is_integer
+    {
+        return None;
+    }
+    let mut slot = None;
+    let mut has_project = false;
+    let pairs = signature.parameters.iter().zip(&call.arguments);
+    for (i, (parameter, argument)) in pairs.enumerate() {
+        let ty = parameter.ty.as_ref()?;
+        if ty.mentions(0) {
+            if slot.is_some() || !matches!(ty, Type::Reference(of) if **of == Type::Parameter(0)) {
+                return None;
+            }
+            slot = Some(i);
+        } else {
+            if ty.fits(argument)? != Fit::EXACT {
+                return None;
+            }
+            has_project |= ty.declared().is_some();
+        }
+    }
+    slot.filter(|_| has_project)
 }
 
 /// Instantiates the argument types passed to a trailing block.

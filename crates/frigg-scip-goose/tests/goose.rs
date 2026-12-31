@@ -1189,6 +1189,89 @@ fn ring() {
 }
 
 #[test]
+fn a_forwarded_generic_reference_can_match_before_a_builtin() {
+    check(&[
+        (
+            "process.goose",
+            "namespace terminal;
+struct Ticket { ok: bool }
+struct A { active‹=a›: bool }
+struct B { active‹=b›: bool }
+fn suspend‹=suspend›<S>(s: S&) -> Ticket { return Ticket { true }; }
+fn resume‹=ticket›<T>(s: T&, t: Ticket) -> bool { return s.active‹a+?a› && t.ok; }
+fn resume‹=flag›<T>(s: T&, flag: bool) -> bool { return s.active‹b+?b› && flag; }
+fn run<S>(s: S&) -> bool {
+    let t = suspend‹suspend›(s);
+    return resume‹ticket›(s, t);
+}
+fn unused<S, U>(s: S&, other: U, unknown, t: Ticket) {
+    resume‹?›(s, other);
+    resume‹?›(unknown, t);
+    resume‹?›(other, t);
+    resume‹?›<A>(s, t);
+    s.resume‹?›(t);
+    let copy = s;
+    resume‹?›(copy, t);
+    let s = missing();
+    resume‹?›(s, t);
+}
+",
+        ),
+        (
+            "main.goose",
+            "import process;
+fn main() {
+    var a = terminal::A { true };
+    var b = terminal::B { true };
+    print(terminal::run(a), terminal::resume‹flag›(b, true));
+}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn a_forwarded_call_can_reach_a_builtin_in_only_one_program() {
+    check(&[
+        (
+            "shared.goose",
+            "struct Ticket {}\nfn run<S>(s: S&, t: Ticket) { resume‹?›(s, t); resume‹!›(s); }\n",
+        ),
+        ("extra.goose", "fn resume<T>(s: T&, t: Ticket) {}\n"),
+        ("one.goose", "import shared;\nimport extra;\nfn main() {}\n"),
+        ("two.goose", "import shared;\nfn main() {}\n"),
+    ]);
+}
+
+#[test]
+fn a_builtin_rival_keeps_competing_or_constrained_generic_matches_open() {
+    check(&[(
+        "main.goose",
+        "struct Ticket {}
+struct Session {}
+fn resume‹=generic›<T>(s: T&, t: Ticket) {}
+fn resume‹=specific›(s: Session&, t: Ticket) {}
+fn take<T>(s: T&, other: T, t: Ticket) {}
+fn replace<T>(s: T&, n: f64, t: Ticket) {}
+fn unused<S>(s: S&, t: Ticket) {
+    resume‹?›(s, t);
+    take‹?›(s, t, t);
+    replace‹?›(s, 1, t);
+}
+coro fn count() yield i64 { yield 1; }
+fn main() {
+    var s = Session {};
+    var t = Ticket {};
+    resume‹specific›(s, t);
+    resume‹generic›(t, t);
+    var frame = count {};
+    let value, more = resume‹!›(frame);
+}
+",
+    )]);
+}
+
+#[test]
 fn overloads_are_chosen_by_the_types_of_the_arguments() {
     check(&[(
         "main.goose",
