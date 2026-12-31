@@ -27,7 +27,7 @@ pub struct Goose;
 
 impl Language for Goose {
     const NAME: &'static str = "goose";
-    const VERSION: u64 = 41;
+    const VERSION: u64 = 42;
 
     type Facts = Facts;
     type Project = Project;

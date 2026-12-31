@@ -12,7 +12,7 @@ use crate::calls::{Call, Choice, Rival, choose, passed};
 use crate::facts::{list_kind, scalar};
 use crate::project::{
     Answer, Argument, FileInfo, FunctionInfo, Import, Parameter, Question, Signature, Space,
-    TypeParameter, Within,
+    TypeParameter, Within, Witness,
 };
 use crate::scopes::{Kind, Local, Nested, Scopes};
 use crate::syntax::{
@@ -1535,14 +1535,13 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         agree(owner.ty.get_or_insert_with(|| ty.clone()));
     }
 
-    /// Observe only direct `F()` calls in the specialization declaring `F`.
-    fn callback_match(&self, call: Node<'a>) -> Option<Matched> {
+    /// Observe only direct calls in the specialization declaring the callback.
+    fn callback_match(&self, selection: Node<'a>, call: Node<'a>) -> Option<Matched> {
         let name = call.child_by_field_name("function")?;
         if call.kind() != "call_expression"
             || name.kind() != "identifier"
             || call.child_by_field_name("type_arguments").is_some()
             || call.child_by_field_name("trailing").is_some()
-            || entries(call, "arguments").next().is_some()
         {
             return None;
         }
@@ -1556,11 +1555,69 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             return Some(Matched::Callback(None));
         };
         let position = Argument::Callback(slot);
-        let owner = match self.view.ask(Question::Arguments { function, position }) {
-            Some(Answer::Arguments([key])) => Some(*key),
-            _ => None,
+        let Some(Answer::Arguments([result])) =
+            self.view.ask(Question::Arguments { function, position })
+        else {
+            return Some(Matched::Callback(None));
         };
-        Some(Matched::Callback(owner))
+        let Witness::Result {
+            of,
+            arity,
+            bare_variants,
+        } = *result
+        else {
+            return Some(Matched::Callback(None));
+        };
+        let agrees = entries(call, "arguments").count() == arity as usize
+            && (arity == 0 || self.complete_match(selection, of, bare_variants));
+        Some(Matched::Callback(agrees.then_some(of)))
+    }
+
+    fn could_be_constant(&self, text: &str) -> bool {
+        self.scopes.has(text)
+            || self.is_hidden(text)
+            || self
+                .ask_variable(text, Within::from(self.namespace))
+                .is_some()
+    }
+
+    /// Argument types are not proved at this site. Require the entire set of bare
+    /// variants from the observed callback result before linking any of the arms.
+    fn complete_match(&self, node: Node<'a>, of: Key, expected: u32) -> bool {
+        if expected < 2 || node.has_error() {
+            return false;
+        }
+        let mut seen = FxHashSet::default();
+        for arm in node
+            .named_children()
+            .filter(|child| child.field_name().is_none())
+        {
+            if !self.view.budget().spend(1) || arm.kind() != "match_arm" {
+                return false;
+            }
+            let Some(pattern) = arm.child_by_field_name("pattern") else {
+                return false;
+            };
+            let mut parts = pattern.named_children();
+            let (Some(part), None) = (parts.next(), parts.next()) else {
+                return false;
+            };
+            let text = self.text(part);
+            let name = Name::of(text);
+            if pattern.kind() != "pattern_list"
+                || part.kind() != "identifier"
+                || text == "_"
+                || !seen.insert(name)
+                || self.could_be_constant(text)
+                || !matches!(
+                    self.view.ask(Question::Member { of, name }),
+                    Some(Answer::Member(_))
+                )
+            {
+                return false;
+            }
+        }
+        seen.len() == expected as usize
     }
 
     fn possible_member(&mut self, owner: Option<Key>, name: Node<'a>) -> Option<Key> {
@@ -1599,7 +1656,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         let value = node
             .child_by_field_name("value")
             .filter(|_| value == Type::Unknown)
-            .and_then(|call| self.callback_match(call))
+            .and_then(|call| self.callback_match(node, call))
             .unwrap_or(Matched::Value(value));
         let mut ty = None;
         for arm in node
@@ -1700,11 +1757,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     is_variant: true,
                     name: Name::of(text),
                 };
-                let is_constant = self.scopes.has(text)
-                    || self.is_hidden(text)
-                    || self
-                        .ask_variable(text, Within::from(self.namespace))
-                        .is_some();
+                let is_constant = self.could_be_constant(text);
                 match (self.view.ask(variant).is_some(), is_constant) {
                     (true, false) if matches!(matched, Matched::Value(_)) => {
                         _ = self.variant(value, name)
@@ -1889,10 +1942,14 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         else {
             return None;
         };
-        self.view
-            .budget()
-            .spend(keys.len())
-            .then(|| keys.iter().copied().collect())
+        self.view.budget().spend(keys.len()).then(|| {
+            keys.iter()
+                .filter_map(|key| match key {
+                    Witness::Struct(of) => Some(*of),
+                    Witness::Result { .. } => None,
+                })
+                .collect()
+        })
     }
 
     /// Wait for all constraints, including later conflicts. Only revisit ambiguous

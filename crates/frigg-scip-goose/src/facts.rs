@@ -79,7 +79,7 @@ stored! {
         pub sources: Vec<(u32, Origin)>,
     }
 
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(PartialEq)]
     pub enum Origin {
         /// A block argument or constructed local can supply an owner, not relay one.
         Direct,
@@ -87,6 +87,10 @@ stored! {
         Parameter(u32),
         /// A bare nonlocal name, not a copy or expression with the same inferred type.
         Named,
+        /// A single visible, ordinary nested function with a declared result.
+        Nested { arity: u32, result: Box<Written> },
+        /// A local or overload set that must not be outvoted by other callbacks.
+        Unclear,
         /// Forwarded function value from the enclosing type parameter list.
         Callback(u32),
     }
@@ -256,6 +260,11 @@ enum Known<'a> {
     Nonlocal,
     /// A type parameter used as a value denotes a function.
     Callback(u32),
+    Nested {
+        end: usize,
+        arity: u32,
+        result: Node<'a>,
+    },
     /// An untyped or ambiguous local must still shadow a global.
     Unclear,
 }
@@ -500,6 +509,23 @@ impl<'a> Reader<'a> {
                         let origin = match binding {
                             Known::Nonlocal if callback => Origin::Named,
                             Known::Callback(slot) if callback => Origin::Callback(slot),
+                            Known::Nested { end, arity, result }
+                                if callback && arity > 0 && end <= arg.start_byte() =>
+                            {
+                                Origin::Nested {
+                                    arity,
+                                    result: Box::new(self.written(Some(result))),
+                                }
+                            }
+                            Known::Nested { .. } | Known::Unclear if callback => Origin::Unclear,
+                            Known::Value(value)
+                                if callback && value.kind().ends_with("identifier") =>
+                            {
+                                Origin::Unclear
+                            }
+                            Known::Type(ty) if callback && ty.kind() == "function_type" => {
+                                Origin::Unclear
+                            }
                             Known::Call(_, Gives::Passed(_)) if scoped && in_block => {
                                 Origin::Direct
                             }
@@ -583,10 +609,29 @@ impl<'a> Reader<'a> {
                         slot += u32::from(own);
                     }
                 }
-                "function_declaration"
-                | "const_for_statement"
-                | "const_for_initializer"
-                | "const_for_arms" => {
+                // Require a sibling in the outer body. Deeper declarations, duplicate
+                // names and shadowing locals cannot supply callback evidence.
+                "function_declaration" => {
+                    let mut results = all(node, "result");
+                    let known = if node.parent() == function.child_by_field_name("body")
+                        && node.child_by_field_name("type_parameters").is_none()
+                        && node.child_by_field_name("requires").is_none()
+                        && !node.children().any(|n| n.kind() == "function_modifier")
+                        && let (Some(result), None) = (results.next(), results.next())
+                    {
+                        let parameters =
+                            entries(node, "parameters").filter(|n| n.kind() == "parameter");
+                        Known::Nested {
+                            end: node.end_byte(),
+                            arity: parameters.count() as u32,
+                            result,
+                        }
+                    } else {
+                        Known::Unclear
+                    };
+                    all(node, "name").for_each(|name| add(name, known));
+                }
+                "const_for_statement" | "const_for_initializer" | "const_for_arms" => {
                     all(node, "name").for_each(|name| add(name, Known::Unclear));
                 }
                 "parameter" => {
@@ -674,7 +719,10 @@ impl<'a> Reader<'a> {
         // syntax does not look at variables, and initializers have no local scope.
         if function.namespace.is_none()
             && (self.type_parameters.contains(&&*function.name)
-                || matches!(variables.known.get(&*function.name), Some(Known::Unclear))
+                || matches!(
+                    variables.known.get(&*function.name),
+                    Some(Known::Unclear | Known::Nested { .. })
+                )
                 || !has_receiver
                     && variables.can_use_globals
                     && !matches!(
@@ -783,7 +831,7 @@ impl<'a> Reader<'a> {
                     Known::Call(call, gives) => given(call, gives),
                     Known::Nonlocal => Written::Variable(self.path(value)),
                     Known::Callback(_) => Written::Function,
-                    Known::Unclear => Written::Unknown,
+                    Known::Nested { .. } | Known::Unclear => Written::Unknown,
                 }
             }
             _ => Written::Unknown,

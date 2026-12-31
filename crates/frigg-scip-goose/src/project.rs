@@ -70,12 +70,19 @@ written! {
         Type(&'p TypeInfo),
         Variable(&'p VariableInfo),
         Functions(Rc<Functions<'p>>),
-        Arguments(&'p [Key]),
+        Arguments(&'p [Witness]),
         Member(&'p MemberInfo),
         /// Possible project target without a unique declaration.
         Unclear,
         /// No visible declaration, but a missing file could supply one.
         Missing,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Witness {
+        Struct(Key),
+        /// Callback shape travels with the result through forwarding overloads.
+        Result { of: Key, arity: u32, bare_variants: u32 },
     }
 
     pub struct FileInfo {
@@ -208,7 +215,7 @@ pub struct Project {
     types: Vec<TypeInfo>,
     variables: Vec<VariableInfo>,
     functions: Vec<FunctionInfo>,
-    arguments: FxHashMap<(Key, Argument), Vec<Key>>,
+    arguments: FxHashMap<(Key, Argument), Vec<Witness>>,
     /// Hashes of the written parameter lists, before type resolution.
     written: Vec<u64>,
     members: FxHashMap<(Key, Name), MemberInfo>,
@@ -578,6 +585,7 @@ impl Project {
         }
         let (mut types, mut functions) = (0, 0);
         let mut generic_paths = FxHashSet::default();
+        let mut bare_variants = FxHashMap::default();
         for (file, facts) in known() {
             for item in &facts.items {
                 let namespace = namespace_of(facts, item);
@@ -598,6 +606,12 @@ impl Project {
                     }
                     ItemKind::Enum { variants, .. } => {
                         let of = self.types[types].key;
+                        if !budget.spend(variants.len()) {
+                            return;
+                        }
+                        if variants.iter().all(|variant| variant.fields.is_empty()) {
+                            bare_variants.insert(of, variants.len() as u32);
+                        }
                         for variant in variants {
                             let key = self
                                 .members
@@ -690,6 +704,14 @@ impl Project {
         let mut functions = self.functions.iter();
         let mut forwards = FxHashMap::default();
         let mut pending = Vec::new();
+        let result = |ty: &Type, arity| {
+            let Type::Named(of) = ty else { return None };
+            (of.is_enum && !of.is_outside && !of.is_variable).then(|| Witness::Result {
+                of: of.key,
+                arity,
+                bare_variants: bare_variants.get(&of.key).copied().unwrap_or_default(),
+            })
+        };
         for (file, facts) in known() {
             for item in &facts.items {
                 if !budget.spend(1) {
@@ -741,8 +763,10 @@ impl Project {
                             && of.arguments.is_empty()
                             && !callee.signature.type_parameters[index].is_integer
                         {
-                            pending
-                                .push(((callee.key, Argument::Type(index as u32)), Some(of.key)));
+                            pending.push((
+                                (callee.key, Argument::Type(index as u32)),
+                                Some(Witness::Struct(of.key)),
+                            ));
                         }
                     }
                     let signature = &callee.signature;
@@ -762,14 +786,20 @@ impl Project {
                                 .or_insert_with(Vec::new)
                                 .push(destination),
                             (Some((_, Origin::Named)), Spelled::Variable(name)) => {
-                                let of = self.callback_enum(name, file, namespace, budget);
+                                let of = self
+                                    .callback_result(name, file, namespace, budget)
+                                    .and_then(|(ty, arity)| result(ty, arity));
                                 pending.push((destination, of));
+                            }
+                            (Some((_, Origin::Nested { arity, result: ty })), _) => {
+                                let ty = self.ty(ty, file, namespace, budget);
+                                pending.push((destination, result(&ty, *arity)));
                             }
                             _ => pending.push((destination, None)),
                         }
                     }
-                    for &(position, source) in &edge.sources {
-                        if matches!(source, Origin::Named | Origin::Callback(_)) {
+                    for &(position, ref source) in &edge.sources {
+                        if !matches!(source, Origin::Direct | Origin::Parameter(_)) {
                             continue;
                         }
                         let parameter = callee.signature.parameters.get(position as usize);
@@ -790,10 +820,10 @@ impl Project {
                             (_, Type::Named(of))
                                 if !of.is_enum && !of.is_outside && of.arguments.is_empty() =>
                             {
-                                pending.push((destination, Some(of.key)));
+                                pending.push((destination, Some(Witness::Struct(of.key))));
                             }
                             (Origin::Parameter(input), Type::Parameter(_)) => forwards
-                                .entry((caller.key, Argument::Value(input)))
+                                .entry((caller.key, Argument::Value(*input)))
                                 .or_insert_with(Vec::new)
                                 .push(destination),
                             _ => {}
@@ -838,15 +868,14 @@ impl Project {
         self.arguments = arguments;
     }
 
-    /// Only a unique, zero-argument callback can witness `match F()`. Retain
-    /// the enum declaration, never its caller-specific type arguments.
-    fn callback_enum(
+    /// A bare callback name must designate a single function, not an overload set.
+    fn callback_result(
         &self,
         name: &Path,
         file: FileNumber,
         namespace: &str,
         budget: &Budget,
-    ) -> Option<Key> {
+    ) -> Option<(&Type, u32)> {
         let within = within(name, namespace);
         let lookup = |space| self.see(space, file, within, &name.name, budget);
         let unknown = self.programs.unknown(file);
@@ -860,16 +889,11 @@ impl Project {
         }
         let function = &self.functions[seen.certain(unknown)? as usize];
         let signature = &function.signature;
-        let [Type::Named(of)] = &*signature.results else {
+        let [result] = &*signature.results else {
             return None;
         };
-        (!function.is_outside
-            && signature.parameters.is_empty()
-            && signature.type_parameters.is_empty()
-            && of.is_enum
-            && !of.is_outside
-            && !of.is_variable)
-            .then_some(of.key)
+        (!function.is_outside && signature.type_parameters.is_empty())
+            .then_some((result, signature.parameters.len() as u32))
     }
 
     fn add_types(&mut self) {
@@ -967,7 +991,7 @@ impl Project {
         };
         let forwarded = |i: usize| {
             matches!(&call.arguments[i], Type::Reference(of) if matches!(**of, Type::Parameter(_)))
-                && sources.iter().any(|&(position, origin)| {
+                && sources.iter().any(|&(position, ref origin)| {
                     position as usize == i && matches!(origin, Origin::Parameter(_))
                 })
         };

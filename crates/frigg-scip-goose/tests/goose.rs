@@ -1612,6 +1612,82 @@ fn main() {
 }
 
 #[test]
+fn callback_arms_use_declared_results_of_local_and_forwarded_functions() {
+    let files = [
+        (
+            "api.goose",
+            "enum Action { Wait‹=wait›, Quit‹=quit›, Fail‹=fail› }
+enum Mode { Off, Quit‹=mode› }
+fn run<Poll, Update>() {
+    match Poll(1, 2) { Wait‹wait+?wait› => {}, Quit‹quit+?quit› => {}, Fail‹fail+?fail› => {} }
+    match Update(1, 2, 3, 4) { Quit‹quit+?quit› => {}, Fail‹fail+?fail› => {}, Wait‹wait+?wait› => {} }
+    print(Mode.Quit‹mode›);
+}
+fn relay<U>() {
+    fn idle(x: i64, y: i64) -> Action { Action.Wait‹wait› }
+    run(idle, U);
+}
+fn typed(action: Action) { match action { Wait‹wait› => {}, Quit‹quit› => {}, Fail‹fail› => {} } }
+",
+        ),
+        (
+            "main.goose",
+            "import api;
+fn update(a: i64, b: i64, c: i64, d: i64) -> Action { Action.Quit‹quit› }
+fn main() { relay(update); }
+",
+        ),
+    ];
+    check(&files);
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    let caller = texts["main.goose"].replace("Action", "Mode");
+    texts.insert("main.goose".into(), caller);
+    let changed = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(
+        before.documents["api.goose"],
+        changed.documents["api.goose"]
+    );
+    assert_eq!(changed.documents, fresh.documents);
+    assert_eq!(changed.state, fresh.state);
+}
+
+#[test]
+fn callback_arms_reject_partial_shadowed_and_conflicting_evidence() {
+    check(&[(
+        "main.goose",
+        "enum A { Stay, Quit }
+enum B { Stay, Quit }
+enum Payload { Stay { value: i64 }, Quit }
+fn poll(x: i64) -> A { A.Stay }
+fn other(x: i64) -> B { B.Stay }
+fn data(x: i64) -> Payload { Payload.Quit }
+fn partial<F>() {
+    match F(1) { Stay‹?› => {}, _ => {} }
+    match F(1) { Stay‹?› => {} }
+    match F(1) { Stay‹?› => {}, Stay‹?› => {} }
+    match F(1, 2) { Stay‹?› => {}, Quit‹?› => {} }
+    match F(1) { Stay‹?› => {}, const if same<F, i64> { Quit‹?› => {}, } }
+    { let Stay = 1; match F(1) { Stay‹?› => {}, Quit‹?› => {} } }
+}
+fn payload<F>() { match F(1) { Stay‹?› p => print(p.value‹?›), Quit‹?› => {} } }
+fn conflict<F>() { match F(1) { Stay‹?› => {}, Quit‹?› => {} } }
+fn unclear<F>() { match F(1) { Stay‹?› => {}, Quit‹?› => {} } }
+fn alias<F>() { match F(1) { Stay‹?› => {}, Quit‹?› => {} } }
+fn main() {
+    partial(poll); payload(data);
+    conflict(poll); conflict(other);
+    fn read(x: i64) -> A { A.Stay }
+    fn read(x: bool) -> B { B.Stay }
+    unclear(poll); unclear(read);
+    alias(poll); { let poll = other; alias(poll); }
+}
+",
+    )]);
+}
+
+#[test]
 fn a_call_with_an_enum_means_the_functions_for_all_variants() {
     check(&[(
         "main.goose",
