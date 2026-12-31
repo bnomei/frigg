@@ -714,7 +714,7 @@ impl Project {
                         }
                         let destination = (callee.key, position);
                         match (source, bound) {
-                            (Origin::Block, Type::Named(of))
+                            (_, Type::Named(of))
                                 if !of.is_enum && !of.is_outside && of.arguments.is_empty() =>
                             {
                                 pending.push((destination, of.key));

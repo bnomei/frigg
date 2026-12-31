@@ -1457,6 +1457,49 @@ fn main() {
 }
 
 #[test]
+fn typed_wrappers_supply_possible_owners_without_selecting_a_backend() {
+    let files = [
+        (
+            "api.goose",
+            "namespace api;
+fn show<S>(s: S&) -> bool { return s.active‹first+second+?first+?second›; }
+fn unused<S>(s: S&) -> bool { return s.active‹?›; }
+",
+        ),
+        (
+            "first.goose",
+            "namespace backend;
+import api;
+struct Session { active‹=first›: bool = false }
+fn show(s: Session&) -> bool { return api::show(s); }
+fn read(s: Session&) -> bool { return s.active‹first›; }
+",
+        ),
+        (
+            "second.goose",
+            "namespace backend;
+import api;
+struct Session { active‹=second›: bool = false }
+fn show(s: Session&) -> bool { return api::show(s); }
+fn read(s: Session&) -> bool { return s.active‹second›; }
+",
+        ),
+    ];
+    check(&files);
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    texts.insert(
+        "second.goose".into(),
+        texts["second.goose"].replace("api::show(s)", "api::unused(s)"),
+    );
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(before.documents["api.goose"], next.documents["api.goose"]);
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
 fn a_reference_to_a_field_fixes_only_the_rest_of_the_chain() {
     check(&[
         (

@@ -368,7 +368,10 @@ impl<'a> Reader<'a> {
                     Written::Reference(inner) => inner.as_ref(),
                     other => other,
                 };
-                if matches!(target, Written::Parameter(_)) && !node.has_error() {
+                if !node.has_error()
+                    && (matches!(target, Written::Parameter(_))
+                        || matches!(target, Written::Named { arguments, .. } if arguments.is_empty()))
+                {
                     inputs.insert(ty.start_byte(), parameters.len() as u32);
                 }
                 written
@@ -419,7 +422,7 @@ impl<'a> Reader<'a> {
             return (parameters, forwarded);
         };
         let can_forward = !node.has_error() && self.text(body).contains("::");
-        if parameters.is_empty() && !can_forward {
+        if parameters.is_empty() && inputs.is_empty() && !can_forward {
             return (parameters, forwarded);
         }
         let mut calls = vec![None::<Vec<Vec<Written>>>; parameters.len()];
