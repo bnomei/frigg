@@ -82,7 +82,8 @@ module.exports = grammar({
     [$.nominal_record_expr, $.nominal_record_pattern],
     [$.identifier_pattern, $.long_identifier],
     [$.list_pattern, $.list_expr],
-    // `when` is an ordinary identifier outside a legacy `when … is`.
+    // Legacy modules can export `match`; modern modules can bind `when`.
+    [$._match_start, $.identifier],
     [$.match_expr, $.identifier],
     // `{ name }` is a block, or a pattern in front of `=`.
     [
@@ -442,9 +443,16 @@ module.exports = grammar({
       prec.right(
         seq(
           $.field_name,
-          optional(seq(":", choice($.expr_body, alias("_", $.unset_record_field)))),
+          optional(seq(":", choice(
+            $.expr_body,
+            alias($._legacy_tag_arg, $.expr_body),
+            alias("_", $.unset_record_field),
+          ))),
         ),
       ),
+
+    // Without the literal in `start: At 0`, recovery can treat the rest of the file as a type.
+    _legacy_tag_arg: ($) => seq($.tag_expr, $.const),
 
     record_expr: ($) =>
       choice(
@@ -1098,6 +1106,7 @@ module.exports = grammar({
 
     identifier: ($) =>
       choice(
+        "match",
         "when",
         "then",
         token(prec(101, /\$?_*[\p{Ll}][\p{XID_Continue}]*!/)),

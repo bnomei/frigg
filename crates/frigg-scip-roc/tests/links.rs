@@ -576,7 +576,7 @@ main = \req ->
 }
 
 #[test]
-fn legacy_when_arms_keep_only_the_imported_callee_across_errors() {
+fn legacy_when_arms_keep_local_and_imported_callees_distinct_across_errors() {
     let app = r#"app "sim" packages { pf: "https://example.org/sim" } imports [Queue] provides [main] to pf
 main = \entries, choice, ready, { firstEntry, partner, firstIndex, otherIndex } ->
     if ready then
@@ -604,6 +604,27 @@ main = \entries, choice, ready, { firstEntry, partner, firstIndex, otherIndex } 
     );
     assert_eq!(arms(app, &queue.replace("[setAt]", "[]")), open);
     assert_eq!(arms(app, &format!("{queue}setAt = 0\n")), open);
+
+    // In the first arm only the head and the group survive in the error.
+    // The namesake in the second arm must still go through module lookup.
+    let mut local = app.replace(
+        "Queue.setAt entries firstIndex { firstEntry & state: C }",
+        "setAt entries (List.dropFirst choice 2) partner",
+    );
+    local.push_str("setAt = \\xs, i, value ->\n    # keep the old entries\n    xs\n");
+    assert_eq!(
+        arms(&local, queue),
+        "5: main/setAt(). ?List ?dropFirst ?partner\n6: ?B ?Queue Queue/setAt()."
+    );
+    for changed in [
+        local.replace("\\entries,", "\\setAt,"),
+        local.replace("A ->", "A setAt ->"),
+        local.replace("setAt entries (", "setAt as ("),
+        local.replace("    xs\n", "other = 0\n"),
+        format!("{local}setAt = 0\n"),
+    ] {
+        assert!(arms(&changed, queue).starts_with("5: ?setAt "), "{changed}");
+    }
 }
 
 #[test]
@@ -3188,6 +3209,25 @@ choose = \choices ->
     ] {
         assert!(arm(&changed).ends_with(" ?choose"), "{changed}");
     }
+}
+
+#[test]
+fn legacy_guarded_recursion_keeps_the_call_before_a_grouped_argument() {
+    let code = r#"interface Case exposes [step] imports []
+step = \xs, ys ->
+    next = List.first ys
+    when xs is
+        [] -> Yes
+        [v, .. as tail] if Ok v == next || v == 0 -> step tail (List.dropFirst ys 1)
+        _ -> No
+"#;
+    let recurses = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 6..=6).contains("Case/step().")
+    };
+    assert!(recurses(code));
+    assert!(!recurses(&code.replace("as tail", "as step")));
+    assert!(!recurses(&code.replace("step tail", "pass step")));
 }
 
 #[test]

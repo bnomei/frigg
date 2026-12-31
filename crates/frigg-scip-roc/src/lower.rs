@@ -1407,8 +1407,8 @@ fn legacy_lambda_head(rest: &str, allow_records: bool) -> bool {
     let mut record = false;
     (has_code(body)
         || lines
-            .next()
-            .is_some_and(|line| line.starts_with([' ', '\t']) && has_code(line)))
+            .take_while(|line| line.starts_with([' ', '\t']))
+            .any(has_code))
         && args.split(',').map(str::trim).all(|mut arg| {
             // Accept flat `{ a, b }` patterns, but not aliases or nested records.
             if allow_records
@@ -4884,9 +4884,8 @@ pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<
     .then_some(name)
 }
 
-/// A surviving `variable_expr` can head `|> (f x)` or a lost `Tag -> (f x) y`
-/// arm. The latter drops both arguments from the tree. Require the delimiters
-/// and bare arguments in the original source; only `f` is a callee.
+/// Check the original delimiters and bare arguments when recovery drops
+/// part of a grouped call in a pipeline or a `when` arm.
 pub fn legacy_grouped_callee<'t>(value: Node<'t>, source: &str) -> Option<Node<'t>> {
     let error = value.parent().filter(Node::is_error)?;
     let outer = error.parent()?;
@@ -4901,6 +4900,19 @@ pub fn legacy_grouped_callee<'t>(value: Node<'t>, source: &str) -> Option<Node<'
         return None;
     }
     let (open, close) = match outer.k() {
+        // In `if condition -> f x (g y)` the guard can absorb the arrow
+        // and leave `f x` in an error just before the grouped argument.
+        Kind::BinaryOperators if outer.parent()?.k() == Kind::Then => {
+            let before = source.get(outer.start_byte()..error.start_byte())?;
+            let after = source.get(error.end_byte()..outer.end_byte())?;
+            return (value.start_byte() == error.start_byte()
+                && before.trim_end_matches([' ', '\t']).ends_with("->")
+                && argument(source.get(value.end_byte()..error.end_byte())?)
+                && after.starts_with([' ', '\t'])
+                && after.trim_start_matches([' ', '\t']).starts_with('(')
+                && after.ends_with(')'))
+            .then_some(name);
+        }
         Kind::Parenthesized => {
             let mut parts = outer.children();
             let (open, head, arg, close) =
@@ -4944,6 +4956,28 @@ pub fn legacy_grouped_callee<'t>(value: Node<'t>, source: &str) -> Option<Node<'
                 return None;
             }
             (open, close)
+        }
+        Kind::MatchBranch if value.start_byte() == error.start_byte() => {
+            // `f x (g y) z` leaves only `f` and the group in the error,
+            // with `z` as the branch body. Never promote `f` in `pass f ...`.
+            let pattern = outer.field("pattern")?;
+            let group = error.children().nth(1)?;
+            let arg = source.get(value.end_byte()..group.start_byte())?;
+            return (outer.parent()?.part(Kind::MatchWord)?.text(source) == "when"
+                && !pattern.has_error()
+                && source
+                    .get(pattern.end_byte()..value.start_byte())?
+                    .trim_matches([' ', '\t'])
+                    == "->"
+                && group.k() == Kind::Parenthesized
+                && group.start_position().row == group.end_position().row
+                && group.end_byte() == error.end_byte()
+                && group.text(source).starts_with('(')
+                && group.text(source).ends_with(')')
+                && argument(arg)
+                && arg.ends_with([' ', '\t'])
+                && argument(source.get(error.end_byte()..outer.end_byte())?))
+            .then_some(name);
         }
         _ => return None,
     };

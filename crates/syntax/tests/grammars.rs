@@ -298,6 +298,22 @@ fn roc_that_roc_accepts_parses_without_errors() {
     }
 }
 
+#[test]
+fn roc_distinguishes_an_export_named_match_from_a_match_expression() {
+    let mut parser = Parser::new(frigg_grammar_roc::LANGUAGE.into());
+    let source = "interface Ranges exposes [match] imports []\n\
+                  match = { start: At 0, end: Before 8 }\n\
+                  read = |x| match x { On => 1, Off => 0 }\n";
+    let tree = parser.parse(source).unwrap();
+    let root = tree.root_node();
+    assert!(!root.has_error());
+    let identifiers = root
+        .descendants()
+        .filter(|node| node.kind() == "identifier" && &source[node.byte_range()] == "match");
+    assert_eq!(identifiers.count(), 2);
+    assert!(root.descendants().any(|node| node.kind() == "match_expr"));
+}
+
 /// Distinguish `for!` and `expect!` from calls, and pattern captures from interpolation.
 #[test]
 fn roc_reads_effectful_loops_and_tests_and_names_in_string_patterns() {

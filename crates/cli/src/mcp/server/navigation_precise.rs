@@ -3949,6 +3949,15 @@ fn collect_legacy_roc_calls(
                                 .child_by_field_name("expr")
                                 .is_some_and(|expr| expr.byte_range() == block.byte_range())
                     });
+            // A guarded arm can parse as `if (condition -> f) x`, with
+            // the first argument of `f` in the slot for `then`.
+            let guarded = block.parent().is_some_and(|guard| {
+                guard.kind() == "bin_op_expr"
+                    && guard.field_name() == Some("guard")
+                    && !guard.has_error()
+                    && guard.end_byte() == block.end_byte()
+                    && source[guard.start_byte()..start].trim_end().ends_with("->")
+            });
             let conditional = block.field_name() == Some("guard")
                 && block.parent().is_some_and(|node| node.kind() == "if_expr")
                 || prefix.trim().is_empty()
@@ -3965,7 +3974,7 @@ fn collect_legacy_roc_calls(
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
             });
-            if !(backpass || branch || conditional || initializer) || block.has_error() {
+            if !(backpass || branch || guarded || conditional || initializer) || block.has_error() {
                 continue;
             }
             let Some(name) = block.named_children().find(|n| n.kind() == "identifier") else {
@@ -4206,13 +4215,16 @@ fn collect_legacy_roc_calls(
             continue;
         }
         // In `finish (build x y)`, the recovered inner call also proves that
-        // the expression at the start of the line has an argument.
+        // the expression at the start of the line has an argument. After
+        // `then`, a closed group suffices even if its inner call was lost.
         let head = arg.named_children().next();
         let nested = head.is_some_and(|node| {
             node.kind() == "parenthesized_expr"
-                && node.named_children().next().is_some_and(|error| {
+                && (node.named_children().next().is_some_and(|error| {
                     frigg_scip_roc::legacy_parenthesized_callee(error, source).is_some()
-                })
+                }) || before.split_whitespace().next_back() == Some("then")
+                    && node.start_position().row == node.end_position().row
+                    && source[node.byte_range()].ends_with(')'))
         });
         if space.contains('\n') {
             if arg.start_position().column > value.start_position().column {

@@ -9056,6 +9056,14 @@ prepare = \items -> items
 combine = \a, b -> (a, b)
 finish = \table, a, b, i, j -> table
 pass = \x -> List.map prepare (prepare x)
+resume = \xs, ys ->
+    if List.first xs == Ok '^' then
+        combine (List.dropFirst xs 1) ys
+    else
+        when List.first xs is
+            Ok c if c == '.' ->
+                combine xs ys
+            _ -> combine
 "#;
     with_indexed_files(&[("Compare.roc", source)], |server| {
         let outgoing = |line| {
@@ -9088,6 +9096,13 @@ pass = \x -> List.map prepare (prepare x)
             ]
         );
         assert_eq!(outgoing(9), [(Some(9), Some(32), json!("prepare"))]);
+        assert_eq!(
+            outgoing(10),
+            [
+                (Some(12), Some(9), json!("combine")),
+                (Some(16), Some(17), json!("combine")),
+            ]
+        );
     });
 }
 
