@@ -344,16 +344,25 @@ impl<'a, L: Language> Writer<'a, L> {
 
     /// Annotate a possible binding without adding a navigable reference.
     pub fn open_candidate(&mut self, at: usize, target: impl Into<Target>) {
+        self.mark_target(at, target.into(), crate::open_candidate_symbol);
+    }
+
+    /// A mutable store can hide calls through other names, even in a complete index.
+    pub fn escape(&mut self, at: usize, target: impl Into<Target>) {
+        self.mark_target(at, target.into(), crate::escape_symbol);
+    }
+
+    fn mark_target(&mut self, at: usize, target: Target, marker: fn(&str, &str) -> String) {
         if !self.is_certain() {
             return;
         }
-        let target = match target.into() {
+        let target = match target {
             Target::Symbol(key) => self.symbols.text(key),
             // Match the file-qualified ID used by the reader. Local numbers repeat across files.
             Target::Local(number) => Some(format!("local {}:local {number}", self.out.path)),
         };
         if let Some(target) = target
-            && let Some(symbol) = self.push(crate::open_candidate_symbol(L::NAME, &target))
+            && let Some(symbol) = self.push(marker(L::NAME, &target))
         {
             self.add(at..at, symbol, false);
         }

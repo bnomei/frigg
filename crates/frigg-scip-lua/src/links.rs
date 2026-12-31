@@ -31,6 +31,7 @@ written! {
         Key(Key),
         Dispatch(Key),
         PossibleDispatch(Key),
+        EscapedFunction(u32),
         Outside,
         Open,
         OpenAs(Box<str>),
@@ -242,6 +243,9 @@ impl Linker<'_> {
         }
         for (id, set) in (0..).zip(&facts.sets) {
             if set.name == NONE {
+                if set.kind == SetKind::Computed {
+                    self.escaped_function(set.value);
+                }
                 continue;
             }
             let (meaning, is_definition) = self.eval.set_meaning(id);
@@ -291,7 +295,21 @@ impl Linker<'_> {
         }
     }
 
-    /// Module strings, calls through imports, and callable factory results.
+    /// A computed store can expose a local function under an unrelated name.
+    /// Keep its lexical read, but don't claim to know where it will be called.
+    fn escaped_function(&mut self, value: ExprId) {
+        let facts = self.eval.facts;
+        if let Expr::Local(local) = facts.exprs[value as usize]
+            && !facts.locals[local as usize].is_reassigned
+            && facts.assigned_function(local).is_some()
+        {
+            self.out
+                .spots
+                .push((Spot::Expr(value), Link::EscapedFunction(local)));
+        }
+    }
+
+    /// Module strings, calls through imports, registrations and callable factory results.
     fn modules(&mut self, id: ExprId, call: crate::facts::Call) {
         let project = self.eval.project;
         let facts = self.eval.facts;
@@ -302,6 +320,19 @@ impl Linker<'_> {
         let arguments = &facts.values[call.arguments.range()];
         let callee = self.eval.eval(call.callee);
         let Some(library) = known(callee) else {
+            // One possible registration is enough to rule out complete coverage.
+            if !project.stored_parameters.is_empty() && !callee.is_empty() {
+                let first = u32::from(call.is_method);
+                for (position, &argument) in (first..).zip(arguments) {
+                    if callee
+                        .list()
+                        .iter()
+                        .any(|&function| project.stored_parameters.contains(&(function, position)))
+                    {
+                        self.escaped_function(argument);
+                    }
+                }
+            }
             if project.world.is_complete
                 && let Some(value) = callee.single()
                 && let Some(key) = factory_call(project, self.eval.id, call.callee, value)
@@ -690,6 +721,7 @@ pub(crate) fn write(
             }
         }
     }
+    let local_target = |id| shared[id as usize].map_or(To::Local(id), To::Symbol);
     for (span, id, is_definition) in &places.locals {
         let local = facts.locals[*id as usize];
         if local.kind == LocalKind::Receiver {
@@ -697,7 +729,7 @@ pub(crate) fn write(
             out.outside(range(*span));
             continue;
         }
-        let target = shared[*id as usize].map_or(To::Local(*id), To::Symbol);
+        let target = local_target(*id);
         if !is_definition {
             out.refer(range(*span), target);
             continue;
@@ -759,6 +791,7 @@ pub(crate) fn write(
                     out.open_candidate(at.start, *key);
                     out.open_as(at, "__call");
                 }
+                Link::EscapedFunction(id) => out.escape(range(span).start, local_target(*id)),
                 Link::Outside => out.outside(range(span)),
                 Link::Open => out.open(range(span)),
                 Link::OpenAs(name) => out.open_as(range(span), name),

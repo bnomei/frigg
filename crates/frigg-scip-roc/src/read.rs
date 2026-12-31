@@ -155,8 +155,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     broken: Vec<(u32, u32)>,
     /// Bare value spans keyed by the surviving `then` or assignment body.
     pub legacy_calls: FxHashMap<usize, Vec<At>>,
-    /// Variable nodes already resolved as part of a split legacy lambda.
-    pub legacy_locals: FxHashSet<usize>,
+    /// Variable spans already handled in a split legacy lambda. Some have no node.
+    pub legacy_locals: FxHashSet<At>,
     /// Symbol by declaration byte offset.
     pub idents: FxHashMap<u32, Id>,
     pub local_types: FxHashMap<u32, LocalType>,
@@ -286,19 +286,19 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 let Some(local) = crate::lower::split_lambda(self.text, nodes, self.budget) else {
                     continue;
                 };
-                // These nodes look like file-level uses. Bind only the proven
-                // sites, without exposing either name to another declaration.
-                for (name, kind, uses) in [
-                    (local.function, SymbolKind::Function, local.fields),
-                    (local.parameter, SymbolKind::Parameter, local.arguments),
-                ] {
+                // Bind only the proven sites. A missing or ambiguous name must
+                // not fall through to a file-level value of the same spelling.
+                let mut ids = FxHashMap::default();
+                for (site, kind) in local.bindings {
                     let id = Id::Local(self.symbol());
-                    self.define_at(at(name), id, kind, None);
-                    self.legacy_locals.insert(name.id());
-                    for site in uses {
-                        self.say(at(site), Mention::Refer(id));
-                        self.legacy_locals.insert(site.id());
-                    }
+                    self.define_at(site, id, kind, None);
+                    self.legacy_locals.insert(site);
+                    ids.insert(&self.text[crate::range(site)], id);
+                }
+                for site in local.uses {
+                    let id = ids.get(&self.text[crate::range(site)]).copied();
+                    self.say(site, id.map_or(Mention::Open, Mention::Refer));
+                    self.legacy_locals.insert(site);
                 }
             }
         }

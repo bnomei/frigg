@@ -4956,6 +4956,8 @@ fn report() {
     for item in move items { consume(move item) }
 }
 fn retry() { send() catch { net.Error { kind: .UnknownCa, .. } => return } }
+@budget(max_steps: 60000000)
+fn unpack() { }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5022,6 +5024,8 @@ fn retry() { send() catch { net.Error { kind: .UnknownCa, .. } => return } }
             ("move items", "move"),
             ("move item)", "move"),
             ("UnknownCa", "UnknownCa"),
+            ("@budget", "budget"),
+            ("budget", "budget"),
         ] {
             let quoted = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
@@ -5633,6 +5637,42 @@ end
                 (path, 7, Some(7)),
             ]
         );
+    });
+}
+
+#[test]
+fn lua_dynamic_registration_does_not_prove_a_function_has_no_callers() {
+    let source = "local function run() end
+local function unused() end
+local plugin = class(require 'base')
+function plugin:init()
+  self:register('start', run, unused)
+  self.handlers.start()
+end
+";
+    let base =
+        "local M = {}\nfunction M:register(key, f, other) self.handlers[key] = f end\nreturn M";
+    let large = "-".repeat(crate::settings::DEFAULT_MAX_FILE_BYTES + 1);
+    let files = [
+        ("main.lua", source),
+        ("base.lua", base),
+        ("large.lua", large.as_str()),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, complete) in [(1, false), (2, true)] {
+            let calls = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some("main.lua".into()),
+                    line: Some(line),
+                    column: Some(16),
+                    ..Default::default()
+                })))
+                .expect("local function callers")
+                .0;
+            assert!(calls.matches.is_empty());
+            assert_eq!(calls.completeness.complete, complete);
+        }
     });
 }
 
@@ -9936,6 +9976,46 @@ fn kotlin_trailing_lambda_calls_exclude_imports_and_function_values() {
             .0;
         assert_eq!(calls.matches.len(), 1);
         assert_eq!(calls.matches[0].call_line, Some(4));
+    });
+}
+
+#[test]
+fn kotlin_unresolved_calls_do_not_turn_boolean_properties_into_functions() {
+    let path = "src/main/kotlin/App.kt";
+    let source = "package demo
+import vendor.Foreign
+class Application : Foreign() {
+    companion object {
+        var debugFlag: Boolean = false
+        val onReady: (Boolean) -> Unit = {}
+    }
+    override fun setup() {
+        getScope().configure {
+            debugFlag(true)
+            onReady(true)
+        }
+        debugFlag = false
+    }
+}
+fun read() = Application.debugFlag
+";
+    with_indexed_files(&[(path, source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        for (line, expected) in [(5, vec![13, 16]), (6, vec![11])] {
+            let references = runtime
+                .block_on(server.find_references(Parameters(FindReferencesParams {
+                    path: Some(path.into()),
+                    line: Some(line),
+                    column: Some(13),
+                    include_definition: Some(false),
+                    ..Default::default()
+                })))
+                .expect("property references")
+                .0;
+            let mut lines: Vec<_> = references.matches.iter().map(|row| row.line).collect();
+            lines.sort_unstable();
+            assert_eq!(lines, expected);
+        }
     });
 }
 

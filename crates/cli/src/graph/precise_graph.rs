@@ -612,12 +612,19 @@ impl SymbolGraph {
         repository_id: &str,
         target: &PreciseSymbolRecord,
     ) -> Option<usize> {
-        // Only the parameter in scope at the contract can have missing reads.
-        // Using the spelling would also mark unrelated locals and later shadows.
-        if let Some(path) = local_symbol_file(&target.symbol)
-            && SymbolLanguage::Rattle.matches_path(Path::new(path))
-        {
-            let marker = frigg_scip::open_candidate_symbol("rattle", &target.symbol);
+        // A proof parameter or dynamically registered function can have hidden uses.
+        // The marker belongs to the exact binding, not to its namesakes or shadows.
+        if let Some(path) = local_symbol_file(&target.symbol) {
+            let language = SymbolLanguage::from_path(Path::new(path))?;
+            let marker = match language {
+                SymbolLanguage::Rattle => {
+                    frigg_scip::open_candidate_symbol(language.as_str(), &target.symbol)
+                }
+                SymbolLanguage::Lua | SymbolLanguage::TypeScript => {
+                    frigg_scip::escape_symbol(language.as_str(), &target.symbol)
+                }
+                _ => return None,
+            };
             let part = self.part_with_symbol(repository_id, &marker)?;
             return Some(part.positions_of(&marker).len());
         }
@@ -648,10 +655,13 @@ impl SymbolGraph {
                 })
                 .count()
         };
-        Some(
-            count(resolver.open_symbol(name))
-                + outside.map_or(0, |r| count(r.outside_symbol(name))),
-        )
+        let mut open = count(resolver.open_symbol(name))
+            + outside.map_or(0, |r| count(r.outside_symbol(name)));
+        // Exported callbacks have a shared key. Guess markers already accompany an open name.
+        if matches!(resolver.name(), "lua" | "typescript") && target.kind == "function" {
+            open += count(frigg_scip::escape_symbol(resolver.name(), &target.symbol));
+        }
+        Some(open)
     }
 
     /// Implementation-only markers belong to an exact target, possibly in another file.

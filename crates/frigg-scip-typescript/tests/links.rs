@@ -528,6 +528,171 @@ export function link() {
 }
 
 #[test]
+fn calls_through_a_factory_result_keep_the_alias_and_only_the_returned_function() {
+    links(&[
+        (
+            "factory.ts",
+            "\
+export function createConverter() {
+  function convert() { return 1; } // convert = createConverter().convert().
+  return convert; // convert = createConverter().convert().
+}
+export function other(): () => number { function convert() { return 2; } return convert; }
+export function choose(flag: boolean) {
+  function convert() {}
+  function rival() {}
+  if (flag) return rival;
+  return convert;
+}
+export function maybe(flag: boolean) { function convert() {} if (flag) return convert; }
+export function changed() { function convert() {} convert = () => {}; return convert; }
+export function replaced() { function convert() {} return convert; }
+replaced = () => () => {};
+",
+        ),
+        (
+            "caller.ts",
+            "\
+import { createConverter as make, other, choose, maybe, changed, replaced } from './factory';
+export function run() {
+  let convert = make(); // convert = local 0, make = createConverter().
+  void convert; // convert = local 0
+  [1].forEach(() => convert()); // convert = local 0 & createConverter().convert().
+  [2].forEach(() => convert()); // convert = local 0 & createConverter().convert().
+  {
+    const convert = other();
+    convert(); // convert = local 1 & other().convert().
+  }
+  let reset = make();
+  reset = () => 3;
+  reset(); // reset = local 2
+  const uncertain = choose(true);
+  uncertain(); // uncertain = local 3
+  const overwritten = changed();
+  overwritten(); // overwritten = local 4
+  const swapped = replaced();
+  swapped(); // swapped = local 5
+  const optional = maybe(true);
+  optional(); // optional = local 6
+  const renamed = make();
+  renamed(); // renamed = local 7 & createConverter().convert().
+}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn storing_a_factory_result_marks_only_the_escaped_callback_not_the_readers() {
+    let path = "cache.ts";
+    let source = "\
+const key = Symbol();
+type Cache = { [key]: () => number };
+export function prepare(store: Cache) {
+  store[key] ??= createCache();
+}
+function createCache(): Cache[typeof key] {
+  return createConverter();
+  function createConverter() {
+    function convert() { return 1; }
+    return convert;
+  }
+}
+function first(store: Cache) {
+  let convert = store[key];
+  convert(); convert();
+}
+function second(store: Cache) {
+  let convert = store[key];
+  convert(); convert();
+}
+";
+    let run = check::run(&TypeScript, &texts(&[(path, source)]), None);
+    assert_eq!(run.summary.unfinished, 0);
+    let doc = &run.documents[path];
+    let origin = said(&run, path, 8, 13);
+    let symbol = origin.first().expect("returned function");
+    assert!(symbol.starts_with("local "));
+    let marker = frigg_scip::escape_symbol(TypeScript::NAME, &format!("local {path}:{symbol}"));
+    let open = doc.occurrences.iter().filter_map(|o| {
+        let s = &doc.symbols[o.symbol as usize];
+        let p = o.place;
+        s.starts_with(OPEN_PREFIX)
+            .then_some((p.start_line, p.start_column, p.end_column, s))
+    });
+    assert_eq!(open.collect::<Vec<_>>(), [(3, 17, 17, &marker)]);
+    assert_eq!(
+        said(&run, path, 3, 17),
+        BTreeSet::from(["createCache().".into()])
+    );
+    assert_eq!(said(&run, path, 6, 9), said(&run, path, 7, 11));
+    assert_eq!(said(&run, path, 9, 11), origin);
+    assert_ne!(said(&run, path, 13, 6), said(&run, path, 17, 6));
+    for line in [13, 17] {
+        let alias = said(&run, path, line, 6);
+        assert_ne!(alias, origin);
+        for column in [2, 13] {
+            assert_eq!(said(&run, path, line + 1, column), alias);
+        }
+    }
+}
+
+#[test]
+fn stored_callbacks_require_a_stable_origin_and_a_property_write() {
+    let path = "control.ts";
+    let source = "\
+export function make() { function convert() {} return convert; }
+function cache(flag: boolean) {
+  if (flag) return () => {};
+  return nested();
+  function nested() { function convert() {} return convert; }
+}
+function changed() { function convert() {} convert = () => {}; return convert; }
+function prepare(store: any) {
+  const alias = make();
+  alias();
+  store.key = cache(true);
+  store.key ??= changed();
+  store.key += make();
+}
+function shadow(store: any, make: typeof changed) { store.key ??= make(); }
+";
+    let run = check::run(&TypeScript, &texts(&[(path, source)]), None);
+    assert_eq!(run.summary.unfinished, 0);
+    let doc = &run.documents[path];
+    assert!(
+        !doc.occurrences
+            .iter()
+            .any(|o| !o.is_definition && o.place.start_column == o.place.end_column)
+    );
+    let mut direct = said(&run, path, 8, 8);
+    direct.insert("make().convert().".into());
+    assert_eq!(said(&run, path, 9, 2), direct);
+
+    // A plain assignment instead of arithmetic stores the returned function.
+    let source = source.replace("store.key += make()", "store.key = make()");
+    let edited = check::run(&TypeScript, &texts(&[(path, &source)]), Some(&run));
+    assert_eq!(edited.summary.unfinished, 0);
+    let doc = &edited.documents[path];
+    let callback = doc
+        .symbols
+        .iter()
+        .find(|s| s.ends_with("/make().convert()."))
+        .expect("project callback");
+    let marker = frigg_scip::escape_symbol(TypeScript::NAME, callback);
+    let sites = doc.occurrences.iter().filter_map(|o| {
+        let p = o.place;
+        (doc.symbols[o.symbol as usize] == marker).then_some((
+            p.start_line,
+            p.start_column,
+            p.end_column,
+        ))
+    });
+    assert_eq!(sites.collect::<Vec<_>>(), [(12, 14, 14)]);
+    assert_eq!(said(&edited, path, 9, 2), direct);
+}
+
+#[test]
 fn alias_calls_do_not_follow_writes_shadowed_names_or_matching_signatures() {
     links(&[
         (

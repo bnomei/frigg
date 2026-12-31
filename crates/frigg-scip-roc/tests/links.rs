@@ -814,6 +814,62 @@ bytes = 0
 }
 
 #[test]
+fn legacy_continuations_capture_only_their_own_split_binding() {
+    let explicit = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [start] to pf
+start = combine a b
+combine = \dest, input ->
+    left = Encode.bytes input
+    Task.await (Read.file dest) \right ->
+        Write.file dest (List.concat left right)
+
+outside = (left, right)
+left = 0
+right = 1
+"#;
+    let sugar = explicit.replace(
+        "Task.await (Read.file dest) \\right ->\n        Write",
+        "right <- Read.file dest |> Task.await\n    Write",
+    );
+    let run = resolve(&[("main.roc", explicit), ("main.sweet.roc", &sugar)]);
+    for (path, module, parameter) in [
+        ("main.roc", "main", 33),
+        ("main.sweet.roc", "main.sweet", 4),
+    ] {
+        assert_eq!(names(&run, path, 2..=2), format!("2: {module}/combine."));
+        assert!(names(&run, path, 6..=6).ends_with(&format!(" 4:4 5:{parameter}")));
+        assert!(!names(&run, path, 4..=5).contains(module));
+    }
+    assert_eq!(
+        names(&run, "main.sweet.roc", 8..),
+        "8: main.sweet/left. main.sweet/right."
+    );
+
+    let missing = sugar.replace("    left =", "    other =");
+    let run = resolve(&[("main.roc", &missing)]);
+    assert!(names(&run, "main.roc", 6..=6).ends_with(" ?left 5:4"));
+
+    for changed in [
+        explicit.replace("\\dest, input", "\\left, input"),
+        explicit.replace("\\right ->", "\\left ->"),
+        explicit.replace("        Write", "    Write"),
+        sugar.replace("right <-", "left <-"),
+        sugar.replace("    right <-", "  right <-"),
+        sugar.replace("    Write", "        Write"),
+    ] {
+        let run = resolve(&[("main.roc", &changed)]);
+        assert!(names(&run, "main.roc", 6..=6).ends_with(" ?left ?right"));
+    }
+    for other in ["obj.left", "Other.left", "\"left\"", "(\\left -> left)"] {
+        let changed = sugar.replace("concat left", &format!("concat {other}"));
+        let run = resolve(&[("main.roc", &changed)]);
+        assert!(!names(&run, "main.roc", 6..=6).contains(" 4:4"));
+    }
+    let comment = sugar.replace("Write.file dest", "# skipped");
+    let run = resolve(&[("main.roc", &comment)]);
+    assert!(names(&run, "main.roc", 6..=6).is_empty());
+}
+
+#[test]
 fn legacy_then_arguments_use_their_own_when_branch() {
     let code = r#"view =
     when elem.op is

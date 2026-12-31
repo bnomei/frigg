@@ -277,7 +277,11 @@ impl Resolver<'_, '_, '_, '_> {
                 Mention::Value(expr) | Mention::Receiver(expr) => {
                     self.value(span, at(self, expr), false)
                 }
-                Mention::Callee { expr, on_call } => {
+                Mention::Callee {
+                    expr,
+                    on_call,
+                    is_stored,
+                } => {
                     let callee = at(self, expr);
                     let alias =
                         self.called_property(callee, on_call)
@@ -333,9 +337,17 @@ impl Resolver<'_, '_, '_, '_> {
                         if !method {
                             self.out.open_as(span, &self.text[key.range()]);
                         }
-                    } else if let Some(origin) = self.imported_alias(callee, mention.module) {
+                    } else if let Some(origin) = self.alias_origin(callee, mention.module) {
                         // `value` already linked the call to its distinct local binding.
                         self.decls(span, &[origin]);
+                    } else if is_stored
+                        && let Some(origin) = self.stored_callback(callee)
+                        && let Some(target) = self.target(origin)
+                        && !self.checker.is_cut()
+                    {
+                        // Only the factory is called here. The mutable slot can hide
+                        // users of its result, but a later read cannot identify it.
+                        self.out.escape(span.start, target);
                     }
                 }
                 Mention::Constructed(class) => self.constructor(span, at(self, class)),
@@ -988,10 +1000,14 @@ impl Resolver<'_, '_, '_, '_> {
             .then_some(local.to(decl.value))
     }
 
-    /// One hop from `let alias = imported` to a unique project implementation.
+    /// One hop from `let alias = imported` or `let alias = make()` to an implementation.
     /// Resolve the initializer's binding, not its spelling in the call's scope.
-    fn imported_alias(&mut self, callee: At, module: u32) -> Option<At> {
+    fn alias_origin(&mut self, callee: At, module: u32) -> Option<At> {
         let value = self.direct_initializer(callee)?;
+        if let Expr::Call { .. } = self.checker.expr_node(value) {
+            let make = self.single_callee(value)?;
+            return self.factory_callback(make);
+        }
         let Expr::Name { binding, .. } = self.checker.expr_node(value) else {
             return None;
         };
@@ -1009,6 +1025,43 @@ impl Resolver<'_, '_, '_, '_> {
         let origin = self.single_name(value)?;
         (!self.checker.is_library(origin) && self.checker.decl(origin).is_stable_function())
             .then_some(origin)
+    }
+
+    fn factory_callback(&self, make: At) -> Option<At> {
+        let factory = self.checker.decl(make);
+        // Another unit may have reassigned the factory after it was lowered.
+        if !factory.is_stable_function() || !factory.has(flags::RETURNS_CALLBACK) {
+            return None;
+        }
+        let [result] = *factory.results else {
+            return None;
+        };
+        let origin = self.named_local(make.to(result))?;
+        self.checker
+            .decl(origin)
+            .has(flags::RETURNED_FUNCTION)
+            .then_some(origin)
+    }
+
+    /// For escape coverage only, also follow one `return nested()` through a
+    /// wrapper that owns the nested factory. A shared return type is not enough.
+    fn stored_callback(&mut self, callee: At) -> Option<At> {
+        let make = self.single_name(callee)?;
+        if let Some(origin) = self.factory_callback(make) {
+            return Some(origin);
+        }
+        let wrapper = self.checker.decl(make);
+        if !wrapper.is_stable_function() || wrapper.has(flags::ASYNC | flags::ENDS) {
+            return None;
+        }
+        let [result] = *wrapper.results else {
+            return None;
+        };
+        let nested = self.single_callee(make.to(result))?;
+        if self.checker.parent(nested) != Some(make) {
+            return None;
+        }
+        self.factory_callback(nested)
     }
 
     /// `make().f()`, `r.f()`, `r.inner.f()` and `const { f: run } = make(); run()`.

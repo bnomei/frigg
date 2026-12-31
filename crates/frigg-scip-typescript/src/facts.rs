@@ -205,7 +205,7 @@ impl<'u> Pruner<'u> {
                 let parameter = &self.unit.decls[*parameter as usize];
                 parameter.has(flags::UNTYPED)
             });
-        // A return annotation tells callers the property type but not which callback it holds.
+        // A return type cannot identify the callback returned directly or in a property.
         let omit_results = is_typed && !decl.has(flags::RETURNS_CALLBACK);
         let results = |all: &'u [u32]| if omit_results { &[][..] } else { all };
         Decl {

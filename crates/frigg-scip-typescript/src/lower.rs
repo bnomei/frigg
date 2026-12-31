@@ -730,6 +730,22 @@ impl<'a> Lowerer<'a> {
         // Only these local values can be named by calls in a different file. Check
         // after binding so a shadowed or conflicting name cannot supply the target.
         for index in 1..self.unit.decls.len() {
+            // `return convert` can expose the function itself, without an object
+            // property. Keep its identity even if the factory has a return type.
+            let factory = &self.unit.decls[index];
+            if !has_eval
+                && factory.is_stable_function()
+                && !factory.has(flags::ASYNC | flags::ENDS)
+                && let [result] = *factory.results
+                && let Expr::Name { binding, .. } = self.unit.exprs[result as usize]
+                && let callback = &self.unit.decls[binding.local as usize]
+                && callback.parent == index as u32
+                && callback.is_stable_function()
+            {
+                self.decl(binding.local).flags |= flags::RETURNED_FUNCTION;
+                self.decl(index as u32).flags |= flags::RETURNS_CALLBACK;
+                continue;
+            }
             let property = &self.unit.decls[index];
             if property.has(flags::BINDING_PROPERTY)
                 && self.unit.decls[property.parent as usize].has(flags::RETURNED)
@@ -4192,6 +4208,7 @@ impl<'a> Lowerer<'a> {
             Mention::Callee {
                 expr: number,
                 on_call,
+                is_stored: false,
             }
         } else if parent == Some(Kind::Member)
             && node.parent().is_some_and(|member| {
@@ -4296,11 +4313,23 @@ impl<'a> Lowerer<'a> {
         }
         let callee = if self.k(function) == Kind::Identifier {
             let name = self.name(self.text(function));
+            // Only direct writes that preserve the RHS can store the function.
+            // Assignment context alone also reaches e.g. `cache[k] += make()`.
+            let is_stored = matches!(self.unit.contexts[context as usize], Context::Target(place)
+                if matches!(self.unit.exprs[place as usize], Expr::Element { .. } | Expr::Member { .. }))
+                && node.parent().is_some_and(|parent| match self.k(parent) {
+                    Kind::Assignment => true,
+                    Kind::AugmentedAssignment => parent
+                        .child_by_field_name("operator")
+                        .is_some_and(|op| matches!(self.text(op), "??=" | "||=" | "&&=")),
+                    _ => false,
+                });
             self.mention(
                 span_of(function),
                 Mention::Callee {
                     expr: name,
                     on_call: false,
+                    is_stored,
                 },
             );
             name

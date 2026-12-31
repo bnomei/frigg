@@ -61,7 +61,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 self.inner(node, ty);
             }
             Kind::Const => self.literal(node, ty),
-            Kind::Variable if self.legacy_locals.contains(&node.id()) => {}
+            Kind::Variable if self.legacy_locals.contains(&at(node)) => {}
             Kind::Variable => self.value(node, ty),
             Kind::TagValue => {
                 let values = self.piped.remove(&node.id()).into_iter().collect();

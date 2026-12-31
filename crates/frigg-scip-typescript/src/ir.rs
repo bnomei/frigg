@@ -240,7 +240,7 @@ pub(crate) mod flags {
     pub(crate) const ENDS: u32 = 1 << 24;
     /// Fresh returned literal, or local call result used only in its returned property.
     pub(crate) const RETURNED: u32 = 1 << 25;
-    /// A const arrow or receiver-independent function declaration in a returned property.
+    /// A stable function returned by name, directly or in a property.
     pub(crate) const RETURNED_FUNCTION: u32 = 1 << 26;
     /// Local untyped `const` or `let` initialized directly by a call (including
     /// patterns) or a bare name. Consumers must also rule out reassignment.
@@ -249,7 +249,7 @@ pub(crate) mod flags {
     pub(crate) const RETURNED_WRAPPER: u32 = 1 << 28;
     /// A returned binding picked directly from another call, without a default.
     pub(crate) const RETURNED_PICK: u32 = 1 << 29;
-    /// A single literal result needs its value provenance despite a return annotation.
+    /// A single result needs its callback provenance even with a return annotation.
     pub(crate) const RETURNS_CALLBACK: u32 = 1 << 30;
     /// Depends on a dynamic receiver or a writable script-global binding.
     pub(crate) const DYNAMIC_FUNCTION: u32 = 1 << 31;
@@ -729,6 +729,8 @@ pub(crate) enum Mention {
         expr: u32,
         /// Only `make().name()`, not `(saved = make()).name()` which lowers to the same value.
         on_call: bool,
+        /// The result of `name()` is assigned to a property or indexed slot.
+        is_stored: bool,
     },
     /// `new` can reference both the class and its constructor.
     Constructed(u32),

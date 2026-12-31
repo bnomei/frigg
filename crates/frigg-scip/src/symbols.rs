@@ -103,6 +103,14 @@ pub fn open_candidate_symbol(language: &str, target: &str) -> String {
     format!("{OPEN_PREFIX}{language} guess {:016x}.", Name::of(target).0)
 }
 
+/// A stored callback can have hidden users. The store itself is not a possible call.
+pub fn escape_symbol(language: &str, target: &str) -> String {
+    format!(
+        "{OPEN_PREFIX}{language} escape {:016x}.",
+        Name::of(target).0
+    )
+}
+
 /// Marks a name as external without implying that equal spellings share a target.
 pub fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
     undeclared_symbol(OUTSIDE_PREFIX, language, name)

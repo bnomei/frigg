@@ -429,6 +429,46 @@ fn args() {}
 
 // --- Overloads ---
 
+/// A package may import `slot_pool`'s global `take`, but it cannot join `http::take`.
+#[test]
+fn a_hidden_overload_does_not_block_an_array_to_slice_conversion() {
+    check(&[
+        (
+            "main.goose",
+            "import client;
+import tls from \"github.com/someone/tls@v1\";
+fn take(s: http::Session&, buf: u8[:]) {}
+fn main() {
+    var s = http::Session {};
+    var buf: u8[4] = [0; 4];
+    take‹?›(s, buf);
+}
+",
+        ),
+        (
+            "client.goose",
+            "namespace http;
+struct Session {}
+struct Client { session: Session }
+fn take‹=read›(s: Session&, buf: u8[:]) {}
+fn take(w: Client&, buf: u8[:]) {}
+fn take(w: Client&, buf: u8[4]) {}
+fn exchange(s: Session&, w: Client&) {
+    var buf: u8[4] = [0; 4];
+    take‹read›(s, buf);
+    take‹read›(w.session, buf);
+    take‹read›(w.session, buf[..2]);
+    take‹?›(w, buf); // The competing fixed length is not tracked.
+}
+fn ring() {
+    fn take‹=local›(c: i64, id: i64, data: const u8[:], n: i64) {}
+    take‹local›(1, 2, \"\", 0);
+}
+",
+        ),
+    ]);
+}
+
 #[test]
 fn overloads_are_chosen_by_the_types_of_the_arguments() {
     check(&[(

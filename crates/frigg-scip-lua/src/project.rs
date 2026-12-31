@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::eval::Eval;
-use crate::facts::{Expr, Facts, FunctionId, GLOBALS, List, NONE, Name, Type, TypeId};
+use crate::facts::{Expr, Facts, FunctionId, GLOBALS, List, NONE, Name, SetKind, Type, TypeId};
 use crate::keys::Keys;
 use crate::library::{self, Known};
 use crate::modules::Modules;
@@ -95,6 +95,8 @@ pub struct Project {
     pub(crate) classes: FxHashMap<Name, Only<u32>>,
     /// Parameter lists in the declaring class file, keyed by class and field name.
     pub(crate) field_parameters: FxHashMap<(Name, Name), Only<List>>,
+    /// Function inputs stored as values under computed keys, including `self` in positions.
+    pub(crate) stored_parameters: FxHashSet<(Val, u32)>,
     /// Multiple alias declarations prevent a unique resolution.
     pub(crate) aliases: FxHashMap<Name, Vec<(u32, TypeId)>>,
     pub(crate) globals: FxHashMap<Name, Setters>,
@@ -313,6 +315,7 @@ impl Project {
             merges,
             classes: FxHashMap::default(),
             field_parameters: FxHashMap::default(),
+            stored_parameters: FxHashSet::default(),
             aliases: FxHashMap::default(),
             globals: FxHashMap::default(),
             is_known: files
@@ -340,6 +343,13 @@ impl Project {
             for set in &facts.sets {
                 if set.name != NONE {
                     self.declared[set.name as usize] = true;
+                } else if set.kind == SetKind::Computed
+                    && let Expr::Local(local) = facts.exprs[set.value as usize]
+                    && !facts.locals[local as usize].is_reassigned
+                    && let Some((function, position)) = file.parameters[local as usize]
+                {
+                    self.stored_parameters
+                        .insert((Val::function(id, function), position));
                 }
                 if set.table == GLOBALS && set.name != NONE {
                     let mut setters = match facts.has_environment || facts.is_old_module {

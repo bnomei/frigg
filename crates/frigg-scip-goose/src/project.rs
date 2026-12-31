@@ -908,6 +908,12 @@ impl Project {
                     *left &= !found;
                 }
             }
+            // Once every program has a match, even indirectly imported overloads
+            // in lower-priority namespaces are hidden.
+            let matched = left.iter().map(|word| word.count_zeros() as usize);
+            if found.len() > before && matched.sum::<usize>() == programs.len() {
+                break;
+            }
         }
         if !budget.spend(
             found

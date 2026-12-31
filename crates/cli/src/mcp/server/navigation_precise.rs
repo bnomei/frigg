@@ -1228,6 +1228,11 @@ impl FriggMcpServer {
                                 && part.byte_range().contains(&offset)
                         });
                     }
+                    // An unlinked compiler directive has no declaration. Its arguments
+                    // can still reference symbols and must be checked independently.
+                    if language == SymbolLanguage::Blood && node.kind() == "attribute" {
+                        return !source.as_bytes()[node.start_byte()..offset].contains(&b'(');
+                    }
                     // Expression keywords aren't references to the enclosing function.
                     // Headers, punctuation and named identifiers keep their own targets.
                     if language == SymbolLanguage::Blood && !node.is_named() {
@@ -3905,6 +3910,41 @@ impl FriggMcpServer {
         }
         let mut sources = OccurrenceSources::default();
         let mut places = graph.open_places_near(repository_id, target);
+        // An unknown Kotlin receiver may supply a method with the same name as a
+        // scalar property. Only filter guesses, never resolved `invoke` calls.
+        let scalar = !places.is_empty()
+            && resolver.name() == "jvm"
+            && target.kind == "property"
+            && graph
+                .precise_definition_occurrence_for_symbol(repository_id, &target.symbol)
+                .filter(|site| SymbolLanguage::Kotlin.matches_path(Path::new(&site.path)))
+                .and_then(|site| {
+                    let line = sources.of(root, &site)?.line(site.range.end_line - 1)?;
+                    let ty = line
+                        .get(site.range.end_column - 1..)?
+                        .trim_start()
+                        .strip_prefix(':')?;
+                    Some(
+                        ty.split(['=', ',', ')', ';'])
+                            .next()?
+                            .trim()
+                            .trim_end_matches('?'),
+                    )
+                })
+                .is_some_and(|ty| {
+                    matches!(
+                        ty.strip_prefix("kotlin.").unwrap_or(ty),
+                        "Boolean"
+                            | "Byte"
+                            | "Short"
+                            | "Int"
+                            | "Long"
+                            | "Float"
+                            | "Double"
+                            | "Char"
+                            | "String"
+                    )
+                });
         places.retain(|place| {
             let PreciseRange {
                 start_line,
@@ -3921,6 +3961,9 @@ impl FriggMcpServer {
                 Some((before, written, after))
             });
             parts.is_some_and(|(before, written, after)| {
+                if scalar && after.trim_start().starts_with(['(', '{']) {
+                    return false;
+                }
                 resolver.can_guess(&Guess {
                     symbol: &target.symbol,
                     name: &target.display_name,

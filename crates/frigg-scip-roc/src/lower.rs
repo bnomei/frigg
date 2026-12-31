@@ -1,6 +1,6 @@
 //! Extracts Roc headers, imports and declarations without resolving names.
 
-use frigg_scip::{Budget, Name};
+use frigg_scip::{Budget, Name, SymbolKind};
 use frigg_syntax::{Node, Tree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -8,7 +8,7 @@ use crate::facts::{
     Annotation, Facts, FieldCode, Header, HeaderKind, Ident, Import, Item, Mark, Package,
     Requirement, Rest, Root, TagCode, TypeCode, TypeItem, TypeKind, Value, WhereCode, WhereItem,
 };
-use crate::read::At;
+use crate::read::{At, at};
 use crate::syntax::{Kind, NodeExt, parse, words};
 
 /// Returns `None` if parsing fails or extraction exhausts the work budget.
@@ -928,21 +928,19 @@ pub(crate) fn declarations<'t>(
     })
 }
 
-pub(crate) struct SplitLambda<'t> {
-    pub function: Node<'t>,
-    pub parameter: Node<'t>,
-    pub arguments: Vec<Node<'t>>,
-    pub fields: Vec<Node<'t>>,
+pub(crate) struct SplitLambda {
+    pub bindings: Vec<(At, SymbolKind)>,
+    pub uses: Vec<At>,
 }
 
-/// In `outer = \..., @Tag arg, last ->\n    inner = \x -> ...`, recovery
-/// produces three file siblings: `last -> inner`, `= \`, and `x -> ...`.
-/// Neither arrow is a method call. Require both heads and both indent steps.
+/// Recovery turns the end of a legacy lambda head and its first local into
+/// file siblings: `last -> local`, then `=` or `= \` for a nested helper.
+/// The arrow is not a method call. Check the full head, including lost tokens.
 pub(crate) fn split_lambda<'t>(
     text: &str,
     mut parts: impl Iterator<Item = Node<'t>>,
     budget: &Budget,
-) -> Option<SplitLambda<'t>> {
+) -> Option<SplitLambda> {
     let outer = parts.next()?;
     if outer.k() != Kind::Value
         || outer.start_position().column != 0
@@ -962,19 +960,11 @@ pub(crate) fn split_lambda<'t>(
     };
     let (_, function) = arrow(parts.find(|node| node.end_position().row > row)?)?;
     let marker = parts.next()?;
-    let (parameter, body) = arrow(parts.next()?)?;
     let indent = function.start_position().column;
-    let start = body.start_position();
     if function.k() != Kind::Variable
-        || parameter.k() != Kind::Variable
         || !marker.is_error()
-        || marker.text(text).strip_prefix('=')?.trim_start() != "\\"
-        || marker.end_byte() != parameter.start_byte()
         || function.start_position().row != row + 1
-        || parameter.start_position().row != row + 1
-        || start.row != row + 2
         || indent == 0
-        || start.column <= indent
     {
         return None;
     }
@@ -988,8 +978,20 @@ pub(crate) fn split_lambda<'t>(
         .trim_start()
         .strip_prefix('\\')?
         .strip_suffix("->")?;
+    if marker.text(text) == "=" && marker.start_position().row == row + 1 {
+        return split_continuation(text, args, function, budget);
+    }
+    let (parameter, body) = arrow(parts.next()?)?;
+    let start = body.start_position();
     let word = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !args.contains('@') {
+    if !args.contains('@')
+        || parameter.k() != Kind::Variable
+        || marker.text(text).strip_prefix('=')?.trim_start() != "\\"
+        || marker.end_byte() != parameter.start_byte()
+        || parameter.start_position().row != row + 1
+        || start.row != row + 2
+        || start.column <= indent
+    {
         return None;
     }
     // The lexer can drop the first letter after `\`. Check the full source
@@ -1028,7 +1030,7 @@ pub(crate) fn split_lambda<'t>(
         end = equal.end_byte();
     }
     let mut parts = parts.peekable();
-    let mut arguments = Vec::new();
+    let mut uses = Vec::new();
     let mut count = 0;
     let mut last = "";
     while let Some(part) = parts.next_if(|node| node.start_position().row == start.row) {
@@ -1045,7 +1047,7 @@ pub(crate) fn split_lambda<'t>(
         let variable = part.part(Kind::Variable)?;
         last = variable.text(text);
         if count > 0 && last == parameter.text(text) {
-            arguments.push(variable);
+            uses.push(at(variable));
         }
         count += 1;
     }
@@ -1055,7 +1057,6 @@ pub(crate) fn split_lambda<'t>(
 
     // Only the very next aligned binding can use the helper here. Check the
     // source too: an error spanning several lines can hide an earlier dedent.
-    let mut fields = Vec::new();
     if let Some(next) = parts.find(|node| node.start_position().column <= indent)
         && next.start_position().column == indent
         && next.k() == Kind::Value
@@ -1081,16 +1082,85 @@ pub(crate) fn split_lambda<'t>(
                     .and_then(|part| part.part(Kind::Variable))
                 && value.text(text) == function.text(text)
             {
-                fields.push(value);
+                uses.push(at(value));
             }
         }
     }
     Some(SplitLambda {
-        function,
-        parameter,
-        arguments,
-        fields,
+        bindings: vec![
+            (at(function), SymbolKind::Function),
+            (at(parameter), SymbolKind::Parameter),
+        ],
+        uses,
     })
+}
+
+/// `bind (task x) \arg ->` and `arg <- task x |> bind` introduce the same
+/// continuation. The grammar can drop `arg` and the first arguments of a
+/// parenthesized call, or swallow the next declaration. Reparse only the
+/// immediately following application, with no intervening scope or pattern.
+fn split_continuation(
+    text: &str,
+    args: &str,
+    local: Node<'_>,
+    budget: &Budget,
+) -> Option<SplitLambda> {
+    let start = local.start_byte();
+    let mut lines = text.get(start..)?.split('\n');
+    let (binding, next, body) = (lines.next()?, lines.next()?, lines.next()?);
+    if !budget.spend(1 + binding.len() + next.len() + body.len()) {
+        return None;
+    }
+    let next_start = start + binding.len() + 1;
+    let body_start = next_start + next.len() + 1;
+    let indent = local.start_position().column;
+    let spaces = |line: &str| line.bytes().take_while(|b| *b == b' ').count();
+    let line = next.trim_end();
+    let (name, offset, task, bind, aligned) = if let Some((name, rhs)) = line.split_once(" <- ") {
+        let (task, bind) = rhs.split_once(" |> ")?;
+        let name = name.trim_start_matches(' ');
+        (name, spaces(next), task, bind, spaces(body) == indent)
+    } else {
+        let (call, name) = line.strip_suffix(" ->")?.split_once(" \\")?;
+        let (bind, task) = call.strip_suffix(')')?.split_once(" (")?;
+        (name, call.len() + 2, task, bind, spaces(body) > indent)
+    };
+    let simple = |name: &str| {
+        name.starts_with(char::is_lowercase)
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if !simple(name)
+        || !simple(local.text(text))
+        || !flat_arguments(bind, 0, false)?.is_empty()
+        || flat_arguments(task, 0, false)?.is_empty()
+    {
+        return None;
+    }
+    let position = next_start + offset;
+    let parameter = (position as u32, (position + name.len()) as u32);
+    let (prefix, nested) = body.trim_end().strip_suffix(')')?.split_once(" (")?;
+    // Validate the enclosing call before treating ` (` as syntax. It might
+    // instead occur in a comment, a literal, or a different declaration.
+    flat_arguments(prefix, body_start, false)?;
+    let mut uses = flat_arguments(nested, body_start + prefix.len() + 2, false).unwrap_or_default();
+    let mut seen = FxHashSet::default();
+    let unique = args
+        .split(',')
+        .map(str::trim)
+        .chain([local.text(text), name])
+        .all(|name| simple(name) && seen.insert(name));
+    let mut bindings = Vec::new();
+    if unique
+        && aligned
+        && spaces(next) == indent
+        && binding_call(text, start, start + binding.len(), budget).is_some()
+    {
+        bindings.push((at(local), SymbolKind::Variable));
+        bindings.push((parameter, SymbolKind::Parameter));
+    } else {
+        uses.extend([at(local), parameter]);
+    }
+    Some(SplitLambda { bindings, uses })
 }
 
 /// In `then outer (inner x (n - 1)) ...` recovery can drop `inner x`
@@ -1245,17 +1315,28 @@ fn binding_call(text: &str, start: usize, end: usize, budget: &Budget) -> Option
     {
         return None;
     }
+    flat_arguments(line, start, true)
+}
+
+/// Reparse a space-separated application as sibling expressions. In a binding
+/// also return the bare callee; otherwise only the arguments are candidates.
+fn flat_arguments(line: &str, start: usize, binding: bool) -> Option<Vec<At>> {
     let tree = parse(line)?;
     let root = tree.root_node();
     if root.has_error() || root.k() != Kind::File {
         return None;
     }
     let mut parts = root.children();
-    let binding = parts.next()?;
-    if binding.k() != Kind::Value || single_name(binding)?.text(line).starts_with('$') {
-        return None;
-    }
-    let caller = binding.field("body")?.part(Kind::Variable)?;
+    let first = parts.next()?;
+    let caller = match (binding, first.k()) {
+        (true, Kind::Value) if !single_name(first)?.text(line).starts_with('$') => {
+            first.field("body")?.part(Kind::Variable)?
+        }
+        (false, Kind::Body) if line.get(..first.start_byte())?.trim().is_empty() => {
+            first.part(Kind::Variable)?
+        }
+        _ => return None,
+    };
     let span = |node: Node<'_>| {
         (
             (start + node.start_byte()) as u32,
@@ -1268,6 +1349,7 @@ fn binding_call(text: &str, start: usize, end: usize, budget: &Budget) -> Option
         let arg = part.part(Kind::Variable)?;
         if part.k() != Kind::Body
             || arg.start_byte() <= previous
+            || !line.get(previous..arg.start_byte())?.trim().is_empty()
             || arg.part(Kind::Identifier)?.byte_range() != arg.byte_range()
         {
             return None;
@@ -1275,12 +1357,17 @@ fn binding_call(text: &str, start: usize, end: usize, budget: &Budget) -> Option
         values.push(span(arg));
         previous = arg.end_byte();
     }
-    if values.is_empty() {
+    if !line.get(previous..)?.trim().is_empty() {
         return None;
     }
-    // A module-qualified callee is not a lexical reference to its last segment.
-    if caller.part(Kind::Identifier)?.byte_range() == caller.byte_range() {
-        values.push(span(caller));
+    if binding {
+        if values.is_empty() {
+            return None;
+        }
+        // A module-qualified callee is not a lexical reference to its last segment.
+        if caller.part(Kind::Identifier)?.byte_range() == caller.byte_range() {
+            values.push(span(caller));
+        }
     }
     Some(values)
 }

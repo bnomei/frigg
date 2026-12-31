@@ -585,6 +585,78 @@ local function preset(obj, key, value) obj[key] = value end
 }
 
 #[test]
+fn a_computed_registration_marks_only_the_stored_local_function() {
+    let base = "\
+local Base = {}
+function Base:attach(key, value, other) self.handlers[key] = value end
+return Base
+";
+    let plugin = "\
+local Plugin = class(require 'base')
+local function handle() end
+local function other() end
+function Plugin:init()
+  self:attach('run', handle, other)
+  self.handlers:run()
+  do local function handle() end handle() end
+end
+";
+    let mut files = texts(&[("base.lua", base), ("plugin.lua", plugin)]);
+    let before = run(&Lua, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    let doc = &before.documents["plugin.lua"];
+    let handle = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "handle")
+        .expect("registered function");
+    let symbol = &doc.symbols[handle.symbol as usize];
+    assert!(symbol.starts_with("local "));
+    assert_eq!(
+        field_references(&before, "plugin.lua", 2),
+        [("plugin.lua", 5, 22)]
+    );
+    let marker = frigg_scip::escape_symbol("lua", &format!("local plugin.lua:{symbol}"));
+    let markers = |run: &Run| {
+        let doc = &run.documents["plugin.lua"];
+        doc.occurrences
+            .iter()
+            .filter(|o| !o.is_definition && o.place.start_column == o.place.end_column)
+            .map(|o| {
+                assert_eq!(doc.symbols[o.symbol as usize], marker);
+                (o.place.start_line + 1, o.place.start_column + 1)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(markers(&before), [(5, 22)]);
+    assert!(implicit_calls(&before).is_empty());
+
+    for store in [
+        "self.handlers[key] = handle",
+        "self.attach(self, 'run', handle, other)",
+    ] {
+        let changed = plugin.replace("self:attach('run', handle, other)", store);
+        let direct = resolve(&[("base.lua", base), ("plugin.lua", &changed)]);
+        assert_eq!(markers(&direct).len(), 1, "{store}");
+    }
+
+    // The same call is not registration if the callee never stores that input.
+    for body in [
+        "print(key, value)",
+        "self.handlers[value] = true",
+        "value = nil; self.handlers[key] = value",
+    ] {
+        files.insert(
+            "base.lua".into(),
+            base.replace("self.handlers[key] = value", body),
+        );
+        let after = run(&Lua, &files, Some(&before));
+        assert!(markers(&after).is_empty());
+        assert_eq!(after.documents, run(&Lua, &files, None).documents);
+    }
+}
+
+#[test]
 fn annotations_say_what_a_value_is() {
     let run = resolve(&[
         (
