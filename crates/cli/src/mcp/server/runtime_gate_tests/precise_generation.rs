@@ -9113,6 +9113,39 @@ fold = \xs ->
 }
 
 #[test]
+fn roc_legacy_boolean_calls_need_an_argument_and_an_unshadowed_target() {
+    let source = r#"interface Checks exposes [accept] imports []
+accept = \item -> item == 0 || test item
+check = \item -> test item && allow item || item == 2
+shadow = \test -> item == 0 || test item
+pass = \item -> item == 0 || apply test item
+test = \n -> n == 1
+allow = \n -> n != 3
+"#;
+    with_indexed_files(&[("Checks.roc", source)], |server| {
+        let at =
+            |line| navigation_answers(server, &json!({"path":"Checks.roc","line":line,"column":1}));
+        let test = at(6);
+        let mut callers = test[4].1["matches"]
+            .as_array()
+            .expect("incoming")
+            .iter()
+            .map(|row| row["source_symbol"].as_str().expect("caller"))
+            .collect::<Vec<_>>();
+        callers.sort_unstable();
+        assert_eq!(callers, ["accept", "check"]);
+        let check = at(3);
+        let calls = check[5].1["matches"].as_array().expect("outgoing");
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls
+                .iter()
+                .any(|row| row["target_symbol"] == "allow" && row["call_column"] == 31)
+        );
+    });
+}
+
+#[test]
 fn roc_legacy_piped_list_keeps_both_calls_to_the_same_function() {
     let source = r#"interface Parser exposes [run] imports []
 run =

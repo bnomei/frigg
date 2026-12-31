@@ -4799,6 +4799,52 @@ fn legacy_tuple_callee<'t>(annotation: Node<'t>, source: &str) -> Option<Node<'t
     (!pattern.trim().is_empty() && !pattern.contains(['#', '\\'])).then_some(name)
 }
 
+/// The parser splits `x || f y && g z` into `x || f`, `y && g`, `z`.
+/// Require a bare argument in the next expression on the same line.
+pub fn legacy_predicate_callees<'t>(
+    root: Node<'t>,
+    source: &str,
+) -> impl Iterator<Item = Node<'t>> {
+    root.children()
+        .zip(root.children().skip(1))
+        .filter_map(move |(part, arg)| {
+            if arg.k() != Kind::Body
+                || arg.has_error()
+                || part.end_position().row != arg.start_position().row
+            {
+                return None;
+            }
+            let body = match part.k() {
+                Kind::Value => part.field("body")?,
+                Kind::Body => part,
+                _ => return None,
+            };
+            let expr = body.part(Kind::BinaryOperators)?;
+            let head = expr.parts().last()?;
+            if expr.has_error() || head.k() != Kind::Variable || head.end_byte() != part.end_byte()
+            {
+                return None;
+            }
+            let name = head.part(Kind::Identifier)?;
+            let before = source.get(expr.start_byte()..head.start_byte())?.trim_end();
+            let gap = source.get(head.end_byte()..arg.start_byte())?;
+            let mut parts = arg.part(Kind::BinaryOperators).unwrap_or(arg).parts();
+            let first = parts.next()?;
+            let boolean = |s: &str| s.ends_with("||") || s.ends_with("&&");
+            (head.byte_range() == name.byte_range()
+                && legacy_operand(name.text(source))
+                && !gap.is_empty()
+                && gap.trim().is_empty()
+                && first.k() == Kind::Variable
+                && first.start_byte() == arg.start_byte()
+                && legacy_operand(first.text(source))
+                && (boolean(before)
+                    || before.ends_with("->")
+                        && parts.next().is_some_and(|op| boolean(op.text(source)))))
+            .then_some(name)
+        })
+}
+
 /// A damaged operand can leave the other stages of `value |> f |> g` intact.
 /// In `|> f .0`, `f` receives the accessor. In `|> f.0`, the field is called.
 pub fn legacy_pipe_callees<'t>(expr: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {

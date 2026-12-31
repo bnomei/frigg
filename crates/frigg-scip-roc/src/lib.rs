@@ -29,9 +29,9 @@ pub use lower::{
     WildcardDeclaration, legacy_branch_callee, legacy_error_declarations, legacy_field_callees,
     legacy_grouped_callee, legacy_lambda, legacy_list_callees, legacy_local_calls,
     legacy_local_lambdas, legacy_nested_callee, legacy_parenthesized_callee, legacy_pipe_callees,
-    legacy_record_callees, legacy_record_declarations, legacy_swallowed_lambda,
-    legacy_tuple_arguments, legacy_wildcard_declaration, recover_legacy_backpasses,
-    recover_legacy_tree, tag_name,
+    legacy_predicate_callees, legacy_record_callees, legacy_record_declarations,
+    legacy_swallowed_lambda, legacy_tuple_arguments, legacy_wildcard_declaration,
+    recover_legacy_backpasses, recover_legacy_tree, tag_name,
 };
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
@@ -65,7 +65,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 65;
+    const VERSION: u64 = 66;
 
     type Facts = Facts;
     type Project = Project;
@@ -95,6 +95,11 @@ impl Language for Roc {
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
         // A broken pipe or record field can call or pass a shadowing local.
         !guess.before.ends_with(['@', '\\'])
+            && !guess.before.split_once("->").is_some_and(|(head, _)| {
+                head.rsplit_once('\\').is_some_and(|(_, args)| {
+                    syntax::words(args).any(|(_, word)| word == guess.name)
+                })
+            })
             && !guess.before.trim_end().ends_with("|>")
             && !guess.before.rsplit_once("|>").is_some_and(|(_, stage)| {
                 let stage = stage.trim_start();

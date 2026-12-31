@@ -550,7 +550,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             && (self.text.contains('!')
                 || self.text.contains("|>")
                 || self.retried_backpasses
-                || root.has_error() && self.text.contains(['(', '{']))
+                || root.has_error() && self.text.contains(['(', '{', '|', '&']))
         {
             self.legacy_calls(root);
         }
@@ -756,6 +756,18 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             .filter(|name| name.ends_with('!'))
             .collect();
         let mut calls = FxHashMap::default();
+        if root.has_error()
+            && (self.text.contains("||") || self.text.contains("&&"))
+            && self.budget.spend(root.descendants().len())
+        {
+            for name in crate::legacy_predicate_callees(root, self.text) {
+                if !self.legacy_locals.contains(&at(name))
+                    && let Some(id) = self.recovered_callee(name)
+                {
+                    calls.insert(at(name), Mention::Refer(id));
+                }
+            }
+        }
         let mut pipes = FxHashSet::default();
         let mut last_pipe = None;
         let mut owner = None;

@@ -4153,6 +4153,7 @@ fn collect_legacy_roc_calls(
             }
         }
     }
+    callees.extend(frigg_scip_roc::legacy_predicate_callees(root, source).map(call_name_range));
     let mut parts = root
         .named_children()
         .skip_while(|part| part.kind() != "value_declaration")
