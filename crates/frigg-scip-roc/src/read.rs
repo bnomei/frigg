@@ -159,6 +159,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub legacy_calls: FxHashMap<usize, Vec<At>>,
     /// Variable spans already handled in a split legacy lambda. Some have no node.
     pub legacy_locals: FxHashSet<At>,
+    /// File values affected by a wildcard arm merged with the next declaration.
+    wildcard_keys: FxHashSet<Key>,
     /// Symbol by declaration byte offset.
     pub idents: FxHashMap<u32, Id>,
     pub local_types: FxHashMap<u32, LocalType>,
@@ -213,6 +215,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             broken: Vec::new(),
             legacy_calls: FxHashMap::default(),
             legacy_locals: FxHashSet::default(),
+            wildcard_keys: FxHashSet::default(),
             idents: FxHashMap::default(),
             local_types: FxHashMap::default(),
             rigids: Vec::new(),
@@ -341,8 +344,36 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.is_legacy = legacy.is_some();
         if let Some(legacy) = legacy
             && root.has_error()
-            && self.budget.spend(steps.len() + legacy.annotations.len())
+            && self
+                .budget
+                .spend(steps.len() + legacy.annotations.len() + legacy.wildcards.len())
         {
+            for (_, start) in &legacy.wildcards {
+                if let Some(&Id::Key(key)) = self.idents.get(start) {
+                    self.wildcard_keys.insert(key);
+                }
+            }
+            for (site, _) in legacy.wildcards {
+                let name = Name::of(&self.text[crate::range(site)]);
+                // The result has no identifier for the ordinary walk to visit.
+                // Keep an open occurrence unless this file has a unique target.
+                if let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
+                    self.value_answer(name)
+                    && (self.wildcard_keys.contains(&key)
+                        || self
+                            .own
+                            .get(&key)
+                            .and_then(|own| own.value)
+                            .is_some_and(|value| value.start_position().column == 0))
+                {
+                    self.wildcard_keys.insert(key);
+                    if !self.legacy_shadowed(key, name, site) {
+                        self.say(site, Mention::Refer(Id::Key(key)));
+                        continue;
+                    }
+                }
+                self.say(site, Mention::Open);
+            }
             for (annotation, start) in legacy.annotations {
                 if let Some(&id @ Id::Key(_)) = self.idents.get(&start) {
                     self.say(annotation, Mention::Refer(id));
@@ -1456,15 +1487,74 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         ident.is_none_or(|ident| self.idents.contains_key(&ident.mark.start))
     }
 
-    pub(crate) fn find_value(&mut self, name: Name, at: At) -> Option<Ty> {
-        let answer = self.value_answer(name);
+    fn legacy_shadowed(&self, key: Key, name: Name, site: At) -> bool {
         // The last parameter may parse as a bare variable before `->`.
         // Neither it nor its uses may fall through to a file declaration.
-        if self.is_legacy
-            && matches!(answer, Some(Answer::Value(ValueAnswer::Declared { .. })))
-            && let Some(prefix) = self.split_prefix(at.1 as usize)
+        if let Some(prefix) = self.split_prefix(site.1 as usize)
             && words(prefix.split_once("->").map_or(prefix, |(args, _)| args))
                 .any(|(_, word)| Name::of(word) == name)
+        {
+            return true;
+        }
+        if !self.wildcard_keys.contains(&key) {
+            return false;
+        }
+        // Split arms look like file expressions. Check enclosing bindings up to
+        // the file declaration, skipping deeper blocks and earlier sibling arms.
+        let name = &self.text[crate::range(site)];
+        let end = site.1 as usize;
+        let rest = self.text[end..].split('\n').next().unwrap_or_default();
+        let mut indent = usize::MAX;
+        for line in self.text[..end + rest.len()].lines().rev() {
+            if !self.budget.spend(1 + line.len() / 8) {
+                return true;
+            }
+            let code = line.trim_start();
+            let depth = line.len() - code.len();
+            if depth > indent || code.is_empty() || code.starts_with('#') {
+                continue;
+            }
+            let binds = |head: &str| {
+                // Ignore literal patterns, but don't guess across a split
+                // destructuring or a delimiter inside a quoted string.
+                head.starts_with([')', ']', '}'])
+                    || head.contains("\\\"")
+                    || !head.matches('"').count().is_multiple_of(2)
+                    || head
+                        .split('"')
+                        .step_by(2)
+                        .any(|part| words(part).any(|(_, word)| word == name))
+            };
+            if let Some((head, _)) = code.split_once("->") {
+                if let Some((_, args)) = head
+                    .split_once('\\')
+                    .filter(|(before, _)| !before.contains('"'))
+                {
+                    if binds(args) {
+                        return true;
+                    }
+                } else if depth < indent && binds(head) {
+                    return true;
+                }
+            }
+            if depth == 0 {
+                break;
+            }
+            if let Some((left, _)) = code.split_once('=').or_else(|| code.split_once("<-"))
+                && binds(left)
+            {
+                return true;
+            }
+            indent = depth;
+        }
+        false
+    }
+
+    pub(crate) fn find_value(&mut self, name: Name, at: At) -> Option<Ty> {
+        let answer = self.value_answer(name);
+        if self.is_legacy
+            && let Some(Answer::Value(ValueAnswer::Declared { key, .. })) = answer
+            && self.legacy_shadowed(key, name, at)
         {
             self.say(at, Mention::Open);
             return None;

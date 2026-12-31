@@ -250,6 +250,23 @@ fn collect_symbols_from_tree(
             crate::languages::extend_roc_lambda(source, name, &mut span, false);
             push(SymbolKind::Function, name.to_owned(), span);
         }
+        for node in root.named_children() {
+            if let Some(split) = frigg_scip_roc::legacy_wildcard_declaration(node, source) {
+                // The initializer belongs to the dedented name, not the `_` arm.
+                let mut span = source_span(node);
+                let equal = split.equal.start_position();
+                span.start_byte = split.equal.start_byte() - equal.column;
+                span.start_line = equal.row + 1;
+                span.start_column = 1;
+                let kind = if split.is_function {
+                    crate::languages::extend_roc_lambda(source, split.name, &mut span, false);
+                    SymbolKind::Function
+                } else {
+                    SymbolKind::Const
+                };
+                push(kind, split.name.to_owned(), span);
+            }
+        }
     }
     for node in root.descendants() {
         if let Some(read) = readers.get(node)

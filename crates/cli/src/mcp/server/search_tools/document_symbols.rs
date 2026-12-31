@@ -129,10 +129,14 @@ impl FriggMcpServer {
                 // Recovered names do not prove the whole outline survived.
                 let partial = tree.is_some_and(|tree| {
                     let root = tree.root_node();
+                    let multiline = |node: frigg_syntax::Node<'_>| {
+                        node.is_error() && node.start_position().row != node.end_position().row
+                    };
                     language == SymbolLanguage::Roc && (tree.parser_gave_up()
                         || root.has_error() && crate::languages::legacy_roc_header(root, &source)
                             && (root.is_error() || root.named_children().any(|node| {
-                                node.is_error() && node.start_position().row != node.end_position().row
+                                multiline(node) || node.kind() == "value_declaration"
+                                    && node.has_error() && node.named_children().any(multiline)
                             })))
                 });
 

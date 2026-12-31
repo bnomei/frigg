@@ -607,6 +607,87 @@ main = \entries, choice, ready, { firstEntry, partner, firstIndex, otherIndex } 
 }
 
 #[test]
+fn legacy_wildcard_results_and_the_following_values_stay_in_their_own_file() {
+    let code = r#"app "route" packages { pf: "https://example.org/pf" } imports [Pages] provides [main] to pf
+main = \req ->
+    when path req is
+        ["rows", key] ->
+            hit = List.findFirst rows \row -> row.key == key
+            when hit is
+                Err _ -> missing
+                Ok row -> Pages.detail { row, } |> send
+        [""] -> Pages.index { rows, } |> send
+        _ -> missing
+
+rows = [
+    { title: "one", content: [Text "a"] },
+]
+missing = Task.ok { status: 404 }
+send = \body -> Task.ok body
+"#;
+    let path = "app/server.roc";
+    let copy = "docs/app/server.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for path in [path, copy] {
+        let doc = &run.documents[path];
+        let module = path.trim_end_matches(".roc");
+        // Both missing identifiers, the shorthand and the two pipes, never the string.
+        for (name, suffix, expected) in [
+            ("rows", ".", [(5, 34), (9, 31), (12, 1)]),
+            ("missing", ".", [(7, 26), (10, 14), (15, 1)]),
+            ("send", "().", [(8, 52), (9, 42), (16, 1)]),
+        ] {
+            let target = format!("frigg roc . . {module}/{name}{suffix}");
+            let sites = doc.occurrences.iter().filter_map(|occ| {
+                let p = occ.place;
+                let line = code.lines().nth(p.start_line as usize)?;
+                (line.get(p.start_column as usize..p.end_column as usize)? == name).then(|| {
+                    assert_eq!(doc.symbols[occ.symbol as usize], target);
+                    assert_eq!(occ.is_definition, p.start_column == 0);
+                    (p.start_line + 1, p.start_column + 1)
+                })
+            });
+            assert_eq!(sites.collect::<Vec<_>>(), expected);
+        }
+    }
+    let changed = |source: &str| resolve(&[(path, source), (copy, code)]);
+    let same = changed(&code.replace("_ -> missing\n\n", "_ -> rows # missing\n\n"));
+    assert_eq!(names(&same, path, 10..=10), "10: app/server/rows.");
+    for pattern in [r#"["rows", rows]"#, r#"["x -> y", rows]"#] {
+        let shadowed = changed(&code.replace(r#"["rows", key]"#, pattern));
+        assert!(!names(&shadowed, path, 4..=5).contains("/rows."));
+        assert!(names(&shadowed, path, 9..=9).contains("app/server/rows."));
+    }
+    for source in [
+        code.replace("\\req ->", "\\missing ->"),
+        code.replace("\\req ->", "\\req,\n    missing ->"),
+        code.replace("    when path", "    missing = 0\n    when path"),
+        code.replace(
+            "    when path",
+            "    (\n        missing, key,\n    ) = req\n    when path",
+        ),
+        code.replace("missing = Task.ok", "other = Task.ok"),
+        format!("{code}missing = 1\n"),
+    ] {
+        let run = changed(&source);
+        let line = source
+            .lines()
+            .position(|s| s.trim() == "_ -> missing")
+            .expect("arm") as u32
+            + 1;
+        assert_eq!(names(&run, path, line..=line), format!("{line}: ?missing"));
+    }
+    for source in [
+        code.replace("\nrows =", "\n    rows ="),
+        code.replace("when path req is", "if path req then"),
+        code.replacen(code.lines().next().expect("header"), "module [main]", 1),
+        format!("{code}rows = []\n"),
+    ] {
+        assert!(!names(&changed(&source), path, 4..=10).contains("/rows."));
+    }
+}
+
+#[test]
 fn legacy_pipes_keep_dropped_arguments_in_their_own_file() {
     let path = "template/rtl.roc";
     let copy = "docs/template/rtl.roc";

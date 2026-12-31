@@ -8280,6 +8280,91 @@ format = \input ->
 }
 
 #[test]
+fn roc_wildcard_arm_preserves_the_next_outline_and_both_files_references() {
+    use crate::mcp::types::{DocumentSymbolsParams, SearchSymbolPathClass};
+
+    let source = r#"app "route" packages { pf: "https://example.org/pf" } imports [Pages] provides [main] to pf
+main = \req ->
+    when path req is
+        ["rows"] -> select rows
+        ["404"] -> missing
+        [""] -> Pages.index { rows, } |> send
+        _ -> missing
+
+rows = [
+    42,
+]
+missing = Task.ok { status: 404 }
+send = \body -> Task.ok body
+"#;
+    let files = [("app/server.roc", source), ("docs/app/server.roc", source)];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let search = runtime
+            .block_on(server.search_symbol(Parameters(SearchSymbolParams {
+                query: "rows".into(),
+                path_class: Some(SearchSymbolPathClass::Any),
+                ..Default::default()
+            })))
+            .expect("indexed values")
+            .0;
+        assert_eq!(search.matches.len(), 2);
+        for (path, _) in files {
+            let outline = runtime
+                .block_on(server.document_symbols(Parameters(DocumentSymbolsParams {
+                    path: path.into(),
+                    ..Default::default()
+                })))
+                .expect("live outline")
+                .0;
+            assert!(!outline.completeness.complete);
+            let rows = outline
+                .symbols
+                .iter()
+                .find(|s| s.symbol == "rows")
+                .expect("rows");
+            assert_eq!(
+                (rows.kind.as_str(), rows.line, rows.column, rows.end_line),
+                ("const", 9, 1, Some(11))
+            );
+            let indexed = search
+                .matches
+                .iter()
+                .find(|s| s.path == path)
+                .expect("same file");
+            assert!(rows.stable_symbol_id.is_some());
+            assert_eq!(indexed.stable_symbol_id, rows.stable_symbol_id);
+            for (line, target, expected) in [
+                (Some(9), None, [(4, 28), (6, 31)]),
+                (None, indexed.target_ref.clone(), [(4, 28), (6, 31)]),
+                (Some(12), None, [(5, 20), (7, 14)]),
+            ] {
+                let refs = runtime
+                    .block_on(server.find_references(Parameters(FindReferencesParams {
+                        target,
+                        path: line.map(|_| path.into()),
+                        line,
+                        column: line.map(|_| 1),
+                        include_definition: Some(false),
+                        ..Default::default()
+                    })))
+                    .expect("same-file references")
+                    .0;
+                assert_eq!(refs.mode, NavigationMode::Precise);
+                let sites = refs
+                    .matches
+                    .iter()
+                    .map(|row| (row.path.as_str(), row.line, row.column));
+                assert_eq!(
+                    sites.collect::<Vec<_>>(),
+                    expected.map(|(l, c)| (path, l, c))
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_legacy_record_update_keeps_lost_lambda_names_and_outlines_in_their_file() {
     use crate::mcp::types::DocumentSymbolsParams;
 

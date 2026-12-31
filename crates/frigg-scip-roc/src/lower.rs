@@ -86,6 +86,7 @@ pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
 pub(crate) struct Legacy {
     pub locals: Vec<BranchLocal>,
     pub annotations: Vec<(At, u32)>,
+    pub wildcards: Vec<(At, u32)>,
 }
 
 /// A recovered header enables legacy module syntax and may have split locals.
@@ -161,17 +162,26 @@ pub(crate) fn declare_tree(
     }
     let legacy = legacy.map(|locals| {
         let mut annotations = Vec::new();
+        let mut wildcards = Vec::new();
         if root.has_error() && budget.spend(root.descendants().len() + text.len()) {
             for (colon, equal, name) in legacy_error_declarations(root, text) {
-                let item = recovered_lambda(equal, name);
+                let item = recovered_value(equal, name, true);
                 let start = (colon.start_byte() - colon.start_position().column) as u32;
                 annotations.push(((start, start + name.len() as u32), item.ident().mark.start));
                 facts.items.push(item);
+            }
+            for node in root.parts() {
+                if let Some(split) = legacy_wildcard_declaration(node, text) {
+                    let item = recovered_value(split.equal, split.name, split.is_function);
+                    wildcards.push((split.result, item.ident().mark.start));
+                    facts.items.push(item);
+                }
             }
         }
         Legacy {
             locals,
             annotations,
+            wildcards,
         }
     });
     (!budget.is_spent()).then_some((facts, legacy))
@@ -644,7 +654,7 @@ impl<'a> Lower<'a> {
                     items.push(Item::Value(value));
                 }
             } else {
-                items.push(recovered_lambda(node, name));
+                items.push(recovered_value(node, name, true));
             }
         }
     }
@@ -969,7 +979,7 @@ pub(crate) fn is_lambda(declaration: Node<'_>) -> bool {
     value.is_some_and(|value| value.k() == Kind::Lambda)
 }
 
-fn recovered_lambda(equal: Node<'_>, name: &str) -> Item {
+fn recovered_value(equal: Node<'_>, name: &str, is_function: bool) -> Item {
     let start = equal.start_byte() - equal.start_position().column;
     Item::Value(Value {
         name: Ident {
@@ -981,8 +991,99 @@ fn recovered_lambda(equal: Node<'_>, name: &str) -> Item {
             },
         },
         annotation: None,
-        is_function: true,
+        is_function,
         is_derived: false,
+    })
+}
+
+/// The file declaration following a wildcard arm and the arm's missing result.
+pub struct WildcardDeclaration<'t, 's> {
+    pub equal: Node<'t>,
+    pub name: &'s str,
+    pub is_function: bool,
+    result: At,
+}
+
+/// In a split legacy `when`, `_ -> fallback` and `items = ...` can become
+/// a single file-level `_ = ...` with `-> fallback\nitems` in an error.
+/// Neither word survives as an identifier. Keep the real initializer and
+/// require the entire gap to agree with the parsed wildcard, arrow and `=`.
+pub fn legacy_wildcard_declaration<'t, 's>(
+    node: Node<'t>,
+    text: &'s str,
+) -> Option<WildcardDeclaration<'t, 's>> {
+    if node.k() != Kind::Value || !node.has_error() || node.parent()?.k() != Kind::File {
+        return None;
+    }
+    let mut parts = node.children();
+    let (pattern, error, equal) = (parts.next()?, parts.next()?, parts.next()?);
+    let mut tokens = error.children();
+    let arrow = tokens.next()?;
+    let body = node.field("body")?;
+    let arm = pattern.start_position();
+    let line = pattern.start_byte() - arm.column;
+    let start = equal.start_byte() - equal.start_position().column;
+    if arm.column == 0
+        || !text.get(line..pattern.start_byte())?.trim().is_empty()
+        || pattern.part(Kind::Wildcard)?.text(text) != "_"
+        || pattern.text(text) != "_"
+        || !error.is_error()
+        || arrow.kind() != "->"
+        || arrow.is_missing()
+        || arrow.start_position().row != arm.row
+        || !text
+            .get(pattern.end_byte()..arrow.start_byte())?
+            .trim()
+            .is_empty()
+        || equal.kind() != "="
+        || equal.is_missing()
+        || body.start_position().column == 0
+        || body.byte_range().is_empty()
+    {
+        return None;
+    }
+    let bare = |word: &str| {
+        word.starts_with(char::is_lowercase)
+            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let end = match tokens.next() {
+        Some(comment)
+            if comment.k() == Kind::LineComment
+                && text.get(comment.end_byte()..start)?.trim().is_empty() =>
+        {
+            comment.start_byte()
+        }
+        Some(_) => return None,
+        None => start,
+    };
+    let gap = text.get(arrow.end_byte()..end)?;
+    let result = gap.trim();
+    let name = text.get(start..equal.start_byte())?.trim_end();
+    if !bare(result)
+        || !bare(name)
+        || gap
+            .trim_start_matches([' ', '\t'])
+            .starts_with(['\r', '\n'])
+        || error.end_byte() != start + name.len()
+    {
+        return None;
+    }
+    // The closest less-indented line must introduce these arms. In particular
+    // a wildcard in a lambda or an unfinished record is not a file boundary.
+    let header = text[..line].lines().rev().find(|line| {
+        let code = line.trim_start();
+        !code.is_empty() && !code.starts_with('#') && line.len() - code.len() < arm.column
+    })?;
+    let subject = header.trim().strip_prefix("when ")?.strip_suffix(" is")?;
+    if subject.trim().is_empty() || subject.contains('#') {
+        return None;
+    }
+    let offset = end - gap.trim_start().len();
+    Some(WildcardDeclaration {
+        equal,
+        name,
+        is_function: is_lambda(node) || legacy_lambda(&text[equal.start_byte()..]),
+        result: (offset as u32, (offset + result.len()) as u32),
     })
 }
 
