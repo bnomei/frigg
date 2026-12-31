@@ -8086,6 +8086,51 @@ fn roc_import_paths_are_files_even_when_the_basename_is_a_symbol() {
 }
 
 #[test]
+fn roc_dropped_arguments_keep_their_spelling_for_navigation() {
+    let source = r#"app "preview" packages { cli: "example" } imports [Task, Stdout] provides [main] to cli
+main =
+    Task.attempt (read left) \result ->
+        when result is
+            Ok beforeLines ->
+                Task.attempt (read right) \next ->
+                    when next is
+                        Ok afterLines ->
+                            {} <- Stdout.line (Str.joinWith (render { color: Bool.true } beforeLines afterLines) "\n") |> await
+                            Task.ok {}
+                        Err msg -> Task.err msg
+            Err msg -> Task.err msg
+"#;
+    with_indexed_files(&[("main.roc", source)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let hit = runtime
+            .block_on(
+                server.search_text(Parameters(crate::mcp::types::SearchTextParams {
+                    query: "beforeLines".into(),
+                    ..Default::default()
+                })),
+            )
+            .expect("text hits")
+            .0
+            .matches
+            .into_iter()
+            .find(|row| row.line == 9)
+            .expect("argument");
+        for question in [
+            json!({"path":"main.roc", "line":9, "column":hit.column}),
+            json!({"target":hit.target_ref}),
+        ] {
+            for (tool, answer) in navigation_answers(server, &question) {
+                if matches!(tool, "go_to_definition" | "find_references") {
+                    assert_eq!(answer["target_selection"]["symbol_query"], "beforeLines");
+                    assert_eq!(answer["target_selection"]["status"], "unresolved");
+                    assert_eq!(answer["completeness"]["complete"], false);
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn roc_parenthesized_field_is_called_only_in_callee_position() {
     let source = "module [run, pass]\nApi : { apply : U64 -> U64 }\n\
                   run : Api -> U64\nrun = |api| (api.apply)(1)\n\

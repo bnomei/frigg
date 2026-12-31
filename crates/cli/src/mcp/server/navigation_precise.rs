@@ -1279,6 +1279,12 @@ impl FriggMcpServer {
                                 | ("continue", Some("continue_statement"))
                         );
                     }
+                    // A damaged legacy call can lose its argument nodes entirely.
+                    // Preserve the word under the cursor, never a nearby argument.
+                    if language == SymbolLanguage::Roc && resolved.is_err() && node.is_error() {
+                        return source.as_bytes()[offset].is_ascii_alphanumeric()
+                            || source.as_bytes()[offset] == b'_';
+                    }
                     if language == SymbolLanguage::Roc
                         && matches!(node.kind(), "string" | "multiline_string")
                     {
