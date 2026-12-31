@@ -928,6 +928,251 @@ pub(crate) fn declarations<'t>(
     })
 }
 
+pub(crate) struct SplitLambda<'t> {
+    pub function: Node<'t>,
+    pub parameter: Node<'t>,
+    pub arguments: Vec<Node<'t>>,
+    pub fields: Vec<Node<'t>>,
+}
+
+/// In `outer = \..., @Tag arg, last ->\n    inner = \x -> ...`, recovery
+/// produces three file siblings: `last -> inner`, `= \`, and `x -> ...`.
+/// Neither arrow is a method call. Require both heads and both indent steps.
+pub(crate) fn split_lambda<'t>(
+    text: &str,
+    mut parts: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+) -> Option<SplitLambda<'t>> {
+    let outer = parts.next()?;
+    if outer.k() != Kind::Value
+        || outer.start_position().column != 0
+        || outer.parent()?.k() != Kind::File
+    {
+        return None;
+    }
+    let row = outer.start_position().row;
+    let arrow = |node: Node<'t>| {
+        let mut parts = node.part(Kind::BinaryOperators)?.parts();
+        let (left, op, right) = (parts.next()?, parts.next()?, parts.next()?);
+        (node.k() == Kind::Body
+            && !node.has_error()
+            && op.text(text) == "->"
+            && parts.next().is_none())
+        .then_some((left, right))
+    };
+    let (_, function) = arrow(parts.find(|node| node.end_position().row > row)?)?;
+    let marker = parts.next()?;
+    let (parameter, body) = arrow(parts.next()?)?;
+    let indent = function.start_position().column;
+    let start = body.start_position();
+    if function.k() != Kind::Variable
+        || parameter.k() != Kind::Variable
+        || !marker.is_error()
+        || marker.text(text).strip_prefix('=')?.trim_start() != "\\"
+        || marker.end_byte() != parameter.start_byte()
+        || function.start_position().row != row + 1
+        || parameter.start_position().row != row + 1
+        || start.row != row + 2
+        || indent == 0
+        || start.column <= indent
+    {
+        return None;
+    }
+    let head = text.get(single_name(outer)?.end_byte()..function.start_byte())?;
+    if !budget.spend(1 + head.len()) {
+        return None;
+    }
+    let args = head
+        .trim()
+        .strip_prefix('=')?
+        .trim_start()
+        .strip_prefix('\\')?
+        .strip_suffix("->")?;
+    let word = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !args.contains('@') {
+        return None;
+    }
+    // The lexer can drop the first letter after `\`. Check the full source
+    // of each pattern, rejecting duplicate or more complex bindings.
+    let mut seen = FxHashSet::default();
+    let locals = [function.text(text), parameter.text(text)];
+    for arg in args.split(',').map(str::trim).chain(locals) {
+        let mut name = arg;
+        if let Some(wrapped) = arg.strip_prefix('@') {
+            let (tag, pattern) = wrapped.split_once(' ')?;
+            if !tag.starts_with(char::is_uppercase) || !word(tag) {
+                return None;
+            }
+            name = pattern.trim();
+            if let Some(record) = name.strip_prefix('{') {
+                name = record.strip_suffix('}')?.trim();
+            }
+        }
+        if !name.starts_with(char::is_lowercase) || !word(name) || !seen.insert(name) {
+            return None;
+        }
+    }
+
+    // The first line is either `when f x ... is` or `{ ... } = f x ...`.
+    // Only accept a flat application before any possible inner shadow.
+    let matched = body.text(text) == "when";
+    let mut end = body.end_byte();
+    if !matched {
+        let equal = parts.next()?;
+        if body.k() != Kind::Record
+            || equal.text(text) != "="
+            || equal.start_position().row != start.row
+        {
+            return None;
+        }
+        end = equal.end_byte();
+    }
+    let mut parts = parts.peekable();
+    let mut arguments = Vec::new();
+    let mut count = 0;
+    let mut last = "";
+    while let Some(part) = parts.next_if(|node| node.start_position().row == start.row) {
+        let gap = text.get(end..part.start_byte())?;
+        if part.k() != Kind::Body
+            || part.has_error()
+            || part.end_position().row != start.row
+            || gap.is_empty()
+            || !gap.trim().is_empty()
+        {
+            return None;
+        }
+        end = part.end_byte();
+        let variable = part.part(Kind::Variable)?;
+        last = variable.text(text);
+        if count > 0 && last == parameter.text(text) {
+            arguments.push(variable);
+        }
+        count += 1;
+    }
+    if count < 2 + usize::from(matched) || matched != (last == "is") {
+        return None;
+    }
+
+    // Only the very next aligned binding can use the helper here. Check the
+    // source too: an error spanning several lines can hide an earlier dedent.
+    let mut fields = Vec::new();
+    if let Some(next) = parts.find(|node| node.start_position().column <= indent)
+        && next.start_position().column == indent
+        && next.k() == Kind::Value
+        && single_name(next).is_some_and(|name| name.text(text) != function.text(text))
+        && let Some(record) = next.field("body").and_then(|rhs| rhs.part(Kind::Record))
+        && let Some(between) = text.get(body.start_byte()..next.start_byte())
+        && budget.spend(1 + between.len() + next.byte_range().len())
+        && between.lines().skip(1).all(|line| {
+            line.trim().is_empty() || line.bytes().take_while(|b| *b == b' ').count() >= start.column
+        })
+        // Earlier errors can turn a valid record's first field into an error.
+        && (!next.has_error() || parse(next.text(text)).is_some_and(|tree| {
+            let root = tree.root_node();
+            !root.has_error() && root.children().count() == 1 && root.part(Kind::Value)
+                .and_then(|value| value.field("body"))
+                .is_some_and(|body| body.part(Kind::Record).is_some())
+        }))
+    {
+        for field in record.parts().filter(|part| part.k() == Kind::RecordField) {
+            if !field.has_error()
+                && let Some(value) = field
+                    .part(Kind::Body)
+                    .and_then(|part| part.part(Kind::Variable))
+                && value.text(text) == function.text(text)
+            {
+                fields.push(value);
+            }
+        }
+    }
+    Some(SplitLambda {
+        function,
+        parameter,
+        arguments,
+        fields,
+    })
+}
+
+/// In `then outer (inner x (n - 1)) ...` recovery can drop `inner x`
+/// entirely. Only reparse between sibling parentheses in the first argument;
+/// neither a later error in this arm nor one in `else` can bind its callee.
+pub(crate) fn nested_callee(text: &str, node: Node<'_>, budget: &Budget) -> Option<At> {
+    let mut parts = node.children();
+    let guard = parts.nth(1)?;
+    let keyword = parts.next()?;
+    if guard.field_name() != Some("guard")
+        || guard.has_error()
+        || keyword.k() != Kind::Token
+        || keyword.text(text) != "then"
+    {
+        return None;
+    }
+    // The outer variable may survive as `then` or as the first error child.
+    let first = parts.next()?;
+    let mut children = first.children();
+    let outer = children.next()?;
+    match first.k() {
+        Kind::Then if !first.has_error() => {
+            children = parts.next().filter(|part| part.is_error())?.children();
+        }
+        Kind::Error => {}
+        _ => return None,
+    }
+    let open = children.next()?;
+    let gap = text.get(outer.end_byte()..open.start_byte())?;
+    if outer.k() != Kind::Variable
+        || outer.has_error()
+        || outer.start_byte() != first.start_byte()
+        || open.k() != Kind::Token
+        || open.text(text) != "("
+        || gap.is_empty()
+        || !gap.trim().is_empty()
+    {
+        return None;
+    }
+    let close = children
+        .take_while(|_| budget.spend(1))
+        .find(|part| part.k() == Kind::Token && part.text(text) == ")")?;
+    let start = open.end_byte();
+    let call = text.get(start..close.start_byte())?;
+    if outer.start_position().row != close.end_position().row || !budget.spend(1 + call.len()) {
+        return None;
+    }
+    let tree = parse(call)?;
+    let root = tree.root_node();
+    if root.has_error() || root.k() != Kind::File {
+        return None;
+    }
+    let mut bodies = root.children();
+    let callee = bodies
+        .next()
+        .filter(|body| body.k() == Kind::Body)?
+        .part(Kind::Variable)?;
+    if callee.part(Kind::Identifier)?.byte_range() != callee.byte_range()
+        || callee.text(call).starts_with('$')
+        || callee.text(call).ends_with('!')
+    {
+        return None;
+    }
+    let mut end = callee.end_byte();
+    for body in bodies {
+        if body.k() != Kind::Body
+            || body.start_byte() <= end
+            || !matches!(
+                body.parts().next()?.k(),
+                Kind::Variable | Kind::Parenthesized | Kind::Const | Kind::TagValue
+            )
+        {
+            return None;
+        }
+        end = body.end_byte();
+    }
+    (end > callee.end_byte()).then_some((
+        (start + callee.start_byte()) as u32,
+        (start + callee.end_byte()) as u32,
+    ))
+}
+
 /// In `if flag then f Tag x else ...`, the grammar can keep either `f` or `x`
 /// as the entire `then`, leaving the other words in a single sibling error.
 /// Reparse the complete arm as a sequence of expressions. Only bare names and

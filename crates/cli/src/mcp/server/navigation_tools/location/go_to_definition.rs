@@ -876,7 +876,7 @@ impl FriggMcpServer {
 
     fn recover_unresolved_source(
         &self,
-        corpora: &[Arc<RepositorySymbolCorpus>],
+        (corpora, graph): (&[Arc<RepositorySymbolCorpus>], Option<&SymbolGraph>),
         target: Option<&TargetRef>,
         path: Option<&str>,
         cursor: Option<(usize, usize)>,
@@ -1079,6 +1079,34 @@ impl FriggMcpServer {
             return;
         }
         if jvm {
+            if let (Some(graph), Some(at)) = (graph, cursor)
+                && let Some(hint) =
+                    graph.jvm_call_hint(&corpus.repository_id, &file, at, &selection.symbol_query)
+            {
+                let name = &selection.symbol_query;
+                *recovery = RecoveryFields::unresolved_name(name);
+                recovery.message = Some(format!(
+                    "`{name}` has a possible target in scope, but Frigg cannot confirm this call."
+                ));
+                recovery.correction_hint = Some(
+                    "Check the receiver and arguments against the suggested declaration.".into(),
+                );
+                recovery.related_tools = vec!["go_to_definition".into()];
+                recovery.set_next_actions([canonical_next_action(
+                    "inspect-possible-callee",
+                    NextActionRole::Inspect,
+                    0,
+                    NextActionTarget::GoToDefinition(GoToDefinitionParams {
+                        repository_id: Some(hint.repository_id),
+                        path: Some(hint.path),
+                        line: Some(hint.range.start_line),
+                        column: Some(hint.range.start_column),
+                        ..Default::default()
+                    }),
+                    "inspect the possible callee without assuming the call resolves to it",
+                )]);
+                return;
+            }
             if language == Some(SymbolLanguage::Kotlin)
                 && let Some(cursor) = cursor
                 && let Ok(source) =
@@ -1099,6 +1127,7 @@ impl FriggMcpServer {
                     &source.read_file_content(),
                     cursor,
                     &selection.symbol_query,
+                    graph.map(|graph| (graph, corpus.repository_id.as_str())),
                 )
             {
                 let name = &selection.symbol_query;
@@ -1390,6 +1419,7 @@ impl FriggMcpServer {
                 let mut precise_artifacts_failed = 0usize;
                 let mut match_count = 0usize;
                 let mut held_corpora = Vec::new();
+                let mut recovery_graph = None;
                 let result = (|| -> Result<Json<GoToDefinitionResponse>, ErrorData> {
                     let limit = usize::MAX;
                     let include_follow_up_structural =
@@ -1439,6 +1469,8 @@ impl FriggMcpServer {
                                 &cache_freshness.basis,
                             )?;
                             if let Some(answer) = answer {
+                                // Recovery must use the same field identity as the outside check.
+                                recovery_graph = precise_graph.map(|index| index.graph);
                                 if let Some(repository_id) = answer.repository_id {
                                     scoped_repository_ids = vec![repository_id];
                                 }
@@ -1473,6 +1505,7 @@ impl FriggMcpServer {
                                         target_resolution
                                     }
                                     selection => {
+                                        recovery_graph = resolved_target.precise_graph.map(|index| index.graph);
                                         let (mode, metadata) = Self::answer_without_target(
                                             &selection,
                                             target_selection.as_ref(),
@@ -1757,6 +1790,7 @@ impl FriggMcpServer {
                                     target_resolution
                                 }
                                 selection => {
+                                    recovery_graph = resolved_target.precise_graph.map(|index| index.graph);
                                     let (mode, metadata) = Self::answer_without_target(
                                         &selection,
                                         target_selection.as_ref(),
@@ -2413,7 +2447,7 @@ impl FriggMcpServer {
 
                 let result = result.map(|Json(mut response)| {
                     server.recover_unresolved_source(
-                        &held_corpora,
+                        (&held_corpora, recovery_graph.as_deref()),
                         params_for_blocking.target.as_ref(),
                         params_for_blocking.path.as_deref(),
                         params_for_blocking.line.zip(params_for_blocking.column),
@@ -2547,6 +2581,7 @@ impl FriggMcpServer {
                 let mut match_count = 0usize;
 
                 let mut held_corpora = Vec::new();
+                let mut recovery_graph = None;
                 let result = (|| -> Result<Json<FindDeclarationsResponse>, ErrorData> {
                     let limit = usize::MAX;
                     let include_follow_up_structural =
@@ -2600,6 +2635,7 @@ impl FriggMcpServer {
                             &cache_freshness.basis,
                         )?;
                         if let Some(answer) = answer {
+                            recovery_graph = precise_graph.map(|index| index.graph);
                             if let Some(repository_id) = answer.repository_id {
                                 scoped_repository_ids = vec![repository_id];
                             }
@@ -2641,6 +2677,7 @@ impl FriggMcpServer {
                     let target_resolution = match resolved_target.selection {
                         NavigationTargetSelection::Resolved(target_resolution) => target_resolution,
                         selection => {
+                            recovery_graph = resolved_target.precise_graph.map(|index| index.graph);
                             let (mode, mut metadata) = Self::answer_without_target(
                                 &selection,
                                 target_selection.as_ref(),
@@ -2943,7 +2980,7 @@ impl FriggMcpServer {
 
                 let result = result.map(|Json(mut response)| {
                     server.recover_unresolved_source(
-                        &held_corpora,
+                        (&held_corpora, recovery_graph.as_deref()),
                         params_for_blocking.target.as_ref(),
                         params_for_blocking.path.as_deref(),
                         params_for_blocking.line.zip(params_for_blocking.column),

@@ -128,6 +128,8 @@ stored! {
         ImportAlias,
         /// The value of `export default x` or `export = x`.
         ExportedValue,
+        /// A local statement label, outside the value, type and namespace tables.
+        Label,
     }
 }
 
@@ -716,6 +718,8 @@ impl Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mention {
     Declaration(u32),
+    /// Label declaration caught by a named `break` or `continue`.
+    Jump(u32),
     /// [`Expr::Name`], [`Expr::Member`] or [`Expr::Picked`].
     Value(u32),
     /// A read-only receiver or a name used only for a type query.

@@ -752,6 +752,135 @@ fn main() {
 }
 
 #[test]
+fn a_reference_to_a_captured_alias_identifies_its_fields() {
+    check(&[
+        (
+            "message.goose",
+            "struct Stream { dropped‹=dropped›: bool }
+struct Exchange<S> { body‹=body›: i64, answered‹=answered›: bool, stream‹=stream›: Stream, state: S }
+struct Other { body: i64, answered: bool, stream: Stream, dropped: bool }
+struct Client { x: Exchange<i64> }
+struct Server { x: Other }
+fn refused‹=refused›<S>(x: Exchange<S>&, status: i32) { x.answered‹answered› = true; }
+fn refused(x: Other&) {}
+",
+        ),
+        (
+            "main.goose",
+            "import message;
+fn answer<C, U>(c: C&, other: U&) {
+    let x‹=x› .= c.x‹?›;
+    let copy = x‹x›;
+    fn fail(status: i32) {
+        if !x‹x›.answered‹answered› { refused‹refused›(x‹x›, status); }
+    }
+    { let x‹=shadow› .= other.x; print(x‹shadow›.body‹?›); }
+    if x.body‹body› == 0 && !x.answered‹answered› && !x.stream‹stream›.dropped‹dropped› { fail(400); }
+    x.answered‹answered› = copy.stream‹stream›.dropped‹dropped›;
+}
+fn main() {}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn receiver_evidence_requires_an_agreed_reference_in_the_same_specialization() {
+    check(&[(
+        "main.goose",
+        "struct A { value‹=a›: i64 }
+struct B { value‹=b›: i64 }
+fn first(x: A&) {}
+fn second(x: B&) {}
+fn choose(x: A&) {}
+fn choose(x: B&) {}
+fn by_value(x: A) {}
+fn run<F>() { F(); }
+fn check<T>(x: T&) {
+    choose‹?›(x);
+    by_value(x);
+    run() { first(x); print(x.value‹a›); };
+    run() { second(x); print(x.value‹b›); };
+    fn nested<U>(n: U) { first(x); }
+    const for <N> in [1] { first(x); }
+    print(x.value‹?›);
+}
+fn conflict<T>(x: T&) {
+    first(x);
+    print(x.value‹?›);
+    let alias .= x;
+    second(alias);
+    first(x);
+    print(x.value‹?›);
+}
+fn main() {}
+",
+    )]);
+}
+
+#[test]
+fn a_reference_to_a_field_fixes_only_the_rest_of_the_chain() {
+    check(&[
+        (
+            "shared.goose",
+            "struct Stream { open‹=open›: bool, status‹=status›: i32 }
+struct Other { open: bool, status: i32 }
+struct Exchange { stream: Stream, fallback: Other, skip: bool }
+struct Alternate { stream: Stream, fallback: Stream, skip: bool }
+struct Client { x: Exchange }
+struct Server { x: Alternate }
+fn retire‹=retire›(s: Stream&) {}
+fn reset(s: Other&) {}
+fn choose(s: Stream&) {}
+fn choose(s: Other&) {}
+fn active(s: Stream&) -> bool { s.open }
+fn by_value(s: Stream) {}
+fn run<F>() { F(); }
+fn abandon<C>(c: C&) {
+    let x .= c.x‹?›;
+    let owed = x.stream‹?›.open‹open› && !x.skip‹?›;
+    retire‹retire›(x.stream‹?›);
+    choose‹?›(x.stream‹?›);
+    if owed { print(x.stream‹?›.status‹status›); }
+    print(x.fallback‹?›.open‹?›);
+    { let x .= c.x; print(x.stream‹?›.open‹?›); }
+}
+fn conflict<T>(x: T&) {
+    retire(x.stream);
+    print(x.stream‹?›.open‹?›);
+    let alias .= x;
+    reset(alias.stream);
+    retire(x.stream);
+}
+fn separate<T>(x: T&) {
+    fn nested<U>(u: U) { retire(x.stream); }
+    const for <N> in [1] { retire(x.stream); }
+    let e = Exchange { const if same<T, Exchange> { skip: active(x.stream), }, .. };
+    run() { retire(x.stream); print(x.stream‹?›.open‹open›); };
+    by_value(x.stream);
+    either‹?›(x.stream);
+    print(x.stream‹?›.open‹?›);
+}
+",
+        ),
+        (
+            "one.goose",
+            "import shared;
+fn either(s: Stream&) {}
+fn main() { var c = Client { .. }; abandon(c); }
+",
+        ),
+        (
+            "two.goose",
+            "import shared;
+fn either(s: Other&) {}
+fn main() { var c = Server { .. }; abandon(c); }
+",
+        ),
+    ]);
+}
+
+#[test]
 fn case_dispatch_follows_straight_line_assignments_to_the_same_local() {
     check(&[(
         "main.goose",

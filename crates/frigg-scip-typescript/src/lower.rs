@@ -297,9 +297,10 @@ const MAX_ASSIGNED: usize = 16;
 
 /// A `break` or `continue`.
 #[derive(Debug, Clone, Copy)]
-struct Jump<'a> {
+struct Jump {
     is_continue: bool,
-    label: Option<&'a str>,
+    /// Index of the written label mention, left open until its statement catches it.
+    label: Option<usize>,
     flow: u32,
 }
 
@@ -350,7 +351,7 @@ struct Lowerer<'a> {
     /// Name mask per assignment, in traversal order.
     assigned: Vec<u64>,
     /// Pending `break` and `continue` edges.
-    jumps: Vec<Jump<'a>>,
+    jumps: Vec<Jump>,
     /// Most recent switch subject and its name mask.
     last_subject: (u32, u64),
     /// Call ending the preceding statement, if any.
@@ -1199,7 +1200,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Extract matching `break` and `continue` edges since `jumps`.
-    fn caught(&mut self, jumps: usize, is_caught: impl Fn(&Jump<'_>) -> bool) -> Vec<u32> {
+    fn caught(&mut self, jumps: usize, is_caught: impl Fn(&Jump) -> bool) -> Vec<u32> {
         let mut ways = Vec::new();
         for jump in self.jumps.split_off(jumps) {
             if is_caught(&jump) {
@@ -1354,30 +1355,19 @@ impl<'a> Lowerer<'a> {
                 return false;
             }
             Kind::Break | Kind::Continue => {
-                let label = node.child_by_field_name("label");
+                let label = node.child_by_field_name("label").map(|label| {
+                    let index = self.mentions.len();
+                    self.mention(span_of(label), Mention::Unknown);
+                    index
+                });
                 self.jumps.push(Jump {
                     is_continue: self.k(node) == Kind::Continue,
-                    label: label.map(|label| self.text(label)),
+                    label,
                     flow: self.walk.flow,
                 });
                 return false;
             }
-            Kind::LabeledStatement => {
-                let (flow, assignments) = (self.walk.flow, self.assigned.len());
-                let jumps = self.jumps.len();
-                if let Some(body) = node.child_by_field_name("body") {
-                    let goes_on = self.statement(body);
-                    let own = node.child_by_field_name("label");
-                    let own = own.map(|own| self.text(own));
-                    let mut ways =
-                        self.caught(jumps, |jump| jump.label == own && !jump.is_continue);
-                    self.caught(jumps, |jump| jump.label == own);
-                    if goes_on {
-                        ways.push(self.walk.flow);
-                    }
-                    return self.join_ways(&ways, flow, assignments);
-                }
-            }
+            Kind::LabeledStatement => return self.labeled_statement(node),
             Kind::WithStatement => {
                 // `with` can redirect any name to an object property.
             }
@@ -1386,6 +1376,61 @@ impl<'a> Lowerer<'a> {
             }
         }
         true
+    }
+
+    /// Only jumps leaving this body can name its label. Inner statements catch
+    /// their own jumps first, and each function has its own pending jump list.
+    fn labeled_statement(&mut self, node: Node<'_>) -> bool {
+        let Some(body) = node.child_by_field_name("body") else {
+            return true;
+        };
+        let Some(label) = node
+            .child_by_field_name("label")
+            .filter(|label| !self.text(*label).is_empty())
+        else {
+            return self.statement(body);
+        };
+        let name = self.text(label);
+        // A label has a local identity but never participates in lexical `bind`.
+        let decl = self.add_decl(DeclKind::Label, name, flags::LOCAL);
+        self.place(label, decl);
+        let (flow, assignments, jumps) = (self.walk.flow, self.assigned.len(), self.jumps.len());
+        let goes_on = self.statement(body);
+        let mut target = body;
+        let mut ways = Vec::new();
+        for jump in self.jumps.split_off(jumps) {
+            if let Some(index) = jump.label
+                && &self.text[self.mentions[index].span.range()] == name
+            {
+                if jump.is_continue {
+                    // Both labels in `a: b: for (...)` target the loop, unlike
+                    // a labeled block that merely contains a loop.
+                    while self.k(target) == Kind::LabeledStatement
+                        && let Some(inner) = target.child_by_field_name("body")
+                    {
+                        target = inner;
+                    }
+                    if !matches!(
+                        self.k(target),
+                        Kind::ForStatement
+                            | Kind::ForInStatement
+                            | Kind::WhileStatement
+                            | Kind::DoStatement
+                    ) {
+                        continue;
+                    }
+                } else {
+                    ways.push(jump.flow);
+                }
+                self.mentions[index].what = Mention::Jump(decl);
+            } else {
+                self.jumps.push(jump);
+            }
+        }
+        if goes_on {
+            ways.push(self.walk.flow);
+        }
+        self.join_ways(&ways, flow, assignments)
     }
 
     /// Record calls whose first argument may be narrowed by an assertion signature.
@@ -2539,7 +2584,9 @@ impl<'a> Lowerer<'a> {
                         self.walk.function = NONE;
                         self.walk.is_local = true;
                         self.walk.scope = self.add_scope(ScopeKind::Function, NONE);
+                        let jumps = self.jumps.len();
                         self.statements(body);
+                        self.jumps.truncate(jumps);
                         self.walk = walk;
                     }
                 }

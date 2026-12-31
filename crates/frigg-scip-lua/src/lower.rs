@@ -952,6 +952,22 @@ impl<'a> Lower<'a> {
         if targeted.any(|(table, name, ..)| self.is_search_path(*table, *name)) {
             self.look_at_search_path(node);
         }
+        // `and` drops its left operand during lowering. Keep the distinction
+        // between a direct alias and one that may instead be a scalar.
+        let assignment = if self.scopes.len() == 1
+            && self.facts.module_returns == 0
+            && self.jumps.is_empty() // No earlier goto can skip this assignment.
+            && targets.len() == 1
+            && !node.has_error()
+            && let Some(value) = node
+                .part(Kind::ExpressionList)
+                .and_then(|list| list.parts().next())
+            && matches!(value.k(), Kind::Table | Kind::Call | Kind::DotIndex)
+        {
+            SetKind::Direct
+        } else {
+            SetKind::Assigned
+        };
         for (index, target) in targets.into_iter().enumerate() {
             let value = values.get(index).copied().unwrap_or(PLAIN);
             let ty = self.variable_type(notes.as_ref(), index, value);
@@ -980,7 +996,7 @@ impl<'a> Lower<'a> {
                 }
                 let kind = match name == NONE && !numeric {
                     true => SetKind::Computed,
-                    false => SetKind::Assigned,
+                    false => assignment,
                 };
                 self.add_set(table, name, span, value, kind, ty);
             } else if target.k() == Kind::Identifier {
@@ -998,7 +1014,7 @@ impl<'a> Lower<'a> {
                         }
                     }
                     Binding::Global => {
-                        self.assign_global(name, target.place(), value, SetKind::Assigned, ty);
+                        self.assign_global(name, target.place(), value, assignment, ty);
                     }
                 }
             }

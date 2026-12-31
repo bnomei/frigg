@@ -249,6 +249,95 @@ fn implicit_calls(run: &Run) -> Vec<(&str, u32, u32, &str)> {
 }
 
 #[test]
+fn a_required_callable_keeps_its_field_through_a_global_alias() {
+    let task = "local T = {}\nsetmetatable(T, { __call = function() end })\nreturn T\n";
+    let tools = "local M = {}\nM.run = require 'tools.task'\nreturn M\n";
+    let setup = "App = {}\nApp.tools = require 'tools'\nTools = App.tools\nreturn App\n";
+    let main = "\
+-- Tools.run()
+print(Tools.run)
+Tools.run.option = true
+Tools.run()
+do local Tools = { run = function() end } Tools.run() end
+";
+    let mut files = texts(&[
+        ("tools/task.lua", task),
+        ("tools/init.lua", tools),
+        ("setup.lua", setup),
+        ("main.lua", main),
+        ("tools_spec.lua", "App = require 'setup'\nTools.run()\n"),
+    ]);
+    let before = run(&Lua, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    let doc = &before.documents["tools/task.lua"];
+    let method = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "__call")
+        .expect("metamethod");
+    let target = doc.symbols[method.symbol as usize].as_str();
+    assert_eq!(
+        implicit_calls(&before),
+        [("main.lua", 4, 7, target), ("tools_spec.lua", 2, 7, target)]
+    );
+    assert!(!names(&before, "main.lua").contains("?__call"));
+    assert!(field_references(&before, "tools/task.lua", 2).is_empty());
+    assert_eq!(
+        field_references(&before, "tools/init.lua", 2),
+        [
+            ("main.lua", 2, 13),
+            ("main.lua", 3, 7),
+            ("main.lua", 4, 7),
+            ("tools_spec.lua", 2, 7),
+        ]
+    );
+
+    // Scalar writes and short-circuiting can leave just one inferred table.
+    for (path, from, to) in [
+        ("setup.lua", "Tools =", "Tools = ok and"),
+        (
+            "setup.lua",
+            "return App",
+            "if flag then Tools = nil end return App",
+        ),
+        (
+            "setup.lua",
+            "Tools = App.tools",
+            "goto skip; Tools = App.tools; ::skip::",
+        ),
+        ("tools/init.lua", "return M", "M.run = nil return M"),
+        (
+            "tools/init.lua",
+            "M.run",
+            "setmetatable(M, { __newindex = function() end })\nM.run",
+        ),
+        (
+            "tools/task.lua",
+            "return T",
+            "if flag then return nil end return T",
+        ),
+        (
+            "main.lua",
+            "print(Tools.run)",
+            "setmetatable(Tools.run, nil)",
+        ),
+    ] {
+        let changed = files[path].replace(from, to);
+        let old = files.insert(path.into(), changed).expect("source");
+        let after = run(&Lua, &files, Some(&before));
+        assert_eq!(after.summary.unfinished, 0);
+        assert!(implicit_calls(&after).is_empty(), "{to}");
+        assert_eq!(
+            names(&after, "main.lua").matches("?__call").count(),
+            1,
+            "{to}"
+        );
+        assert_eq!(after.documents, run(&Lua, &files, None).documents);
+        files.insert(path.into(), old);
+    }
+}
+
+#[test]
 fn callable_factory_results_keep_their_own_references_and_dispatch_to_the_raw_method() {
     let module = "\
 local M = {}

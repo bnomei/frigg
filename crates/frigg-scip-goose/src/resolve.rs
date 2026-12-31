@@ -46,6 +46,10 @@ pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Write
         locals: Vec::new(),
         tags: FxHashMap::default(),
         enum_fields: FxHashMap::default(),
+        specialization: None,
+        copies: FxHashMap::default(),
+        owners: FxHashMap::default(),
+        pending_fields: Vec::new(),
         body: None,
         blocks: 0,
         level: 0,
@@ -95,12 +99,23 @@ struct Code<'a, 'v, 'w> {
     tags: FxHashMap<u32, Tag<'a>>,
     /// Static enum constraints by function, receiver binding and direct field.
     enum_fields: FxHashMap<(usize, u32, &'a str), Type>,
+    /// Ordinary nested functions capture the same bindings. Generic functions and
+    /// trailing blocks can be specialized independently of their surroundings.
+    specialization: Option<usize>,
+    /// An unannotated copy has its own symbol but shares the source's static type.
+    copies: FxHashMap<u32, u32>,
+    /// A reference can constrain `x` or `x.field` without identifying the owner of `field`.
+    owners: FxHashMap<(Receiver, Option<&'a str>), Type>,
+    pending_fields: Vec<(Receiver, Node<'a>)>,
     /// Direct statement block, absent in deferred or repeated expressions.
     body: Option<Node<'a>>,
     /// Next block ID and current function depth.
     blocks: u32,
     level: u32,
 }
+
+/// Specialization and local symbol number, never the receiver's spelling.
+type Receiver = (usize, u32);
 
 struct Tag<'a> {
     block: Node<'a>,
@@ -244,6 +259,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             self.scopes.close(0);
             self.tags.clear();
             self.enum_fields.clear();
+            self.copies.clear();
+            self.owners.clear();
             self.damaged = FxHashSet::default();
             self.broken_variables = FxHashMap::default();
             self.end = usize::MAX;
@@ -254,6 +271,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 self.end = lost_function(*item, self.source).unwrap_or(usize::MAX);
             }
             self.item(*item);
+            self.link_pending_fields();
             self.namespace = namespace;
         }
     }
@@ -685,7 +703,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     {
                         let mut left = all(write, "left");
                         if let (Some(field), None) = (left.next(), left.next()) {
-                            self.constrain_field(field, of);
+                            self.constrain(field, of);
                         }
                     }
                     return Type::variant(named.clone(), member.key);
@@ -836,12 +854,24 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             self.add_local(*name, SymbolKind::Parameter, Kind::Variable, ty.clone());
         }
         self.level += 1;
+        let outer = self.specialization.take();
         let requires = node.child_by_field_name("requires");
         requires
             .into_iter()
             .for_each(|requires| _ = self.value(requires));
+        if !node.has_error() {
+            let independent = self.level == 1
+                || !head.type_parameters.is_empty()
+                || head.signature.parameters.iter().any(|p| p.ty.is_none());
+            self.specialization = if independent {
+                Some(node.start_byte())
+            } else {
+                outer
+            };
+        }
         let body = node.child_by_field_name("body");
         body.into_iter().for_each(|body| _ = self.block(body));
+        self.specialization = outer;
         self.level -= 1;
         self.scopes.close(start);
     }
@@ -963,7 +993,16 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 }
                 (None, ty) => ty.stored(),
             };
+            // Resolve the initializer before a same-named declaration shadows it.
+            let copy = (paired && written.is_none() && ty == Type::Unknown)
+                .then(|| self.receiver(nodes[position]))
+                .flatten();
             self.variable(name, ty);
+            if let Some((_, source)) = copy
+                && let Some(local) = self.local(name)
+            {
+                self.copies.insert(local.number, source);
+            }
             if let Some(tag) = tag
                 && let Some(local) = self.local(name)
             {
@@ -1043,9 +1082,14 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     fn value(&mut self, node: Node<'a>) -> Type {
         let budget = self.view.budget();
+        let outer = self.specialization;
+        if node.kind().starts_with("const_") {
+            self.specialization = None;
+        }
         let ty = budget
             .deeper(|| self.read_value(node))
             .unwrap_or(Type::Unknown);
+        self.specialization = outer;
         if has_gap(node) { Type::Unknown } else { ty }
     }
 
@@ -1309,7 +1353,9 @@ impl<'a, 'v> Code<'a, 'v, '_> {
 
     fn nested_initializers(&mut self, list: Node<'a>, of: &Type, found: &mut [Type]) {
         let budget = self.view.budget();
+        let outer = self.specialization.take();
         budget.deeper(|| self.initializers(list, of, found));
+        self.specialization = outer;
     }
 
     fn condition(&mut self, node: Node<'a>) -> Type {
@@ -1372,16 +1418,32 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         None
     }
 
-    /// Runtime branches can change the tag but not the enum. Disagreement stays unknown.
-    fn constrain_field(&mut self, field: Node<'a>, ty: &Type) {
-        if matches!(ty, Type::Named(named) if named.is_enum && named.arguments.is_empty())
-            && let Some(key) = self.local_field(field)
-        {
-            let known = self.enum_fields.entry(key).or_insert_with(|| ty.clone());
+    /// Runtime branches can change the value but not its static type. Once two
+    /// constraints disagree, a third cannot make the binding reliable again.
+    fn constrain(&mut self, value: Node<'a>, ty: &Type) {
+        let agree = |known: &mut Type| {
             if *known != *ty {
                 *known = Type::Unknown;
             }
+        };
+        if matches!(ty, Type::Named(named) if named.is_enum && named.arguments.is_empty())
+            && let Some(key) = self.local_field(value)
+        {
+            agree(self.enum_fields.entry(key).or_insert_with(|| ty.clone()));
         }
+        let key = if let Some(receiver) = self.receiver(value) {
+            (receiver, None)
+        } else if value.kind() == "field_expression"
+            && let Some(base) = value.child_by_field_name("value")
+            && let Some(receiver) = self.receiver(base)
+            && let Some(field) = value.child_by_field_name("field")
+            && !self.said.contains(&field.start_byte())
+        {
+            (receiver, Some(self.text(field)))
+        } else {
+            return;
+        };
+        agree(self.owners.entry(key).or_insert_with(|| ty.clone()));
     }
 
     fn selection(&mut self, node: Node<'a>) -> Type {
@@ -1419,6 +1481,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 });
             }
             "const_for_arms" | "const_if_arms" => {
+                let outer = self.specialization.take();
                 if arm.kind() == "const_for_arms" {
                     self.compile_time_loop(arm);
                 }
@@ -1432,6 +1495,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         _ => {}
                     }
                 }
+                self.specialization = outer;
             }
             _ => {}
         }
@@ -1623,6 +1687,57 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             .functions(text, name.start_byte(), self.level, self.view.budget())
     }
 
+    fn receiver(&self, name: Node<'a>) -> Option<Receiver> {
+        let scope = self.specialization?;
+        if name.kind() != "identifier" || !self.said.contains(&name.start_byte()) {
+            return None;
+        }
+        let local = self.local(name)?;
+        if local.kind != Kind::Variable || local.ty != Type::Unknown {
+            return None;
+        }
+        let source = self
+            .copies
+            .get(&local.number)
+            .copied()
+            .unwrap_or(local.number);
+        Some((scope, source))
+    }
+
+    /// Wait for all calls, including later conflicting ones. Only revisit ambiguous
+    /// field chains, never use their inferred types to select another overload.
+    fn link_pending_fields(&mut self) {
+        for (receiver, mut node) in std::mem::take(&mut self.pending_fields) {
+            if !self.view.budget().spend(1) {
+                break;
+            }
+            let mut ty = if let Some(ty) = self.owners.get(&(receiver, None)) {
+                ty.clone()
+            } else if let Some(field) = node.child_by_field_name("field")
+                && let Some(ty) = self.owners.get(&(receiver, Some(self.text(field))))
+                && let Some(next) = node.parent().filter(|n| n.kind() == "field_expression")
+            {
+                // A call taking `x.field` by reference proves only the suffix's owner.
+                node = next;
+                ty.clone()
+            } else {
+                continue;
+            };
+            while let Type::Named(named) = ty.target()
+                && !named.is_enum
+                && self.view.budget().spend(1)
+                && let Some(field) = node.child_by_field_name("field")
+                && !self.said.contains(&field.start_byte())
+            {
+                ty = self.member(&ty, field);
+                let Some(next) = node.parent().filter(|n| n.kind() == "field_expression") else {
+                    break;
+                };
+                node = next;
+            }
+        }
+    }
+
     /// `Shape.Circle` or `value.field`
     fn field_access(&mut self, node: Node<'a>) -> Type {
         let Some(field) = node.child_by_field_name("field") else {
@@ -1745,7 +1860,20 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 self.say(name, None);
                 return (Type::I64, None);
             }
-            Some(_) => self.open(name),
+            Some(_) => {
+                // Defer ambiguous chains from their first field. The final open-name
+                // pass handles any parts whose owner remains unknown.
+                if let Some(node) = name.parent().filter(|n| n.kind() == "field_expression") {
+                    if let Some(receiver) = node
+                        .child_by_field_name("value")
+                        .and_then(|n| self.receiver(n))
+                    {
+                        self.pending_fields.push((receiver, node));
+                    }
+                } else {
+                    self.open(name);
+                }
+            }
             None => self.nothing(name, &[Space::Fields], Within::from("")),
         }
         (Type::Unknown, None)
@@ -1841,7 +1969,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         let all = one.signature.results.iter();
                         results = all.map(|ty| ty.with(&types)).collect();
                         if one.is_everywhere {
-                            // A concrete enum reference fixes its argument's owner, not its tag.
+                            // A named reference fixes its argument's owner, not its tag.
                             let receiver = function.child_by_field_name("value");
                             let args = receiver.into_iter().chain(entries(node, "arguments"));
                             for ((arg, ty), parameter) in
@@ -1849,8 +1977,12 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                             {
                                 if *ty == Type::Unknown
                                     && let Some(Type::Reference(of)) = &parameter.ty
+                                    && !matches!(
+                                        of.as_ref(),
+                                        Type::Parameter(_) | Type::Unknown | Type::Element(_)
+                                    )
                                 {
-                                    self.constrain_field(arg, of);
+                                    self.constrain(arg, &of.with(&types));
                                 }
                             }
                             receives = passed(&one.signature, &types);
@@ -2013,7 +2145,10 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             };
             self.scopes.add("it", it);
         }
+        let outer = self.specialization;
+        self.specialization = (!node.has_error()).then(|| node.start_byte());
         self.statements(node);
+        self.specialization = outer;
         self.scopes.close(start);
     }
 }

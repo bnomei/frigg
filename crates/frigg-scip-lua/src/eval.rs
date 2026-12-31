@@ -1869,7 +1869,7 @@ impl<'p> Eval<'p> {
                 self.call_value(Val::EXTERNAL, id, call, arguments)
             }
             Known::Remove | Known::Unpack => Results::all(self.element(arguments.get(0))),
-            Known::Require => Results::one(self.required(arguments.expr(0)).1),
+            Known::Require => Results::one(self.required(self.id, arguments.expr(0)).1),
             Known::Metatable => {
                 let mut out = Vals::NOTHING;
                 for table in self.escape(arguments.get(0)).list() {
@@ -1907,9 +1907,10 @@ impl<'p> Eval<'p> {
         }
     }
 
-    /// Resolves both the module reference and the value returned by `require`.
-    pub(crate) fn required(&mut self, argument: Option<ExprId>) -> (Meaning, Vals) {
-        let argument = argument.map(|argument| self.facts.exprs[argument as usize]);
+    /// Resolve relative to the file containing the `require`, even for re-exports.
+    pub(crate) fn required(&mut self, asking: u32, argument: Option<ExprId>) -> (Meaning, Vals) {
+        let facts = &self.project.files[asking as usize].facts;
+        let argument = argument.map(|argument| facts.exprs[argument as usize]);
         let Some(Expr::Text(name) | Expr::Ending(name)) = argument else {
             return (Meaning::Outside, Vals::UNKNOWN);
         };
@@ -1918,12 +1919,12 @@ impl<'p> Eval<'p> {
         if name.is_empty() {
             return (Meaning::Outside, Vals::UNKNOWN);
         }
-        if !self.spend(modules.steps(self.id, name)) {
+        if !self.spend(modules.steps(asking, name)) {
             return (Meaning::Open, Vals::UNKNOWN);
         }
         let found = match argument {
-            Some(Expr::Text(_)) => modules.find(self.id, name),
-            _ => modules.find_near(self.id, name),
+            Some(Expr::Text(_)) => modules.find(asking, name),
+            _ => modules.find_near(asking, name),
         };
         match found {
             Found::File(file) => {
@@ -2060,7 +2061,7 @@ impl<'p> Eval<'p> {
         // An untyped parameter still identifies a literal passed as an argument.
         let expectation = self.facts.exprs.get(expected as usize);
         let is_data_write = match set.kind {
-            SetKind::Assigned => matches!(table_expr, Expr::Local(_)),
+            SetKind::Assigned | SetKind::Direct => matches!(table_expr, Expr::Local(_)),
             SetKind::Key => matches!(expectation, Some(Expr::Parameter { .. })),
             _ => false,
         };

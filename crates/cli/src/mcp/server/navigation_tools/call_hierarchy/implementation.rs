@@ -685,6 +685,7 @@ impl FriggMcpServer {
                             &target_corpus.repository_id,
                             &target.root,
                             precise_target,
+                            true,
                         ),
                     );
                     precise_matches.extend(guesses);

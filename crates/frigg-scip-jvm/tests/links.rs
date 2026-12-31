@@ -2165,6 +2165,77 @@ fun use(node: Node, hidden: Hidden, bounds: Int) {
 }
 
 #[test]
+fn unknown_arguments_hint_only_at_a_private_method_of_the_innermost_class() {
+    let app = "package app
+import lib.Source
+class Result { fun consume() {} }
+class App : lib.Base() {
+  fun init(known: String) {
+    switchLanguage§?(Source.locale(this)).consume§?()
+    switchLanguage§app(known)
+    this.switchLanguage§?(Source.locale(this))
+    // switchLanguage§_(Source.locale(this))
+    lib.observe { switchLanguage§?(Source.locale(this)) }
+    val listener = object : lib.Listener {
+      override fun changed(value: String) {
+        switchLanguage§?(value)
+        switchLanguage§?(Source.locale(this))
+      }
+    }
+    fun switchLanguage(value: Int) {}
+    switchLanguage§?(Source.locale(this))
+  }
+  private fun switchLanguage§app(value: String) = Result()
+}";
+    let settings = "package app
+class Settings : lib.Base() {
+  fun init(binding: lib.Binding?) {
+    switchLanguage§?(binding!!.group)
+    switchDebugMode§?(binding!!.debug)
+    switchLanguage(binding!!.group, 2)
+    rival§?(binding!!.group)
+    many(binding!!.group)
+    visible(binding!!.group)
+  }
+  private fun switchLanguage(group: lib.Group) {}
+  private fun switchDebugMode(switchDebugMode: lib.Button) {}
+  private fun rival(group: Int) {}
+  private fun rival(group: String) {}
+  private fun many(vararg group: String) {}
+  fun visible(group: String) {}
+}";
+    let files = [("App.kt", app), ("Settings.kt", settings)];
+    check(&files);
+
+    let texts = files.map(|(path, text)| (path.to_owned(), marks(text).0));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    for (path, line) in [("App.kt", 6), ("Settings.kt", 4)] {
+        let doc = &run.documents[path];
+        let hint = |name: &str| {
+            let target = doc
+                .declarations
+                .iter()
+                .find(|d| d.name == name && d.kind == frigg_scip::SymbolKind::Method)
+                .expect("private method in this class");
+            frigg_scip::open_candidate_symbol(Jvm::NAME, &doc.symbols[target.symbol as usize])
+        };
+        let hints = doc.occurrences.iter().filter_map(|o| {
+            let symbol = &doc.symbols[o.symbol as usize];
+            symbol.starts_with("frigg open jvm guess ").then(|| {
+                let p = o.place;
+                assert_eq!(p.start_column, p.end_column);
+                (p.start_line + 1, p.start_column + 1, symbol.clone())
+            })
+        });
+        let mut expected = vec![(line, 5, hint("switchLanguage"))];
+        if path == "Settings.kt" {
+            expected.push((5, 5, hint("switchDebugMode")));
+        }
+        assert_eq!(hints.collect::<Vec<_>>(), expected, "{path}");
+    }
+}
+
+#[test]
 fn an_unknown_receiver_only_hints_at_a_unique_member_extension() {
     let kotlin = "package app
 import android.content.Intent

@@ -777,6 +777,43 @@ inspect_binding = |val| val
 }
 
 #[test]
+fn legacy_nested_lambdas_keep_their_parameter_and_record_uses_separate() {
+    let path = "Demo.roc";
+    let code = r#"interface Demo exposes [one, two] imports []
+one = \name, run, @Input { dependsOn }, next ->
+    helper = \bytes ->
+        when Decode.read bytes Codec.default is
+            Ok arg -> arg
+    step = { run: helper }
+    step
+two = \name, run, @Input a, @Input b, next ->
+    helper = \bytes ->
+        { result, rest } = Decode.read bytes Codec.default
+        result
+    step = { run: helper }
+    step
+outside = (helper, bytes)
+helper = 0
+bytes = 0
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(names(&run, path, 3..=6), "4: 3:14\n6: 3:4");
+    assert_eq!(names(&run, path, 9..=12), "10: 9:14\n12: 9:4");
+    assert_eq!(names(&run, path, 14..), "14: Demo/helper. Demo/bytes.");
+
+    for changed in [
+        code.replace("    step =", "  step ="),
+        code.replace("        result\n", "    helper = other\n"),
+        code.replace("run: helper", "run: value.helper"),
+        code.replace("run: helper", "run: \"helper\""),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 12..=12);
+        assert!(!refs.contains(" 3:4") && !refs.contains(" 9:4"));
+    }
+}
+
+#[test]
 fn legacy_then_arguments_use_their_own_when_branch() {
     let code = r#"view =
     when elem.op is
@@ -865,6 +902,80 @@ fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
         let run = resolve(&[("Ranges.roc", &changed)]);
         let refs = names(&run, "Ranges.roc", 13..=13);
         assert!(!refs.contains(" 12:16") && !refs.contains(" 5:16"));
+    }
+}
+
+#[test]
+fn legacy_parenthesized_calls_keep_the_recursive_callee_in_each_arm() {
+    let path = "Traverse.roc";
+    let code = r#"interface Traverse exposes [start] imports []
+start = walk lcs x y i j
+walk : Table, X, Y, U64, U64 -> Diff
+walk = \lcs, x, y, i, j ->
+    if i > 0 then
+        Seq.push (walk lcs x y (i - 1) (j - 1)) { item: xi }
+    else if j > 0 then
+        Seq.push (walk lcs x y i (j - 1)) { item: xi }
+    else if left < up then
+        Seq.push (walk lcs x y (i - 1) j) { item: xi }
+    else
+        []
+one = walk lcs x y (length x) (length y)
+two = walk lcs x y i j
+"#;
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    let sites: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|occ| doc.symbols[occ.symbol as usize].ends_with("/walk()."))
+        .map(|occ| {
+            (
+                occ.place.start_line + 1,
+                occ.place.start_column,
+                occ.is_definition,
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            (2, 8, false),
+            (3, 0, false),
+            (4, 0, true),
+            (6, 18, false),
+            (8, 18, false),
+            (10, 18, false),
+            (13, 6, false),
+            (14, 6, false),
+        ]
+    );
+
+    // Preserve a real lexical parameter. A lost parameter, or two same-file
+    // declarations, must instead leave the recovered occurrences open.
+    let scoped = code.replace("\\lcs, x, y, i, j ->", "|walk, x, y, i, j|");
+    let run = resolve(&[(path, &scoped)]);
+    for line in [6, 8, 10] {
+        assert!(names(&run, path, line..=line).contains(" 4:8"));
+    }
+    for changed in [
+        code.replace("\\lcs", "\\walk"),
+        format!("{code}walk = |s| s\n"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        for line in [6, 8, 10] {
+            assert!(names(&run, path, line..=line).contains(" ?walk"));
+        }
+    }
+    let shadow = code.replace("->\n    if", "->\n    walk = |s| s\n    if");
+    let run = resolve(&[(path, &shadow)]);
+    for line in [7, 9, 11] {
+        assert!(names(&run, path, line..=line).contains(" ?walk"));
+    }
+    for other in ["item.walk", "Other.walk", "\"walk\"", "walk =", "walk,"] {
+        let changed = code.replace("(walk lcs", &format!("({other} lcs"));
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 6..=10).contains("Traverse/walk"));
     }
 }
 

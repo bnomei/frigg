@@ -155,6 +155,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     broken: Vec<(u32, u32)>,
     /// Bare value spans keyed by the surviving `then` or assignment body.
     pub legacy_calls: FxHashMap<usize, Vec<At>>,
+    /// Variable nodes already resolved as part of a split legacy lambda.
+    pub legacy_locals: FxHashSet<usize>,
     /// Symbol by declaration byte offset.
     pub idents: FxHashMap<u32, Id>,
     pub local_types: FxHashMap<u32, LocalType>,
@@ -207,6 +209,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             cut: Vec::new(),
             broken: Vec::new(),
             legacy_calls: FxHashMap::default(),
+            legacy_locals: FxHashSet::default(),
             idents: FxHashMap::default(),
             local_types: FxHashMap::default(),
             rigids: Vec::new(),
@@ -277,6 +280,28 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         self.broken = cuts(self.text, root, self.budget, &mut self.legacy_calls);
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
+        if self.is_legacy && root.has_error() && self.budget.spend(steps.len()) {
+            for group in steps.chunk_by(|_, next| next.node.start_position().column != 0) {
+                let nodes = group.iter().map(|step| step.node);
+                let Some(local) = crate::lower::split_lambda(self.text, nodes, self.budget) else {
+                    continue;
+                };
+                // These nodes look like file-level uses. Bind only the proven
+                // sites, without exposing either name to another declaration.
+                for (name, kind, uses) in [
+                    (local.function, SymbolKind::Function, local.fields),
+                    (local.parameter, SymbolKind::Parameter, local.arguments),
+                ] {
+                    let id = Id::Local(self.symbol());
+                    self.define_at(at(name), id, kind, None);
+                    self.legacy_locals.insert(name.id());
+                    for site in uses {
+                        self.say(at(site), Mention::Refer(id));
+                        self.legacy_locals.insert(site.id());
+                    }
+                }
+            }
+        }
         let mut imports = 0;
         for Step { node, around } in steps {
             if !self.budget.spend(1) {
@@ -347,6 +372,49 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         if self.is_legacy && self.text.contains('!') {
             self.legacy_bang_calls(root);
         }
+    }
+
+    /// Resolve just the recovered callee. Errors in earlier `then` arms
+    /// cannot bind a sibling `else if`, but keep the cutoff before the chain.
+    pub(crate) fn nested_target(&self, mut node: Node<'t>, site: At) -> Option<Id> {
+        while let Some(otherwise) = node.parent().filter(|part| part.k() == Kind::Else) {
+            if !self.budget.spend(1) || otherwise.parts().next()?.id() != node.id() {
+                return None;
+            }
+            node = otherwise.parent().filter(|parent| parent.k() == Kind::If)?;
+            if node.field("guard")?.has_error() {
+                return None;
+            }
+        }
+        let written = self.text.get(crate::range(site))?;
+        let name = Name::of(written);
+        let before = self.broken_before(at(node));
+        if let Some(local) = self.place.names.get(&name).and_then(|all| all.last()) {
+            return local.id.filter(|_| local.at >= before).map(Id::Local);
+        }
+        if before != 0 {
+            return None;
+        }
+        let Answer::Value(ValueAnswer::Declared { key, .. }) = self.value_answer(name)? else {
+            return None;
+        };
+        let value = self.own.get(&key)?.value?;
+        if is_lambda(value) && value.byte_range().contains(&(site.0 as usize)) {
+            return Some(Id::Key(key));
+        }
+        // With `f = \a, b -> ...` the grammar may end the declaration at
+        // `a`. Require a unique same-file definition and veto any potential
+        // parameter or local shadow, including words omitted by recovery.
+        if !self.is_legacy
+            || value.start_position().column != 0
+            || value.part(Kind::Error)?.text(self.text) != "\\"
+        {
+            return None;
+        }
+        let start = single_name(value)?.end_byte();
+        let prefix = self.text.get(start..node.start_byte())?;
+        (self.budget.spend(1 + prefix.len() / 8) && !words(prefix).any(|(_, word)| word == written))
+            .then_some(Id::Key(key))
     }
 
     /// Legacy `f! arg` awaits a call to `f`. Recovery can split off the argument,

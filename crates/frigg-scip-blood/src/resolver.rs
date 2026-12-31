@@ -2419,7 +2419,12 @@ impl<'a> Resolver<'a> {
                 self.record(name, field_target(id, variant, index));
             }
             let found = match initializer.child_by_field_name("value") {
-                Some(value) => self.value(value, &wanted),
+                Some(value) => {
+                    if index.is_none() {
+                        self.unresolved_members(&[name]);
+                    }
+                    self.value(value, &wanted)
+                }
                 // `Row { next }` both names the field and reads the local.
                 None => self.local_value(name).unwrap_or(Type::Unknown),
             };
@@ -2449,6 +2454,9 @@ impl<'a> Resolver<'a> {
         for initializer in children {
             if initializer.kind() == "field_initializer" {
                 if let Some(value) = initializer.child_by_field_name("value") {
+                    if let Some(name) = initializer.child_by_field_name("name") {
+                        self.unresolved_members(&[name]);
+                    }
                     self.value(value, &Type::Unknown);
                 } else if let Some(name) = initializer.child_by_field_name("name") {
                     self.local_value(name);
@@ -3069,7 +3077,7 @@ impl<'a> Resolver<'a> {
             }
             match value {
                 Some(value) => {
-                    self.settle(name);
+                    self.unresolved_members(&[name]);
                     self.pattern_part(value, &field_type, pattern);
                 }
                 None => self.pattern_local(name, field_type, pattern),

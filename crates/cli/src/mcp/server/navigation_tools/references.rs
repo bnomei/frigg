@@ -804,6 +804,7 @@ impl FriggMcpServer {
                         &direct_precise_target.repository_id,
                         &direct_precise_target.root,
                         &direct_precise_target.precise_target,
+                        false,
                     );
                     total_matches += guesses.len();
                     matches.extend(guesses.into_iter().map(|place| ReferenceMatch {
@@ -1106,6 +1107,7 @@ impl FriggMcpServer {
                             &target_corpus.repository_id,
                             &target.root,
                             precise_target,
+                            false,
                         )
                     });
                     let guesses = guesses.unwrap_or_default();

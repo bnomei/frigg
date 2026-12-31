@@ -123,6 +123,7 @@ fn kind_of(kind: DeclKind, flags: u32) -> SymbolKind {
         DeclKind::Setter => SymbolKind::Setter,
         DeclKind::Constructor => SymbolKind::Constructor,
         DeclKind::Function => SymbolKind::Function,
+        DeclKind::Label => SymbolKind::Label,
         _ => SymbolKind::Property,
     }
 }
@@ -270,6 +271,7 @@ impl Resolver<'_, '_, '_, '_> {
                         self.assigned_functions.insert(at);
                     }
                 }
+                Mention::Jump(decl) => self.decls(span, &[at(self, decl)]),
                 Mention::ObjectKey(_) => {}
                 Mention::Block(_) => {}
                 Mention::Value(expr) | Mention::Receiver(expr) => {

@@ -6,13 +6,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Lua;
 use crate::eval::{Eval, Meaning};
-use crate::facts::{Expr, ExprId, Facts, LocalKind, NONE, Name, TableId, Type};
+use crate::facts::{Expr, ExprId, Facts, LocalKind, NONE, Name, SetKind, TableId, Type};
 use crate::library::Known;
 use crate::lower::Places;
 use crate::project::{Project, Target};
 use crate::syntax::Span;
 use crate::value::{Kind, Val, Vals};
-use crate::world::{Clarity, Field};
+use crate::world::{Clarity, Field, SetBy};
 
 written! {
     /// File-local fact ID, independent of byte offsets.
@@ -30,6 +30,7 @@ written! {
     pub(crate) enum Link {
         Key(Key),
         Dispatch(Key),
+        PossibleDispatch(Key),
         Outside,
         Open,
         OpenAs(Box<str>),
@@ -94,22 +95,26 @@ fn class_of(project: &Project, value: Vals) -> Option<Key> {
 }
 
 /// A scalar overwrite may be absent from `Vals`, so check the actual writes.
-fn raw_field(project: &Project, table: Val, name: Name) -> Option<&Field> {
+fn single_field(project: &Project, table: Val, name: Name) -> Option<&Field> {
     let field = project.world.fields.get(&(table, name))?;
     let link = project.world.links.get(&table);
+    (field.home_sets == 1
+        && field.setters == Default::default()
+        && field.alias.is_none()
+        && field.rank.0 == Clarity::Only
+        && !link.is_some_and(|link| link.dynamic_fields))
+    .then_some(field)
+}
+
+fn raw_field(project: &Project, table: Val, name: Name) -> Option<&Field> {
+    let field = single_field(project, table, name)?;
     let facts = &project.files[field.file as usize].facts;
     let set = facts.sets[field.set as usize];
     let owner = match facts.exprs[set.table as usize] {
         Expr::Local(id) => facts.exprs[facts.initializer(id)? as usize],
         expr => expr,
     };
-    (matches!(owner, Expr::Table(id) if table == Val::table(field.file, id))
-        && field.home_sets == 1
-        && field.setters == Default::default()
-        && field.alias.is_none()
-        && field.rank.0 == Clarity::Only
-        && !link.is_some_and(|link| link.dynamic_fields))
-    .then_some(field)
+    matches!(owner, Expr::Table(id) if table == Val::table(field.file, id)).then_some(field)
 }
 
 /// Lua reads metamethods raw, never via inherited `__index` fields.
@@ -129,6 +134,21 @@ fn raw_call(project: &Project, file: u32, table: TableId, meta: TableId) -> Opti
             || facts.functions[id as usize].is_module_declaration)
     {
         return project.keys.get(Target::Field(owner, name));
+    }
+    None
+}
+
+/// Only a direct call of the unshadowed loader proves the imported table's identity.
+fn literal_import(project: &Project, facts: &Facts, expr: Expr) -> Option<ExprId> {
+    if let Expr::Call(call) = expr
+        && call.is_direct
+        && let Expr::Global(name) = facts.exprs[call.callee as usize]
+        && project.text(name) == "require"
+        && !project.globals.contains_key(&name)
+        && let [arg] = facts.values[call.arguments.range()]
+        && matches!(facts.exprs[arg as usize], Expr::Text(_))
+    {
+        return Some(arg);
     }
     None
 }
@@ -153,13 +173,7 @@ fn binding(project: &Project, file: u32, expr: ExprId) -> Option<(u32, ExprId)> 
         if file == home && initial == Expr::Table(table) {
             return Some((home, value));
         }
-        if let Expr::Call(call) = initial
-            && call.is_direct
-            && let Expr::Global(name) = facts.exprs[call.callee as usize]
-            && project.text(name) == "require"
-            && !project.globals.contains_key(&name)
-            && let [arg] = facts.values[call.arguments.range()]
-            && matches!(facts.exprs[arg as usize], Expr::Text(_))
+        if literal_import(project, facts, initial).is_some()
             && source.direct_result(0) == Some(Expr::Table(table))
         {
             return Some((home, value));
@@ -295,6 +309,8 @@ impl Linker<'_> {
                 self.out
                     .spots
                     .push((Spot::Expr(call.callee), Link::Dispatch(key)));
+            } else if matches!(facts.exprs[call.callee as usize], Expr::Field { .. }) {
+                self.field_call(call.callee, callee);
             }
             self.imported_call(call.callee);
             return;
@@ -316,7 +332,8 @@ impl Linker<'_> {
             _ => return,
         };
         if let Some(&argument) = argument
-            && let (Meaning::Known(Target::File(file)), export) = self.eval.required(Some(argument))
+            && let (Meaning::Known(Target::File(file)), export) =
+                self.eval.required(self.eval.id, Some(argument))
             && let Some(key) = project.keys.get(Target::File(file))
         {
             self.out.spots.push((Spot::Expr(argument), Link::Key(key)));
@@ -355,6 +372,127 @@ impl Linker<'_> {
                 self.imports
                     .insert(id, (key, project.words.call, export.single()));
             }
+        }
+    }
+
+    /// Check the path to an inferred table, including intermediate global aliases.
+    /// Each hop must agree with a unique direct write or a literal module return.
+    fn direct_table(&mut self, file: u32, expr: Expr, depth: u8) -> Option<Val> {
+        let project = self.eval.project;
+        let source = &project.files[file as usize];
+        let facts = &source.facts;
+        if depth == 0 || !self.eval.spend(1) || facts.has_environment || facts.is_old_module {
+            return None;
+        }
+        let (owner, name) = match expr {
+            Expr::Globals => return Some(Val::globals(file)),
+            Expr::Table(table) => return Some(Val::table(file, table)),
+            Expr::Local(id) => {
+                let init = facts.exprs[facts.initializer(id)? as usize];
+                if !matches!(init, Expr::Table(_) | Expr::Call(_)) {
+                    return None;
+                }
+                return self.direct_table(file, init, depth - 1);
+            }
+            Expr::Call(_) => {
+                let arg = literal_import(project, facts, expr)?;
+                let (Meaning::Known(Target::File(home)), export) =
+                    self.eval.required(file, Some(arg))
+                else {
+                    return None;
+                };
+                let result = project.files[home as usize].facts.direct_result(0)?;
+                let value = self.direct_table(home, result, depth - 1)?;
+                return (export.single() == Some(value)).then_some(value);
+            }
+            Expr::Global(name) => {
+                let writers = project.globals.get(&name)?;
+                let SetBy::One(home) = writers.seen_from(source.is_test) else {
+                    return None;
+                };
+                let own = Val::globals(file);
+                let owner = if source.is_test && project.world.fields.get(&(own, name)).is_some() {
+                    own
+                } else {
+                    Val::globals(home)
+                };
+                (owner, name)
+            }
+            Expr::Field { base, name } => {
+                let base = self.direct_table(file, facts.exprs[base as usize], depth - 1)?;
+                // `__newindex` can redirect an apparently direct assignment.
+                if project.world.links.get(&base).is_some() {
+                    return None;
+                }
+                (base, name)
+            }
+            _ => return None,
+        };
+        let field = single_field(project, owner, name)?;
+        let facts = &project.files[field.file as usize].facts;
+        let set = facts.sets[field.set as usize];
+        if set.kind != SetKind::Direct
+            || set.ty != NONE
+            || self.direct_table(field.file, facts.exprs[set.table as usize], depth - 1)? != owner
+        {
+            return None;
+        }
+        let value = self.direct_table(field.file, facts.exprs[set.value as usize], depth - 1)?;
+        let inferred = field.value();
+        (inferred.list() == [value] && (!inferred.is_open || !project.world.is_complete))
+            .then_some(value)
+    }
+
+    /// Inference supplies bounded candidates, not proof. Preserve the ordinary
+    /// field reference and only add a dispatch for an intact callable export.
+    fn field_call(&mut self, callee: ExprId, values: Vals) {
+        let project = self.eval.project;
+        let world = &project.world;
+        let name = project.words.call;
+        let expr = self.eval.facts.exprs[callee as usize];
+        // A missing file can hide another global writer. A direct chain of known
+        // assignments still identifies a candidate, never a precise dispatch.
+        if !world.is_complete
+            && values.is_open
+            && let Some(value) = self.direct_table(self.eval.id, expr, 8)
+            && (values.is_empty() || values.list() == [value])
+            && let Kind::Table(home, table) = value.kind()
+            && let Some((export, meta)) = project.files[home as usize].facts.callable_export
+            && export == table
+            && let Some(key) = raw_call(project, home, table, meta)
+        {
+            self.out
+                .spots
+                .push((Spot::Expr(callee), Link::PossibleDispatch(key)));
+            return;
+        }
+        for &value in values.list() {
+            let Kind::Table(home, table) = value.kind() else {
+                continue;
+            };
+            if !world.files[home as usize].export.list().contains(&value)
+                || !world.links.get(&value).is_some_and(|link| {
+                    link.metatables
+                        .list()
+                        .iter()
+                        .any(|&meta| world.fields.get(&(meta, name)).is_some())
+                })
+            {
+                continue;
+            }
+            let link = if world.is_complete
+                && values.single() == Some(value)
+                && let Some((export, meta)) = project.files[home as usize].facts.callable_export
+                && export == table
+                && let Some(key) = raw_call(project, home, table, meta)
+                && self.direct_table(self.eval.id, expr, 8) == Some(value)
+            {
+                Link::Dispatch(key)
+            } else {
+                Link::OpenAs(project.text(name).into())
+            };
+            self.out.spots.push((Spot::Expr(callee), link));
+            return;
         }
     }
 
@@ -616,6 +754,11 @@ pub(crate) fn write(
             match link {
                 Link::Key(key) => out.refer(range(span), *key),
                 Link::Dispatch(key) => out.implicit_call(range(span), *key),
+                Link::PossibleDispatch(key) => {
+                    let at = range(span);
+                    out.open_candidate(at.start, *key);
+                    out.open_as(at, "__call");
+                }
                 Link::Outside => out.outside(range(span)),
                 Link::Open => out.open(range(span)),
                 Link::OpenAs(name) => out.open_as(range(span), name),

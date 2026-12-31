@@ -705,6 +705,7 @@ impl FriggMcpServer {
         source: &str,
         (line, column): (usize, usize),
         name: &str,
+        index: Option<(&SymbolGraph, &str)>,
     ) -> Option<GradleInput> {
         if !path.ends_with(".gradle.kts") && !path.ends_with(".kt") {
             return None;
@@ -725,7 +726,8 @@ impl FriggMcpServer {
         }
         if kotlin {
             let receiver = chain.rsplit_once('.').map_or("", |(receiver, _)| receiver);
-            let binding = (chain == name && name.ends_with("Binding"))
+            let binding = (name.ends_with("Binding")
+                && (chain == name || receiver.ends_with(".databinding")))
                 || ["binding.", "binding!!.", "binding?."]
                     .iter()
                     .any(|prefix| source[..end - name.len()].ends_with(prefix));
@@ -753,7 +755,7 @@ impl FriggMcpServer {
                 {
                     return None;
                 }
-                return Self::view_binding_source(root, src, path, source, offset, name);
+                return Self::view_binding_source(root, src, path, source, offset, name, index);
             }
             let script = src.with_file_name("build.gradle.kts");
             let script = Self::relative_display_path(root, &script);
@@ -819,6 +821,7 @@ impl FriggMcpServer {
         source: &str,
         offset: usize,
         name: &str,
+        index: Option<(&SymbolGraph, &str)>,
     ) -> Option<GradleInput> {
         let groovy = src.with_file_name("build.gradle");
         let kotlin = src.with_file_name("build.gradle.kts");
@@ -843,7 +846,34 @@ impl FriggMcpServer {
         let namespace = frigg_scip_jvm::view_binding_namespace(&build)?;
         let mut parser = crate::languages::parser_for_path(SymbolLanguage::Kotlin, path).ok()?;
         let tree = parser.parse(source)?;
-        let class = kotlin_view_binding(tree.root_node(), source, offset, name, namespace)?;
+        // Follow only a unique binding field in the already parsed file, never a namesake.
+        let field_definition = |site: PreciseRange| {
+            let (graph, id) = index?;
+            let path = path.to_str()?;
+            if !graph.is_file_of_own_index(id, path) {
+                return None;
+            }
+            let symbols = graph.precise_symbols_at_location(
+                id,
+                path,
+                site.start_line,
+                Some(site.start_column),
+            );
+            let [field] = &symbols[..] else { return None };
+            let definitions = graph.precise_definitions_for_symbol(id, &field.symbol);
+            let [definition] = &definitions[..] else {
+                return None;
+            };
+            (definition.path == path).then_some(definition.range)
+        };
+        let class = kotlin_view_binding(
+            tree.root_node(),
+            source,
+            offset,
+            name,
+            namespace,
+            field_definition,
+        )?;
         let stem = class.strip_suffix("Binding")?;
         if !stem.starts_with(|c: char| c.is_ascii_uppercase())
             || [stem, name]
@@ -899,6 +929,7 @@ impl FriggMcpServer {
                 &source.text,
                 (line, *column),
                 name,
+                Some((graph, repository_id)),
             )
             .is_some()
                 || path.ends_with(".kt")
@@ -1172,12 +1203,14 @@ impl FriggMcpServer {
                     if !node.byte_range().contains(&offset) {
                         return false;
                     }
-                    if language == SymbolLanguage::TypeScript
-                        && matches!(node.kind(), "case" | "default")
-                    {
-                        return node.parent().is_some_and(|parent| {
-                            matches!(parent.kind(), "switch_case" | "switch_default")
-                        });
+                    if language == SymbolLanguage::TypeScript && !node.is_named() {
+                        return matches!(
+                            (node.kind(), node.parent().map(|parent| parent.kind())),
+                            ("case", Some("switch_case"))
+                                | ("default", Some("switch_default"))
+                                | ("break", Some("break_statement"))
+                                | ("continue", Some("continue_statement"))
+                        );
                     }
                     if language == SymbolLanguage::Roc
                         && matches!(node.kind(), "string" | "multiline_string")
@@ -1247,6 +1280,7 @@ impl FriggMcpServer {
                                 SymbolLanguage::Blood,
                                 "line_comment"
                                     | "doc_comment"
+                                    | "implicit_variant"
                                     | "number"
                                     | "boolean"
                                     | "char"
@@ -3143,16 +3177,27 @@ fn kotlin_view_binding<'s>(
     offset: usize,
     name: &str,
     namespace: &str,
+    field_definition: impl FnOnce(PreciseRange) -> Option<PreciseRange>,
 ) -> Option<&'s str> {
     if root.has_error() {
         return None;
     }
     let text = |n: frigg_syntax::Node<'_>| &source[n.byte_range()];
     let site = root.descendants().find(|n| {
-        n.kind() == "simple_identifier" && n.byte_range().contains(&offset) && text(*n) == name
+        matches!(n.kind(), "simple_identifier" | "type_identifier")
+            && n.byte_range().contains(&offset)
+            && text(*n) == name
     })?;
     let parent = site.parent()?;
+    let mut field_type = None;
     let class = match parent.kind() {
+        "identifier"
+            if parent.parent()?.kind() == "import_header"
+                && parent.named_children().last()? == site =>
+        {
+            text(site)
+        }
+        "user_type" if text(parent) == name => text(site),
         "navigation_expression"
             if parent.parent()?.kind() == "call_expression"
                 && parent.named_children().next()? == site
@@ -3164,32 +3209,65 @@ fn kotlin_view_binding<'s>(
             let access = parent.parent()?;
             // Assignment chains are flat, reads are nested. Check the entire prefix in both.
             let receiver = &source[access.start_byte()..parent.start_byte()];
-            if !matches!(receiver, "binding" | "binding!!")
-                || access.parent()?.kind() == "call_expression"
-            {
+            if access.parent()?.kind() == "call_expression" {
                 return None;
             }
-            let owner = std::iter::successors(Some(access), |n| n.parent())
-                .find(|n| n.kind() == "class_body")?
-                .parent()?;
-            if owner.kind() != "class_declaration" {
+            if receiver.ends_with(".binding") {
+                let binding = access.descendants().find(|n| {
+                    n.kind() == "simple_identifier"
+                        && n.end_byte() == parent.start_byte()
+                        && text(*n) == "binding"
+                })?;
+                let range = field_definition(call_name_range(binding))?;
+                let field = root
+                    .descendants()
+                    .find(|n| {
+                        n.kind() == "simple_identifier"
+                            && text(*n) == "binding"
+                            && call_name_range(*n) == range
+                    })?
+                    .parent()?;
+                match field.kind() {
+                    "class_parameter"
+                        if field
+                            .named_children()
+                            .any(|n| n.kind() == "binding_pattern_kind") => {}
+                    "variable_declaration"
+                        if field.parent()?.kind() == "property_declaration"
+                            && field.parent()?.parent()?.kind() == "class_body" => {}
+                    _ => return None,
+                }
+                let ty = field.named_children().find(|n| n.kind() == "user_type")?;
+                field_type = Some(ty.start_byte());
+                text(ty)
+            } else if matches!(receiver, "binding" | "binding!!") {
+                let owner = std::iter::successors(Some(access), |n| n.parent())
+                    .find(|n| n.kind() == "class_body")?
+                    .parent()?;
+                if owner.kind() != "class_declaration" {
+                    return None;
+                }
+                let base = owner
+                    .named_children()
+                    .find(|n| n.kind() == "delegation_specifier")?
+                    .named_children()
+                    .find(|n| n.kind() == "constructor_invocation")?
+                    .named_children()
+                    .find(|n| n.kind() == "user_type")?;
+                text(base)
+                    .split_once('<')?
+                    .1
+                    .strip_suffix('>')?
+                    .trim_end_matches('?')
+            } else {
                 return None;
             }
-            let base = owner
-                .named_children()
-                .find(|n| n.kind() == "delegation_specifier")?
-                .named_children()
-                .find(|n| n.kind() == "constructor_invocation")?
-                .named_children()
-                .find(|n| n.kind() == "user_type")?;
-            text(base)
-                .split_once('<')?
-                .1
-                .strip_suffix('>')?
-                .trim_end_matches('?')
         }
         _ => return None,
     };
+    // A local `binding` can shadow an inherited receiver, but not `holder.binding`.
+    let inherited = name != class && field_type.is_none();
+    let type_site = field_type.unwrap_or(offset);
     let expected = format!("{namespace}.databinding.{class}");
     let mut imported = false;
     for node in root.descendants() {
@@ -3197,7 +3275,7 @@ fn kotlin_view_binding<'s>(
             let mut parts = node.named_children();
             let path = text(parts.next()?);
             let imported_name = path.rsplit('.').next()?;
-            if name != class && imported_name == "binding" {
+            if inherited && imported_name == "binding" {
                 return None;
             }
             if imported_name == class {
@@ -3211,7 +3289,7 @@ fn kotlin_view_binding<'s>(
             continue;
         }
         let ident = text(node).trim_matches('`');
-        if ident != class && (name == class || ident != "binding") {
+        if ident != class && (!inherited || ident != "binding") {
             continue;
         }
         // A local, parameter, import alias or member can hide either the class or the receiver.
@@ -3231,7 +3309,7 @@ fn kotlin_view_binding<'s>(
                             | "class_declaration"
                     )
                 })
-                .is_none_or(|scope| scope.byte_range().contains(&offset))
+                .is_none_or(|scope| scope.byte_range().contains(&type_site))
         {
             return None;
         }
@@ -3816,10 +3894,15 @@ impl FriggMcpServer {
         repository_id: &str,
         root: &Path,
         target: &crate::graph::PreciseSymbolRecord,
+        include_implicit_calls: bool,
     ) -> Vec<crate::graph::PreciseOccurrenceRecord> {
         let Some(resolver) = resolver_of_symbol(&target.symbol) else {
             return Vec::new();
         };
+        // A call through a table does not spell its metamethod's name.
+        if !include_implicit_calls && resolver.name() == "lua" && target.display_name == "__call" {
+            return Vec::new();
+        }
         let mut sources = OccurrenceSources::default();
         let mut places = graph.open_places_near(repository_id, target);
         places.retain(|place| {

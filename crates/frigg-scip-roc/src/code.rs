@@ -61,6 +61,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 self.inner(node, ty);
             }
             Kind::Const => self.literal(node, ty),
+            Kind::Variable if self.legacy_locals.contains(&node.id()) => {}
             Kind::Variable => self.value(node, ty),
             Kind::TagValue => {
                 let values = self.piped.remove(&node.id()).into_iter().collect();
@@ -1226,6 +1227,12 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     // ---- control flow ----
 
     fn condition(&mut self, node: Node<'t>, ty: &Ty) {
+        if node.has_error()
+            && let Some(at) = crate::lower::nested_callee(self.text, node, self.budget)
+        {
+            let id = self.nested_target(node, at);
+            self.say(at, id.map_or(Mention::Open, Mention::Refer));
+        }
         let bool = self.bool();
         let has_else = node.part(Kind::Else).is_some();
         let result = match has_else {

@@ -513,6 +513,45 @@ impl SymbolGraph {
         Some(precise.to_record(repository_id, path, found))
     }
 
+    /// A JVM hint names a possible callee at one open site, never a resolved reference.
+    pub(crate) fn jvm_call_hint(
+        &self,
+        repository_id: &str,
+        path: &str,
+        (line, column): (usize, usize),
+        name: &str,
+    ) -> Option<PreciseOccurrenceRecord> {
+        let site = self.open_name_at(repository_id, path, line, column)?;
+        let start = (line, site.range.start_column);
+        let mut hints = self
+            .occurrences_in_range(repository_id, path, start..=start)
+            .filter(|(part, item)| {
+                item.start_column == item.end_column
+                    && item.start_line == item.end_line
+                    && part.symbols.parts(item.symbol)[0].starts_with("frigg open jvm guess ")
+            });
+        let (part, hint) = hints.next()?;
+        if hints.next().is_some() {
+            return None;
+        }
+        let marker = part.symbols.text(hint.symbol);
+        let mut candidates = part
+            .symbols_maybe_named(name)
+            .filter_map(|id| part.symbol_record(repository_id, id))
+            .filter(|item| {
+                item.display_name == name
+                    && matches!(item.kind.as_str(), "method" | "function")
+                    && frigg_scip::open_candidate_symbol("jvm", &item.symbol) == marker
+            });
+        let candidate = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        let mut definitions = self.occurrences_of(repository_id, &candidate.symbol, is_definition);
+        let definition = definitions.next()?;
+        definitions.next().is_none().then_some(definition)
+    }
+
     /// Honor Frigg's explicit external marker. For other indexes, infer an external package
     /// only when the repository provides no symbol metadata or definitions for it.
     fn is_outside(&self, repository_id: &str, symbol: &str) -> bool {
@@ -664,12 +703,14 @@ impl SymbolGraph {
         if open.is_empty() {
             return Vec::new();
         }
-        let marker = (matches!(resolver.name(), "jvm" | "typescript")
-            && matches!(target.kind.as_str(), "function" | "method"))
+        let dispatch = resolver.name() == "lua" && target.display_name == "__call";
+        let marker = (dispatch
+            || matches!(resolver.name(), "jvm" | "typescript")
+                && matches!(target.kind.as_str(), "function" | "method"))
         .then(|| frigg_scip::open_candidate_symbol(resolver.name(), &target.symbol));
         let marker = marker.and_then(|marker| precise.symbols.find(&marker));
-        // TypeScript needs an explicit callback hint even for a unique name.
-        let unique = resolver.name() != "typescript" && !same_names.any(has_same_name);
+        // Neither a callback nor a callable table is identified by name alone.
+        let unique = !dispatch && resolver.name() != "typescript" && !same_names.any(has_same_name);
         if !unique && marker.is_none() {
             return Vec::new();
         }

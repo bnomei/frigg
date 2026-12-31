@@ -4955,6 +4955,7 @@ fn report() {
     if ready() { atiende() } else { return }
     for item in move items { consume(move item) }
 }
+fn retry() { send() catch { net.Error { kind: .UnknownCa, .. } => return } }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5020,6 +5021,7 @@ fn report() {
             ("return }", "return"),
             ("move items", "move"),
             ("move item)", "move"),
+            ("UnknownCa", "UnknownCa"),
         ] {
             let quoted = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
@@ -5631,6 +5633,61 @@ end
                 (path, 7, Some(7)),
             ]
         );
+    });
+}
+
+#[test]
+fn lua_reexported_calls_are_candidates_when_a_global_writer_may_be_missing() {
+    let ignored = "-".repeat(crate::settings::DEFAULT_MAX_FILE_BYTES + 1);
+    let callable = "local M = {}\nsetmetatable(M, { __call = function() end })\nreturn M";
+    let files = [
+        ("large.lua", ignored.as_str()),
+        ("task.lua", callable),
+        ("other.lua", callable),
+        (
+            "tools.lua",
+            "local M = {}\nM.run = require 'task'\nreturn M",
+        ),
+        (
+            "setup.lua",
+            "App = {}\nApp.tools = require 'tools'\nTools = App.tools",
+        ),
+        ("main.lua", "print(Tools.run)\nTools.run()\n-- Tools.run()"),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let column = Some(column_of(callable, 2, "__call"));
+        for path in ["task.lua", "other.lua"] {
+            let calls = runtime
+                .block_on(server.incoming_calls(Parameters(IncomingCallsParams {
+                    path: Some(path.into()),
+                    line: Some(2),
+                    column,
+                    ..Default::default()
+                })))
+                .expect("possible calls")
+                .0;
+            assert!(!calls.completeness.complete);
+            if path == "task.lua" {
+                assert_eq!(calls.matches.len(), 1);
+                let call = &calls.matches[0];
+                assert_eq!(call.call_line, Some(2));
+                assert_eq!(call.precision.as_deref(), Some("heuristic"));
+            } else {
+                assert!(calls.matches.is_empty());
+            }
+        }
+        let refs = runtime
+            .block_on(server.find_references(Parameters(FindReferencesParams {
+                path: Some("task.lua".into()),
+                line: Some(2),
+                column,
+                include_definition: Some(false),
+                ..Default::default()
+            })))
+            .expect("written references")
+            .0;
+        assert!(refs.matches.is_empty());
     });
 }
 
@@ -6789,10 +6846,18 @@ fn typescript_literals_and_switch_labels_do_not_select_a_namesake_or_the_enclosi
         "function emit(name: string) {}\n",
         "function save() { emit('user-saved'); }\n",
         "function handle(op: string) { switch (op) { case 'in': save(); break; default: break; } }\n",
+        "function walk() { outer: while (true) { continue outer; } }\n",
+        "enum Action { Continue, Break }\n",
     );
     with_indexed_files(&[("app.ts", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        for (line, query) in [(3, "user-saved"), (4, "case 'in'"), (4, "default:")] {
+        for (line, query) in [
+            (3, "user-saved"),
+            (4, "case 'in'"),
+            (4, "default:"),
+            (4, "break;"),
+            (5, "continue outer"),
+        ] {
             let hits = runtime
                 .block_on(
                     server.search_text(Parameters(crate::mcp::types::SearchTextParams {
@@ -8991,7 +9056,8 @@ class Other : Base<String>() { fun read() = binding!!.xsbHours }
                     file,
                     &text,
                     cursor,
-                    "xsbHours"
+                    "xsbHours",
+                    None,
                 )
                 .is_none(),
                 "{file}"
@@ -9007,9 +9073,131 @@ class Other : Base<String>() { fun read() = binding!!.xsbHours }
         ] {
             let cursor = (line, column_of(source, line, name));
             assert!(
-                FriggMcpServer::gradle_accessor_source(&workspace.root, path, source, cursor, name)
-                    .is_none(),
+                FriggMcpServer::gradle_accessor_source(
+                    &workspace.root,
+                    path,
+                    source,
+                    cursor,
+                    name,
+                    None
+                )
+                .is_none(),
                 "line {line}"
+            );
+        }
+    });
+}
+
+#[test]
+fn kotlin_view_binding_follows_the_indexed_holder_field_for_cursors_and_search_hits() {
+    use crate::mcp::types::SearchTextParams;
+
+    let path = "app/src/main/kotlin/ui/TaskPagingAdapter.kt";
+    let class = "AdapterTasksCardViewListItemBinding";
+    let source = r#"package sample.ui
+import sample.databinding.AdapterTasksCardViewListItemBinding
+class TaskPagingAdapter {
+    fun create() = AdapterTasksCardViewListItemBinding.inflate(null)
+    fun bind(holder: MyViewHolder) {
+        holder.binding.sbEnable.isChecked = true
+        holder.binding.sbEnable.setOnClickListener { }
+        /*holder.binding.sbEnable.setOnClickListener { }*/
+    }
+    class MyViewHolder(val binding: AdapterTasksCardViewListItemBinding)
+    class Other(val binding: String)
+    fun wrong(holder: Other) = holder.binding.sbEnable
+    fun missing(holder: MyViewHolder) = holder.binding.removedView
+    class BodyHolder(value: AdapterTasksCardViewListItemBinding) { val binding: AdapterTasksCardViewListItemBinding = value }
+    fun read(holder: BodyHolder, binding: String) = holder.binding.sbEnable
+}
+"#;
+    let layout = "app/src/main/res/layout/adapter_tasks_card_view_list_item.xml";
+    let xml = "<LinearLayout>\n<View android:id=\"@+id/sb_enable\" />\n</LinearLayout>";
+    let build = "android { namespace 'sample'; buildFeatures { viewBinding true } }";
+    let alias = "app/src/main/kotlin/ui/Aliased.kt";
+    let aliased = r#"package sample.ui
+import sample.databinding.AdapterTasksCardViewListItemBinding as RowBinding
+class Aliased(val binding: RowBinding)
+fun readAlias(holder: Aliased) = holder.binding.sbEnable
+"#;
+    let files = [
+        (path, source),
+        (alias, aliased),
+        ("app/build.gradle", build),
+        (layout, xml),
+        ("app/src/main/res/layout/row.xml", xml),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let workspace = server.known_workspaces().remove(0);
+        let sources = BTreeMap::from(files);
+        let cursor = |file: &str, line, name: &str| {
+            let column = column_of(sources[file], line, name);
+            json!({"path": file, "line": line, "column": column})
+        };
+        let definition = |input: Value| {
+            let params = serde_json::from_value(input).expect("definition params");
+            json!(
+                runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("definition")
+                    .0
+            )
+        };
+        for (name, lines) in [(class, [2, 4, 10]), ("sbEnable", [6, 7, 15])] {
+            let hits = runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: name.into(),
+                    ..Default::default()
+                })))
+                .expect("find Kotlin uses")
+                .0;
+            for line in lines {
+                let hit = hits
+                    .matches
+                    .iter()
+                    .find(|hit| hit.path == path && hit.line == line)
+                    .expect("use");
+                for input in [cursor(path, line, name), json!({"target": hit.target_ref})] {
+                    let params = serde_json::from_value(input.clone()).expect("declaration params");
+                    let decl = runtime
+                        .block_on(server.find_declarations(Parameters(params)))
+                        .expect("declaration");
+                    for answer in [definition(input), json!(decl.0)] {
+                        assert_eq!(answer["matches"], json!([]));
+                        assert_eq!(answer["error_code"], "UNRESOLVED_NAME", "{line}: {answer}");
+                        assert_eq!(answer["completeness"]["complete"], false);
+                        let action = &answer["next_actions"][0];
+                        let args = &action["arguments"];
+                        assert_eq!(args["repository_id"], workspace.repository_id);
+                        assert_eq!(args["path_regex"], format!("^{}$", regex::escape(layout)));
+                        if name == class {
+                            assert_eq!(action["tool"], "list_files");
+                        } else {
+                            assert_eq!(action["tool"], "search_text");
+                            assert_eq!(args["query"], "sb_enable");
+                        }
+                    }
+                }
+            }
+        }
+        let field = definition(cursor(path, 7, "binding"));
+        assert_eq!(field["mode"], "precise");
+        assert_eq!(field["matches"][0]["line"], 10);
+        let comment = definition(cursor(path, 8, "sbEnable"));
+        assert!(!comment.to_string().contains("Android View Binding"));
+        for (file, line, name) in [
+            (path, 7, "setOnClickListener"),
+            (path, 12, "sbEnable"),
+            (path, 13, "removedView"),
+            (alias, 2, class),
+            (alias, 3, "RowBinding"),
+            (alias, 4, "sbEnable"),
+        ] {
+            let answer = definition(cursor(file, line, name));
+            assert_eq!(
+                answer["error_code"], "OUTSIDE_REPOSITORY",
+                "{file}:{line}: {answer}"
             );
         }
     });
@@ -9598,6 +9786,22 @@ class Presenter {
         assert_eq!(answer.matches.len(), 1);
         assert_eq!(answer.matches[0].call_line, Some(5));
         assert_eq!(answer.matches[0].precision.as_deref(), Some("heuristic"));
+        let call = runtime
+            .block_on(server.go_to_definition(Parameters(GoToDefinitionParams {
+                path: Some(files[0].0.into()),
+                line: Some(5),
+                column: Some(column_of(files[0].1, 5, "addresses") + 2),
+                ..Default::default()
+            })))
+            .expect("inspect the unresolved call")
+            .0;
+        assert!(call.matches.is_empty());
+        let actions = json!(call.recovery.next_actions);
+        assert_eq!(actions[0]["tool"], "go_to_definition", "{actions}");
+        let target = &actions[0]["arguments"];
+        assert_eq!(target["path"], files[0].0);
+        assert_eq!(target["line"], 4);
+        assert_eq!(target["column"], column_of(files[0].1, 4, "addresses"));
     });
 }
 

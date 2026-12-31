@@ -152,6 +152,8 @@ stored! {
         Key,
         /// The call at the end of a table constructor, which adds all of its results.
         Rest,
+        /// Unconditional module assignment of a literal table, call or field read.
+        Direct,
         /// `a.b = value`.
         Assigned,
         /// `a[b] = value`, where `b` can be any name.

@@ -656,6 +656,80 @@ export function records(it: string | P) {
 }
 
 #[test]
+fn a_labeled_loop_links_only_its_named_break_through_a_switch() {
+    let path = "plugins.ts";
+    let source = "\
+export function findStaticPlugins() {
+  let lastProperty = 1;
+  arrayLoop: for (let j = 0; j < 4; j++) {
+    switch (j) {
+      case 0:
+        if (j !== lastProperty) break arrayLoop;
+        break;
+    }
+  }
+}
+findStaticPlugins();
+";
+    let run = check::run(&TypeScript, &texts(&[(path, source)]), None);
+    assert_eq!(run.summary.unfinished, 0);
+    let doc = &run.documents[path];
+    let label = doc
+        .declarations
+        .iter()
+        .find(|d| d.name == "arrayLoop")
+        .expect("label");
+    assert_eq!(label.kind, frigg_scip::SymbolKind::Label);
+    assert!(doc.symbols[label.symbol as usize].starts_with("local "));
+    let places = doc
+        .occurrences
+        .iter()
+        .filter(|o| o.symbol == label.symbol)
+        .map(|o| {
+            let p = o.place;
+            (p.start_line, p.start_column, p.end_column, o.is_definition)
+        });
+    assert_eq!(
+        places.collect::<Vec<_>>(),
+        [(2, 2, 11, true), (5, 38, 47, false)]
+    );
+    assert_eq!(said(&run, path, 5, 12), BTreeSet::from(["local 2".into()]));
+    assert_eq!(said(&run, path, 5, 18), BTreeSet::from(["local 0".into()]));
+    assert_eq!(
+        said(&run, path, 10, 0),
+        BTreeSet::from(["findStaticPlugins().".into()])
+    );
+}
+
+#[test]
+fn labels_are_separate_from_values_and_do_not_escape_their_statements_or_functions() {
+    links(&[(
+        "labels.ts",
+        "\
+export function run() {
+  const retry = () => true; // retry = local 0
+  retry: inner: while (true) { // retry = local 1, inner = local 2
+    if (retry()) { // retry = local 0
+      continue retry; // retry = local 1
+    }
+    if (retry()) continue inner; // inner = local 2
+    function nested() { break retry; } // retry = ?
+    (() => { continue retry; })(); // retry = ?
+    break retry; // retry = local 1
+  }
+  retry: { // retry = local 4
+    class Example { static { break retry; } } // retry = ?
+    while (true) { continue retry; } // retry = ?
+    break retry; // retry = local 4
+  }
+  retry(); // retry = local 0
+  break retry; // retry = ?
+}
+",
+    )]);
+}
+
+#[test]
 fn what_leads_out_of_a_statement_stays_true_behind_it() {
     links(&[(
         "a.ts",

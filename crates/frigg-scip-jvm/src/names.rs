@@ -1670,6 +1670,35 @@ impl<'p> Coder<'_, '_, 'p> {
                 return Ty::Unknown;
             }
             if let Some(ty) = self.try_call(found, Some(&receiver), calling, members.more()) {
+                // An unknown argument could select an unindexed base overload. Hint at
+                // the sole private method on the innermost receiver, never an outer
+                // class reached through a listener or a possible lambda receiver.
+                if self.last == Link::Open
+                    && !self.is_operator
+                    && members.more() == More::Library
+                    && index + 1 == self.levels.len()
+                    && let Some(class) = level.class
+                    && let [only] = members.found.as_slice()
+                    && only.info.owner == Some(class)
+                    && only.info.flags.has(Flags::PRIVATE)
+                    && !only.is_doubtful
+                    && self.local(name.name).is_none()
+                    && only.info.parameters.is_empty()
+                    && only.info.values.len() == calling.count()
+                    && self.view.spend(calling.steps())
+                    && !only.info.values.iter().any(|param| param.is_vararg)
+                    && let Some(types) = only.types
+                    && types.values.iter().all(Ty::is_complete)
+                    && calling.passed.iter().all(|arg| {
+                        arg.name.is_none() && !arg.is_spread && matches!(arg.what, What::Value(_))
+                    })
+                    && calling
+                        .passed
+                        .iter()
+                        .any(|arg| matches!(&arg.what, What::Value(value) if value.ty.is_unknown()))
+                {
+                    self.sink.candidate(name.span, only.key);
+                }
                 return ty;
             }
             if !is_static_here

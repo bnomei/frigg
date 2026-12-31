@@ -144,6 +144,9 @@ fn inspect(row: Row) {
     Row.unavailable()
     row.key.popcount()
     vendor.External()
+    vendor.Option { limit: row.key }
+    Row { extra: 1, key: 2 }
+    try { task()? } catch { vendor.Error { kind: .Timeout, .. } => return }
 }
 ",
     );
@@ -157,9 +160,12 @@ fn inspect(row: Row) {
             ((3, 19), Blood.open_symbol("key"), 0),
             ((4, 13), Blood.open_symbol("tail"), 0),
             ((5, 9), Blood.open_symbol("unavailable"), 0),
+            ((8, 21), Blood.open_symbol("limit"), 0),
+            ((9, 11), Blood.open_symbol("extra"), 0),
+            ((10, 44), Blood.open_symbol("kind"), 0),
         ]
     );
-    assert_eq!(uses_of(&sites, (1, 14)), [(6, 9)]);
+    assert_eq!(uses_of(&sites, (1, 14)), [(6, 9), (8, 32), (9, 21)]);
     assert!(sites.contains(&((6, 13), Blood.outside_symbol("popcount"), 0)));
     assert!(sites.contains(&((7, 12), Blood.outside_symbol("External"), 0)));
 }
