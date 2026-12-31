@@ -785,6 +785,52 @@ fn main() {
 }
 
 #[test]
+fn generic_byte_slice_readers_require_an_exact_index_and_one_result() {
+    check(&[
+        (
+            "source.goose",
+            "namespace source;
+struct Plain {}
+fn piece‹=plain›(p: Plain&, n: i64) -> const u8[:] { \"one\" }
+fn piece(p: Plain&, flag: bool) -> const u8[:] { \"two\" }
+fn probe(p: Plain&, n: i64) -> const u8[:], bool { return \"\", false; }
+fn scan<R>(r: R&, n: i64) {
+    print(r.piece‹plain+packed+?plain+?packed›(0), r.piece‹plain+packed+?plain+?packed›(n));
+}
+fn unused<R, T>(r: R&, x: T) {
+    r.piece‹?›(x);
+    r.piece‹?›(true);
+    r.probe‹?›(0);
+}
+",
+        ),
+        (
+            "archive.goose",
+            "namespace archive;
+import source;
+struct Packed {}
+fn piece‹=packed›(p: Packed&, n: i64) -> const u8[:] { \"three\" }
+fn piece(p: Packed&, n: i32) -> i64 { 0 }
+fn piece(p: Packed&, flag: bool) -> const u8[:] { \"four\" }
+fn probe(p: Packed&, n: i64) -> const u8[:], bool { return \"\", false; }
+",
+        ),
+        (
+            "main.goose",
+            "import archive;
+fn main() {
+    var p = source::Plain {};
+    var a = archive::Packed {};
+    source::scan(p, 1);
+    source::scan(a, 2);
+    print(p.piece‹plain›(0), a.piece‹packed›(1));
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn an_unannotated_parameter_dispatches_across_visible_nominal_overloads() {
     check(&[
         (

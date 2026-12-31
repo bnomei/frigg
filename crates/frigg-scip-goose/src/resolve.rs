@@ -19,7 +19,7 @@ use crate::syntax::{
     Item, Items, all, broken_variables, declared_names, entries, errors, first_gap, has_gap,
     is_misread, is_name, lost_function, names_at_gaps, parse, split_name, text,
 };
-use crate::types::{CONVERTED, EXACT, Fit, ListKind, Type};
+use crate::types::{CONVERTED, EXACT, Fit, ListKind, Scalar, Type};
 
 pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Writer<'_, Goose>) {
     let Some(tree) = parse(source) else {
@@ -2111,9 +2111,9 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 Choice::One(..) | Choice::Nothing => continue,
                 _ => return None,
             }
-            // Check the protocol only after overload selection (§7.1). Without
-            // a named protocol type, accept a slice-and-scalar observer or a
-            // predicate comparing two slices of the same type, not scalars alone.
+            // Check the protocol only after overload selection (§7.1). Without a
+            // named protocol type, accept a slice-and-scalar observer, a comparison
+            // of like-typed slices or an indexed byte-slice reader, not scalars alone.
             let shared = &parameters[1..];
             let is_slice = |p: &Parameter| matches!(&p.ty, Some(Type::List(list)) if list.kind == ListKind::Slice);
             let observer = signature.results.is_empty()
@@ -2121,9 +2121,13 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 && shared.iter().any(is_slice);
             let comparison = signature.results == [Type::BOOL]
                 && matches!(shared, [a, b] if is_slice(a) && a.ty == b.ty);
+            let reader = matches!(shared, [index] if index.ty == Some(Type::I64))
+                && matches!(signature.results.as_slice(), [Type::List(list)]
+                    if list.kind == ListKind::Slice && *list.element == Type::Scalar(Scalar::U8));
             if !protocol_argument
                 && !observer
                 && !comparison
+                && !reader
                 && !matches!(signature.results.as_slice(), [Type::Named(result)]
                     if !result.is_outside && result.namespace == own && result.arguments.is_empty())
             {
