@@ -1665,7 +1665,15 @@ outside = next
     let run = resolve(&[(path, code)]);
     let doc = &run.documents[path];
     let position = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+    assert!(
+        !doc.occurrences
+            .iter()
+            .any(|o| o.is_definition && (7..=8).contains(&position(o).0))
+    );
     for (site, expected) in [
+        ((4, 13), &[(5, 34)][..]),
+        ((4, 20), &[(7, 22)][..]),
+        ((5, 12), &[(8, 23)][..]),
         ((16, 8), &[(17, 28)][..]),
         ((17, 8), &[(18, 38)][..]),
         ((18, 17), &[(22, 53), (23, 33)][..]),
@@ -1692,6 +1700,30 @@ outside = next
             .collect();
         assert_eq!(refs, expected, "references to {site:?}");
     }
+    // The parser inserts a dot in `(MissingEntry nextState)`. Its argument
+    // and the next arm's record pun still bind two different variables.
+    let arms = code
+        .replace(
+            "Ok { first, next }",
+            "Err Empty -> world
+        Err (MissingEntry nextState) -> { world & seed: nextState }
+        Ok { first, nextState }",
+        )
+        .replace("visit world first", "visit world.items first")
+        .replace("seed: next,", "seed: nextState,");
+    let run = resolve(&[(path, &arms)]);
+    assert!(names(&run, path, 5..=5).contains(" 5:26"));
+    assert!(names(&run, path, 7..=7).contains(" 6:13"));
+    assert!(names(&run, path, 9..=9).contains(" 6:20"));
+    assert!(!names(&run, path, 9..=9).contains(" 5:26"));
+    let rebound = arms
+        .replace("visited", "nextState")
+        .replace("world.items first", "world.items nextState");
+    let run = resolve(&[(path, &rebound)]);
+    assert!(names(&run, path, 7..=7).contains(" 6:20"));
+    assert!(names(&run, path, 9..=9).contains(" 7:12"));
+    assert!(!names(&run, path, 9..=9).contains(" 6:20"));
+
     let shadow = code
         .replace("Err Missing", "Err next")
         .replace("Ok (i, item)", "Ok (i, next)");

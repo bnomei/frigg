@@ -65,6 +65,12 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             }
             Kind::Const => self.literal(node, ty),
             Kind::Variable if self.legacy_locals.contains(&at(node)) => {}
+            // `(Tag x)` can become `Tag.x` with a missing dot.
+            Kind::Variable
+                if node.has_error()
+                    && node
+                        .part(Kind::Identifier)
+                        .is_some_and(|name| self.legacy_locals.contains(&at(name))) => {}
             Kind::Variable => self.value(node, ty),
             Kind::TagValue => {
                 let values = self.piped.remove(&node.id()).into_iter().collect();
@@ -890,6 +896,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     is_whole = false;
                     self.inner(part, ty);
                 }
+                // A split arm's record pattern isn't a shorthand value.
+                Kind::RecordField if self.legacy_locals.contains(&at(part)) => {}
                 Kind::RecordField => fields.push((part, self.fresh())),
                 _ => {}
             }
@@ -997,7 +1005,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         if self.is_legacy && node.has_error() {
             // A broken record update can enclose several file declarations.
             // Don't bind them again as locals or leak locals across functions.
-            let parts: Vec<_> = node
+            let mut parts: Vec<_> = node
                 .parts()
                 .take_while(|_| self.budget.spend(1))
                 .map(|part| {
@@ -1006,6 +1014,18 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                     (part, lifted)
                 })
                 .collect();
+            // `{ base & field: x, ... }` can become an annotation extending
+            // into the next function. Only the initializer after it survives.
+            if let [(base, _), (amp, _), (value, lifted), ..] = &mut parts[..]
+                && base.k() == Kind::Variable
+                && amp.is_error()
+                && amp.text(self.text) == "&"
+                && value.k() == Kind::Value
+                && value.part(Kind::Annotation).is_some_and(|a| a.has_error())
+                && single_name(*value).is_some_and(|name| name.byte_range().is_empty())
+            {
+                *lifted = true;
+            }
             for group in parts.chunk_by(|_, (_, lifted)| !lifted) {
                 self.scoped(|reader| {
                     let mut nodes = group.iter().map(|(node, _)| *node);

@@ -2195,7 +2195,7 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
         {
             locals.extend(branch_local(text, equal, budget));
         } else if part.k() == Kind::Body && part.text(text) == "is" {
-            if let Some(bindings) = tagged_tuples(text, part, parts.clone(), budget) {
+            if let Some(bindings) = tagged_arms(text, part, parts.clone(), budget) {
                 locals.extend(bindings);
             }
         } else if let Some(bindings) = branch_tuple(text, part, parts.clone(), budget) {
@@ -2221,14 +2221,17 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
     locals
 }
 
-fn tuple_bindings<'s>(
+fn pattern_bindings<'s>(
     text: &'s str,
-    tuple: Node<'_>,
+    pattern: Node<'_>,
 ) -> Option<(Vec<BranchLocal>, FxHashMap<&'s str, usize>)> {
     let mut locals = Vec::new();
     let mut names = FxHashMap::default();
-    for item in tuple.parts().filter(|item| item.k() != Kind::Wildcard) {
-        let name = item.part(Kind::Identifier)?;
+    for item in pattern.parts().filter(|item| item.k() != Kind::Wildcard) {
+        let name = match pattern.k() {
+            Kind::Record => item.part(Kind::FieldName)?,
+            _ => item.part(Kind::Identifier)?,
+        };
         if name.byte_range() != item.byte_range()
             || !name.text(text).starts_with(char::is_lowercase)
             || names.insert(name.text(text), locals.len()).is_some()
@@ -2244,10 +2247,9 @@ fn tuple_bindings<'s>(
     Some((locals, names))
 }
 
-/// A split `when f x is` leaves `Tag (a, b) if ... ->` as three file
-/// expressions. With a wildcard the tuple can instead be inside an error.
-/// Require the header and aligned arms; a tuple application alone isn't a pattern.
-fn tagged_tuples(
+/// A split `when f x is` leaves the tag and its payload as file expressions.
+/// Require the header and aligned arms; an application alone isn't a pattern.
+fn tagged_arms(
     text: &str,
     is: Node<'_>,
     rest: frigg_syntax::Children<'_>,
@@ -2273,7 +2275,7 @@ fn tagged_tuples(
         if tag.k() != Kind::Body || tag.part(Kind::TagValue).is_none() || tag.has_error() {
             break;
         }
-        let Some(payload) = parts.peek() else { break };
+        let Some(payload) = parts.next() else { break };
         let tuple = match payload.k() {
             Kind::Body => payload
                 .part(Kind::Tuple)
@@ -2283,7 +2285,13 @@ fn tagged_tuples(
                 .and_then(|p| p.part(Kind::TuplePattern)),
             _ => None,
         };
-        let Some(tuple) = tuple else { break };
+        let Some(tuple) = tuple else {
+            let Some(arm) = update_arm(text, tag, payload, &mut parts, budget) else {
+                break;
+            };
+            locals.extend(arm);
+            continue;
+        };
         let gap = &text[tag.end_byte()..tuple.start_byte()];
         let Some((tail, body)) = text[tuple.end_byte()..].split_once('\n') else {
             break;
@@ -2299,7 +2307,7 @@ fn tagged_tuples(
         let Some(head) = tail.trim_end().strip_suffix("->") else {
             break;
         };
-        let Some((mut arm, names)) = tuple_bindings(text, tuple) else {
+        let Some((mut arm, names)) = pattern_bindings(text, tuple) else {
             break;
         };
         let mut mention = |start: usize, word: &str| {
@@ -2376,6 +2384,157 @@ fn tagged_tuples(
     Some(locals)
 }
 
+/// A split `Tag { a, b } ->` can keep just the first binding as the arrow's
+/// right operand. Only follow a single flat initializer and the immediately
+/// aligned `{ base & ... }`, never the rest of the block swallowed by recovery.
+fn update_arm<'t>(
+    text: &str,
+    tag: Node<'t>,
+    payload: Node<'t>,
+    mut rest: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+) -> Option<Vec<BranchLocal>> {
+    let mut operands = payload.part(Kind::BinaryOperators)?.parts();
+    let (pattern, arrow, result) = (operands.next()?, operands.next()?, operands.next()?);
+    let head = tag.start_position();
+    let gap = &text[tag.end_byte()..pattern.start_byte()];
+    if payload.k() != Kind::Body
+        || arrow.start_position().row != head.row
+        || !budget.spend(1 + gap.len() + payload.byte_range().len())
+        || gap.is_empty()
+        || !gap.trim().is_empty()
+        || arrow.k() != Kind::Operator
+        || arrow.text(text) != "->"
+        || operands.next().is_some()
+    {
+        return None;
+    }
+    if result.end_position().row == head.row {
+        // Walk past complete one-line arms. In `Tag (Other x) -> { r & f: x }`
+        // both the missing dot and the field annotation have known shapes.
+        let tail = text[result.end_byte()..].split('\n').next()?;
+        if !budget.spend(tail.len()) || !tail.trim().is_empty() {
+            return None;
+        }
+        if !payload.has_error() {
+            return Some(Vec::new());
+        }
+        if pattern.k() != Kind::Parenthesized || !pattern.has_error() || result.k() != Kind::Block {
+            return None;
+        }
+        let arg = pattern
+            .part(Kind::Body)?
+            .part(Kind::Variable)?
+            .part(Kind::Identifier)?;
+        let mut sites = Vec::new();
+        record_values(pattern, text, 0, budget, |site| sites.push(site));
+        if sites != [at(arg)] {
+            return None;
+        }
+        let annotation = result.part(Kind::Error)?.part(Kind::Annotation)?;
+        let mut uses = Vec::new();
+        record_values(annotation, text, 0, budget, |site| {
+            if &text[crate::range(site)] == arg.text(text) {
+                uses.push(site);
+            }
+        });
+        return Some(vec![BranchLocal {
+            name: at(arg),
+            kind: SymbolKind::Variable,
+            uses,
+        }]);
+    }
+    let pos = result.start_position();
+    let equal = rest.next()?;
+    if payload.has_error()
+        || pattern.k() != Kind::Record
+        || result.k() != Kind::Variable
+        || result.part(Kind::Identifier)?.byte_range() != result.byte_range()
+        || !result.text(text).starts_with(char::is_lowercase)
+        || pos.row != head.row + 1
+        || pos.column <= head.column
+        || !equal.is_error()
+        || equal.text(text) != "="
+        || equal.start_position().row != pos.row
+    {
+        return None;
+    }
+    let (mut arm, mut names) = pattern_bindings(text, pattern)?;
+    let mut previous = equal;
+    let block = loop {
+        let part = rest.next()?;
+        if part.k() != Kind::Body {
+            return None;
+        }
+        if part.start_position().row != pos.row {
+            break part.part(Kind::Block)?;
+        }
+        let gap = &text[previous.end_byte()..part.start_byte()];
+        if !budget.spend(1 + gap.len() + part.byte_range().len())
+            || part.has_error()
+            || part.end_position().row != pos.row
+            || !matches!(part.parts().next()?.k(), Kind::Variable | Kind::FieldAccess)
+            || !gap.trim().is_empty()
+        {
+            return None;
+        }
+        record_values(part, text, 0, budget, |site| {
+            if let Some(&index) = names.get(&text[crate::range(site)]) {
+                arm[index].uses.push(site);
+            }
+        });
+        previous = part;
+    };
+    let gap = &text[previous.end_byte()..block.start_byte()];
+    if previous == equal
+        || block.start_position().row != pos.row + 1
+        || block.start_position().column != pos.column
+        || !block.has_error()
+        || !budget.spend(gap.len())
+        || !gap.trim().is_empty()
+    {
+        return None;
+    }
+    // A new binding shadows a pun only after the initializer.
+    names.insert(result.text(text), arm.len());
+    arm.push(BranchLocal {
+        name: at(result),
+        kind: SymbolKind::Variable,
+        uses: Vec::new(),
+    });
+
+    // Reparse just the fields as a record. The original annotation may have
+    // lost whole values and classified subsequent labels as type parameters.
+    let mut parts = block.parts();
+    let (base, amp) = (parts.next()?, parts.next()?);
+    if base.k() != Kind::Variable || base.has_error() || !amp.is_error() || amp.text(text) != "&" {
+        return None;
+    }
+    let close = block
+        .descendants()
+        .take_while(|_| budget.spend(1))
+        .find(|part| part.k() == Kind::Token && part.text(text) == "}")?;
+    if close.start_position().column != pos.column
+        || !budget.spend(close.end_byte() - block.start_byte())
+    {
+        return None;
+    }
+    let fields = format!("{{{}", text.get(amp.end_byte()..close.end_byte())?);
+    let tree = parse(&fields)?;
+    let record = tree.root_node().part(Kind::Body)?.part(Kind::Record)?;
+    if record.has_error() || record.byte_range() != (0..fields.len()) {
+        return None;
+    }
+    let mut mention = |site| {
+        if let Some(&index) = names.get(&text[crate::range(site)]) {
+            arm[index].uses.push(site);
+        }
+    };
+    record_values(base, text, 0, budget, &mut mention);
+    record_values(record, &fields, amp.start_byte(), budget, mention);
+    Some(arm)
+}
+
 /// A branch's first `(a, b) = ...` can survive as a pattern or as the
 /// right operand of `->` followed by a stray `=`. Both have the same scope.
 fn branch_tuple<'t>(
@@ -2409,7 +2568,7 @@ fn branch_tuple<'t>(
     {
         return None;
     }
-    let (mut locals, mut names) = tuple_bindings(text, tuple)?;
+    let (mut locals, mut names) = pattern_bindings(text, tuple)?;
 
     // Start only at an aligned expression following the initializer.
     let last = part.end_position().row;
