@@ -8990,6 +8990,39 @@ pass = \x -> List.map prepare (prepare x)
 }
 
 #[test]
+fn roc_legacy_tuple_arguments_are_references_not_calls() {
+    let source = r#"interface Window exposes [run] imports []
+run = \items ->
+    when items is
+        Ok elements ->
+            when elements is
+                _ ->
+                    prevRange = (start, idx - 1)
+                    updated = List.concat elements prevRange
+                    if done then
+                        (List.append updated (idx, idx), idx)
+                    else
+                        (updated, idx)
+        _ -> ([], idx)
+"#;
+    with_indexed_files(&[("Window.roc", source)], |server| {
+        let local = navigation_answers(server, &json!({"path":"Window.roc","line":8,"column":21}));
+        let refs = local[2].1["matches"].as_array().expect("references");
+        assert!(refs.iter().any(|site| site["line"] == 10));
+        assert_eq!(local[4].1["matches"], json!([]));
+        assert_eq!(local[4].1["completeness"]["complete"], true);
+        let run = navigation_answers(server, &json!({"path":"Window.roc","line":2,"column":1}));
+        assert!(
+            !run[5].1["matches"]
+                .as_array()
+                .expect("outgoing calls")
+                .iter()
+                .any(|call| call["target_symbol"] == "updated")
+        );
+    });
+}
+
+#[test]
 fn roc_legacy_recursive_calls_in_conditional_arms_are_visible_both_ways() {
     let source = r#"interface Traverse exposes [walk] imports []
 walk = \items, i, j ->

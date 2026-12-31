@@ -29,8 +29,8 @@ pub use lower::{
     WildcardDeclaration, legacy_branch_callee, legacy_error_declarations, legacy_lambda,
     legacy_local_calls, legacy_local_lambdas, legacy_nested_callee, legacy_parenthesized_callee,
     legacy_pipe_callees, legacy_record_callees, legacy_record_declarations,
-    legacy_swallowed_lambda, legacy_wildcard_declaration, recover_legacy_backpasses,
-    recover_legacy_tree, tag_name,
+    legacy_swallowed_lambda, legacy_tuple_arguments, legacy_wildcard_declaration,
+    recover_legacy_backpasses, recover_legacy_tree, tag_name,
 };
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};

@@ -4021,10 +4021,33 @@ fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLo
     Some(local)
 }
 
+/// Bare argument spans lost inside the first element of `then (f x (...), ...)`.
+/// The next parenthesis starts a separate argument, not a call to `x`.
+pub fn legacy_tuple_arguments<'t>(
+    text: &str,
+    node: Node<'t>,
+    spend: impl FnOnce(usize) -> bool,
+) -> Option<(Node<'t>, Vec<At>)> {
+    let then = node.part(Kind::Then)?;
+    let error = then.parts().next()?.part(Kind::Error)?;
+    if !spend(then.byte_range().len()) {
+        return None;
+    }
+    let call = then.text(text).strip_prefix('(')?.trim_start();
+    let (prefix, _) = call.split_once('(')?;
+    let offset = then.end_byte() - call.len();
+    if !prefix.ends_with([' ', '\t']) || prefix.contains('\n') {
+        return None;
+    }
+    let mut args = flat_arguments(prefix, offset, Kind::Variable)?;
+    args.retain(|&(start, end)| {
+        error.start_byte() <= start as usize && end as usize <= error.end_byte()
+    });
+    Some((error, args))
+}
+
 /// An aligned `if` immediately following a binding can return
-/// `(f x (...), ...)` or `(x, ...)`. The first tuple may be split across
-/// errors, even losing `x`. Reparse only the flat application prefix;
-/// the parenthesized argument can introduce an entirely different scope.
+/// `(f x (...), ...)` or `(x, ...)`.
 pub(crate) fn tuple_result(
     text: &str,
     name: At,
@@ -4055,6 +4078,7 @@ pub(crate) fn tuple_result(
         || guard.has_error()
         || text.get(guard.end_byte()..then.start_byte())?.trim() != "then"
         || !then.has_error()
+        || !then.text(text).starts_with('(')
         || otherwise.has_error()
         || otherwise.start_position().column != indent
         || !indented(text.get(node.start_byte()..otherwise.start_byte())?)
@@ -4062,21 +4086,9 @@ pub(crate) fn tuple_result(
     {
         return None;
     }
-    let call = then.text(text).strip_prefix('(')?.trim_start();
-    let offset = then.end_byte() - call.len();
-    let mut uses = Vec::new();
-    if let Some(error) = then.parts().next()?.part(Kind::Error)
-        && let Some((prefix, _)) = call.split_once('(')
-        && prefix.ends_with([' ', '\t'])
-        && !prefix.contains('\n')
-        && let Some(args) = flat_arguments(prefix, offset, Kind::Variable)
-    {
-        uses.extend(
-            args.into_iter().filter(|&(a, b)| {
-                error.start_byte() <= a as usize && b as usize <= error.end_byte()
-            }),
-        );
-    }
+    let mut uses = legacy_tuple_arguments(text, node, |_| true)
+        .map(|(_, args)| args)
+        .unwrap_or_default();
     uses.extend(
         tuple
             .fields("expr")

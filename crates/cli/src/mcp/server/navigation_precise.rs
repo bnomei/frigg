@@ -2977,7 +2977,7 @@ pub(in crate::mcp::server) struct CallSources {
     callees: BTreeSet<PreciseRange>,
     uncertain_applications: BTreeSet<PreciseRange>,
     anonymous_callbacks: BTreeMap<PreciseRange, AnonymousCallbackLocation>,
-    pattern_ends: BTreeSet<(usize, usize)>,
+    non_call_ends: BTreeSet<(usize, usize)>,
     kotlin_path: String,
     kotlin_locals: Vec<LocalCaller>,
 }
@@ -3300,7 +3300,7 @@ impl CallSources {
                 self.callees.clear();
                 self.uncertain_applications.clear();
                 self.anonymous_callbacks.clear();
-                self.pattern_ends.clear();
+                self.non_call_ends.clear();
                 if let Ok(mut parser) = crate::languages::parser_for_path(language, path)
                     && let Some(tree) = parser.parse(&source.text)
                 {
@@ -3332,7 +3332,7 @@ impl CallSources {
                                 && let Some(name) = node.child_by_field_name("function")
                             {
                                 let end = name.end_position();
-                                self.pattern_ends.insert((end.row + 1, end.column + 1));
+                                self.non_call_ends.insert((end.row + 1, end.column + 1));
                             }
                         }
                     } else if possible_constructor || roc_indirect {
@@ -3343,6 +3343,7 @@ impl CallSources {
                                 &source.text,
                                 &mut self.callees,
                                 &mut self.uncertain_applications,
+                                &mut self.non_call_ends,
                             );
                             for span in frigg_scip_roc::legacy_local_calls(root, &source.text) {
                                 let line = source.line_starts.partition_point(|&s| s <= span.start);
@@ -3365,7 +3366,7 @@ impl CallSources {
                         }
                         for node in nodes {
                             if let Some(end) = constructor_pattern_end(node) {
-                                self.pattern_ends.insert(end);
+                                self.non_call_ends.insert(end);
                             } else if language == SymbolLanguage::Roc
                                 && let Some(name) = roc_indirect_callee(node)
                             {
@@ -3427,15 +3428,13 @@ impl CallSources {
                     }
                 }
             }
-            if possible_constructor {
-                return !self
-                    .pattern_ends
-                    .contains(&(range.end_line, range.end_column));
-            }
             // The ordinary suffix check accepts spaces before parentheses. In
             // `pass f (arg)` those parentheses need not belong to `f`.
-            if roc_indirect && looks_called {
-                return !self.uncertain_applications.contains(range);
+            if possible_constructor || roc_indirect && looks_called {
+                return !self
+                    .non_call_ends
+                    .contains(&(range.end_line, range.end_column))
+                    && (possible_constructor || !self.uncertain_applications.contains(range));
             }
             return self.callees.contains(range);
         }
@@ -3842,6 +3841,7 @@ fn collect_legacy_roc_calls(
     source: &str,
     callees: &mut BTreeSet<PreciseRange>,
     uncertain: &mut BTreeSet<PreciseRange>,
+    non_call_ends: &mut BTreeSet<(usize, usize)>,
 ) {
     let record_argument = |node: frigg_syntax::Node<'_>| {
         node.kind() == "record_expr"
@@ -3863,12 +3863,24 @@ fn collect_legacy_roc_calls(
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
         if block.kind() == "if_expr" {
-            if let Some((open, span)) = frigg_scip_roc::legacy_nested_callee(source, block, |n| {
+            let mut spend = |n| {
                 let available = remaining >= n;
                 remaining = remaining.saturating_sub(n);
                 available
-            }) {
+            };
+            if let Some((open, span)) =
+                frigg_scip_roc::legacy_nested_callee(source, block, &mut spend)
+            {
                 callees.insert(roc_callee_range(open, span));
+            } else if let Some((error, args)) =
+                frigg_scip_roc::legacy_tuple_arguments(source, block, spend)
+            {
+                let start = error.start_position();
+                let base = error.start_byte() - start.column;
+                non_call_ends.extend(
+                    args.into_iter()
+                        .map(|(_, end)| (start.row + 1, end as usize - base + 1)),
+                );
             }
             continue;
         }
@@ -4005,7 +4017,9 @@ fn collect_legacy_roc_calls(
             }
             continue;
         }
+        let mut previous = None;
         while let Some(part) = parts.next() {
+            let preceding = previous.replace(part);
             // In `Err e -> next = Queue.add q x` the arrow can take `next`,
             // leaving a lone `=`. Later bindings keep their initializer but
             // still leave the arguments as siblings of the declaration.
@@ -4060,10 +4074,24 @@ fn collect_legacy_roc_calls(
             } else {
                 let Some(arg) = parts.peek() else { continue };
                 let gap = &source[value.end_byte()..arg.start_byte()];
+                // A flattened block can end in `f x y` after a local binding.
+                // Its argument siblings cannot start another application.
+                let result = block.kind() == "body_expression"
+                    && part == value
+                    && value.start_position().column > 0
+                    && preceding.is_some_and(|binding| {
+                        binding.kind() == "value_declaration"
+                            && binding.start_position().column == value.start_position().column
+                            && binding.end_position().row < value.start_position().row
+                            && source[binding.end_byte()..value.start_byte()]
+                                .trim()
+                                .is_empty()
+                    });
                 if gap.is_empty()
                     || !gap.bytes().all(|b| matches!(b, b' ' | b'\t'))
                     || !matches!(arg.kind(), "variable_expr" | "body_expression")
                     || !(initializer == Some(value)
+                        || result
                         || before.ends_with("->")
                         || before.split_whitespace().next_back() == Some("when"))
                 {
