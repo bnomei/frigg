@@ -8,7 +8,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::builtins;
 use crate::calls::{Call, Choice, Rival, choose, passed};
-use crate::facts::{self, Called, Facts, Gives, Item, ItemKind, Path, Written as Spelled};
+use crate::facts::{self, Called, Facts, Gives, Item, ItemKind, Origin, Path, Written as Spelled};
 use crate::programs::{FileNumber, Imported, LIBRARY, Programs, Unknown};
 use crate::types::{Named, Type};
 
@@ -665,7 +665,9 @@ impl Project {
         }
         // Only after callback inference: `run<S>() { s => api::use(s) }` supplies
         // evidence about the chosen overload, never a constraint on its signature.
-        let mut arguments = FxHashMap::default();
+        let mut functions = self.functions.iter();
+        let mut forwards = FxHashMap::default();
+        let mut pending = Vec::new();
         for (file, facts) in known() {
             for item in &facts.items {
                 if !budget.spend(1) {
@@ -674,44 +676,80 @@ impl Project {
                 let ItemKind::Function(function) = &item.kind else {
                     continue;
                 };
+                let Some(caller) = functions.next() else {
+                    return;
+                };
+                if caller.is_outside {
+                    continue;
+                }
                 let namespace = namespace_of(facts, item);
-                for call in &function.forwarded {
-                    if !budget.spend(1) {
+                for edge in &function.forwarded {
+                    if !budget.spend(1 + edge.sources.len()) {
                         return;
                     }
-                    let Some(Selected::Function(callee, types)) =
-                        self.select(call, file, namespace, budget)
+                    let Some(Selected::Function {
+                        callee,
+                        types,
+                        arguments,
+                    }) = self.select(&edge.call, file, namespace, budget)
                     else {
                         continue;
                     };
                     if callee.is_outside {
                         continue;
                     }
-                    let parameters = callee.signature.parameters.iter();
-                    for (position, (parameter, argument)) in
-                        parameters.zip(&call.arguments).enumerate()
-                    {
-                        if matches!(
-                            argument,
-                            Spelled::Call {
-                                gives: Gives::Passed(_),
-                                ..
+                    for &(position, source) in &edge.sources {
+                        let parameter = callee.signature.parameters.get(position as usize);
+                        let ty = parameter.and_then(|p| p.ty.as_ref());
+                        let Some(Type::Parameter(n)) = ty.map(Type::target) else {
+                            continue;
+                        };
+                        let Some(bound) = types.get(*n as usize).map(Type::target) else {
+                            continue;
+                        };
+                        // Another argument or an explicit type can bind `T` even when
+                        // the forwarded expression itself has no proven type.
+                        if arguments.get(position as usize).map(Type::target) != Some(bound) {
+                            continue;
+                        }
+                        let destination = (callee.key, position);
+                        match (source, bound) {
+                            (Origin::Block, Type::Named(of))
+                                if !of.is_enum && !of.is_outside && of.arguments.is_empty() =>
+                            {
+                                pending.push((destination, of.key));
                             }
-                        ) && let Some(Type::Parameter(n)) =
-                            parameter.ty.as_ref().map(Type::target)
-                            && let Some(Type::Named(of)) = types.get(*n as usize).map(Type::target)
-                            && !of.is_enum
-                            && !of.is_outside
-                            && of.arguments.is_empty()
-                        {
-                            let all = arguments
-                                .entry((callee.key, position as u32))
-                                .or_insert_with(Vec::new);
-                            if budget.spend(all.len()) && !all.contains(&of.key) {
-                                all.push(of.key);
-                            }
+                            (Origin::Parameter(input), Type::Parameter(_)) => forwards
+                                .entry((caller.key, input))
+                                .or_insert_with(Vec::new)
+                                .push(destination),
+                            _ => {}
                         }
                     }
+                }
+            }
+        }
+        // Follow only selected overloads, one hop per round regardless of file order.
+        // A cycle or a second call with the same owner cannot add work twice.
+        let mut arguments = FxHashMap::default();
+        for _ in 0..4 {
+            if pending.is_empty() {
+                break;
+            }
+            for (parameter, owner) in std::mem::take(&mut pending) {
+                let all = arguments.entry(parameter).or_insert_with(Vec::new);
+                if !budget.spend(1 + all.len()) {
+                    return;
+                }
+                if all.contains(&owner) {
+                    continue;
+                }
+                all.push(owner);
+                if let Some(next) = forwards.get(&parameter) {
+                    if !budget.spend(next.len()) {
+                        return;
+                    }
+                    pending.extend(next.iter().map(|&target| (target, owner)));
                 }
             }
         }
@@ -809,10 +847,11 @@ impl Project {
             Rival::Nothing
         };
         match choose(&call, &signatures, rival) {
-            Choice::One(position, types) if seen.all[position].1 => {
-                let function = &self.functions[seen.all[position].0 as usize];
-                Some(Selected::Function(function, types))
-            }
+            Choice::One(position, types) if seen.all[position].1 => Some(Selected::Function {
+                callee: &self.functions[seen.all[position].0 as usize],
+                types,
+                arguments: call.arguments,
+            }),
             Choice::Nothing if is_built_in => built_in(),
             _ => None,
         }
@@ -828,8 +867,8 @@ impl Project {
         budget: &Budget,
     ) -> Type {
         match self.select(call, file, namespace, budget) {
-            Some(Selected::Function(function, types)) => {
-                let signature = &function.signature;
+            Some(Selected::Function { callee, types, .. }) => {
+                let signature = &callee.signature;
                 match gives {
                     Gives::Result(position) => {
                         let result = signature.results.get(position as usize);
@@ -857,10 +896,8 @@ impl Project {
 
     fn ty(&self, written: &Spelled, file: FileNumber, namespace: &str, budget: &Budget) -> Type {
         let ty = |inner: &Spelled| self.ty(inner, file, namespace, budget);
-        let lookup = |space, name: &Path| {
-            let seen = self.see(space, file, within(name, namespace), &name.name, budget);
-            seen.certain(self.programs.unknown(file))
-        };
+        let lookup =
+            |space, name: &Path| self.see(space, file, within(name, namespace), &name.name, budget);
         if !budget.spend(1) {
             return Type::Unknown;
         }
@@ -872,16 +909,28 @@ impl Project {
             Spelled::Float => Type::Float,
             Spelled::Function => Type::Function,
             Spelled::Parameter(number) => Type::Parameter(*number),
-            Spelled::Variable(name) => lookup(Space::Variables, name)
-                .map_or(Type::Unknown, |number| {
+            Spelled::Variable(name) => {
+                let unknown = self.programs.unknown(file);
+                let variables = lookup(Space::Variables, name);
+                if let Some(number) = variables.certain(unknown) {
                     self.variables[number as usize].ty.clone()
-                }),
+                } else if !variables.can_be_here(unknown)
+                    && !lookup(Space::Functions, name).all.is_empty()
+                {
+                    // A visible overload set is a function value, not a positional
+                    // argument for a defaulted parameter before trailing callbacks.
+                    Type::Function
+                } else {
+                    Type::Unknown
+                }
+            }
             Spelled::Named {
                 name,
                 is_variable,
                 arguments,
             } => {
-                let Some(number) = lookup(Space::Types, name) else {
+                let Some(number) = lookup(Space::Types, name).certain(self.programs.unknown(file))
+                else {
                     return Type::Unknown;
                 };
                 let arguments = arguments.iter().map(ty).collect::<Vec<_>>();
@@ -1249,7 +1298,11 @@ impl Project {
 }
 
 enum Selected<'p> {
-    Function(&'p FunctionInfo, Vec<Type>),
+    Function {
+        callee: &'p FunctionInfo,
+        types: Vec<Type>,
+        arguments: Vec<Type>,
+    },
     BuiltIn(Vec<Type>),
 }
 

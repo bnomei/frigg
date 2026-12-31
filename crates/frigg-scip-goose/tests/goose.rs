@@ -1387,6 +1387,76 @@ fn main() {
 }
 
 #[test]
+fn possible_field_owners_follow_only_the_selected_generic_forwarder() {
+    let files = [
+        (
+            "api.goose",
+            "namespace api;
+struct Decoder { used: bool = false }
+fn run<S, Use: fn(S&)>() { var s = S { .. }; Use(s); }
+fn drive<S, M, Update, Paint>(s: S&, m: M&, delay: i32 = 500) {
+    print(s.options‹?›.size‹?›);
+}
+fn drive‹=long›<S, M, Update, Paint>(s: S&, m: M&, decoder: Decoder&, delay: i32 = 500) {
+    fn idle() {}
+    detail‹detail›(m, s, decoder, delay, Update, Paint, idle);
+    { let s = m; unrelated(s); }
+    fn hidden<U>(x: U&) {}
+    hidden(s);
+}
+fn detail‹=detail›<S, M, Update, Paint, Poll>(model: M&, session: S&, decoder: Decoder&, delay: i32) {
+    print(session.options‹options+?options›.interrupts‹interrupts+?interrupts›);
+    print(session.options‹options+?options›.size‹size+?size›);
+    print(model.options‹?›.size‹?›);
+}
+fn unrelated<S>(s: S&) { print(s.options‹?›); }
+fn hidden<S>(s: S&) { print(s.options‹?›); }
+fn unproven<S>(s: S&) { print(s.options‹?›); }
+",
+        ),
+        (
+            "backend.goose",
+            "namespace backend;
+struct Options { interrupts‹=interrupts›: bool = false, size‹=size›: i32 = 0 }
+struct Other { interrupts: bool = false, size: i32 = 0 }
+struct Session { options‹=options›: Options = Options { .. } }
+struct Model { options: Other = Other { .. } }
+",
+        ),
+        (
+            "main.goose",
+            "import api;
+import backend;
+fn update() {}
+fn paint() {}
+fn generic<T>() {
+    api::run<T>() { x => api::unproven<backend::Session>(x); };
+}
+fn main() {
+    var decoder = api::Decoder { .. };
+    var model = backend::Model { .. };
+    api::run<backend::Session>() { session =>
+        api::drive‹long›(session, model, decoder, update, paint);
+    };
+}
+",
+        ),
+    ];
+    check(&files);
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    texts.insert(
+        "main.goose".into(),
+        texts["main.goose"].replace("run<backend::Session>", "run<backend::Model>"),
+    );
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(before.documents["api.goose"], next.documents["api.goose"]);
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
 fn a_reference_to_a_field_fixes_only_the_rest_of_the_chain() {
     check(&[
         (

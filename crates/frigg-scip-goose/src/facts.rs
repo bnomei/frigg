@@ -68,8 +68,21 @@ stored! {
         pub parameters: Vec<Parameter>,
         /// Empty for implicit results and coroutine declarations.
         pub results: Vec<Written>,
-        /// Calls forwarding a trailing block parameter to a project function.
-        pub forwarded: Vec<Called>,
+        pub forwarded: Vec<Forwarded>,
+    }
+
+    #[derive(PartialEq)]
+    pub struct Forwarded {
+        pub call: Called,
+        /// Direct identifier arguments only, keyed by their position in this call.
+        pub sources: Vec<(u32, Origin)>,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Origin {
+        Block,
+        /// Position in the enclosing function's value parameters, not its type parameters.
+        Parameter(u32),
     }
 
     pub struct TypeParameter {
@@ -346,25 +359,41 @@ impl<'a> Reader<'a> {
         let is_coroutine = modifiers
             .into_iter()
             .any(|modifier| self.text(modifier) == "coro");
-        let parameters = entries(node, "parameters").filter(|child| child.kind() == "parameter");
-        let parameters = parameters.map(|parameter| Parameter {
-            ty: parameter
-                .child_by_field_name("type")
-                .map(|ty| self.written(Some(ty))),
-            has_default: parameter.child_by_field_name("default").is_some(),
-        });
+        let mut parameters = Vec::new();
+        let mut inputs = FxHashMap::default();
+        for parameter in entries(node, "parameters").filter(|child| child.kind() == "parameter") {
+            let ty = parameter.child_by_field_name("type").map(|ty| {
+                let written = self.written(Some(ty));
+                let target = match &written {
+                    Written::Reference(inner) => inner.as_ref(),
+                    other => other,
+                };
+                if matches!(target, Written::Parameter(_)) && !node.has_error() {
+                    inputs.insert(ty.start_byte(), parameters.len() as u32);
+                }
+                written
+            });
+            parameters.push(Parameter {
+                ty,
+                has_default: parameter.child_by_field_name("default").is_some(),
+            });
+        }
         // Calling a coroutine does not produce its declared results directly.
         let results = all(node, "result").filter(|_| !is_coroutine);
-        let (type_parameters, forwarded) = self.callbacks(node);
+        let (type_parameters, forwarded) = self.callbacks(node, &inputs);
         Function {
-            parameters: parameters.collect(),
+            parameters,
             results: results.map(|ty| self.written(Some(ty))).collect(),
             type_parameters,
             forwarded,
         }
     }
 
-    fn callbacks(&self, node: Node<'_>) -> (Vec<TypeParameter>, Vec<Called>) {
+    fn callbacks(
+        &self,
+        node: Node<'_>,
+        inputs: &FxHashMap<usize, u32>,
+    ) -> (Vec<TypeParameter>, Vec<Forwarded>) {
         let parameters = entries(node, "type_parameters");
         let mut parameters = parameters
             .filter(|parameter| parameter.child_by_field_name("name").is_some())
@@ -397,12 +426,16 @@ impl<'a> Reader<'a> {
         let mut is_unclear = vec![false; parameters.len()];
         let mut variables = None;
         let mut block_end = 0;
+        let mut nested_end = 0;
         for call in body.descendants() {
             if !self.budget.spend(1) {
                 break;
             }
-            if can_forward && call.kind() == "function_value" {
+            if call.kind() == "function_value" {
                 block_end = block_end.max(call.end_byte());
+            }
+            if matches!(call.kind(), "function_declaration" | "const_for_statement") {
+                nested_end = nested_end.max(call.end_byte());
             }
             if call.kind() != "call_expression" {
                 continue;
@@ -410,23 +443,41 @@ impl<'a> Reader<'a> {
             let Some(function) = call.child_by_field_name("function") else {
                 continue;
             };
-            // Only qualified calls bypass local shadowing of the callee. Resolve the
-            // block argument by binding, not by its spelling or type-argument order.
-            if call.start_byte() < block_end && function.kind() == "scoped_identifier" {
+            let qualified = function.kind() == "scoped_identifier";
+            let in_block = call.start_byte() < block_end;
+            let relay =
+                !in_block && !inputs.is_empty() && (qualified || function.kind() == "identifier");
+            if call.start_byte() >= nested_end && (relay || in_block && qualified && can_forward) {
                 let variables = variables.get_or_insert_with(|| self.variables(node));
-                let passed = entries(call, "arguments").any(|arg| {
-                    arg.kind() == "identifier"
-                        && matches!(
-                            variables.get(self.text(arg), arg.start_byte(), self.budget),
-                            Known::Call(_, Gives::Passed(_))
-                        )
-                });
-                if passed
+                // Match the declaration itself, never just its name or generic type.
+                let args = entries(call, "arguments").enumerate();
+                let sources = args
+                    .filter_map(|(position, arg)| {
+                        if arg.kind() != "identifier" {
+                            return None;
+                        }
+                        let binding = variables.get(self.text(arg), arg.start_byte(), self.budget);
+                        let origin = match binding {
+                            Known::Call(_, Gives::Passed(_)) if in_block => Origin::Block,
+                            Known::Type(ty) if relay => {
+                                Origin::Parameter(*inputs.get(&ty.start_byte())?)
+                            }
+                            _ => return None,
+                        };
+                        Some((position as u32, origin))
+                    })
+                    .collect::<Vec<_>>();
+                if !sources.is_empty()
                     && let Written::Call { call, .. } = self.of_value(call, variables, 0)
                     && self.budget.spend(forwarded.len())
-                    && !forwarded.contains(&call)
                 {
-                    forwarded.push(*call);
+                    let edge = Forwarded {
+                        call: *call,
+                        sources,
+                    };
+                    if !forwarded.contains(&edge) {
+                        forwarded.push(edge);
+                    }
                 }
             }
             if function.kind() != "identifier" {
@@ -559,10 +610,17 @@ impl<'a> Reader<'a> {
         }
         let is_name = function.kind().ends_with("identifier");
         let function = is_name.then(|| self.path(function))?;
-        // A type parameter or nested function can hide the project function.
+        // An unqualified call must not bypass a local or nested function. Method
+        // syntax does not look at variables, and initializers have no local scope.
         if function.namespace.is_none()
             && (self.type_parameters.contains(&&*function.name)
-                || matches!(variables.known.get(&*function.name), Some(Known::Unclear)))
+                || matches!(variables.known.get(&*function.name), Some(Known::Unclear))
+                || !has_receiver
+                    && variables.can_use_globals
+                    && !matches!(
+                        variables.get(&function.name, call.start_byte(), self.budget),
+                        Known::Nonlocal
+                    ))
         {
             return None;
         }
