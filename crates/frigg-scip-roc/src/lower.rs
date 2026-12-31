@@ -1578,6 +1578,10 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
             && let Some(equal) = part.children().find(|token| token.text(text) == "=")
         {
             locals.extend(branch_local(text, equal, budget));
+        } else if part.k() == Kind::Body && part.text(text) == "is" {
+            if let Some(bindings) = tagged_tuples(text, part, parts.clone(), budget) {
+                locals.extend(bindings);
+            }
         } else if let Some(bindings) = branch_tuple(text, part, parts.clone(), budget) {
             locals.extend(bindings);
         } else if let Some(matched) = part.part(Kind::Match)
@@ -1599,6 +1603,161 @@ fn branch_locals(text: &str, root: Node<'_>, budget: &Budget) -> Vec<BranchLocal
         }
     }
     locals
+}
+
+fn tuple_bindings<'s>(
+    text: &'s str,
+    tuple: Node<'_>,
+) -> Option<(Vec<BranchLocal>, FxHashMap<&'s str, usize>)> {
+    let mut locals = Vec::new();
+    let mut names = FxHashMap::default();
+    for item in tuple.parts().filter(|item| item.k() != Kind::Wildcard) {
+        let name = item.part(Kind::Identifier)?;
+        if name.byte_range() != item.byte_range()
+            || !name.text(text).starts_with(char::is_lowercase)
+            || names.insert(name.text(text), locals.len()).is_some()
+        {
+            return None;
+        }
+        locals.push(BranchLocal {
+            name: at(name),
+            kind: SymbolKind::Variable,
+            uses: Vec::new(),
+        });
+    }
+    Some((locals, names))
+}
+
+/// A split `when f x is` leaves `Tag (a, b) if ... ->` as three file
+/// expressions. With a wildcard the tuple can instead be inside an error.
+/// Require the header and aligned arms; a tuple application alone isn't a pattern.
+fn tagged_tuples(
+    text: &str,
+    is: Node<'_>,
+    rest: frigg_syntax::Children<'_>,
+    budget: &Budget,
+) -> Option<Vec<BranchLocal>> {
+    let mut parts = rest.peekable();
+    let first = parts.peek()?.start_position();
+    let line = &text[is.start_byte() - is.start_position().column..is.end_byte()];
+    if !budget.spend(line.len())
+        || first.row != is.start_position().row + 1
+        || first.column <= line.len() - line.trim_start().len()
+    {
+        return None;
+    }
+    let subject = line
+        .trim_start()
+        .strip_prefix("when ")?
+        .strip_suffix(" is")?;
+    flat_arguments(subject, 0, false)?;
+
+    let mut locals = Vec::new();
+    while let Some(tag) = parts.next_if(|node| node.start_position().column == first.column) {
+        if tag.k() != Kind::Body || tag.part(Kind::TagValue).is_none() || tag.has_error() {
+            break;
+        }
+        let Some(payload) = parts.peek() else { break };
+        let tuple = match payload.k() {
+            Kind::Body => payload
+                .part(Kind::Tuple)
+                .or_else(|| payload.part(Kind::BinaryOperators)?.part(Kind::Tuple)),
+            Kind::Error => payload
+                .part(Kind::DeclaredPattern)
+                .and_then(|p| p.part(Kind::TuplePattern)),
+            _ => None,
+        };
+        let Some(tuple) = tuple else { break };
+        let gap = &text[tag.end_byte()..tuple.start_byte()];
+        let Some((tail, body)) = text[tuple.end_byte()..].split_once('\n') else {
+            break;
+        };
+        if tuple.has_error()
+            || tuple.end_position().row != tag.start_position().row
+            || !budget.spend(gap.len() + tuple.byte_range().len() + tail.len())
+            || gap.is_empty()
+            || !gap.trim().is_empty()
+        {
+            break;
+        }
+        let Some(head) = tail.trim_end().strip_suffix("->") else {
+            break;
+        };
+        let Some((mut arm, names)) = tuple_bindings(text, tuple) else {
+            break;
+        };
+        let mut mention = |start: usize, word: &str| {
+            if let Some(&index) = names.get(word) {
+                arm[index]
+                    .uses
+                    .push((start as u32, (start + word.len()) as u32));
+            }
+        };
+
+        // Start at a guarded arm. Reparse its predicate alone so the arrow
+        // isn't mistaken for an operator and a nested scope can't bind a use.
+        if !head.trim().is_empty() || tag.start_position().row == first.row {
+            let Some(test) = head.trim_start().strip_prefix("if ") else {
+                break;
+            };
+            let Some(tree) = parse(test) else {
+                break;
+            };
+            let root = tree.root_node();
+            if root.has_error()
+                || test.trim().is_empty()
+                || test.contains("->")
+                || root.children().any(|node| node.k() != Kind::Body)
+                || root.descendants().any(|node| {
+                    matches!(
+                        node.k(),
+                        Kind::Lambda
+                            | Kind::Block
+                            | Kind::Match
+                            | Kind::For
+                            | Kind::LineComment
+                            | Kind::DocComment
+                    )
+                })
+            {
+                break;
+            }
+            let start = tuple.end_byte() + head.len() - test.len();
+            for site in root.descendants().filter(|node| node.k() == Kind::Variable) {
+                mention(start + site.start_byte(), site.text(test));
+            }
+        }
+
+        // The parsed `if` can swallow a sibling arm. Bound it by source
+        // indentation and stop before a nested scope, selector or literal.
+        // Only then can we include bare arguments dropped by the parser.
+        let mut end = text.len() - body.len();
+        for line in body.split_inclusive('\n') {
+            if !budget.spend(line.len())
+                || !line.trim().is_empty() && line.len() - line.trim_start().len() <= first.column
+                || !line.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || b.is_ascii_whitespace()
+                        || matches!(b, b'_' | b'(' | b')' | b',')
+                })
+                || words(line)
+                    .any(|(_, word)| matches!(word, "when" | "match" | "for" | "var" | "as"))
+            {
+                break;
+            }
+            for (offset, word) in words(line) {
+                mention(end + offset, word);
+            }
+            end += line.len();
+        }
+        while parts.next_if(|node| node.start_byte() < end).is_some() {
+            if !budget.spend(1) {
+                return None;
+            }
+        }
+        locals.extend(arm);
+    }
+    Some(locals)
 }
 
 /// A branch's first `(a, b) = ...` can survive as a pattern or as the
@@ -1634,23 +1793,7 @@ fn branch_tuple<'t>(
     {
         return None;
     }
-    let binding = |node, kind| BranchLocal {
-        name: at(node),
-        kind,
-        uses: Vec::new(),
-    };
-    let mut locals = Vec::new();
-    let mut names = FxHashMap::default();
-    for item in tuple.parts().filter(|item| item.k() != Kind::Wildcard) {
-        let name = item.part(Kind::Identifier)?;
-        if name.byte_range() != item.byte_range()
-            || !name.text(text).starts_with(char::is_lowercase)
-            || names.insert(name.text(text), locals.len()).is_some()
-        {
-            return None;
-        }
-        locals.push(binding(name, SymbolKind::Variable));
-    }
+    let (mut locals, mut names) = tuple_bindings(text, tuple)?;
 
     // Start only at an aligned expression following the initializer.
     let last = part.end_position().row;
@@ -1678,7 +1821,11 @@ fn branch_tuple<'t>(
             }
             if let Some(index) = names.get_mut(arg.text(text)) {
                 *index = locals.len();
-                locals.push(binding(arg, SymbolKind::Parameter));
+                locals.push(BranchLocal {
+                    name: at(arg),
+                    kind: SymbolKind::Parameter,
+                    uses: Vec::new(),
+                });
             }
             body = result;
         } else if body.k() != Kind::Body {

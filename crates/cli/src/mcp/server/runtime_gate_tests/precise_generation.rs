@@ -5005,6 +5005,9 @@ fn blood_escaped_quotes_and_delimiters_do_not_select_the_enclosing_function() {
 fn send(s: str) { with_source(s, s) }
 fn ready(a: bool, b: bool) -> bool { a || b }
 fn check() { try { send("ok")? } catch { Error { .. } => return } }
+fn execute(s: str) needs { Console } fails { Error } { send(s) }
+struct Pull { id: i32 }
+fn load(data: str) { decode<Vec<Pull>>(data) }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5020,8 +5023,14 @@ fn check() { try { send("ok")? } catch { Error { .. } => return } }
         };
         let mut tokens = hits("\"");
         assert_eq!(tokens.len(), 10);
-        for query in ["|| b", "?", ".."] {
+        for query in ["|| b", "?", "..", "needs", "fails"] {
             tokens.push(hits(query).remove(0));
+        }
+        for angle in ["<", ">"] {
+            let brackets = hits(angle).into_iter().filter(|hit| hit.line == 11);
+            let start = tokens.len();
+            tokens.extend(brackets);
+            assert_eq!(tokens.len() - start, 2);
         }
         let cursor = |line, column| GoToDefinitionParams {
             path: Some("main.blood".into()),
@@ -5064,12 +5073,12 @@ fn check() { try { send("ok")? } catch { Error { .. } => return } }
                 NavigationTargetSelectionStatus::Unresolved
             );
         }
-        for (line, column, declaration) in [(3, 14, 30), (6, 19, 8)] {
+        for (line, column, declaration) in [(3, 14, (1, 30)), (6, 19, (1, 8)), (11, 36, (10, 8))] {
             let answer = definition(cursor(line, column));
             assert_eq!(answer.mode, NavigationMode::Precise);
             assert_eq!(
                 (answer.matches[0].line, answer.matches[0].column),
-                (1, declaration)
+                declaration
             );
         }
     });

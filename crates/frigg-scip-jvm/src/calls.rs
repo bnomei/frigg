@@ -1840,7 +1840,13 @@ impl<'p> Coder<'_, '_, 'p> {
                 // The identifier already links to the value. Only a unique project operator
                 // gets a second occurrence, on the call delimiter rather than on that name.
                 if !is_open && !found.is_doubtful && !found.info.is_std {
-                    self.say_member(name, &found);
+                    // An implicit receiver can shadow an extension, but not a member
+                    // of the value whose name we already resolved.
+                    if extends(&found) {
+                        self.say_member(name, &found);
+                    } else {
+                        self.say(name.span, self.view.link_to_member(found.key));
+                    }
                 }
                 self.apply(&found, Some(value), calling)
             }

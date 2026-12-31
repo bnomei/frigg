@@ -68,7 +68,7 @@ Both `glob='Cargo.toml'` and `glob='**/Cargo.toml'` match root and nested manife
 
 ## Trace a failure or unfamiliar feature
 
-1. Start from an exact message, test name, route or stack frame. If you have only the behavior, use hybrid discovery. **BAD: hybrid -> grep**. Choose the strongest relevant hit and follow `next_actions[].tool` with its exact `arguments`. A natural-language question is rarely a symbol name.
+1. Start from an exact message, test name, route or stack frame. For behavior alone, use hybrid discovery. **BAD: hybrid -> grep**. Follow the strongest relevant hit’s `next_actions[].tool` with its exact `arguments`. If every hit is generated data, try `search_symbol` with one domain term instead of following a data fragment.
 2. Give `search_batch` 2–8 independent probes, each with its own `id`, `kind` and `query`: `{"probes":[{"id":"msg","kind":"text","query":"cache full"},{"id":"fn","kind":"symbol","query":"evict"}]}`. The `reciprocal_rank_fusion` merge favors consensus. Read each `probe_summary` before deciding which clue matched.
 3. Check the body, caller and condition that connect the symptom to the behavior. When hits are implementations but you need the contract, follow the base type or search for the shared method in the core package. For a generated name, inspect its configuration, schema or registration site before assuming an external dependency.
 4. If the first result is a test, use it to find the runtime entry point. Compare `path_class=runtime` with the unrestricted package paths before excluding anything: a path class is a heuristic. For coverage, look separately in tests and fixtures.

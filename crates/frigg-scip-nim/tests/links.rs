@@ -842,6 +842,39 @@ proc useIt() =
 }
 
 #[test]
+fn a_condition_local_shadows_the_parameter_only_after_its_initializer() {
+    let code = "\
+proc ready(score: int) =
+  if (
+    var score: auto = (score + 2)
+    score >= 3):
+    discard
+  echo score
+  if (
+    let score = abs(
+      score +
+      score)
+    score > 0):
+    discard
+  if (
+    let score = abs score; score > 0):
+    discard
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", ..).replace("app.nim/", ""),
+        "\
+3: ready().(score)
+4: 3:8
+6: ready().(score)
+9: ready().(score)
+10: ready().(score)
+11: 8:8
+14: ready().(score) 14:8"
+    );
+}
+
+#[test]
 fn when_is_narrows_only_the_tested_union_parameter_in_each_arm() {
     let code = "\
 import pkg/analytics

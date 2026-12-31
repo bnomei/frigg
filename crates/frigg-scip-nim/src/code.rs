@@ -241,11 +241,34 @@ impl<'a, 'p> Engine<'a, 'p> {
 
     pub(crate) fn section(&mut self, node: Node<'_>, kind: Kind) {
         for variable in node.parts().filter(|part| part.k() == Kind::Variable) {
-            self.variable(variable, kind);
+            let value = variable.field("value");
+            // In a parenthesized condition the grammar can attach the final
+            // expression to the initializer as a command argument. Only split
+            // a single bare test aligned with the declaration on a later line.
+            if let Some(call) = value.filter(|value| value.k() == Kind::Call)
+                && let Some(group) = node.parent()
+                && group.k() == Kind::Parenthesized
+                && group.field_name() == Some("condition")
+                && !group.has_error()
+                && group.parts().nth(1).is_none()
+                && let Some(head) = call.field("function")
+                && let Some(args) = call.part(Kind::Arguments)
+                && let Some(test) = args.parts().next()
+                && test.byte_range() == args.byte_range()
+                && (test.is_name()
+                    || test.k() == Kind::Infix && test.field("left").is_some_and(NodeExt::is_name))
+                && test.start_position().row > head.end_position().row
+                && test.start_position().column == node.start_position().column
+            {
+                self.variable(variable, kind, Some(head));
+                self.value(test, UNKNOWN);
+            } else {
+                self.variable(variable, kind, value);
+            }
         }
     }
 
-    fn variable(&mut self, node: Node<'_>, section: Kind) {
+    fn variable(&mut self, node: Node<'_>, section: Kind, initializer: Option<Node<'_>>) {
         let names = node.part(Kind::Symbols);
         let symbols = names.into_iter().flat_map(NodeExt::parts);
         let first = symbols.filter_map(|symbol| symbol.field("name")).next();
@@ -255,7 +278,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             false => self.type_of(ty),
         });
         let expected = written.as_ref().unwrap_or(UNKNOWN);
-        let value = node.field("value").map(|value| self.value(value, expected));
+        let value = initializer.map(|value| self.value(value, expected));
         let (Some(names), budget) = (names, self.budget()) else {
             return;
         };
@@ -295,7 +318,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             && !names
                 .parts()
                 .any(|symbol| symbol.part(Kind::Pragmas).is_some())
-            && let Some(source) = node.field("value")
+            && let Some(source) = initializer
             && source.k() == Kind::Identifier
         {
             let candidates = self.candidates(self.name_in(source), false);

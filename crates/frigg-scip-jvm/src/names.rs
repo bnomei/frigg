@@ -557,7 +557,6 @@ impl<'p> Coder<'_, '_, 'p> {
                     && found.info.kind == MemberKind::Property
                     && found.info.flags.has(Flags::CONST)
                     && !found.info.flags.has(Flags::VAR)
-                    && !found.info.flags.has(Flags::PRIVATE)
                     && found.info.is_top
                     && !found.info.is_std
                     && !found.is_far

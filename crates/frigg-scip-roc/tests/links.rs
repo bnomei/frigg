@@ -1160,6 +1160,91 @@ parse = |_, _| (0, 1)
 }
 
 #[test]
+fn legacy_tagged_tuples_scope_the_guard_and_each_result_separately() {
+    let path = "Queue.roc";
+    let code = r#"interface Queue exposes [take] imports []
+take = \items ->
+    when peek items is
+        Found (ticket, tail) if ticket == wanted ->
+            if paused then
+                Err (TooEarly wanted)
+            else
+                Ok (Batch wanted items, tail)
+
+        Found (ticket, _) ->
+            Err (Unexpected wanted ticket)
+
+        Empty ->
+            Err Missing
+
+other = \items ->
+    first <- pop items |> Result.try
+    (ticket, rest) = split first
+    (ticket, rest)
+"#;
+    let run = resolve(&[(path, code)]);
+    let doc = &run.documents[path];
+    // The parser reads one payload as an expression and the other as a
+    // declaration inside an error. Neither may use the later function's tuple.
+    let position = |o: &frigg_scip::Occurrence| (o.place.start_line + 1, o.place.start_column);
+    for (binding, usage) in [
+        ((4, 15), (4, 32)),
+        ((4, 23), (8, 40)),
+        ((10, 15), (11, 35)),
+        ((18, 5), (19, 5)),
+    ] {
+        let definition = doc
+            .occurrences
+            .iter()
+            .find(|o| o.is_definition && position(o) == binding)
+            .expect("a tuple binding");
+        let refs: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|o| o.symbol == definition.symbol && !o.is_definition)
+            .map(position)
+            .collect();
+        assert_eq!(refs, [usage], "references to {binding:?}");
+    }
+
+    // Other recovery paths can also see this call. They must not add a
+    // second target for the same span, even when only an argument survives.
+    for call in ["ticket items", "Ok (ticket items)", "report Failure ticket"] {
+        let changed = code.replace("Err (TooEarly wanted)", call);
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 6..=6);
+        assert_eq!(refs.matches(" 4:15").count(), 1, "{refs}");
+        assert!(
+            !refs.contains("Queue/ticket.") && !refs.contains("?ticket"),
+            "{refs}"
+        );
+    }
+
+    let nested = code.replace(
+        "Err (Unexpected wanted ticket)",
+        "when peek items is\n                Found (ticket, _)\n                    if ready -> Err ticket",
+    );
+    let run = resolve(&[(path, &nested)]);
+    assert!(!names(&run, path, 12..=13).contains(" 10:15"));
+
+    for changed in [
+        code.replace("ticket, _", "other, _"),
+        code.replace("ticket, _", "ticket, ticket"),
+        code.replace("            Err (Unexpected", "        Err (Unexpected"),
+        code.replace("wanted ticket)", "wanted item.ticket)"),
+        code.replace("wanted ticket)", "wanted \"ticket\")"),
+        code.replace("wanted ticket)", "wanted (\\ticket -> ticket))"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        let refs = names(&run, path, 11..=11);
+        assert!(
+            !refs.contains(" 4:15") && !refs.contains(" 10:15") && !refs.contains("Queue/ticket."),
+            "{refs}"
+        );
+    }
+}
+
+#[test]
 fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
     let code = r#"when prev is
     Ok Match ->

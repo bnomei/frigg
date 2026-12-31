@@ -421,6 +421,13 @@ impl FriggMcpServer {
         column.checked_add(after.len() - tag.len() + prefix.len())
     }
 
+    // The graph accepts a cursor just past a name, including the `}` of `${s}`.
+    // In `decode<Vec<Item>>` an angle bracket belongs to neither adjacent name.
+    fn blood_angle_at(text: &str, column: usize) -> Option<&str> {
+        text.get(column.checked_sub(1)?..column)
+            .filter(|token| matches!(*token, "<" | ">"))
+    }
+
     /// Preserve both meanings of shorthand such as `Server { port }`, field before variable.
     pub(in crate::mcp::server) fn precise_symbols_at(
         graph: &SymbolGraph,
@@ -442,16 +449,25 @@ impl FriggMcpServer {
             column
         };
         let mut found = graph.precise_symbols_at_location(repository_id, path, line, column);
-        // Direct cursors on `$name` and `${name}` use the same binding as text hits.
-        if found.is_empty()
-            && let Some(cursor) = column
+        if let Some(cursor) = column
             && is_blood_path(Path::new(path))
+            && (found.is_empty()
+                || graph
+                    .precise_names_in_line(repository_id, path, line)
+                    .any(|span| span.end + 1 == cursor))
             && let Ok(text) =
                 Self::read_source_line_for_navigation(&corpus.root, &corpus.root.join(path), line)
-            && text.as_bytes().get(cursor.saturating_sub(1)) == Some(&b'$')
-            && let Some((start, _)) = Self::member_name_at(&text, cursor, SymbolLanguage::Blood)
         {
-            found = graph.precise_symbols_at_location(repository_id, path, line, Some(start));
+            if Self::blood_angle_at(&text, cursor).is_some() {
+                return Vec::new();
+            }
+            // Direct cursors on `$name` and `${name}` use the same binding as text hits.
+            if found.is_empty()
+                && text.as_bytes().get(cursor.saturating_sub(1)) == Some(&b'$')
+                && let Some((start, _)) = Self::member_name_at(&text, cursor, SymbolLanguage::Blood)
+            {
+                found = graph.precise_symbols_at_location(repository_id, path, line, Some(start));
+            }
         }
         // PHP callable strings exclude quotes from the indexed method span. A route
         // name with the same spelling must never trigger a repository-wide lookup.
@@ -923,6 +939,14 @@ impl FriggMcpServer {
         let found = names.last()?;
         let source =
             OccurrenceSource::new(read_text(&corpus.root, &corpus.root.join(&path))?, false);
+        if is_blood_path(Path::new(&path))
+            && let Some(text) = source.line(line.checked_sub(1)?)
+            && columns
+                .iter()
+                .any(|&col| Self::blood_angle_at(text, col).is_some())
+        {
+            return None;
+        }
         let name = source.word_at(&found.range)?;
         let of_file = Self::precise_graph_for_file(precise_graph.clone(), &path);
         let is_full = matches!(of_file.coverage_mode, PreciseCoverageMode::Full);
@@ -1089,6 +1113,12 @@ impl FriggMcpServer {
             let file = corpus.root.join(&path);
             if let Some(found) = graph.open_name_at(&corpus.repository_id, &path, line, column) {
                 let source = OccurrenceSource::new(read_text(&corpus.root, &file)?, false);
+                if is_blood_path(&file)
+                    && let Some(angle) =
+                        Self::blood_angle_at(source.line(line.checked_sub(1)?)?, column)
+                {
+                    return Some(angle.to_owned());
+                }
                 return source.word_at(&found.range).map(str::to_owned);
             }
             if resolved
@@ -1259,12 +1289,14 @@ impl FriggMcpServer {
                     if language == SymbolLanguage::Blood && node.kind() == "path" {
                         return &source[node.byte_range()] == "_";
                     }
-                    // Unlinked delimiters and operators name neither the caller nor an operand.
+                    // Unlinked punctuation and keywords do not name the enclosing function.
                     if language == SymbolLanguage::Blood && !node.is_named() {
                         return matches!(
                             node.kind(),
                             "\"" | "{"
                                 | "}"
+                                | "<"
+                                | ">"
                                 | "move"
                                 | "mut"
                                 | "view"
@@ -1279,6 +1311,7 @@ impl FriggMcpServer {
                                 "binary_expr" | "unary_expr" | "assignment_expr"
                             ) || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
                                 && (parent.kind().ends_with("_expr")
+                                    || parent.kind().ends_with("_clause")
                                     || parent.kind().ends_with("_statement"))
                         });
                     }

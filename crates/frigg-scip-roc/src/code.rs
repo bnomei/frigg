@@ -47,6 +47,9 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             // Resolve in the current arm, but don't give the result type of
             // the application to the one word the parser kept as its body.
             for at in values {
+                if self.legacy_locals.contains(&at) {
+                    continue;
+                }
                 let name = Name::of(self.text.get(crate::range(at)).unwrap_or(""));
                 let before = self.said.len();
                 self.single_value(name, at);
@@ -1256,6 +1259,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     fn condition(&mut self, node: Node<'t>, ty: &Ty) {
         if node.has_error()
             && let Some(at) = crate::lower::nested_callee(self.text, node, self.budget)
+            && !self.legacy_locals.contains(&at)
         {
             let id = self.nested_target(node, at);
             self.say(at, id.map_or(Mention::Open, Mention::Refer));

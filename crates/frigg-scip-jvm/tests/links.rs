@@ -620,6 +620,24 @@ fun setup(search§value: Search) = Screen(§_search§input = search§value)";
 }
 
 #[test]
+fn kotlin_resolves_invoke_on_the_selected_property_inside_an_uncertain_lambda() {
+    let text = r#"package app
+fun interface LoadTitle { operator fun invoke§load(): String? }
+class Other(val retry: LoadTitle) { operator fun invoke() = 0 }
+class Header : outside.Base() {
+  private val loadTitle§title: LoadTitle by inject()
+  private val retry: LoadTitle by inject()
+  fun title(cached: String?): String = cached ?: run {
+    val provider = loadTitle§title
+    retry§?(§_)
+    val fresh = loadTitle§title(§load) ?: error("missing title")
+    fresh
+  }
+}"#;
+    check(&[("Header.kt", text)]);
+}
+
+#[test]
 fn kotlin_looks_further_outside_for_a_class() {
     let text = "package a
 import b.*
@@ -2394,6 +2412,8 @@ private const val TAG = "Handler""#;
     let symbol = &intents.symbols[target.symbol as usize];
     let hint = frigg_scip::open_candidate_symbol(Jvm::NAME, symbol);
     let doc = &run.documents["Handler.kt"];
+    let tag = doc.declarations.iter().find(|d| d.name == "TAG").unwrap();
+    let tag_hint = frigg_scip::open_candidate_symbol(Jvm::NAME, &doc.symbols[tag.symbol as usize]);
     let hints = doc.occurrences.iter().filter_map(|o| {
         let s = &doc.symbols[o.symbol as usize];
         assert_ne!(s, symbol);
@@ -2403,7 +2423,10 @@ private const val TAG = "Handler""#;
             (p.start_line + 1, p.start_column + 1, s)
         })
     });
-    assert_eq!(hints.collect::<Vec<_>>(), [(9, 7, &hint)]);
+    assert_eq!(
+        hints.collect::<Vec<_>>(),
+        [(9, 7, &hint), (12, 15, &tag_hint)]
+    );
 }
 
 #[test]
