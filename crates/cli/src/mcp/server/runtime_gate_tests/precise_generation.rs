@@ -5059,6 +5059,7 @@ fn execute(s: str) needs { Console } fails { Error } { send(s) }
 struct Pull { id: i32 }
 fn load(data: str) { decode<Vec<Pull>>(data) }
 fn tenths(v: i32) -> str { "${v/10}.${v%10}" }
+fn unpack() { let (_,_,next) = bounds(); use_next(next) }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5075,7 +5076,17 @@ fn tenths(v: i32) -> str { "${v/10}.${v%10}" }
         let mut tokens = hits("\"");
         assert_eq!(tokens.len(), 12);
         for query in [
-            "|| b", "?", "..", "needs", "fails", "->", "> bool", "/10", "%10",
+            "|| b",
+            "?",
+            "..",
+            "needs",
+            "fails",
+            "->",
+            "> bool",
+            "/10",
+            "%10",
+            "(_,_,next)",
+            "= bounds",
         ] {
             tokens.push(hits(query).remove(0));
         }
@@ -5132,6 +5143,11 @@ fn tenths(v: i32) -> str { "${v/10}.${v%10}" }
             (11, 36, (10, 8)),
             (12, column_of(source, 12, "v/"), (12, 11)),
             (12, column_of(source, 12, "v%"), (12, 11)),
+            (
+                13,
+                column_of(source, 13, "next) }"),
+                (13, column_of(source, 13, "next")),
+            ),
         ] {
             let answer = definition(cursor(line, column));
             assert_eq!(answer.mode, NavigationMode::Precise);

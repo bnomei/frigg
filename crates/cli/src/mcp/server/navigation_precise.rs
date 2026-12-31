@@ -1295,30 +1295,14 @@ impl FriggMcpServer {
                     }
                     // Unlinked punctuation and keywords do not name the enclosing function.
                     if language == SymbolLanguage::Blood && !node.is_named() {
-                        return matches!(
-                            node.kind(),
-                            "\"" | "{"
-                                | "}"
-                                | "<"
-                                | ">"
-                                | "move"
-                                | "mut"
-                                | "view"
-                                | "?"
-                                | ".."
-                                | "=>"
-                                | "->"
-                                | ","
-                                | ";"
-                        ) || node.parent().is_some_and(|parent| {
-                            matches!(
-                                parent.kind(),
-                                "binary_expr" | "unary_expr" | "assignment_expr"
-                            ) || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
-                                && (parent.kind().ends_with("_expr")
-                                    || parent.kind().ends_with("_clause")
-                                    || parent.kind().ends_with("_statement"))
-                        });
+                        return node.kind().starts_with(|c: char| c.is_ascii_punctuation())
+                            || matches!(node.kind(), "move" | "mut" | "view")
+                            || node.parent().is_some_and(|parent| {
+                                node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
+                                    && (parent.kind().ends_with("_expr")
+                                        || parent.kind().ends_with("_clause")
+                                        || parent.kind().ends_with("_statement"))
+                            });
                     }
                     // Interpolated strings also contain code. Only match the literal fragments.
                     matches!(
