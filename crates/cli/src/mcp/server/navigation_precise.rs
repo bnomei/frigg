@@ -3308,7 +3308,7 @@ impl CallSources {
                     let legacy = language == SymbolLanguage::Roc
                         && crate::languages::legacy_roc_header(tree.root_node(), &source.text);
                     let recovered = if legacy {
-                        frigg_scip_roc::recover_legacy_backpasses(&tree, &source.text)
+                        frigg_scip_roc::recover_legacy_tree(&tree, &source.text)
                     } else {
                         None
                     };

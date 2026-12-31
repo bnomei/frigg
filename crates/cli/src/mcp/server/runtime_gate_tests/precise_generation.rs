@@ -9033,6 +9033,10 @@ run = \state, step, limit ->
     when limit is
         0 -> (state, 0)
         _ -> again state
+collect = \first, last ->
+    advance = \current ->
+        advance current
+    advance first
 "#;
     with_indexed_files(&[("Retry.roc", source)], |server| {
         let calls = |line, column, tool: usize| {
@@ -9054,6 +9058,8 @@ run = \state, step, limit ->
         assert_eq!(calls(4, 5, 4), [retry.clone(), entry.clone()]);
         assert_eq!(calls(4, 5, 5), [retry]);
         assert_eq!(calls(2, 1, 5), [entry]);
+        assert_eq!(calls(14, 5, 5), [(json!("advance"), Some(15))]);
+        assert_eq!(calls(13, 1, 5), [(json!("collect"), Some(16))]);
     });
 }
 

@@ -1095,6 +1095,121 @@ bytes = 0
 }
 
 #[test]
+fn split_legacy_helpers_keep_the_recursive_and_enclosing_calls_local() {
+    let code = r#"interface Steps exposes [collect] imports []
+collect = \seed, next, limit ->
+    walk = \value, acc ->
+        if (List.len acc) >= limit then
+            (value, acc)
+        else
+            (more, item) = next value
+            walk more (List.append acc item)
+    walk seed []
+again = \first, last ->
+    walk = \current ->
+        walk current
+    walk first
+outside = walk
+walk = 0
+"#;
+    let path = "Steps.roc";
+    let copy = "docs/Steps.roc";
+    let run = resolve(&[(path, code), (copy, code)]);
+    for file in [path, copy] {
+        let doc = &run.documents[file];
+        for (line, calls) in [(3, [(8, 12), (9, 4)]), (11, [(12, 8), (13, 4)])] {
+            let binding = doc
+                .occurrences
+                .iter()
+                .find(|o| {
+                    o.is_definition && o.place.start_line + 1 == line && o.place.start_column == 4
+                })
+                .expect("local function");
+            assert!(doc.symbols[binding.symbol as usize].starts_with("local "));
+            assert!(doc.declarations.iter().any(|d| d.symbol == binding.symbol
+                && d.name == "walk"
+                && d.kind == frigg_scip::SymbolKind::Function));
+            let refs: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|o| !o.is_definition && o.symbol == binding.symbol)
+                .map(|o| (o.place.start_line + 1, o.place.start_column))
+                .collect();
+            assert_eq!(refs, calls);
+        }
+        assert!(names(&run, file, 14..=14).ends_with("Steps/walk."));
+    }
+
+    let shadow = code.replace("(more, item)", "(walk, item)");
+    let run = resolve(&[(path, &shadow)]);
+    assert!(names(&run, path, 8..=8).contains(" ?walk"));
+    assert!(names(&run, path, 9..=9).contains(" 3:4"));
+    for changed in [
+        code.replace("walk more", "Other.walk more"),
+        code.replace("walk more", "# walk more"),
+        code.replace("walk more (List.append acc item)", r#""walk more""#),
+        code.replace("(more, item) = next value", "walk = next value"),
+        code.replace("            (more, item) = next value", "  other = 1"),
+        code.replace("walk more", "walk as alias"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 8..=8).contains(" 3:4"), "{changed}");
+    }
+    for changed in [
+        code.replace("    walk seed", "  walk seed"),
+        code.replace("    walk seed", "      walk seed"),
+        code.replace("    walk seed", "    walk = other\n    walk seed"),
+        code.replace("    walk seed", "    other = walk\n        walk seed"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 9..).contains(" 3:4"), "{changed}");
+    }
+}
+
+#[test]
+fn split_legacy_helper_spans_require_two_plain_unambiguous_heads() {
+    let code = r#"interface Steps exposes [start] imports []
+start = \seed, limit ->
+    run = \item, acc ->
+        run item acc
+    run seed []
+run = 0
+"#;
+    let spans = |source: &str| {
+        let tree = frigg_syntax::Parser::new(frigg_grammar_roc::LANGUAGE.into())
+            .parse(source)
+            .expect("Roc tree");
+        frigg_scip_roc::legacy_local_lambdas(tree.root_node(), source)
+            .map(|n| (n.start_byte(), n.end_byte()))
+            .collect::<Vec<_>>()
+    };
+    let start = code.find("run =").expect("helper name");
+    assert_eq!(spans(code), [(start, start + 3)]);
+    for changed in [
+        code.replace("seed, limit", "seed, run"),
+        code.replace("item, acc", "run, acc"),
+        code.replace("item, acc", "item, item"),
+        code.replace("item, acc", "{ item }, acc"),
+    ] {
+        assert!(spans(&changed).is_empty());
+        let run = resolve(&[("Steps.roc", &changed)]);
+        let refs = names(&run, "Steps.roc", 4..=5);
+        assert!(
+            refs.contains("4: ?run") && refs.contains("5: ?run"),
+            "{changed}: {refs}"
+        );
+    }
+    for changed in [
+        code.replace("    run =", "    # run ="),
+        code.replace("    run =", "    \"run ="),
+        code.replace("item, acc", "(item, acc)"),
+        code.replace("        run item", "    run item"),
+    ] {
+        assert!(spans(&changed).is_empty(), "{changed}");
+    }
+}
+
+#[test]
 fn a_legacy_record_update_cannot_swallow_the_following_functions() {
     let code = r#"app "sim" packages { pf: "https://example.org/sim" } imports [] provides [main] to pf
 main = \w, p ->

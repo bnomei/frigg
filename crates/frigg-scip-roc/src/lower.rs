@@ -17,6 +17,40 @@ pub(crate) fn declare(module: &str, text: &str, budget: &Budget) -> Option<Facts
     declare_tree(module, text, &mut tree, budget).map(|(facts, _)| facts)
 }
 
+/// Recover file boundaries for declarations, outlines and call classification alike.
+pub fn recover_legacy_tree(tree: &Tree, text: &str) -> Option<Tree> {
+    let root = tree.root_node();
+    if tree.parser_gave_up() || !root.has_error() {
+        return None;
+    }
+    if root.k() == Kind::File && text.contains('_') {
+        let mut masked = None;
+        for node in root.parts() {
+            let Some(split) = wildcard_boundary(node, text) else {
+                continue;
+            };
+            // `_ -> f x` can absorb the next lambda. Parse the wildcard as a
+            // literal pattern so neither the call nor the lambda loses its name.
+            let result = &text[crate::range(split.result)];
+            if split.is_function
+                && result.contains([' ', '\t'])
+                && !result.contains(['\r', '\n'])
+                && result.split_whitespace().all(simple_name)
+            {
+                masked.get_or_insert_with(|| text.as_bytes().to_vec())[node.start_byte()] = b'0';
+            }
+        }
+        if let Some(bytes) = masked
+            && let Some(retry) = parse(std::str::from_utf8(&bytes).ok()?)
+            && !retry.parser_gave_up()
+            && retry.root_node().k() == Kind::File
+        {
+            return Some(retry);
+        }
+    }
+    recover_legacy_backpasses(tree, text)
+}
+
 /// Retry a legacy backpass or its explicit continuation when recovery swallowed
 /// file declarations. Keep all source coordinates and never retry a parser cutoff.
 pub fn recover_legacy_backpasses(tree: &Tree, text: &str) -> Option<Tree> {
@@ -206,9 +240,9 @@ pub(crate) fn declare_tree(
     facts.broken = broken_words(text, root, recovered, budget);
     let collapsed = root.is_error();
     if lower.legacy
-        && (collapsed || text.contains(") \\"))
+        && (collapsed || text.contains(") \\") || text.contains('_'))
         && budget.spend(root.descendants().len() + text.len())
-        && let Some(retry) = recover_legacy_backpasses(tree, text)
+        && let Some(retry) = recover_legacy_tree(tree, text)
     {
         *tree = retry;
     }
@@ -1092,6 +1126,11 @@ pub fn legacy_wildcard_declaration<'t, 's>(
     node: Node<'t>,
     text: &'s str,
 ) -> Option<WildcardDeclaration<'t, 's>> {
+    let split = wildcard_boundary(node, text)?;
+    simple_name(&text[crate::range(split.result)]).then_some(split)
+}
+
+fn wildcard_boundary<'t, 's>(node: Node<'t>, text: &'s str) -> Option<WildcardDeclaration<'t, 's>> {
     if node.k() != Kind::Value || !node.has_error() || node.parent()?.k() != Kind::File {
         return None;
     }
@@ -1122,10 +1161,6 @@ pub fn legacy_wildcard_declaration<'t, 's>(
     {
         return None;
     }
-    let bare = |word: &str| {
-        word.starts_with(char::is_lowercase)
-            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
     let end = match tokens.next() {
         Some(comment)
             if comment.k() == Kind::LineComment
@@ -1139,8 +1174,7 @@ pub fn legacy_wildcard_declaration<'t, 's>(
     let gap = text.get(arrow.end_byte()..end)?;
     let result = gap.trim();
     let name = text.get(start..equal.start_byte())?.trim_end();
-    if !bare(result)
-        || !bare(name)
+    if !simple_name(name)
         || gap
             .trim_start_matches([' ', '\t'])
             .starts_with(['\r', '\n'])
@@ -1535,12 +1569,12 @@ fn split_arrow<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Node<'t>)> {
 /// Recovery turns the end of a legacy lambda head and its first local into
 /// file siblings: `last -> local`, then `=` or `= \` for a nested helper.
 /// The arrow is not a method call. Check the full head, including lost tokens.
-pub(crate) fn split_lambda<'t>(
-    text: &str,
-    mut parts: impl Iterator<Item = Node<'t>>,
-    budget: &Budget,
-) -> Option<SplitLambda> {
-    let outer = parts.next()?;
+fn split_head<'s, 't>(
+    text: &'s str,
+    outer: Node<'t>,
+    parts: &mut impl Iterator<Item = Node<'t>>,
+    spend: impl FnOnce(usize) -> bool,
+) -> Option<(&'s str, Node<'t>, Node<'t>)> {
     if outer.k() != Kind::Value
         || outer.start_position().column != 0
         || outer.parent()?.k() != Kind::File
@@ -1559,7 +1593,7 @@ pub(crate) fn split_lambda<'t>(
         return None;
     }
     let head = text.get(single_name(outer)?.end_byte()..function.start_byte())?;
-    if !budget.spend(1 + head.len()) {
+    if !spend(1 + head.len()) {
         return None;
     }
     let args = head
@@ -1568,14 +1602,199 @@ pub(crate) fn split_lambda<'t>(
         .trim_start()
         .strip_prefix('\\')?
         .strip_suffix("->")?;
+    Some((args, function, marker))
+}
+
+/// Bare local function names recovered from a legacy file, for outline spans.
+/// The value declaration for the outer function ends before this identifier.
+pub fn legacy_local_lambdas<'t>(root: Node<'t>, text: &str) -> impl Iterator<Item = Node<'t>> {
+    let mut parts = root.children();
+    std::iter::from_fn(move || {
+        while let Some(outer) = parts.next() {
+            if let Some((args, name, marker)) =
+                split_head(text, outer, &mut parts.clone(), |_| true)
+                && let Some((_, true)) = helper_head(text, args, name, marker, |_| true)
+            {
+                return Some(name);
+            }
+        }
+        None
+    })
+}
+
+/// Return the body's indentation and whether both heads bind only distinct,
+/// simple names. Ambiguous patterns can hide a file value but cannot prove a link.
+fn helper_head(
+    text: &str,
+    args: &str,
+    name: Node<'_>,
+    marker: Node<'_>,
+    spend: impl FnOnce(usize) -> bool,
+) -> Option<(usize, bool)> {
+    let rest = text.get(name.end_byte()..)?;
+    let mut lines = rest.lines();
+    let head = lines.next()?;
+    let body = lines.next()?;
+    if !spend(1 + head.len() + body.len())
+        || marker.start_position().row != name.start_position().row
+        || marker.text(text).strip_prefix('=')?.trim_start() != "\\"
+        || !simple_name(name.text(text))
+    {
+        return None;
+    }
+    let depth = body.len() - body.trim_start_matches(' ').len();
+    let (_, params) = head.trim_end().strip_suffix("->")?.split_once('\\')?;
+    let mut seen = FxHashSet::default();
+    let unique = args
+        .split(',')
+        .chain([name.text(text)])
+        .chain(params.split(','))
+        .map(str::trim)
+        .all(|arg| simple_name(arg) && seen.insert(arg));
+    (depth > name.start_position().column).then(|| (depth, unique && legacy_lambda(rest)))
+}
+
+fn simple_name(name: &str) -> bool {
+    name.starts_with(char::is_lowercase)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Require a bare callee at the start of a line and arguments in sibling
+/// expressions. Stop at the first enclosing statement, even if the parser
+/// has swallowed the dedent into a larger expression.
+fn helper_calls<'t>(
+    text: &str,
+    function: Node<'t>,
+    body_indent: usize,
+    parts: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+    open: &mut Vec<At>,
+) -> Option<Vec<At>> {
+    let name = function.text(text);
+    let indent = function.start_position().column;
+    let mut parts = parts.peekable();
+    let mut call = |start: usize, code: &str| {
+        let rest = code.strip_prefix(name)?;
+        if !rest.starts_with([' ', '\t'])
+            || rest.contains(['=', '\\'])
+            || rest.contains("->")
+            || rest.contains("<-")
+        {
+            return None;
+        }
+        let end = start + name.len();
+        while parts.next_if(|n| n.end_byte() < end).is_some() {}
+        // The head can be the final word of a recovered `if` or `arg -> ...`.
+        // A surviving lexical block still owns its own variables.
+        let head = parts.next_if(|n| n.k() == Kind::Body && n.end_byte() == end)?;
+        if !budget.spend(head.descendants().len()) {
+            return None;
+        }
+        let var = head
+            .descendants()
+            .find(|v| v.k() == Kind::Variable && v.byte_range() == (start..end))?;
+        if !matches!(
+            var.parent()?.k(),
+            Kind::Body | Kind::BinaryOperators | Kind::Then | Kind::Else
+        ) {
+            return None;
+        }
+        let stop = start + code.len();
+        let mut previous = end;
+        while let Some(arg) = parts.next_if(|n| n.start_byte() < stop) {
+            let gap = text.get(previous..arg.start_byte())?;
+            if gap.is_empty()
+                || !gap.trim().is_empty()
+                || arg.k() != Kind::Body
+                || !matches!(
+                    arg.parts().next()?.k(),
+                    Kind::Variable
+                        | Kind::Const
+                        | Kind::List
+                        | Kind::Parenthesized
+                        | Kind::TagValue
+                )
+                || matches!(
+                    arg.text(text),
+                    "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
+                )
+            {
+                return None;
+            }
+            previous = arg.end_byte();
+        }
+        (previous > end && previous == stop).then(|| at(var))
+    };
+    let mut uses = Vec::new();
+    let mut shadow = false;
+    let (_, body) = text.get(function.end_byte()..)?.split_once('\n')?;
+    let mut offset = text.len() - body.len();
+    for line in body.split_inclusive('\n') {
+        if !budget.spend(1 + line.len()) {
+            return None;
+        }
+        let code = line.trim_start_matches(' ');
+        let depth = line.len() - code.len();
+        let start = offset + depth;
+        offset += line.len();
+        // A `#` in a pattern literal must not hide a later binding.
+        let code = match code.split_once('#') {
+            Some((before, _)) if !before.contains(['"', '\'']) => before,
+            _ => code,
+        }
+        .trim_end();
+        if code.is_empty() {
+            continue;
+        }
+        if depth != indent && depth < body_indent {
+            break;
+        }
+        if let Some(site) = call(start, code) {
+            if shadow && depth > indent {
+                open.push(site);
+            } else {
+                uses.push(site);
+            }
+        } else {
+            // An earlier occurrence may be a lost binding or pattern. Its scope
+            // cannot extend into the enclosing function's aligned result.
+            shadow |= words(code).any(|(_, word)| word == name);
+        }
+        if depth == indent {
+            break;
+        }
+    }
+    Some(uses)
+}
+
+pub(crate) fn split_lambda<'t>(
+    text: &str,
+    mut parts: impl Iterator<Item = Node<'t>>,
+    budget: &Budget,
+    open: &mut Vec<At>,
+) -> Option<SplitLambda> {
+    let outer = parts.next()?;
+    let (args, function, marker) = split_head(text, outer, &mut parts, |n| budget.spend(n))?;
+    let row = outer.start_position().row;
+    let indent = function.start_position().column;
     if marker.text(text) == "=" && marker.start_position().row == row + 1 {
         return split_continuation(text, args, function, budget);
+    }
+    if !args.contains('@') {
+        let (depth, valid) = helper_head(text, args, function, marker, |n| budget.spend(n))?;
+        let mut uses = helper_calls(text, function, depth, parts, budget, open)?;
+        let mut bindings = Vec::new();
+        if valid {
+            bindings.push((at(function), SymbolKind::Function));
+        } else {
+            uses.push(at(function));
+        }
+        return Some(SplitLambda { bindings, uses });
     }
     let (parameter, body) = split_arrow(parts.next()?, text)?;
     let start = body.start_position();
     let word = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !args.contains('@')
-        || parameter.k() != Kind::Variable
+    if parameter.k() != Kind::Variable
         || marker.text(text).strip_prefix('=')?.trim_start() != "\\"
         || marker.end_byte() != parameter.start_byte()
         || parameter.start_position().row != row + 1
@@ -1715,12 +1934,8 @@ fn split_continuation(
         let (bind, task) = call.strip_suffix(')')?.split_once(" (")?;
         (name, call.len() + 2, task, bind, spaces(body) > indent)
     };
-    let simple = |name: &str| {
-        name.starts_with(char::is_lowercase)
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    if !simple(name)
-        || !simple(local.text(text))
+    if !simple_name(name)
+        || !simple_name(local.text(text))
         || !flat_arguments(bind, 0, Kind::Variable)?.is_empty()
         || flat_arguments(task, 0, Kind::Variable)?.is_empty()
     {
@@ -1739,7 +1954,7 @@ fn split_continuation(
         .split(',')
         .map(str::trim)
         .chain([local.text(text), name])
-        .all(|name| simple(name) && seen.insert(name));
+        .all(|name| simple_name(name) && seen.insert(name));
     let mut bindings = Vec::new();
     if unique
         && aligned

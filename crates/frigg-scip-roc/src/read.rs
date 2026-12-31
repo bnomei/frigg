@@ -351,11 +351,6 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 steps.len() + legacy.annotations.len() + legacy.wildcards.len() + legacy.open.len(),
             )
         {
-            for site in legacy.open {
-                if self.legacy_locals.insert(site) {
-                    self.say(site, Mention::Open);
-                }
-            }
             for (_, start) in &legacy.wildcards {
                 if let Some(&Id::Key(key)) = self.idents.get(start) {
                     self.wildcard_keys.insert(key);
@@ -419,7 +414,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             for group in steps.chunk_by(|_, next| next.node.start_position().column != 0) {
                 let nodes = group.iter().map(|step| step.node);
-                let Some(local) = crate::lower::split_lambda(self.text, nodes, self.budget) else {
+                let Some(local) =
+                    crate::lower::split_lambda(self.text, nodes, self.budget, &mut legacy.open)
+                else {
                     continue;
                 };
                 // Bind only the proven sites. A missing or ambiguous name must
@@ -435,6 +432,11 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     let id = ids.get(&self.text[crate::range(site)]).copied();
                     self.say(site, id.map_or(Mention::Open, Mention::Refer));
                     self.legacy_locals.insert(site);
+                }
+            }
+            for site in legacy.open {
+                if self.legacy_locals.insert(site) {
+                    self.say(site, Mention::Open);
                 }
             }
         }

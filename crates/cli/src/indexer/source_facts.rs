@@ -23,7 +23,7 @@ use crate::languages::{
 use crate::storage::{SourceFactsRecord, Storage, StorageSession, resolve_provenance_db_path};
 
 /// Bump when extraction, grammar or encoding changes invalidate facts within a crate version.
-const SOURCE_FACTS_VERSION: u32 = 60;
+const SOURCE_FACTS_VERSION: u32 = 61;
 
 const PHP_DECLARATION_KINDS: [RelationKind; 2] = [RelationKind::Extends, RelationKind::Implements];
 const PHP_TYPE_KINDS: [PhpTypeEvidenceKind; 5] = [

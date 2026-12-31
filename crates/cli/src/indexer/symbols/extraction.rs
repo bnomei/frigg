@@ -226,7 +226,7 @@ fn collect_symbols_from_tree(
         && crate::languages::legacy_roc_header(tree.root_node(), source);
     // Keep the original tree for diagnostics; only the symbol walk uses the retry.
     let recovered = if legacy_roc {
-        frigg_scip_roc::recover_legacy_backpasses(tree, source)
+        frigg_scip_roc::recover_legacy_tree(tree, source)
     } else {
         None
     };
@@ -247,6 +247,12 @@ fn collect_symbols_from_tree(
             let mut span = source_span(token);
             span.start_byte -= span.start_column - 1;
             span.start_column = 1;
+            crate::languages::extend_roc_value(source, name, &mut span);
+            push(SymbolKind::Function, name.to_owned(), span);
+        }
+        for binding in frigg_scip_roc::legacy_local_lambdas(root, source) {
+            let name = &source[binding.byte_range()];
+            let mut span = source_span(binding);
             crate::languages::extend_roc_value(source, name, &mut span);
             push(SymbolKind::Function, name.to_owned(), span);
         }
