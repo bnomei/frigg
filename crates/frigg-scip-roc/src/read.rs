@@ -340,7 +340,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 .map(|legacy| (&mut branch_callees, &mut legacy.locals)),
         );
         let mut steps = Vec::new();
-        let mut record_uses = Vec::new();
+        let mut block_uses = Vec::new();
         self.is_legacy = legacy.is_some();
         self.collect(root, [].into(), &mut steps);
         if let Some(mut legacy) = legacy
@@ -399,8 +399,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.say(at(name), Mention::Refer(Id::Key(key)));
                 }
             }
-            record_uses =
-                crate::lower::record_results(self.text, root, self.budget, &mut legacy.locals);
+            block_uses =
+                crate::lower::block_results(self.text, root, self.budget, &mut legacy.locals);
             for local in legacy.locals {
                 let id = Id::Local(self.symbol());
                 self.define_at(local.name, id, local.kind, None);
@@ -540,9 +540,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
         // The lexical reader has now assigned IDs even to bindings whose
         // uses escaped the parsed block. Never replace a resolved reference.
-        if !record_uses.is_empty() && self.budget.spend(record_uses.len() + self.said.len()) {
+        if !block_uses.is_empty() && self.budget.spend(block_uses.len() + self.said.len()) {
             let mut missing = FxHashMap::default();
-            for (site, name) in record_uses {
+            for (site, name) in block_uses {
                 if let Some(&id @ Id::Local(_)) = self.idents.get(&name.0)
                     && !self.idents.contains_key(&site.0)
                     && !self.legacy_locals.contains(&site)

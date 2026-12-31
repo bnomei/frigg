@@ -2324,11 +2324,9 @@ pub(crate) struct BranchLocal {
     pub uses: Vec<At>,
 }
 
-/// A legacy `else` can end halfway through a record initializer, or swallow
-/// the next function. Follow aligned statements in the source, but require a
-/// real declaration or `when` at each step. Keep the original binding sites:
-/// the ordinary walk still owns their local symbols and types.
-pub(crate) fn record_results(
+/// A legacy `else` can end inside a record initializer or tuple callback.
+/// Follow aligned statements, keeping the lexical reader's original bindings.
+pub(crate) fn block_results(
     text: &str,
     root: Node<'_>,
     budget: &Budget,
@@ -2351,7 +2349,9 @@ pub(crate) fn record_results(
                 part.k() == Kind::Value
                     && part.start_position().column == first.start_position().column
                     && part.part(Kind::DeclaredPattern).is_some_and(|left| {
-                        !left.has_error() && left.part(Kind::RecordPattern).is_some()
+                        !left.has_error()
+                            && (left.part(Kind::RecordPattern).is_some()
+                                || part.has_error() && left.part(Kind::TuplePattern).is_some())
                     })
             })
         {
@@ -2383,7 +2383,12 @@ pub(crate) fn record_results(
                     }),
             );
         }
-        if matches!(node.k(), Kind::Value | Kind::Match) {
+        if matches!(node.k(), Kind::Value | Kind::Match | Kind::If)
+            || node.k() == Kind::Body
+                && node.parent() == Some(root)
+                && !node.has_error()
+                && node.part(Kind::Variable).is_some()
+        {
             statements.insert(node.start_byte(), node);
         }
     }
@@ -2391,6 +2396,7 @@ pub(crate) fn record_results(
         let indent = first.start_position().column;
         let mut offset = first.start_byte() - indent;
         let mut bindings = FxHashMap::default();
+        let mut callback = None;
         for line in text[offset..].split_inclusive('\n') {
             if !budget.spend(1 + line.len()) {
                 return links;
@@ -2399,11 +2405,52 @@ pub(crate) fn record_results(
             offset += line.len();
             let code = line.trim_start_matches(' ');
             let depth = line.len() - code.len();
-            if code.trim().is_empty() || code.starts_with('#') || depth > indent {
+            if code.trim().is_empty() || code.starts_with('#') {
                 continue;
             }
             if depth < indent {
                 break;
+            }
+            if let Some(tuple) = callback {
+                // Only the first aligned expression can return a tuple binding.
+                if depth == indent {
+                    if let Some(value) = statements.get(&start).and_then(|n| n.part(Kind::Variable))
+                        && value.text(text) == code.trim_end()
+                        && let Some((names, indices)) = pattern_bindings(text, tuple)
+                        && let Some(&index) = indices.get(value.text(text))
+                    {
+                        links.push((at(value), names[index].name));
+                    }
+                    break;
+                }
+                // A split callback can lift entire guards out of the block.
+                // Any other mention might rebind the name, even in a lost arm.
+                let guard = statements
+                    .get(&(offset - code.len()))
+                    .and_then(|n| n.field("guard"))
+                    .filter(|g| {
+                        !g.has_error() && g.k() == Kind::BinaryOperators && g.end_byte() <= offset
+                    });
+                let mut operands = guard.into_iter().flat_map(|g| g.parts());
+                for (pos, word) in words(line) {
+                    let Some(&name) = bindings.get(word) else {
+                        continue;
+                    };
+                    let site = offset - line.len() + pos;
+                    if let Some(value) = operands.find(|v| v.start_byte() >= site)
+                        && value.start_byte() == site
+                        && value.k() == Kind::Variable
+                        && value.text(text) == word
+                    {
+                        links.push((at(value), name));
+                    } else {
+                        bindings.remove(word);
+                    }
+                }
+                continue;
+            }
+            if depth > indent {
+                continue;
             }
             let Some(&node) = statements.get(&start) else {
                 break;
@@ -2494,8 +2541,6 @@ pub(crate) fn record_results(
             if left.has_error()
                 || left.start_byte() != start
                 || left.end_byte() > offset
-                || left.part(Kind::RecordPattern).is_none()
-                    && left.part(Kind::NamePattern).is_none()
                 || !node
                     .parent()
                     .is_some_and(|parent| parent.k() == Kind::Block)
@@ -2505,6 +2550,21 @@ pub(crate) fn record_results(
             let Some(rhs) = text[left.end_byte()..offset].trim_start().strip_prefix('=') else {
                 break;
             };
+            if node.has_error()
+                && let Some(tuple) = left.part(Kind::TuplePattern)
+                && rhs.trim_end().ends_with("->")
+                && rhs.contains('\\')
+                && !rhs.contains(['#', '"', '\''])
+            {
+                for (_, word) in words(line) {
+                    bindings.remove(word);
+                }
+                callback = Some(tuple);
+                continue;
+            }
+            if left.part(Kind::RecordPattern).is_none() && left.part(Kind::NamePattern).is_none() {
+                break;
+            }
             if rhs.trim().is_empty() {
                 if left.part(Kind::RecordPattern).is_some() {
                     locals.extend(record_helper(text, node, budget));

@@ -2631,6 +2631,49 @@ fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
 }
 
 #[test]
+fn a_split_tuple_callback_captures_outer_values_and_returns_its_result() {
+    let path = "Window.roc";
+    let code = r#"interface Window exposes [trim] imports []
+trim = \items, size ->
+    if size == 0 then
+        []
+    else
+        limit = size - 1
+        (output, _) = List.walkWithIndex items ([], 0) \(acc, start), item, idx ->
+            prev = when idx is
+                0 -> Err Empty
+                _ -> List.get items (idx - 1)
+            when prev is
+                Ok _ ->
+                    if idx == limit then
+                        (acc, idx)
+                    else
+                        (acc, start)
+                Err Empty ->
+                    if idx == limit then
+                        ([], idx)
+                    else
+                        (acc, idx)
+        output
+"#;
+    let run = resolve(&[(path, code)]);
+    for line in [13, 18] {
+        assert!(names(&run, path, line..=line).contains(" 6:8"));
+    }
+    assert_eq!(names(&run, path, 22..=22), "22: 7:9");
+    for changed in [
+        code.replace(", item, idx", ", limit, idx"),
+        code.replace("Ok _ ->", "Ok limit ->"),
+        code.replace("== limit", "== item.limit"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 13..=13).contains(" 6:8"));
+    }
+    let run = resolve(&[(path, &code.replace("        output", "    output"))]);
+    assert!(!names(&run, path, 22..=22).contains(" 7:9"));
+}
+
+#[test]
 fn legacy_conditional_tuples_keep_their_own_branch_binding() {
     let path = "Ranges.roc";
     let code = r#"when prev is
