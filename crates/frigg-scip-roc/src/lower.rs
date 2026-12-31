@@ -2187,12 +2187,55 @@ pub fn legacy_nested_callee<'t>(
         .then_some((open, start + callee.start_byte()..start + callee.end_byte()))
 }
 
-/// In `if flag then f Tag x else ...`, the grammar can keep either `f` or `x`
-/// as the entire `then`, leaving the other words in a single sibling error.
-/// Reparse the complete arm as a sequence of expressions. Only bare names and
-/// tags can be recovered this way: no declarations, nested scopes or selectors.
-fn then_call(text: &str, error: Node<'_>, budget: &Budget) -> Option<(usize, Vec<At>)> {
-    let node = error.parent().filter(|node| node.k() == Kind::If)?;
+/// A damaged `then` can leave `else f` at the end of a lifted assignment
+/// and the first argument of `f x` in the next file expression. Require both
+/// bare variables and the original horizontal space between them.
+pub(crate) fn split_else_callee<'t>(
+    text: &str,
+    binding: Node<'t>,
+    arg: Node<'t>,
+) -> Option<(Node<'t>, Node<'t>)> {
+    if binding.k() != Kind::Value
+        || !binding.has_error()
+        || binding.start_position().column == 0
+        || binding.parent()?.k() != Kind::File
+        || arg.parent() != binding.parent()
+        || arg.k() != Kind::Body
+        || arg.has_error()
+    {
+        return None;
+    }
+    let branch = binding.field("body")?.part(Kind::If)?;
+    let (first, _, otherwise) = split_then(text, branch)?;
+    let callee = otherwise.part(Kind::Variable)?;
+    let name = callee.part(Kind::Identifier)?;
+    let gap = text.get(name.end_byte()..arg.start_byte())?;
+    let word = arg.text(text);
+    (first.is_error()
+        && branch.start_position().column > binding.start_position().column
+        && text
+            .get(single_name(binding)?.end_byte()..branch.start_byte())?
+            .trim()
+            == "="
+        && otherwise.start_position().column == branch.start_position().column
+        && name.start_position().column > otherwise.start_position().column
+        && name.start_position().row > otherwise.start_position().row
+        && name.end_byte() == binding.end_byte()
+        && name.byte_range() == callee.byte_range()
+        && simple_name(name.text(text))
+        && !gap.is_empty()
+        && gap.trim_matches([' ', '\t']).is_empty()
+        && arg.part(Kind::Variable)?.byte_range() == arg.byte_range()
+        && simple_name(word)
+        && !matches!(
+            word,
+            "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
+        ))
+    .then_some((branch, name))
+}
+
+/// The two fragments of a damaged `then` between an intact guard and `else`.
+fn split_then<'t>(text: &str, node: Node<'t>) -> Option<(Node<'t>, Node<'t>, Node<'t>)> {
     let mut parts = node.children();
     let guard = parts.nth(1)?;
     let keyword = parts.next()?;
@@ -2211,10 +2254,23 @@ fn then_call(text: &str, error: Node<'_>, budget: &Budget) -> Option<(usize, Vec
         || otherwise.k() != Kind::Else
         || otherwise.has_error()
         || parts.next().is_some()
-        || first.start_position().row != last.end_position().row
     {
         return None;
     }
+    Some((first, last, otherwise))
+}
+
+/// In `if flag then f Tag x else ...`, the grammar can keep either `f` or `x`
+/// as the entire `then`, leaving the other words in a single sibling error.
+/// Reparse the complete arm as a sequence of expressions. Only bare names and
+/// tags can be recovered this way: no declarations, nested scopes or selectors.
+fn then_call(text: &str, error: Node<'_>, budget: &Budget) -> Option<(usize, Vec<At>)> {
+    let node = error.parent().filter(|node| node.k() == Kind::If)?;
+    let (first, last, _) = split_then(text, node)?;
+    if first.start_position().row != last.end_position().row {
+        return None;
+    }
+    let then = if first.is_error() { last } else { first };
     let start = first.start_byte();
     let arm = text.get(start..last.end_byte())?;
     if !budget.spend(1 + arm.len()) {

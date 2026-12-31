@@ -1938,6 +1938,41 @@ handleErr = \err ->
 }
 
 #[test]
+fn legacy_else_call_split_after_a_damaged_then_needs_an_unshadowed_lambda() {
+    let code = r#"interface Case exposes [run] imports []
+run =
+    (item, flag) <- consume value
+    pick =
+        if flag then
+            \s -> Keep { s, rest: [] }
+        else
+            consume other
+    pick
+consume = \x -> x
+"#;
+    let arm = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 8..=8)
+    };
+    assert_eq!(arm(code), "8: Case/consume().");
+    let sibling = code.replace("\\s -> Keep { s,", "\\consume -> Keep { consume,");
+    assert_eq!(arm(&sibling), "8: Case/consume().");
+    for changed in [
+        code.replace("run =", "run = \\consume ->"),
+        code.replace("run =", "run = |consume|"),
+        code.replace("(item, flag)", "(consume, flag)"),
+        code.replace("(item, flag) <- consume value", "consume = other"),
+        code.replace("consume other", "consume\n            other"),
+        code.replace("consume other", "consume as other"),
+        code.replace("consume other", "Other.consume other"),
+        code.replace("consume = \\x -> x", "consume = 0"),
+        format!("{code}consume = \\y -> y\n"),
+    ] {
+        assert_eq!(arm(&changed), "8: ?consume", "{changed}");
+    }
+}
+
+#[test]
 fn legacy_then_arguments_use_their_own_when_branch() {
     let code = r#"view =
     when elem.op is

@@ -442,6 +442,19 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         if self.retried_backpasses {
             self.protect_backpasses(root);
         }
+        // Keep the error cutoff for every other variable, including the
+        // argument. Let recovered locals and masked backpasses win first.
+        if self.is_legacy && root.has_error() && self.budget.spend(steps.len()) {
+            for pair in steps.windows(2) {
+                if let Some((branch, name)) =
+                    crate::lower::split_else_callee(self.text, pair[0].node, pair[1].node)
+                    && let Some(id) = self.split_else_target(branch, name)
+                {
+                    self.legacy_locals.insert(at(name));
+                    self.say(at(name), Mention::Refer(id));
+                }
+            }
+        }
         let mut imports = 0;
         let mut steps = steps.into_iter().peekable();
         while let Some(Step { node, around }) = steps.next() {
@@ -622,6 +635,28 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             .any(|d| d.id == Id::Key(key) && d.kind == SymbolKind::Function)
             && !words(prefix).any(|(_, word)| word == written))
         .then_some(Id::Key(key))
+    }
+
+    fn split_else_target(&self, branch: Node<'t>, name: Node<'t>) -> Option<Id> {
+        let site = at(name);
+        if self.broken_before(at(branch)) != 0
+            || self.broken_before(site) == 0
+            || self.legacy_locals.contains(&site)
+        {
+            return None;
+        }
+        // A lifted assignment lost its enclosing scope. A prior occurrence
+        // might be a split parameter or pattern, unless it starts a backpass RHS.
+        let prefix = self.value_prefix(branch.start_byte())?;
+        if words(prefix).any(|(offset, word)| {
+            word == name.text(self.text)
+                && !prefix[..offset]
+                    .trim_end_matches([' ', '\t'])
+                    .ends_with("<-")
+        }) {
+            return None;
+        }
+        self.recovered_callee(name)
     }
 
     /// A recovered call can escape its enclosing declaration. Check the caller's
