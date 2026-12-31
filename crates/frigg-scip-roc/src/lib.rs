@@ -25,7 +25,9 @@ use frigg_syntax::Node;
 use rustc_hash::FxHashSet;
 
 use facts::{Facts, Item};
-pub use lower::{legacy_branch_callee, legacy_lambda, legacy_record_declarations, tag_name};
+pub use lower::{
+    legacy_branch_callee, legacy_lambda, legacy_pipe_callees, legacy_record_declarations, tag_name,
+};
 use project::{Answer, Project, Question, Sort};
 use read::{At, Mention, Reader};
 use syntax::{Kind, NodeExt};
@@ -58,7 +60,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 36;
+    const VERSION: u64 = 37;
 
     type Facts = Facts;
     type Project = Project;
@@ -86,8 +88,9 @@ impl Language for Roc {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
-        // Proximity cannot distinguish a legacy task from a literal effectful name.
-        !guess.before.ends_with('@')
+        // A recovered pipe may invoke a parameter, even with one file-level namesake.
+        !guess.before.ends_with(['@', '\\'])
+            && !guess.before.trim_end().ends_with("|>")
             && !guess.written.ends_with('!')
             && !library::mentions(guess.name)
     }

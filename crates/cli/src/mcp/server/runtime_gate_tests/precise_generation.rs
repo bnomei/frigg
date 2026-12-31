@@ -5004,27 +5004,25 @@ fn blood_escaped_quotes_and_delimiters_do_not_select_the_enclosing_function() {
 }
 fn send(s: str) { with_source(s, s) }
 fn ready(a: bool, b: bool) -> bool { a || b }
+fn check() { try { send("ok")? } catch { Error { .. } => return } }
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let hits = runtime
-            .block_on(server.search_text(Parameters(SearchTextParams {
-                query: "\"".into(),
-                ..Default::default()
-            })))
-            .expect("search for every quote")
-            .0
-            .matches;
-        assert_eq!(hits.len(), 8);
-        let operator = runtime
-            .block_on(server.search_text(Parameters(SearchTextParams {
-                query: "|| b".into(),
-                ..Default::default()
-            })))
-            .expect("operator before a parameter")
-            .0
-            .matches
-            .remove(0);
+        let hits = |query: &str| {
+            runtime
+                .block_on(server.search_text(Parameters(SearchTextParams {
+                    query: query.into(),
+                    ..Default::default()
+                })))
+                .expect("find delimiter")
+                .0
+                .matches
+        };
+        let mut tokens = hits("\"");
+        assert_eq!(tokens.len(), 10);
+        for query in ["|| b", "?", ".."] {
+            tokens.push(hits(query).remove(0));
+        }
         let cursor = |line, column| GoToDefinitionParams {
             path: Some("main.blood".into()),
             line: Some(line),
@@ -5037,7 +5035,7 @@ fn ready(a: bool, b: bool) -> bool { a || b }
                 .expect("resolve the selected byte")
                 .0
         };
-        for hit in hits.into_iter().chain([operator]) {
+        for hit in tokens {
             let target = hit.target_ref.expect("token target");
             for params in [
                 cursor(hit.line, hit.column),
@@ -8095,11 +8093,23 @@ arrive = \w, p ->
             later = events |> PrioQueue.enqueue p
             { w & events: later, waiting: next }
 "#;
+    let pipeline = r#"interface Parser exposes [parse] imports []
+parse = \input ->
+    { data: Str.toUtf8 input, line: 1 }
+    |> skip
+    |> parseNode # keep both stages
+    |> Result.map \(node, _) -> [node]
+skip : State -> State
+skip = \state -> state
+parseNode = \state -> Ok (state, state)
+shadow = \skip -> { data: Str.toUtf8 x } |> skip
+"#;
     let modern = "module [active, check]\nactive = True\ncheck = || if active { 1 } else { 2 }\n";
     let files = [
         ("server.roc", app),
         ("Pages.roc", pages),
         ("sim.roc", nested),
+        ("Parser.roc", pipeline),
         (
             "Queue.roc",
             "interface Queue exposes [enqueue] imports []\nenqueue = \\q, item -> q\n",
@@ -8133,9 +8143,14 @@ arrive = \w, p ->
             ("Queue.roc", 2, "enqueue", 21),
             ("PrioQueue.roc", 2, "enqueue", 22),
         ];
+        let parse = [
+            ("Parser.roc", 8, "skip", 4),
+            ("Parser.roc", 9, "parseNode", 5),
+        ];
         for (file, source, owner, start, sites) in [
-            ("server.roc", app, "main", 6, main),
-            ("sim.roc", nested, "arrive", 16, arrive),
+            ("server.roc", app, "main", 6, &main[..]),
+            ("sim.roc", nested, "arrive", 16, &arrive[..]),
+            ("Parser.roc", pipeline, "parse", 2, &parse[..]),
         ] {
             let outgoing = runtime
                 .block_on(server.outgoing_calls(Parameters(OutgoingCallsParams {
@@ -8148,9 +8163,15 @@ arrive = \w, p ->
                 .0;
             assert_eq!(outgoing.mode, NavigationMode::Precise);
             assert_eq!(outgoing.matches.len(), sites.len());
-            for (path, line, name, site) in sites {
+            for &(path, line, name, site) in sites {
                 let callers = incoming(path, line);
-                assert_eq!(callers.mode, NavigationMode::Precise);
+                // The second `skip` is a shadowing parameter in a damaged lambda.
+                if name == "skip" {
+                    assert_eq!(callers.mode, NavigationMode::PrecisePartial);
+                    assert!(!callers.completeness.complete);
+                } else {
+                    assert_eq!(callers.mode, NavigationMode::Precise);
+                }
                 assert_eq!(callers.matches.len(), 1);
                 let caller = &callers.matches[0];
                 assert_eq!((caller.source_symbol.as_str(), caller.line), (owner, start));

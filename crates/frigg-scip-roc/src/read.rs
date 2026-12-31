@@ -410,8 +410,8 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 _ => self.alone(node),
             }
         }
-        if self.is_legacy && self.text.contains('!') {
-            self.legacy_bang_calls(root);
+        if self.is_legacy && (self.text.contains('!') || self.text.contains("|>")) {
+            self.legacy_calls(root);
         }
     }
 
@@ -481,9 +481,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         None
     }
 
-    /// Legacy `f! arg` awaits a call to `f`. Recovery can split off the argument,
-    /// or even parse `f! arg \x ->` as a pattern inside a broken `when`.
-    fn legacy_bang_calls(&mut self, root: Node<'t>) {
+    /// Recover file-local calls in broken pipelines and legacy `f! arg` awaits.
+    /// Only the latter require a `Task` result when the lambda is annotated.
+    fn legacy_calls(&mut self, root: Node<'t>) {
         if !self
             .budget
             .spend(self.own.len() + self.defined.len() + self.said.len())
@@ -492,20 +492,18 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         }
         // Require a same-file lambda. Its recovered value node may end at the
         // first parameter, before the comma or arrow on the declaration line.
-        let mut lambdas = FxHashSet::default();
+        let mut lambdas = FxHashMap::default();
         for (&key, own) in &self.own {
             let Some(value) = own.value.filter(|value| value.start_position().column == 0) else {
                 continue;
             };
-            if let Some(annotation) = own.annotation {
+            let awaitable = own.annotation.is_none_or(|annotation| {
                 let result = annotation
                     .part(Kind::FunctionType)
                     .and_then(|ty| ty.parts().last())
                     .and_then(|ty| ty.part(Kind::ConcreteType));
-                if !result.is_some_and(|ty| matches!(ty.text(self.text), "Task" | "Task.Task")) {
-                    continue;
-                }
-            }
+                result.is_some_and(|ty| matches!(ty.text(self.text), "Task" | "Task.Task"))
+            });
             let line = self.text[value.start_byte()..]
                 .lines()
                 .next()
@@ -514,7 +512,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 && body.trim_start().starts_with('\\')
                 && body.contains("->")
             {
-                lambdas.insert(key);
+                lambdas.insert(key, awaitable);
             }
         }
         if lambdas.is_empty() {
@@ -527,6 +525,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             .filter(|name| name.ends_with('!'))
             .collect();
         let mut calls = FxHashMap::default();
+        let mut pipes = FxHashSet::default();
         let mut start = 0;
         let mut seen = FxHashSet::default();
         for node in root.descendants() {
@@ -537,16 +536,29 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                 start = node.start_byte();
                 seen.clear();
             }
+            if node.k() == Kind::BinaryOperators && node.has_error() {
+                // Qualified calls need module lookup, never a same-file namesake.
+                pipes.extend(
+                    crate::legacy_pipe_callees(node, self.text)
+                        .filter(|name| {
+                            name.parent()
+                                .is_some_and(|v| v.byte_range() == name.byte_range())
+                        })
+                        .map(at),
+                );
+            }
             if node.k() != Kind::Identifier {
                 continue;
             }
             let written = node.text(self.text);
-            let Some(name) = written.strip_suffix('!') else {
-                continue;
+            let awaited = written.strip_suffix('!');
+            let name = match awaited {
+                Some(name) if !literal.contains(written) && legacy_application(node, self.text) => {
+                    name
+                }
+                None if pipes.remove(&at(node)) => written,
+                _ => continue,
             };
-            if literal.contains(written) || !legacy_application(node, self.text) {
-                continue;
-            }
             // An earlier occurrence in this declaration could be a parameter or
             // local binding lost during recovery. Do not bypass that shadow.
             let prefix = &self.text[start..node.start_byte()];
@@ -563,7 +575,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             if !seen.contains(name)
                 && let Some(Answer::Value(ValueAnswer::Declared { key, .. })) =
                     self.view.ask(question)
-                && lambdas.contains(&key)
+                && lambdas
+                    .get(&key)
+                    .is_some_and(|&awaitable| awaited.is_none() || awaitable)
             {
                 calls.insert(at(node), Mention::Refer(Id::Key(key)));
             }

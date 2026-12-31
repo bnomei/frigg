@@ -2634,6 +2634,8 @@ async fn navigation_unsupported_source_requires_a_precise_link_not_a_namesake() 
     fs::create_dir_all(root.join("test")).expect("create fixture");
     fs::write(root.join(path), "const run = () => {};\nrun();\nrun();\n").expect("write JS");
     fs::write(root.join("cli.lua"), "function run() end\n").expect("write Lua");
+    fs::write(root.join("guide.md"), "Call `run` here.\n").expect("write prose");
+    fs::write(root.join("labels.inc"), "{ \"run\", 1 }\n").expect("write data");
     // Only the second call is linked. The first must not borrow that link or the Lua name.
     write_scip_fixture(
         &root,
@@ -2734,6 +2736,34 @@ async fn navigation_unsupported_source_requires_a_precise_link_not_a_namesake() 
         }
     }
 
+    for (file, query) in [("guide.md", "run"), ("labels.inc", "\"run\"")] {
+        let hit = server
+            .search_text(Parameters(SearchTextParams {
+                query: query.into(),
+                glob: Some(file.into()),
+                ..Default::default()
+            }))
+            .await
+            .expect("text search")
+            .0
+            .matches
+            .remove(0);
+        let copied = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                target: Some(hit.target_ref.expect("text target")),
+                ..Default::default()
+            }))
+            .await
+            .expect("a fresh prose or data target is a valid input")
+            .0;
+        assert!(copied.matches.is_empty() && !copied.completeness.complete);
+        let selection = copied.target_selection.expect("text recovery");
+        assert_eq!(
+            selection.status,
+            NavigationTargetSelectionStatus::Unresolved
+        );
+        assert_eq!(selection.symbol_query, "run");
+    }
     for (location, expected) in [(Some((path, 3, 2)), path), (None, "cli.lua")] {
         let answer = server
             .go_to_definition(Parameters(GoToDefinitionParams {

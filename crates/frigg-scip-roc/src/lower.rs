@@ -1750,6 +1750,21 @@ pub(crate) fn lost_branch(
     Some((local.then_some(at), values))
 }
 
+/// A damaged operand can leave the other stages of `value |> f |> g` intact.
+/// Only a variable immediately after a parsed pipe receives the argument.
+pub fn legacy_pipe_callees<'t>(expr: Node<'t>, source: &str) -> impl Iterator<Item = Node<'t>> {
+    let mut piped = false;
+    expr.parts().filter_map(move |part| {
+        let callee = piped && part.k() == Kind::Variable && !part.has_error();
+        piped = part.k() == Kind::Operator && part.text(source) == "|>";
+        if callee {
+            part.part(Kind::Identifier)
+        } else {
+            None
+        }
+    })
+}
+
 /// The identifier in a recovered `when` arm's `-> Module.value arg ...`.
 /// Recovery can put the application in an error before the body, or keep
 /// just the callee as the body and wrap the whole branch in an error.

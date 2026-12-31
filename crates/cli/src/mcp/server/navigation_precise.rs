@@ -1261,15 +1261,26 @@ impl FriggMcpServer {
                     }
                     // Unlinked delimiters and operators name neither the caller nor an operand.
                     if language == SymbolLanguage::Blood && !node.is_named() {
-                        return matches!(node.kind(), "\"" | "{" | "}" | "move" | "mut" | "view")
-                            || node.parent().is_some_and(|parent| {
-                                matches!(
-                                    parent.kind(),
-                                    "binary_expr" | "unary_expr" | "assignment_expr"
-                                ) || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
-                                    && (parent.kind().ends_with("_expr")
-                                        || parent.kind().ends_with("_statement"))
-                            });
+                        return matches!(
+                            node.kind(),
+                            "\"" | "{"
+                                | "}"
+                                | "move"
+                                | "mut"
+                                | "view"
+                                | "?"
+                                | ".."
+                                | "=>"
+                                | ","
+                                | ";"
+                        ) || node.parent().is_some_and(|parent| {
+                            matches!(
+                                parent.kind(),
+                                "binary_expr" | "unary_expr" | "assignment_expr"
+                            ) || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
+                                && (parent.kind().ends_with("_expr")
+                                    || parent.kind().ends_with("_statement"))
+                        });
                     }
                     // Interpolated strings also contain code. Only match the literal fragments.
                     matches!(
@@ -3610,6 +3621,9 @@ fn collect_legacy_roc_calls(
                 callees.insert(call_name_range(name));
             }
             continue;
+        }
+        if block.kind() == "bin_op_expr" {
+            callees.extend(frigg_scip_roc::legacy_pipe_callees(block, source).map(call_name_range));
         }
         let mut parts = block.named_children().peekable();
         // `when Mod.f x is` and `v = Mod.f x (\y -> ...)` can leave the

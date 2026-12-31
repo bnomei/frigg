@@ -551,15 +551,17 @@ impl FriggMcpServer {
                 // recovery. A same-named symbol in another file is not a binding.
                 let unlinked_name = || {
                     if anchor.stable_symbol_id.is_some()
-                        || !Self::unsupported_navigation_source(&anchor.path)
+                        || supported_language_for_path(
+                            Path::new(&anchor.path),
+                            LanguageCapability::SymbolCorpus,
+                        )
+                        .is_some()
                     {
                         return None;
                     }
                     let text = snapshot.line_text(anchor.line)?;
                     let offset = anchor.column?.checked_sub(1)?;
-                    let byte = *text.as_bytes().get(offset)?;
-                    (byte.is_ascii_alphanumeric() || byte == b'_')
-                        .then(|| Self::identifier_token_around_offset(text, offset))?
+                    Self::identifier_token_around_offset(text, offset)
                 };
                 if let Some(name) = lookup
                     .map(|(_, name)| name.to_owned())
