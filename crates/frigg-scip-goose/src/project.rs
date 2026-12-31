@@ -564,6 +564,7 @@ impl Project {
             }
         }
         let (mut types, mut functions) = (0, 0);
+        let mut generic_paths = FxHashSet::default();
         for (file, facts) in known() {
             for item in &facts.items {
                 let namespace = namespace_of(facts, item);
@@ -597,6 +598,14 @@ impl Project {
                     }
                     ItemKind::Alias(_) => types += 1,
                     ItemKind::Function(function) => {
+                        if !function.type_parameters.is_empty()
+                            && !self.functions[functions].is_outside
+                        {
+                            if !budget.spend(1) {
+                                return;
+                            }
+                            generic_paths.insert((namespace, item.name.as_ref()));
+                        }
                         let all =
                             |types: &[Spelled]| types.iter().map(|one| ty(self, one)).collect();
                         let type_parameters = function.type_parameters.iter();
@@ -686,6 +695,14 @@ impl Project {
                 for edge in &function.forwarded {
                     if !budget.spend(1 + edge.sources.len()) {
                         return;
+                    }
+                    // Skip ordinary qualified calls before resolving their arguments.
+                    // A hit still needs normal visibility and overload selection.
+                    let path = &edge.call.function;
+                    if let Some(ns) = path.namespace.as_deref()
+                        && !generic_paths.contains(&(ns, path.name.as_ref()))
+                    {
+                        continue;
                     }
                     let Some(Selected::Function {
                         callee,

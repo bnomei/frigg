@@ -573,6 +573,160 @@ fn step(c: Clock&, op: bool, n: i64, data: const u8[:]) -> protocol::Status { pr
 }
 
 #[test]
+fn observed_receivers_select_method_overloads_with_implicit_conversions() {
+    let files = [
+        (
+            "render.goose",
+            "namespace render;
+fn submit<S>(s: S&) -> bool {
+    var samples: i32[>..] = [];
+    fn nested<T>(s: T&) { s.consume‹?›(samples); }
+    return s.consume‹a+b+mock+?a+?b+?mock›(samples);
+}
+fn one<S>(s: S&) -> bool {
+    var samples: i32[>..] = [];
+    return s.consume‹a+?a›(samples);
+}
+fn unused<S>(s: S&) {
+    var samples: i32[>..] = [];
+    s.consume‹?›(samples);
+}
+fn uncertain<S, T>(s: S&, arg: T) { s.consume‹?›(arg); }
+fn run<S, Use: fn(S&)>() { var s = S { .. }; Use(s); }
+// This fallback is visible only in programs lacking the selected receiver namespace.
+fn consume<T>(s: T&, samples: i32[>..]&) -> bool { false }
+",
+        ),
+        (
+            "first.goose",
+            "namespace backend;
+import render;
+struct Device {}
+fn consume‹=a›(s: const Device&, samples: const i32[:]) -> bool { true }
+fn consume(s: Device&, samples: const bool[:]) -> bool { false }
+fn forward(s: Device&) -> bool { render::submit(s) && render::one(s) }
+fn probe<T>(s: Device&, x: T) { render::uncertain(s, x); }
+fn direct(s: Device&, samples: i32[>..]&) -> bool { s.consume‹a›(samples) }
+",
+        ),
+        (
+            "second.goose",
+            "namespace backend;
+import render;
+struct Device {}
+fn consume(s: Device&, samples: const i32[:]) -> bool { false }
+fn consume‹=b›(s: Device&, samples: i32[>..]&) -> bool { true }
+fn forward(s: Device&) -> bool { render::submit(s) }
+fn direct(s: Device&, samples: i32[>..]&) -> bool { consume‹b›(s, samples) }
+",
+        ),
+        ("one.goose", "import first;\nfn main() {}\n"),
+        ("two.goose", "import second;\nfn main() {}\n"),
+        (
+            "mock.goose",
+            "namespace mock;
+import render;
+struct Device {}
+fn consume‹=mock›(s: Device&, samples: const i32[:]) -> bool { true }
+struct Extra {}
+fn consume(s: Extra&, samples: const i32[:]) -> bool { false }
+struct Blocked { consume: i32 }
+fn consume(s: Blocked&, samples: const i32[:]) -> bool { false }
+fn blocked<T>(s: Blocked&, x: T) { render::submit(s); }
+",
+        ),
+        (
+            "main.goose",
+            "import mock;
+import missing;
+fn consume(s: mock::Device&, samples: i32[>..]&) -> bool { false }
+fn main() { render::run<mock::Device>() { s => print(render::submit(s)); }; }
+",
+        ),
+    ];
+    check(&files);
+    // The overloads stay visible. Only the second concrete forwarding call disappears.
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    texts.insert(
+        "second.goose".into(),
+        texts["second.goose"].replace("render::submit(s)", "true"),
+    );
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(
+        before.documents["render.goose"],
+        next.documents["render.goose"]
+    );
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
+fn constructed_locals_supply_receivers_only_to_the_selected_overload() {
+    let files = [
+        (
+            "render.goose",
+            "namespace render;
+fn submit‹=flag›<S>(s: S&, flag: bool) -> bool {
+    var samples: i32[>..] = [];
+    return s.consume‹screen+?screen›(samples);
+}
+fn submit‹=count›<S>(s: S&, count: i64) -> bool {
+    var samples: i32[>..] = [];
+    return s.consume‹printer+?printer›(samples);
+}
+",
+        ),
+        (
+            "devices.goose",
+            "namespace devices;
+struct Screen {}
+struct Printer {}
+struct Other {}
+fn consume‹=screen›(s: Screen&, samples: const i32[:]) -> bool { true }
+fn consume‹=printer›(s: Printer&, samples: const i32[:]) -> bool { true }
+fn consume(s: Other&, samples: const i32[:]) -> bool { true }
+",
+        ),
+        (
+            "main.goose",
+            "import render;
+import devices;
+fn ambiguous<T>(mode: T) {
+    var out = devices::Other {};
+    render::submit(out, mode);
+}
+fn main() {
+    var out = devices::Screen { .. };
+    {
+        var out = devices::Printer { .. };
+        assert(render::submit‹count›(out, 1));
+    }
+    assert(render::submit‹flag›(out, true));
+}
+",
+        ),
+    ];
+    check(&files);
+    // Only the local initializer changes. Both method declarations stay visible.
+    let (mut texts, _) = read(&files);
+    let before = run(&Goose, &texts, None);
+    texts.insert(
+        "main.goose".into(),
+        texts["main.goose"].replace("devices::Screen", "devices::Printer"),
+    );
+    let next = run(&Goose, &texts, Some(&before));
+    let fresh = run(&Goose, &texts, None);
+    assert_ne!(
+        before.documents["render.goose"],
+        next.documents["render.goose"]
+    );
+    assert_eq!(next.documents, fresh.documents);
+    assert_eq!(next.state, fresh.state);
+}
+
+#[test]
 fn generic_methods_can_share_an_argument_from_another_project_namespace() {
     check(&[
         ("model.goose", "namespace model;\nstruct State {}\n"),
@@ -813,6 +967,7 @@ fn piece‹=packed›(p: Packed&, n: i64) -> const u8[:] { \"three\" }
 fn piece(p: Packed&, n: i32) -> i64 { 0 }
 fn piece(p: Packed&, flag: bool) -> const u8[:] { \"four\" }
 fn probe(p: Packed&, n: i64) -> const u8[:], bool { return \"\", false; }
+fn forward(p: Packed&) { source::scan(p, 2); }
 ",
         ),
         (
@@ -822,7 +977,7 @@ fn main() {
     var p = source::Plain {};
     var a = archive::Packed {};
     source::scan(p, 1);
-    source::scan(a, 2);
+    archive::forward(a);
     print(p.piece‹plain›(0), a.piece‹packed›(1));
 }
 ",

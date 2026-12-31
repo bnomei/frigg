@@ -80,7 +80,8 @@ stored! {
 
     #[derive(Clone, Copy, PartialEq)]
     pub enum Origin {
-        Block,
+        /// A block argument or constructed local can supply an owner, not relay one.
+        Direct,
         /// Position in the enclosing function's value parameters, not its type parameters.
         Parameter(u32),
     }
@@ -240,6 +241,8 @@ struct Reader<'a> {
 #[derive(Clone, Copy)]
 enum Known<'a> {
     Type(Node<'a>),
+    /// A direct struct initializer with a known lexical scope.
+    Constructed(Node<'a>),
     Value(Node<'a>),
     ElementOf(Node<'a>),
     /// Destructured result or trailing block parameter at a call site.
@@ -430,6 +433,7 @@ impl<'a> Reader<'a> {
         let mut variables = None;
         let mut block_end = 0;
         let mut nested_end = 0;
+        let mut has_constructor = false;
         for call in body.descendants() {
             if !self.budget.spend(1) {
                 break;
@@ -439,6 +443,15 @@ impl<'a> Reader<'a> {
             }
             if matches!(call.kind(), "function_declaration" | "const_for_statement") {
                 nested_end = nested_end.max(call.end_byte());
+            }
+            // Don't build a scope map for every function with a qualified call.
+            if !has_constructor
+                && can_forward
+                && call.kind() == "struct_literal"
+                && call.start_byte() >= block_end.max(nested_end)
+                && call.field_name() == Some("value")
+            {
+                has_constructor = true;
             }
             if call.kind() != "call_expression" {
                 continue;
@@ -450,7 +463,8 @@ impl<'a> Reader<'a> {
             let in_block = call.start_byte() < block_end;
             let relay =
                 !in_block && !inputs.is_empty() && (qualified || function.kind() == "identifier");
-            if call.start_byte() >= nested_end && (relay || in_block && qualified && can_forward) {
+            let scoped = qualified && can_forward && (in_block || has_constructor);
+            if call.start_byte() >= nested_end && (relay || scoped) {
                 let variables = variables.get_or_insert_with(|| self.variables(node));
                 // Match the declaration itself, never just its name or generic type.
                 let args = entries(call, "arguments").enumerate();
@@ -461,7 +475,8 @@ impl<'a> Reader<'a> {
                         }
                         let binding = variables.get(self.text(arg), arg.start_byte(), self.budget);
                         let origin = match binding {
-                            Known::Call(_, Gives::Passed(_)) if in_block => Origin::Block,
+                            Known::Call(_, Gives::Passed(_)) if in_block => Origin::Direct,
+                            Known::Constructed(_) if scoped && !in_block => Origin::Direct,
                             Known::Type(ty) if relay => {
                                 Origin::Parameter(*inputs.get(&ty.start_byte())?)
                             }
@@ -552,6 +567,9 @@ impl<'a> Reader<'a> {
                     });
                     for (position, name) in all(node, "name").enumerate() {
                         let known = match value {
+                            Some(value) if block.is_some() && value.kind() == "struct_literal" => {
+                                Known::Constructed(value)
+                            }
                             Some(value) if is_alone => Known::Value(value),
                             Some(call) if call.kind() == "call_expression" && !node.has_error() => {
                                 Known::Call(call, Gives::Result(position as u32))
@@ -718,7 +736,7 @@ impl<'a> Reader<'a> {
             "identifier" => {
                 match variables.get(self.text(value), value.start_byte(), self.budget) {
                     Known::Type(ty) => self.written(Some(ty)),
-                    Known::Value(value) => follow(value).stored(),
+                    Known::Constructed(value) | Known::Value(value) => follow(value).stored(),
                     Known::ElementOf(list) => match follow(list) {
                         Written::Unknown => Written::Unknown,
                         list => list.element(),

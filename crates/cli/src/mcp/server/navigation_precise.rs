@@ -1557,10 +1557,10 @@ impl FriggMcpServer {
         cursor: (&str, usize, Option<usize>),
     ) -> Option<ResolvedNavigationTarget> {
         let first = symbols.first()?;
-        let possible_field = first.kind == "field"
+        let possible_member = matches!(first.kind.as_str(), "field" | "function")
             && first.symbol.starts_with("frigg goose ")
-            && graph.possible_goose_field_at(first, cursor);
-        if !possible_field
+            && graph.possible_goose_member_at(first, cursor);
+        if !possible_member
             && (symbols.len() < 2
                 || !matches!(first.kind.as_str(), "property" | "function" | "method"))
         {
@@ -1585,7 +1585,7 @@ impl FriggMcpServer {
         });
         let mut candidates = candidates.collect::<Vec<_>>();
         let count = candidates.len();
-        if count == 0 || (count == 1 && !possible_field) {
+        if count == 0 || (count == 1 && !possible_member) {
             return None;
         }
         candidates.truncate(Self::MAX_LISTED_CANDIDATES);
@@ -4764,8 +4764,17 @@ impl FriggMcpServer {
                     &target_corpus.repository_id,
                     &callee_symbol.symbol,
                 )?;
-                // Goose specializations share an invocation. Bind the chosen callee
-                // without moving read_match away from the call site.
+                // A selected row identifies the callee even if the call site alone
+                // would still require confirmation of a single possible target.
+                let possible = source.language == SymbolLanguage::Goose && {
+                    let marker = frigg_scip::open_candidate_symbol("goose", &occurrence.symbol);
+                    let mut at = occurrence.range;
+                    at.end_line = at.start_line;
+                    at.end_column = at.start_column;
+                    file_occurrences
+                        .binary_search_by(|entry| (entry.range, &entry.symbol).cmp(&(at, &marker)))
+                        .is_ok()
+                };
                 let shared_call = source.language == SymbolLanguage::Goose
                     && (index > 0 && file_occurrences[index - 1].range == occurrence.range
                         || file_occurrences
@@ -4773,6 +4782,7 @@ impl FriggMcpServer {
                             .is_some_and(|next| next.range == occurrence.range));
                 let target_stable_symbol_id = (shorthand
                     || shared_call
+                    || possible
                     || callee_symbol.kind == "constructor"
                         && matches!(
                             source.language,
@@ -4788,16 +4798,6 @@ impl FriggMcpServer {
                     Self::symbol_context_for_stable_id(target_corpus, source.stable_id);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, occurrence);
-                // Outgoing calls have different targets but share one sorted file.
-                let possible = source.language == SymbolLanguage::Goose && {
-                    let marker = frigg_scip::open_candidate_symbol("goose", &occurrence.symbol);
-                    let mut at = occurrence.range;
-                    at.end_line = at.start_line;
-                    at.end_column = at.start_column;
-                    file_occurrences
-                        .binary_search_by(|entry| (entry.range, &entry.symbol).cmp(&(at, &marker)))
-                        .is_ok()
-                };
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,

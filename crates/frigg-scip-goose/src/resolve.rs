@@ -1753,6 +1753,25 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         Some((scope, source))
     }
 
+    /// Observations belong to a particular parameter binding in this specialization.
+    /// A miss is also a dependency: editing a caller can supply the first owner.
+    fn observed(&self, (scope, number): Receiver) -> Option<FxHashSet<Key>> {
+        let &function = self.functions.get(&scope)?;
+        let position = self
+            .generic_parameters
+            .get(&self.locals[number as usize])
+            .copied()
+            .flatten()?;
+        let Answer::Arguments(keys) = self.view.ask(Question::Arguments { function, position })?
+        else {
+            return None;
+        };
+        self.view
+            .budget()
+            .spend(keys.len())
+            .then(|| keys.iter().copied().collect())
+    }
+
     /// Wait for all constraints, including later conflicts. Only revisit ambiguous
     /// field chains, never use their inferred types to select another overload.
     fn link_pending_fields(&mut self) {
@@ -1767,15 +1786,9 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             // type. Follow each observed owner's declared fields independently.
             let mut possible = FxHashSet::default();
             if owner.is_none_or(|owner| owner.ty.is_none())
-                && let Some(&function) = self.functions.get(&receiver.0)
-                && let Some(&Some(position)) = self
-                    .generic_parameters
-                    .get(&self.locals[receiver.1 as usize])
-                && let Some(Answer::Arguments(keys)) =
-                    self.view.ask(Question::Arguments { function, position })
-                && self.view.budget().spend(keys.len())
+                && let Some(keys) = self.observed(receiver)
             {
-                possible.extend(keys.iter().copied());
+                possible = keys;
             }
             while (owner.is_some() || ty.is_some() || !possible.is_empty())
                 && self.view.budget().spend(1)
@@ -2088,20 +2101,35 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         mut call: Call,
         all: &[Candidate<'_>],
     ) -> Option<Vec<Key>> {
-        let (_, number) = self.receiver(function.child_by_field_name("value")?)?;
+        let binding = self.receiver(function.child_by_field_name("value")?)?;
         self.generic_parameters
-            .get(&self.locals[number as usize])?
+            .get(&self.locals[binding.1 as usize])?
             .as_ref()?;
         if call.has_block || !call.types.is_empty() || builtins::is_function(name) {
             return None;
         }
+        // Forwarding evidence is bounded. One observed caller cannot rule out
+        // another implementation of the same protocol.
+        let name = Name::of(name);
+        self.method_targets(name, &mut call, all, None).or_else(|| {
+            let observed = self.observed(binding)?;
+            self.method_targets(name, &mut call, all, Some(&observed))
+        })
+    }
+
+    fn method_targets(
+        &self,
+        name: Name,
+        call: &mut Call,
+        all: &[Candidate<'_>],
+        observed: Option<&FxHashSet<Key>>,
+    ) -> Option<Vec<Key>> {
         let own = Name::of(self.namespace);
         // Exact argument matches check declaration identity even across namespaces.
         // A result alone has no such evidence, so keep it local to the generic body.
         let protocol_argument = call.arguments[1..]
             .iter()
             .any(|arg| matches!(arg.target(), Type::Named(of) if !of.is_outside));
-        let name = Name::of(name);
         let mut targets = Vec::new();
         let mut common = None;
         for candidate in all {
@@ -2120,14 +2148,21 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             if method.is_outside
                 || of.is_outside
                 || of.namespace != method.namespace
+                || observed.is_some_and(|keys| !keys.contains(&of.key))
                 || !of.arguments.is_empty()
                 || !signature.type_parameters.is_empty()
                 || parameters.len() != call.arguments.len()
-                || parameters[1..]
-                    .iter()
-                    .zip(&call.arguments[1..])
-                    .any(|(p, arg)| p.ty.as_ref().and_then(|ty| ty.fits(arg)) != Some(Fit::EXACT))
             {
+                continue;
+            }
+            // With a witnessed receiver declaration, ordinary definite conversions
+            // are enough. Without one, keep the exact shared-protocol test.
+            let mut args = parameters[1..].iter().zip(&call.arguments[1..]);
+            if !args.all(|(p, arg)| match p.ty.as_ref().and_then(|ty| ty.fits(arg)) {
+                Some(fit) if observed.is_some() => fit.worst.is_some(),
+                Some(Fit::EXACT) => true,
+                _ => false,
+            }) {
                 continue;
             }
             // A same-named field makes the method syntax invalid (§7.1).
@@ -2139,27 +2174,41 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             // definition-site shadowing of global functions.
             let mut within = Within::from(self.namespace);
             within.look_at(receiver);
+            if observed.is_some() && within.receiver.is_some() {
+                // This method is in the receiver's own namespace. Lower-priority
+                // fallbacks from programs without that namespace cannot compete.
+                within.own = None;
+                within.is_global = false;
+            }
             let question = Question::Functions {
                 file: self.file,
                 within,
                 name,
             };
-            let Answer::Functions(visible) = self.view.ask(question)? else {
-                return None;
+            let visible = match self.view.ask(question) {
+                Some(Answer::Functions(visible)) if !visible.has_more => visible,
+                // A bad specialization cannot invalidate an independently observed one.
+                _ if observed.is_some() => continue,
+                _ => return None,
             };
             let signatures = visible
                 .all
                 .iter()
                 .map(|one| &one.function.signature)
                 .collect::<Vec<_>>();
-            if visible.has_more || !self.view.budget().spend(call.steps(&signatures)) {
+            if !self.view.budget().spend(call.steps(&signatures)) {
                 return None;
             }
             call.arguments[0] = receiver.as_ref().clone();
-            match choose(&call, &signatures, Rival::Nothing) {
+            match choose(call, &signatures, Rival::Nothing) {
                 Choice::One(index, _) if visible.all[index].function.key == method.key => {}
                 Choice::One(..) | Choice::Nothing => continue,
+                _ if observed.is_some() => continue,
                 _ => return None,
+            }
+            if observed.is_some() {
+                targets.push(method.key);
+                continue;
             }
             // Check the protocol only after overload selection (§7.1). Without a
             // named protocol type, accept a slice-and-scalar observer, a comparison
@@ -2192,8 +2241,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             }
             targets.push(method.key);
         }
-        // A plausible specialization alone cannot establish a unique target.
-        (targets.len() > 1).then_some(targets)
+        // Even a single observed specialization is evidence, never a precise link.
+        (targets.len() > 1 || observed.is_some() && !targets.is_empty()).then_some(targets)
     }
 
     fn dispatch_tag(&mut self, call: Node<'a>, function: Node<'a>, position: usize) -> Option<Key> {

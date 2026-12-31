@@ -200,8 +200,8 @@ impl SymbolGraph {
         }
     }
 
-    /// Even a single observed instantiation doesn't prove a generic field's owner.
-    pub(crate) fn possible_goose_field_at(
+    /// A single observed instantiation does not prove a generic member's owner.
+    pub(crate) fn possible_goose_member_at(
         &self,
         target: &PreciseSymbolRecord,
         (path, line, column): (&str, usize, Option<usize>),
