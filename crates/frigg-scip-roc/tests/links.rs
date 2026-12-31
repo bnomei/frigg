@@ -2009,6 +2009,65 @@ decode = \s -> s
 }
 
 #[test]
+fn legacy_bare_list_applications_split_after_the_declaration_head() {
+    let code = r#"interface Case exposes [run] imports []
+choose = \items -> items
+decode = \s -> s
+run =
+    choose [decode 'x', decode '\t', decode '\n']
+    |> finish
+"#;
+    let calls = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 5..=5)
+    };
+    assert_eq!(
+        calls(code),
+        "5: Case/choose(). Case/decode(). Case/decode(). Case/decode()."
+    );
+    for changed in [
+        code.replace("run =", "run = \\decode ->"),
+        code.replace("run =", "run = |decode|"),
+        code.replace("decode = \\s -> s", "decode = 0"),
+        code.replace("choose = \\items -> items", "decode = \\other -> other"),
+        code.replace("choose [", "Other.choose ["),
+        code.replace("decode 'x'", "Other.decode 'x'"),
+        code.replace("choose [", "pass choose ["),
+        code.replace("decode 'x'", "decode extra 'x'"),
+        code.replace("|> finish", "-> finish"),
+    ] {
+        assert!(!calls(&changed).contains("Case/decode()."), "{changed}");
+    }
+
+    // Classification also needs the head, which already has a lexical link.
+    let heads = |source: &str| {
+        let tree = frigg_syntax::Parser::new(frigg_grammar_roc::LANGUAGE.into())
+            .parse(source)
+            .expect("Roc tree");
+        let root = tree.root_node();
+        root.named_children()
+            .zip(root.named_children().skip(1))
+            .filter_map(|(prev, node)| {
+                frigg_scip_roc::legacy_list_callees(node, Some(prev), source)
+            })
+            .flatten()
+            .map(|id| id.start_position().column)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(heads(code), [4, 12, 24, 37]);
+    for changed in [
+        code.replace("choose [", "pass choose ["),
+        code.replace("choose [", "Other.choose ["),
+        code.replace("decode 'x'", "decode"),
+        code.replace("|> finish", "| > finish"),
+        code.replace("choose [", "when values is [")
+            .replace("|> finish", "-> finish"),
+    ] {
+        assert!(heads(&changed).is_empty(), "{changed}");
+    }
+}
+
+#[test]
 fn legacy_else_call_split_after_a_damaged_then_needs_an_unshadowed_lambda() {
     let code = r#"interface Case exposes [run] imports []
 run =
@@ -2180,6 +2239,32 @@ changed = 0
 }
 
 #[test]
+fn legacy_record_updates_use_local_values_but_not_labels_or_selectors() {
+    let code = r#"interface Case exposes [drain] imports []
+start = \world, flag ->
+    when flag is
+        Ok { first, next } ->
+            visited = visit world first
+            { world &
+                seed: next,
+                value: visited,
+            }
+drain = \state, item ->
+    { items, count } = state
+    event = { count: count + 1, kind: Start item.id }
+    updated = items |> Queue.push event
+    { state & items: updated, count: count - 1 }
+
+finish = 0
+"#;
+    let refs = |text: &str| names(&resolve(&[("Case.roc", text)]), "Case.roc", 14..=14);
+    assert!(refs(code).contains(" 13:4"));
+    for field in ["items: state.updated", "updated: items"] {
+        assert!(!refs(&code.replace("items: updated", field)).contains(" 13:4"));
+    }
+}
+
+#[test]
 fn legacy_record_results_keep_their_own_branch_bindings() {
     let path = "Draws.roc";
     let code = r#"interface Draws exposes [choose, step] imports []
@@ -2326,6 +2411,70 @@ outside = next
             !refs.contains(" 18:17") && !refs.contains(" 35:17"),
             "{refs}"
         );
+    }
+}
+
+#[test]
+fn a_split_legacy_initializer_keeps_its_record_values_local() {
+    let path = "Setup.roc";
+    let code = r#"interface Setup exposes [init] imports []
+key = 20
+limit = 99
+init =
+    key = key
+    count = key
+    limit = 5
+    {
+        key: Gen.key key,
+        count,
+        queue: Store.empty limit,
+    }
+outside = (key, count, limit)
+"#;
+    let run = resolve(&[(path, code)]);
+    // The first assignment is split at `=`; the next two look like module
+    // declarations. Of the three `key`s in the field only the argument is local.
+    assert_eq!(names(&run, path, 5..=7), "5: Setup/key.\n6: 5:4");
+    let doc = &run.documents[path];
+    for (line, expected) in [
+        (5, &[(6, 12), (9, 21)][..]),
+        (6, &[(10, 8)]),
+        (7, &[(11, 27)]),
+    ] {
+        let binding = doc
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.is_definition && o.place.start_line + 1 == line && o.place.start_column == 4
+            })
+            .expect("a local binding");
+        assert!(doc.symbols[binding.symbol as usize].starts_with("local "));
+        let uses: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|o| !o.is_definition && o.symbol == binding.symbol)
+            .map(|o| (o.place.start_line + 1, o.place.start_column))
+            .collect();
+        assert_eq!(uses, expected);
+    }
+    assert_eq!(names(&run, path, 13..), "13: Setup/key. Setup/limit.");
+
+    let multiple = code.replace("empty limit", "empty count limit");
+    let run = resolve(&[(path, &multiple)]);
+    assert_eq!(names(&run, path, 11..=11), "11: 6:4 7:4");
+    let repeated = code.replace("    limit = 5", "    limit = 4\n    limit = 5");
+    let run = resolve(&[(path, &repeated)]);
+    assert!(names(&run, path, 12..=12).ends_with(" ?limit"));
+    assert_eq!(names(&run, path, 14..), "14: Setup/key. Setup/limit.");
+    for changed in [
+        code.replace("empty limit", "empty item.limit"),
+        code.replace("empty limit", "empty (\\limit -> limit)"),
+        code.replace("empty limit", "empty \"limit\""),
+        code.replace("empty limit", "empty # limit"),
+        code.replace("    {", "  {"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 11..=11).contains(" 7:4"));
     }
 }
 
@@ -2849,6 +2998,67 @@ fn legacy_conditional_tuples_keep_their_own_branch_binding() {
             !refs.contains(" 6:16") && !refs.contains(" 16:16"),
             "{refs}"
         );
+    }
+}
+
+#[test]
+fn legacy_grouped_pipe_only_recovers_the_head_not_the_passed_function() {
+    let code = r#"interface Case exposes [run] imports []
+run = \input ->
+    when decode input |> (repeat read) is
+        Ok -> Yes
+        Err -> No
+repeat = \parser -> parser
+read = \s -> s
+"#;
+    let stage = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 3..=3)
+    };
+    assert_eq!(stage(code), "3: ?when Case/repeat(). ?read");
+    for changed in [
+        code.replace("\\input ->", "\\repeat ->"),
+        code.replace("\\input ->", "|repeat|"),
+        code.replace("repeat = \\parser -> parser", "repeat = 0"),
+        format!("{code}repeat = \\x -> x\n"),
+    ] {
+        assert!(stage(&changed).ends_with(" ?repeat ?read"), "{changed}");
+    }
+    let qualified = code.replace("(repeat read)", "(Other.repeat read)");
+    assert_eq!(stage(&qualified), "3: ?when ?repeat Case/read().");
+    let local = code
+        .replace("\\input ->", "|repeat|")
+        .replace("decode input", "repeat(read)");
+    assert_eq!(stage(&local), "3: 2:7 Case/read(). ?repeat ?read");
+}
+
+#[test]
+fn legacy_grouped_call_in_a_dropped_arm_keeps_recursion_unless_shadowed() {
+    let code = r#"interface Case exposes [choose] imports []
+choose = \choices ->
+    when choices is
+        [] -> \_ -> Empty
+        [first, .. as tail] ->
+            \data ->
+                when first data is
+                    Done m -> Done m
+                    Empty -> (choose tail) data
+"#;
+    let arm = |source: &str| {
+        let run = resolve(&[("Case.roc", source)]);
+        names(&run, "Case.roc", 9..=9)
+    };
+    assert_eq!(arm(code), "9: Case/choose().");
+    for changed in [
+        code.replace("\\choices ->", "\\choose ->"),
+        code.replace("as tail", "as choose"),
+        code.replace("\\data ->", "\\choose ->"),
+        code.replace("(choose tail)", "(pass choose)"),
+        code.replace("(choose tail)", "(Other.choose tail)"),
+        code.replace("(choose tail)", "(choose as)"),
+        code.replace(") data", ") then"),
+    ] {
+        assert!(arm(&changed).ends_with(" ?choose"), "{changed}");
     }
 }
 

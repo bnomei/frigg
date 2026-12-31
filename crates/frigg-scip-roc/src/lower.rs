@@ -2391,10 +2391,42 @@ pub(crate) fn block_results(
     let mut links = Vec::new();
     let mut statements = FxHashMap::default();
     let mut starts = Vec::new();
+    let mut previous: Option<Node<'_>> = None;
     if !budget.spend(2 * root.descendants().len()) {
         return links;
     }
     for node in root.descendants() {
+        // A record update can swallow field values as type annotations. Recover
+        // a local only across two aligned statements in the same block.
+        if matches!(node.k(), Kind::Block | Kind::Value)
+            && node.has_error()
+            && let Some(binding) = previous
+            && !binding.has_error()
+            && binding.parent() == node.parent()
+            && node
+                .parent()
+                .is_some_and(|parent| parent.k() == Kind::Block)
+            && node.start_position().column == binding.start_position().column
+            && node.start_position().row == binding.start_position().row + 1
+            && binding.end_position().row == binding.start_position().row
+            && let Some(name) = single_name(binding)
+            && let Some(update) = if node.k() == Kind::Block {
+                Some(node)
+            } else {
+                node.field("body").and_then(|body| body.part(Kind::Block))
+            }
+            && update.start_position().row == update.end_position().row
+            && update.text(text).starts_with('{')
+        {
+            update_values(text, update, None, budget, |site| {
+                if &text[crate::range(site)] == name.text(text) {
+                    links.push((site, at(name)));
+                }
+            });
+        }
+        if node.k() == Kind::Value {
+            previous = Some(node);
+        }
         if node.k() == Kind::Block
             && node.has_error()
             && let Some(arm) = node.parent().filter(|p| p.k() == Kind::Else)
@@ -2908,8 +2940,8 @@ fn callback_locals(text: &str, root: Node<'_>, budget: &Budget, locals: &mut Vec
     }
 }
 
-/// In a split lambda or `expect` body the parser can lift a declaration to file
-/// scope, or keep only its `=` in an error. Visit these shapes in source
+/// In a split initializer, lambda or `expect` the parser can lift a declaration
+/// to file scope, or keep only its `=` in an error. Visit these shapes in source
 /// order, never the blocks the reader can scope normally.
 fn branch_locals(
     text: &str,
@@ -2931,6 +2963,14 @@ fn branch_locals(
         if part.start_position().column == 0 {
             if part.k() == Kind::Expect
                 && let Some(bindings) = expect_locals(text, part, parts.clone(), budget, open)
+            {
+                locals.extend(bindings);
+            }
+            if part.k() == Kind::Value
+                && root.k() == Kind::File
+                && !part.has_error()
+                && part.start_position().row != part.end_position().row
+                && let Some(bindings) = record_locals(text, part, parts.clone(), budget, open)
             {
                 locals.extend(bindings);
             }
@@ -2981,6 +3021,114 @@ fn branch_locals(
         }
     }
     locals
+}
+
+/// `result =` can take the first local name as its entire body, leaving
+/// `=`, the RHS, subsequent bindings and the result record as file siblings.
+fn record_locals(
+    text: &str,
+    outer: Node<'_>,
+    mut rest: frigg_syntax::Children<'_>,
+    budget: &Budget,
+    open: &mut Vec<At>,
+) -> Option<Vec<BranchLocal>> {
+    let mut name = outer.field("body")?.part(Kind::Variable)?;
+    let pos = name.start_position();
+    let equal = rest.next()?;
+    let rhs = rest.next()?;
+    if pos.column == 0
+        || text
+            .get(single_name(outer)?.end_byte()..name.start_byte())?
+            .trim()
+            != "="
+        || !equal.is_error()
+        || equal.text(text) != "="
+        || equal.start_position().row != pos.row
+        || rhs.k() != Kind::Body
+        || rhs.has_error()
+        || rhs.part(Kind::Lambda).is_some()
+        || rhs.end_position().row != pos.row
+    {
+        return None;
+    }
+    let mut locals = Vec::new();
+    let mut names = FxHashMap::default();
+    let mut ambiguous = Vec::new();
+    for part in rest {
+        if matches!(part.k(), Kind::LineComment | Kind::DocComment) {
+            continue;
+        }
+        let here = part.start_position();
+        if here.column != pos.column
+            || here.row <= name.start_position().row
+            || !budget.spend(1 + part.byte_range().len() + part.descendants().len())
+            || !simple_name(name.text(text))
+        {
+            return None;
+        }
+        // Only the previous bindings are visible in this initializer. Keep
+        // duplicate declarations local but leave ambiguous reads open.
+        names
+            .entry(name.text(text))
+            .and_modify(|i| *i = None)
+            .or_insert(Some(locals.len()));
+        locals.push(BranchLocal {
+            name: at(name),
+            kind: SymbolKind::Variable,
+            uses: Vec::new(),
+        });
+        let mut mention = |site: At| match names.get(&text[crate::range(site)]) {
+            Some(Some(index)) => locals[*index].uses.push(site),
+            Some(None) => ambiguous.push(site),
+            None => (),
+        };
+        if part.k() == Kind::Value
+            && !part.has_error()
+            && !is_lambda(part)
+            && part.end_position().row == here.row
+        {
+            name = single_name(part)?;
+            record_values(part.field("body")?, text, 0, budget, mention);
+            continue;
+        }
+        let record = part.part(Kind::Record)?;
+        if part.k() != Kind::Body
+            || record.byte_range() != part.byte_range()
+            || record.field("builder").is_some()
+            || record.children().last()?.text(text) != "}"
+            || record.text(text).lines().skip(1).any(|line| {
+                !line.trim().is_empty() && line.len() - line.trim_start().len() < pos.column
+            })
+            || text[record.end_byte()..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with('=')
+        {
+            return None;
+        }
+        let mut fields = record.children().peekable();
+        while let Some(field) = fields.next() {
+            if field.k() != Kind::RecordField || field.has_error() {
+                continue;
+            }
+            record_values(field, text, 0, budget, &mut mention);
+            // `label: Module.make x` leaves `x` in an error *beside* the
+            // field. Check the whole call up to the next field delimiter.
+            if let Some(error) = fields.next_if(Node::is_error)
+                && let Some(body) = field.part(Kind::Body)
+                && body.start_position().row == error.end_position().row
+                && fields
+                    .peek()
+                    .is_some_and(|next| matches!(next.text(text), "," | "}"))
+                && let Some(call) = text.get(body.start_byte()..error.end_byte())
+                && let Some(args) = flat_arguments(call, body.start_byte(), Kind::Variable)
+            {
+                args.into_iter().for_each(&mut mention);
+            }
+        }
+        open.extend(ambiguous);
+        return Some(locals);
+    }
+    None
 }
 
 /// `expect` takes the first pattern as its result and leaves `=` and the
@@ -4248,47 +4396,27 @@ pub fn legacy_record_callees<'t>(
     })
 }
 
-/// The parser can treat `(f [g "a", h "b"])` followed by a pipe as an
-/// operator in parentheses. Require the real closing delimiter *inside* the
-/// error, and a complete application in every list slot. Return the original
-/// identifier nodes, outer callee first, never names from an actual pattern.
-pub fn legacy_list_callees<'t>(expr: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
-    if expr.k() != Kind::OperatorFunction
-        || expr.parent()?.k() != Kind::Body
-        || expr.parent()?.parent()?.k() != Kind::File
-    {
-        return None;
-    }
-    let bare = |s: &str| {
-        simple_name(s)
-            && !matches!(
-                s,
-                "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
-            )
-    };
-    // The opening parenthesis follows an argument, not `when ... is`.
-    let start = expr.start_byte();
-    let prefix = source.get(start - expr.start_position().column..start)?;
-    if !prefix.ends_with([' ', '\t']) || !bare(prefix.split_whitespace().next_back()?) {
-        return None;
-    }
-    let mut parts = expr.children();
-    let (open, error, pipe) = (parts.next()?, parts.next()?, parts.next()?);
-    if open.text(source) != "("
-        || !error.is_error()
-        || pipe.k() != Kind::OperatorName
-        || pipe.text(source) != "|>"
-        || !parts.next()?.is_missing()
-        || parts.next().is_some()
-    {
-        return None;
-    }
+fn legacy_operand(word: &str) -> bool {
+    simple_name(word)
+        && !matches!(
+            word,
+            "as" | "is" | "then" | "else" | "if" | "when" | "and" | "or"
+        )
+}
+
+/// Return the call heads in `f [x, y]` or `f [g 'x', h 'y']`, outer first.
+/// Pass the preceding declaration when recovery splits the list from `f`.
+pub fn legacy_list_callees<'t>(
+    expr: Node<'t>,
+    previous: Option<Node<'t>>,
+    source: &str,
+) -> Option<Vec<Node<'t>>> {
     let name = |pattern: Node<'t>| {
         let id = pattern.part(Kind::Identifier)?;
         (pattern.k() == Kind::NamePattern
             && !pattern.has_error()
             && id.byte_range() == pattern.byte_range()
-            && bare(id.text(source)))
+            && legacy_operand(id.text(source)))
         .then_some(id)
     };
     // Recovery can drop entire words between consecutive children.
@@ -4297,17 +4425,106 @@ pub fn legacy_list_callees<'t>(expr: Node<'t>, source: &str) -> Option<Vec<Node<
             .get(left.end_byte()..right.start_byte())
             .is_some_and(|s| (!required || !s.is_empty()) && s.trim().is_empty())
     };
-    let mut call = error.children();
-    let outer = name(call.next()?)?;
-    let (list, close) = (call.next()?, call.next()?);
+    let mut parts = expr.children();
+    let (outer, list) = if expr.is_error() || expr.k() == Kind::Body {
+        // The entire RHS must be the unqualified head, not `pass f [..]`,
+        // a lambda, or a pattern.
+        let decl = previous?;
+        if expr.parent()?.k() != Kind::File
+            || decl.parent() != expr.parent()
+            || decl.k() != Kind::Value
+            || decl.start_position().column != 0
+            || decl.has_error()
+            || decl.end_position().row != expr.start_position().row
+        {
+            return None;
+        }
+        let binding = single_name(decl)?;
+        let body = decl.field("body")?;
+        let outer = body.part(Kind::Variable)?.part(Kind::Identifier)?;
+        if binding.start_byte() != decl.start_byte()
+            || source.get(binding.end_byte()..outer.start_byte())?.trim() != "="
+            || outer.byte_range() != body.byte_range()
+            || outer.end_byte() != decl.end_byte()
+            || !legacy_operand(outer.text(source))
+            || !gap(outer, expr, true)
+        {
+            return None;
+        }
+        if let Some(list) = expr
+            .part(Kind::List)
+            .filter(|l| l.byte_range() == expr.byte_range())
+        {
+            // A lost first element can leave an otherwise intact list of values.
+            let items = list
+                .text(source)
+                .strip_prefix('[')?
+                .strip_suffix(']')?
+                .trim_end();
+            return items
+                .strip_suffix(',')
+                .unwrap_or(items)
+                .split(',')
+                .all(|item| legacy_operand(item.trim()))
+                .then(|| vec![outer]);
+        }
+        let (left, bar, gt) = (parts.next()?, parts.next()?, parts.next()?);
+        let list = left.part(Kind::ListPattern)?;
+        if !expr.is_error()
+            || left.k() != Kind::DeclaredPattern
+            || left.byte_range() != list.byte_range()
+            || list.start_byte() != expr.start_byte()
+            || bar.text(source) != "|"
+            || gt.text(source) != ">"
+            || bar.end_byte() != gt.start_byte()
+            || gt.end_byte() != expr.end_byte()
+            || !gap(list, bar, true)
+            || parts.next().is_some()
+        {
+            return None;
+        }
+        (outer, list)
+    } else {
+        if expr.k() != Kind::OperatorFunction
+            || expr.parent()?.k() != Kind::Body
+            || expr.parent()?.parent()?.k() != Kind::File
+        {
+            return None;
+        }
+        // The opening parenthesis follows an argument, not `when ... is`.
+        let start = expr.start_byte();
+        let prefix = source.get(start - expr.start_position().column..start)?;
+        if !prefix.ends_with([' ', '\t']) || !legacy_operand(prefix.split_whitespace().next_back()?)
+        {
+            return None;
+        }
+        let (open, error, pipe) = (parts.next()?, parts.next()?, parts.next()?);
+        if open.text(source) != "("
+            || !error.is_error()
+            || pipe.k() != Kind::OperatorName
+            || pipe.text(source) != "|>"
+            || !parts.next()?.is_missing()
+            || parts.next().is_some()
+        {
+            return None;
+        }
+        let mut call = error.children();
+        let outer = name(call.next()?)?;
+        let (list, close) = (call.next()?, call.next()?);
+        if close.text(source) != ")"
+            || call.next().is_some()
+            || open.start_position().row != close.end_position().row
+            || !gap(open, outer, false)
+            || !gap(list, close, false)
+            || !gap(close, pipe, true)
+        {
+            return None;
+        }
+        (outer, list)
+    };
     if list.k() != Kind::ListPattern
-        || close.text(source) != ")"
-        || call.next().is_some()
-        || open.start_position().row != close.end_position().row
-        || !gap(open, outer, false)
+        || outer.start_position().row != list.end_position().row
         || !gap(outer, list, true)
-        || !gap(list, close, false)
-        || !gap(close, pipe, true)
     {
         return None;
     }
@@ -4317,11 +4534,13 @@ pub fn legacy_list_callees<'t>(expr: Node<'t>, source: &str) -> Option<Vec<Node<
     loop {
         let (head, arg, after) = (items.next()?, items.next()?, items.next()?);
         let inner = name(head.part(Kind::NamePattern)?)?;
+        let literal = arg.parts().next()?;
         if !head.is_error()
             || head.byte_range() != inner.byte_range()
             || arg.k() != Kind::Const
             || arg.has_error()
-            || arg.part(Kind::String)?.byte_range() != arg.byte_range()
+            || !matches!(literal.k(), Kind::String | Kind::Char)
+            || literal.byte_range() != arg.byte_range()
             || !gap(before, inner, false)
             || !gap(inner, arg, true)
             || !gap(arg, after, false)
@@ -4402,6 +4621,79 @@ pub fn legacy_parenthesized_callee<'t>(error: Node<'t>, source: &str) -> Option<
         && gap(error, body)
         && body.k() == Kind::Body
         && !body.has_error())
+    .then_some(name)
+}
+
+/// A surviving `variable_expr` can head `|> (f x)` or a lost `Tag -> (f x) y`
+/// arm. The latter drops both arguments from the tree. Require the delimiters
+/// and bare arguments in the original source; only `f` is a callee.
+pub fn legacy_grouped_callee<'t>(value: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let error = value.parent().filter(Node::is_error)?;
+    let outer = error.parent()?;
+    let argument =
+        |s: &str| s.starts_with([' ', '\t']) && legacy_operand(s.trim_matches([' ', '\t']));
+    let name = value.part(Kind::Identifier)?;
+    if value.k() != Kind::Variable
+        || value.has_error()
+        || name.byte_range() != value.byte_range()
+        || !legacy_operand(name.text(source))
+    {
+        return None;
+    }
+    let (open, close) = match outer.k() {
+        Kind::Parenthesized => {
+            let mut parts = outer.children();
+            let (open, head, arg, close) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if head != error
+                || error.byte_range() != value.byte_range()
+                || arg.k() != Kind::Body
+                || arg.has_error()
+                || parts.next().is_some()
+                || outer.parent()?.k() != Kind::BinaryOperators
+                || !source
+                    .get(..open.start_byte())?
+                    .trim_end_matches([' ', '\t'])
+                    .ends_with("|>")
+            {
+                return None;
+            }
+            (open, close)
+        }
+        Kind::Match => {
+            let mut parts = error.children();
+            let (arrow, open, head, close) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if head != value
+                || parts.next().is_some()
+                || outer.part(Kind::MatchWord)?.text(source) != "when"
+                || arrow.k() != Kind::OperatorName
+                || arrow.text(source) != "->"
+                || !source
+                    .get(arrow.end_byte()..open.start_byte())?
+                    .trim_matches([' ', '\t'])
+                    .is_empty()
+                || !argument(source.get(close.end_byte()..error.end_byte())?)
+            {
+                return None;
+            }
+            let pattern = source
+                .get(arrow.start_byte() - arrow.start_position().column..arrow.start_byte())?
+                .trim();
+            if pattern != "_" && !capital_name(pattern) {
+                return None;
+            }
+            (open, close)
+        }
+        _ => return None,
+    };
+    (open.text(source) == "("
+        && close.text(source) == ")"
+        && source
+            .get(open.end_byte()..value.start_byte())?
+            .trim_matches([' ', '\t'])
+            .is_empty()
+        && argument(source.get(value.end_byte()..close.start_byte())?))
     .then_some(name)
 }
 

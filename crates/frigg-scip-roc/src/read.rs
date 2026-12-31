@@ -547,7 +547,10 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
         }
         if self.is_legacy
-            && (self.text.contains('!') || self.text.contains("|>") || self.retried_backpasses)
+            && (self.text.contains('!')
+                || self.text.contains("|>")
+                || self.retried_backpasses
+                || root.has_error() && self.text.contains('('))
         {
             self.legacy_calls(root);
         }
@@ -755,7 +758,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         let mut calls = FxHashMap::default();
         let mut pipes = FxHashSet::default();
         let mut last_pipe = None;
-        let mut owner_end = 0;
+        let mut owner = None;
         let mut start = 0;
         let mut seen = FxHashSet::default();
         let mut fields = (self.retried_backpasses
@@ -770,23 +773,21 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             }
             if node.k() == Kind::Value && node.start_position().column == 0 {
                 start = node.start_byte();
-                owner_end = if node.parent() == Some(root) && root.k() == Kind::File {
-                    node.end_byte()
-                } else {
-                    0
-                };
+                owner = (node.parent() == Some(root) && root.k() == Kind::File).then_some(node);
                 seen = FxHashSet::default();
                 backpass = false;
             }
-            if node.k() == Kind::OperatorFunction
-                && node.has_error()
+            if (node.k() == Kind::OperatorFunction && node.has_error()
+                || node.is_error()
+                    && node.parent() == Some(root)
+                    && node.text(self.text).starts_with('['))
                 && self
                     .budget
                     .spend(node.descendants().len() + node.byte_range().len())
-                && let Some(names) = crate::legacy_list_callees(node, self.text)
-                && let Some(prefix) = self.value_prefix(node.start_byte())
+                && let Some(names) = crate::legacy_list_callees(node, owner, self.text)
+                && let Some(prefix) = self.value_prefix(names[0].start_byte())
             {
-                // The whole application escaped its scope. Earlier `(f "...")`
+                // The list escaped its scope. Earlier `(f "...")`
                 // calls are not binders, but keep other possible shadows open.
                 let mut shadowed = FxHashSet::default();
                 for (offset, word) in words(prefix) {
@@ -798,7 +799,9 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     }
                 }
                 for name in names {
-                    if !shadowed.contains(name.text(self.text))
+                    // A head still in the declaration gets ordinary lexical lookup.
+                    if name.start_byte() >= node.start_byte()
+                        && !shadowed.contains(name.text(self.text))
                         && !self.legacy_locals.contains(&at(name))
                         && let Some(id) = self.recovered_callee(name)
                     {
@@ -820,6 +823,18 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             if node.k() == Kind::Operator && node.text(self.text) == "|>" {
                 last_pipe = Some(node);
             }
+            // A surviving head may already have a lexical resolution. Fill only
+            // open sites, and treat any earlier mention in the RHS as a possible
+            // lost binding. The declaration's own name is outside that prefix.
+            if node.k() == Kind::Variable
+                && let Some(name) = crate::legacy_grouped_callee(node, self.text)
+                && !self.legacy_locals.contains(&at(name))
+                && let Some(prefix) = self.value_prefix(name.start_byte())
+                && !words(prefix).any(|(_, word)| word == name.text(self.text))
+                && let Some(id) = self.recovered_callee(name)
+            {
+                calls.insert(at(name), Mention::Refer(id));
+            }
             let field = fields
                 .as_mut()
                 .and_then(|fields| fields.next_if(|(colon, _)| *colon == node));
@@ -838,7 +853,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     let [site] = args.as_slice() else {
                         continue;
                     };
-                    if node.end_byte() > owner_end
+                    if owner.is_none_or(|decl| node.end_byte() > decl.end_byte())
                         || self.legacy_locals.contains(site)
                         || !self.text[site.1 as usize..].starts_with([' ', '\t'])
                     {

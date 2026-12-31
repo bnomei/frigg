@@ -32,6 +32,7 @@ node_kinds! {
     Block = "body_expression",
     TypeVariable = "bound_variable",
     Break = "break_expr",
+    Char = "char",
     ConcreteType = "concrete_type",
     BothPattern = "conjunct_pattern",
     ConsPattern = "cons_pattern",

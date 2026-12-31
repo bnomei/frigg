@@ -3866,7 +3866,7 @@ fn collect_legacy_roc_calls(
                     .is_some_and(|p| p.kind() == "parenthesized_expr")
     }) {
         if block.kind() == "operator_as_function_expr" {
-            if let Some(names) = frigg_scip_roc::legacy_list_callees(block, source) {
+            if let Some(names) = frigg_scip_roc::legacy_list_callees(block, None, source) {
                 callees.extend(names.into_iter().map(call_name_range));
             }
             continue;
@@ -3894,6 +3894,10 @@ fn collect_legacy_roc_calls(
             continue;
         }
         if block.kind() == "variable_expr" {
+            if let Some(name) = frigg_scip_roc::legacy_grouped_callee(block, source) {
+                callees.insert(call_name_range(name));
+                continue;
+            }
             let start = block.start_byte();
             let prefix = &source[start - block.start_position().column..start];
             // Recovery can leave just the callee in an arm or guard, with its
@@ -4140,6 +4144,14 @@ fn collect_legacy_roc_calls(
         let before = source[..value.start_byte()].trim_end();
         if before.ends_with("|>") {
             callees.insert(call_name_range(name));
+            continue;
+        }
+        if let Some(&arg) = parts.peek()
+            && arg.has_error()
+            && source[arg.byte_range()].starts_with('[')
+            && let Some(names) = frigg_scip_roc::legacy_list_callees(arg, Some(part), source)
+        {
+            callees.extend(names.into_iter().map(call_name_range));
             continue;
         }
         let Some(arg) = parts.peek().filter(|arg| arg.kind() == "expr_body") else {
