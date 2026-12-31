@@ -121,8 +121,8 @@ fn recover_explicit_backpass(root: Node<'_>, text: &str) -> Option<Tree> {
         || !param
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        || !flat_arguments(bind, 0, false)?.is_empty()
-        || flat_arguments(text.get(start + 1..close.start_byte())?, 0, false)?.is_empty()
+        || !flat_arguments(bind, 0, Kind::Variable)?.is_empty()
+        || flat_arguments(text.get(start + 1..close.start_byte())?, 0, Kind::Variable)?.is_empty()
     {
         return None;
     }
@@ -1721,8 +1721,8 @@ fn split_continuation(
     };
     if !simple(name)
         || !simple(local.text(text))
-        || !flat_arguments(bind, 0, false)?.is_empty()
-        || flat_arguments(task, 0, false)?.is_empty()
+        || !flat_arguments(bind, 0, Kind::Variable)?.is_empty()
+        || flat_arguments(task, 0, Kind::Variable)?.is_empty()
     {
         return None;
     }
@@ -1731,8 +1731,9 @@ fn split_continuation(
     let (prefix, nested) = body.trim_end().strip_suffix(')')?.split_once(" (")?;
     // Validate the enclosing call before treating ` (` as syntax. It might
     // instead occur in a comment, a literal, or a different declaration.
-    flat_arguments(prefix, body_start, false)?;
-    let mut uses = flat_arguments(nested, body_start + prefix.len() + 2, false).unwrap_or_default();
+    flat_arguments(prefix, body_start, Kind::Variable)?;
+    let mut uses =
+        flat_arguments(nested, body_start + prefix.len() + 2, Kind::Variable).unwrap_or_default();
     let mut seen = FxHashSet::default();
     let unique = args
         .split(',')
@@ -1916,12 +1917,12 @@ fn binding_call(text: &str, start: usize, end: usize, budget: &Budget) -> Option
     {
         return None;
     }
-    flat_arguments(line, start, true)
+    flat_arguments(line, start, Kind::Value)
 }
 
 /// Reparse a space-separated application as sibling expressions. In a binding
 /// also return the bare callee; otherwise only the arguments are candidates.
-fn flat_arguments(line: &str, start: usize, binding: bool) -> Option<Vec<At>> {
+fn flat_arguments(line: &str, start: usize, head: Kind) -> Option<Vec<At>> {
     let tree = parse(line)?;
     let root = tree.root_node();
     if root.has_error() || root.k() != Kind::File {
@@ -1929,12 +1930,14 @@ fn flat_arguments(line: &str, start: usize, binding: bool) -> Option<Vec<At>> {
     }
     let mut parts = root.children();
     let first = parts.next()?;
-    let caller = match (binding, first.k()) {
-        (true, Kind::Value) if !single_name(first)?.text(line).starts_with('$') => {
+    let caller = match (head, first.k()) {
+        (Kind::Value, Kind::Value) if !single_name(first)?.text(line).starts_with('$') => {
             first.field("body")?.part(Kind::Variable)?
         }
-        (false, Kind::Body) if line.get(..first.start_byte())?.trim().is_empty() => {
-            first.part(Kind::Variable)?
+        (Kind::Variable | Kind::TagValue, Kind::Body)
+            if line.get(..first.start_byte())?.trim().is_empty() =>
+        {
+            first.part(head)?
         }
         _ => return None,
     };
@@ -1961,7 +1964,7 @@ fn flat_arguments(line: &str, start: usize, binding: bool) -> Option<Vec<At>> {
     if !line.get(previous..)?.trim().is_empty() {
         return None;
     }
-    if binding {
+    if head == Kind::Value {
         if values.is_empty() {
             return None;
         }
@@ -2151,7 +2154,7 @@ pub(crate) fn record_results(
                         .strip_prefix("when ")
                         .and_then(|s| s.strip_suffix(" is"))
                     && let Some(args) =
-                        flat_arguments(subject, nested.start_byte() + "when ".len(), false)
+                        flat_arguments(subject, nested.start_byte() + "when ".len(), Kind::Variable)
                 {
                     for site in args {
                         mention(site);
@@ -2278,7 +2281,7 @@ fn record_helper(text: &str, binding: Node<'_>, budget: &Budget) -> Option<Branc
     }
     let call = line.trim_start();
     if !call.strip_prefix(name.text(text))?.starts_with([' ', '\t'])
-        || flat_arguments(call, start + pos.column, false)?.is_empty()
+        || flat_arguments(call, start + pos.column, Kind::Variable)?.is_empty()
     {
         return None;
     }
@@ -2324,6 +2327,9 @@ fn branch_locals(
                         && rhs.trim_end().ends_with("->")
                         && !rhs.contains('#')
                 });
+            if split && let Some(bindings) = tuple_captures(text, part, parts.clone(), budget) {
+                locals.extend(bindings);
+            }
             continue;
         }
         if !split {
@@ -2444,7 +2450,7 @@ fn expect_locals(
                 && let Some(field) = record.parts().filter(|n| n.k() == Kind::RecordField).last()
                 && let Some(body) = field.part(Kind::Body)
                 && let Some(call) = text.get(body.start_byte()..error.end_byte())
-                && let Some(args) = flat_arguments(call, body.start_byte(), false)
+                && let Some(args) = flat_arguments(call, body.start_byte(), Kind::Variable)
             {
                 args.into_iter().for_each(mention);
             }
@@ -2546,7 +2552,7 @@ fn expect_argument(
         return None;
     }
     let Some(lambda) = inner.strip_prefix('\\') else {
-        for arg in flat_arguments(inner, node.start_byte() + 1, false)? {
+        for arg in flat_arguments(inner, node.start_byte() + 1, Kind::Variable)? {
             mention(arg);
         }
         return None;
@@ -2641,7 +2647,7 @@ fn tagged_arms(
         .trim_start()
         .strip_prefix("when ")?
         .strip_suffix(" is")?;
-    flat_arguments(subject, 0, false)?;
+    flat_arguments(subject, 0, Kind::Variable)?;
 
     let mut locals = Vec::new();
     while let Some(tag) = parts.next_if(|node| node.start_position().column == first.column) {
@@ -2910,7 +2916,7 @@ fn update_arm<'t>(
         if !budget.spend(1 + line.len()) {
             return None;
         }
-        let Some(args) = flat_arguments(line, start, false) else {
+        let Some(args) = flat_arguments(line, start, Kind::Variable) else {
             return Some(arm);
         };
         for site in args {
@@ -2978,6 +2984,219 @@ fn update_values(
     Some(())
 }
 
+/// A split lambda can end at its first tuple, leaving `=` and subsequent
+/// declarations at file scope. Collect expression sites, not arbitrary words:
+/// a guarded arm can swallow a whole `Ok (Tag a b, tail)` into its `then`.
+fn tuple_captures<'t>(
+    text: &str,
+    lambda: Node<'t>,
+    mut rest: frigg_syntax::Children<'t>,
+    budget: &Budget,
+) -> Option<Vec<BranchLocal>> {
+    let (_, first) = split_arrow(lambda.field("body")?, text)?;
+    let equal = rest.next()?;
+    let pos = first.start_position();
+    if first.k() != Kind::Tuple
+        || pos.column == 0
+        || pos.row != lambda.start_position().row + 1
+        || !equal.is_error()
+        || equal.text(text) != "="
+        || equal.start_position().row != pos.row
+    {
+        return None;
+    }
+    let mut patterns = FxHashMap::default();
+    patterns.insert(first.start_byte(), first);
+    let mut sites = Vec::new();
+    let mut result = false;
+    let mut end = equal.end_byte();
+    for part in rest.take_while(|part| part.start_position().column != 0) {
+        if !budget.spend(1 + part.descendants().len()) {
+            return None;
+        }
+        end = part.end_byte();
+        if !matches!(part.k(), Kind::Body | Kind::Value) {
+            continue;
+        }
+        if let Some(left) = part.part(Kind::DeclaredPattern)
+            && !left.has_error()
+            && let Some(tuple) = left.part(Kind::TuplePattern)
+        {
+            patterns.insert(tuple.start_byte(), tuple);
+        }
+        let mut skip = 0;
+        for node in part.descendants() {
+            if node.start_byte() < skip {
+                continue;
+            }
+            match node.k() {
+                Kind::Lambda
+                | Kind::Block
+                | Kind::Match
+                | Kind::For
+                | Kind::DeclaredPattern
+                | Kind::Error => skip = node.end_byte(),
+                Kind::Variable if !node.has_error() => sites.push(at(node)),
+                Kind::Tuple | Kind::Parenthesized if node.has_error() => {
+                    let start = node.start_byte() - node.start_position().column;
+                    let prefix = &text[start..node.start_byte()];
+                    if matches!(node.parent()?.k(), Kind::Then | Kind::Body)
+                        && let Some(header) = text[..start].lines().next_back()
+                        && budget.spend(header.len() + prefix.len())
+                        && header.len() - header.trim_start().len()
+                            < prefix.len() - prefix.trim_start().len()
+                        && !header.contains(['\\', '#', '|'])
+                        && (header.trim() == "else"
+                            || header.trim_end().ends_with(" then")
+                            || header.trim_end().ends_with(" ->"))
+                        && let Some(args) = tagged_result(text, node, budget)
+                    {
+                        sites.extend(args);
+                        result |= node.k() == Kind::Tuple;
+                    }
+                    skip = node.end_byte();
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut offset = first.start_byte() - pos.column;
+    if !result || !budget.spend(end - offset) {
+        return None;
+    }
+
+    // Undo a branch shadow at its next sibling. Ordinary assignments and
+    // backpasses shadow only after their RHS, until the containing dedent.
+    let mut locals: Vec<BranchLocal> = Vec::new();
+    let mut visible: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut undo = Vec::new();
+    let mut sites = sites.into_iter().peekable();
+    let mut initializing = None;
+    let mut previous = "";
+    let mut lines = text[offset..end].split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let code = line.trim_start();
+        let depth = line.len() - code.len();
+        let start = offset + depth;
+        offset += line.len();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        if depth < pos.column {
+            break;
+        }
+        // More deeply indented arguments still belong to the tuple's RHS.
+        if initializing.is_some_and(|indent| depth > indent) {
+            continue;
+        }
+        initializing = None;
+        while let Some((_, word, old)) = undo.pop_if(|(indent, _, _)| *indent > depth) {
+            if let Some(index) = old {
+                visible.insert(word, index);
+            } else {
+                visible.remove(word);
+            }
+        }
+        // A guard on the following line leaves the payload looking like
+        // ordinary variables. It can hide captures, never supply uses.
+        let arrow = code.split_once("->").map(|(head, _)| head).or_else(|| {
+            let next = lines.peek()?.trim_start();
+            (next.starts_with("if ") && next.contains("->") || code.trim_end().ends_with('|'))
+                .then_some(code)
+        });
+        let guard = arrow.and_then(|head| head.split_once(" if "));
+        let left = code
+            .split_once('=')
+            .filter(|(lhs, rhs)| !rhs.starts_with('=') && !lhs.ends_with(['!', '<', '>']))
+            .or_else(|| code.split_once("<-"))
+            .map(|(lhs, _)| lhs);
+        let nested = code.contains('\\') || code.split('|').skip(1).any(|s| !s.starts_with('>'));
+        if let Some(head) = arrow {
+            for (_, word) in words(guard.map_or(head, |(pattern, _)| pattern)) {
+                if let Some(index) = visible.remove(word) {
+                    let binding = left.is_some_and(|lhs| lhs.trim() == word);
+                    undo.push((depth + usize::from(!binding), word, Some(index)));
+                }
+            }
+        }
+        while let Some(site) = sites.next_if(|site| (site.0 as usize) < offset) {
+            let from = site.0 as usize;
+            if from >= start
+                && !nested
+                && arrow
+                    .is_none_or(|_| guard.is_some_and(|(pattern, _)| from > start + pattern.len()))
+                && left.is_none_or(|lhs| from > start + lhs.len())
+                && let Some(&index) = visible.get(&text[crate::range(site)])
+            {
+                locals[index].uses.push(site);
+            }
+        }
+        // An immediate arm binding is already owned by `branch_tuple`.
+        if let Some(&tuple) = patterns.get(&start)
+            && !previous.ends_with(" ->")
+            && let Some((bindings, _)) = pattern_bindings(text, tuple)
+        {
+            initializing = Some(depth);
+            for binding in bindings {
+                let word = &text[crate::range(binding.name)];
+                undo.push((depth, word, visible.insert(word, locals.len())));
+                locals.push(binding);
+            }
+        } else if arrow.is_none()
+            && let Some(lhs) = left
+        {
+            for (_, word) in words(lhs) {
+                if let Some(index) = visible.remove(word) {
+                    undo.push((depth, word, Some(index)));
+                }
+            }
+        }
+        previous = code.trim_end();
+    }
+    Some(locals)
+}
+
+/// In `Ok (Tag a b, tail)` the arguments can disappear into one error.
+/// In `Err (Tag a b)` only `b` might survive. Reparse the complete tag
+/// application, never a fragment of a selector, lambda or pattern.
+fn tagged_result(text: &str, node: Node<'_>, budget: &Budget) -> Option<Vec<At>> {
+    let start = node.start_byte() - node.start_position().column;
+    let line = text[start..].lines().next()?;
+    let prefix = &text[start..node.start_byte()];
+    let outer = prefix.trim();
+    if !budget.spend(line.len())
+        || node.end_byte() != start + line.trim_end().len()
+        || !prefix.ends_with([' ', '\t'])
+        || !outer.starts_with(char::is_uppercase)
+        || !outer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    let inner = node.text(text).strip_prefix('(')?.strip_suffix(')')?;
+    let (call, tail) = if node.k() == Kind::Tuple {
+        let (call, rest) = inner.split_once(',')?;
+        let tail = node.part(Kind::Variable)?;
+        if tail.has_error()
+            || tail.part(Kind::Identifier)?.byte_range() != tail.byte_range()
+            || tail.text(text) != rest.trim()
+            || tail.start_byte() < node.start_byte() + 2 + call.len()
+        {
+            return None;
+        }
+        (call, Some(at(tail)))
+    } else {
+        (inner, None)
+    };
+    let mut sites = flat_arguments(call, node.start_byte() + 1, Kind::TagValue)?;
+    if sites.is_empty() {
+        return None;
+    }
+    sites.extend(tail);
+    Some(sites)
+}
+
 /// A branch's first `(a, b) = ...` can survive as a pattern or as the
 /// right operand of `->` followed by a stray `=`. Both have the same scope.
 fn branch_tuple<'t>(
@@ -3037,27 +3256,12 @@ fn branch_tuple<'t>(
             && next.end_position().row == here.row
             && let Some(pair) = next.part(Kind::Tuple)
         {
-            let line = text[body.start_byte()..].lines().next().unwrap_or_default();
-            let mut parts = pair.parts();
-            if budget.spend(line.len())
-                && pair.end_byte() == body.start_byte() + line.trim_end().len()
-                && body.end_byte() < pair.start_byte()
-                && text[body.end_byte()..pair.start_byte()].trim().is_empty()
-                && let (Some(tag), Some(arg), Some(tail), None) =
-                    (parts.next(), parts.next(), parts.next(), parts.next())
-                && tag.k() == Kind::TagValue
-                && !tag.has_error()
-                && arg.is_error()
-                && tag.end_byte() < arg.start_byte()
-                && text[tag.end_byte()..arg.start_byte()].trim().is_empty()
-                && text[arg.end_byte()..tail.start_byte()].trim() == ","
-                && tail.k() == Kind::Variable
-                && !tail.has_error()
-                && let Some(&first) = names.get(arg.text(text))
-                && let Some(&second) = names.get(tail.text(text))
-            {
-                locals[first].uses.push(at(arg));
-                locals[second].uses.push(at(tail));
+            if let Some(sites) = tagged_result(text, pair, budget) {
+                for site in sites {
+                    if let Some(&index) = names.get(&text[crate::range(site)]) {
+                        locals[index].uses.push(site);
+                    }
+                }
             }
             break;
         }
@@ -3162,7 +3366,7 @@ fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLo
         {
             return None;
         }
-        flat_arguments(line.get(indent..)?, start + indent, true)?;
+        flat_arguments(line.get(indent..)?, start + indent, Kind::Value)?;
     }
     // Even if the use is unreadable the declaration must stay local.
     let from = (start + indent) as u32;
@@ -3194,7 +3398,7 @@ fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLo
                 }
             }
         }
-    } else if let Some(mut args) = flat_arguments(next, offset, false) {
+    } else if let Some(mut args) = flat_arguments(next, offset, Kind::Variable) {
         args.retain(|site| text.get(crate::range(*site)) == Some(name));
         local.uses = args;
     }
@@ -3249,7 +3453,7 @@ pub(crate) fn tuple_result(
         && let Some((prefix, _)) = call.split_once('(')
         && prefix.ends_with([' ', '\t'])
         && !prefix.contains('\n')
-        && let Some(args) = flat_arguments(prefix, offset, false)
+        && let Some(args) = flat_arguments(prefix, offset, Kind::Variable)
     {
         uses.extend(
             args.into_iter().filter(|&(a, b)| {
@@ -3573,7 +3777,7 @@ pub(crate) fn legacy_pipe_arguments(
     if !budget.spend(1 + gap.len() + error.byte_range().len()) || !gap.trim().is_empty() {
         return None;
     }
-    flat_arguments(error.text(text), error.start_byte(), false)
+    flat_arguments(error.text(text), error.start_byte(), Kind::Variable)
 }
 
 /// The identifier in a recovered `when` arm's `-> Module.value arg ...`.
@@ -3735,7 +3939,7 @@ fn record_parameters(text: &str, matched: Node<'_>, budget: &Budget) -> Option<V
         let Some((call, update)) = text[start..arm.end_byte()].split_once('{') else {
             continue;
         };
-        let Some(args) = flat_arguments(call, start, false) else {
+        let Some(args) = flat_arguments(call, start, Kind::Variable) else {
             continue;
         };
         for site in args {

@@ -2059,6 +2059,81 @@ parse = |_, _| (0, 1)
 }
 
 #[test]
+fn split_tuple_bindings_reach_the_arguments_of_tagged_results() {
+    let path = "Case.roc";
+    let code = r#"interface Case exposes [take] imports []
+take = \state ->
+    (label, first) = parse state check
+    if absent label then
+        Err Empty
+    else
+        (items, rest) = read first parse
+        index = advance rest
+        (body, next) = ([], index)
+        when finish next is
+            Found (key, tail) if key == label ->
+                if closed then
+                    Err (Bad label)
+                else
+                    Ok (Group label items body, tail)
+            Empty _ if closed ->
+                Ok (Group label items body, next)
+
+outside = (label, items, body, next)
+items = 0
+check = |x| x
+parse = |_, _| (0, 1)
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 3..=4),
+        "3: Case/parse(). Case/check().\n4: 3:5"
+    );
+    assert_eq!(names(&run, path, 7..=8), "7: 3:12 Case/parse().\n8: 7:16");
+    assert_eq!(names(&run, path, 10..=11), "10: 9:15\n11: 11:19 3:5");
+    assert!(names(&run, path, 13..=13).ends_with(" 3:5"));
+    assert!(names(&run, path, 15..=15).ends_with(" 3:5 7:9 9:9 11:24"));
+    assert!(names(&run, path, 17..=17).ends_with(" 3:5 7:9 9:9 9:15"));
+    assert_eq!(names(&run, path, 19..=19), "19: ?label Case/items. ?body");
+
+    let shadow = code.replace("key", "items");
+    let run = resolve(&[(path, &shadow)]);
+    assert!(names(&run, path, 15..=15).ends_with(" 3:5 11:19 9:9 11:26"));
+    assert!(names(&run, path, 17..=17).ends_with(" 3:5 7:9 9:9 9:15"));
+    let split = shadow.replace("tail) if", "tail)\n                if");
+    let run = resolve(&[(path, &split)]);
+    assert!(!names(&run, path, 11..=16).contains(" 7:9"));
+    assert!(names(&run, path, 18..=18).contains(" 7:9"));
+    let rhs = code.replace("read first parse", "read first parse\n            items");
+    let run = resolve(&[(path, &rhs)]);
+    assert_eq!(names(&run, path, 8..=8), "8: Case/items.");
+    assert!(names(&run, path, 16..=16).contains(" 7:9"));
+    for rebound in ["items <- step state", "items = \\arg -> arg"] {
+        let changed = code.replace("advance rest", &format!("advance rest\n        {rebound}"));
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 9..=18).contains(" 7:9"));
+    }
+
+    // Leave the first result intact: a rejected argument must not disable
+    // recovery of a different arm or borrow its shadow.
+    for changed in [
+        code.replace("items body, next", "obj.items body, next"),
+        code.replace("items body, next", "\"items\" body, next"),
+        code.replace("items body, next", "(\\items -> items) body, next"),
+        code.replace("Empty _ if closed", "Empty items if closed"),
+        code.replace("\n                Ok (Group", "\n    Ok (Group"),
+        code.replace("\n                Ok (Group", "\n            Ok (Group"),
+        code.replace("closed ->\n", "closed ->\n                \\items ->\n    "),
+        code.replace("closed ->\n", "closed ->\n                |items|\n    "),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(names(&run, path, 15..=15).contains(" 7:9"));
+        let refs = names(&run, path, 17..=18);
+        assert!(!refs.contains(" 7:9"), "{refs}");
+    }
+}
+
+#[test]
 fn legacy_tagged_tuple_owns_the_inline_update_and_its_result() {
     let path = "Sim.roc";
     let code = r#"interface Sim exposes [drain] imports []
