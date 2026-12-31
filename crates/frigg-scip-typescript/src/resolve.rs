@@ -62,6 +62,7 @@ pub(crate) fn resolve(
         out,
         locals: FxHashMap::default(),
         forwarded: FxHashMap::default(),
+        awaited: FxHashMap::default(),
         escaped_imports: FxHashSet::default(),
         assigned_functions: FxHashSet::default(),
     };
@@ -78,6 +79,8 @@ struct Resolver<'r, 'v, 'p, 'w> {
     locals: FxHashMap<At, u32>,
     /// Source property and callback, if proven, for each returned destructuring binding.
     forwarded: FxHashMap<At, Option<(At, At)>>,
+    /// Private module binding to its sole assignment target and awaited result.
+    awaited: FxHashMap<Name, (At, At)>,
     /// An imported function can be modified through any of its import names.
     escaped_imports: FxHashSet<At>,
     /// Local assignments already reached in source order.
@@ -86,6 +89,13 @@ struct Resolver<'r, 'v, 'p, 'w> {
 
 /// A factory call, optionally followed by one returned binding (`t.inner`).
 type Receiver = (At, Option<Name>);
+
+#[derive(Default)]
+struct Returned {
+    bindings: FxHashMap<Name, (At, At)>,
+    /// A called sibling copied from another object may mutate `this`.
+    hints_only: bool,
+}
 
 /// Possible targets of a contextual property reference.
 enum Members {
@@ -124,6 +134,7 @@ impl Resolver<'_, '_, '_, '_> {
             unit: this.checker.own_unit(module, unit),
             index,
         };
+        self.awaited_receivers();
         // Key by the factory call, not the spelling of its result or a picked name.
         // A receiver must not escape. Destructuring reads the properties immediately.
         let mut receivers = FxHashMap::<Receiver, Option<FxHashSet<Name>>>::default();
@@ -137,6 +148,20 @@ impl Resolver<'_, '_, '_, '_> {
                 Mention::ObjectKey(decl) => self.object_key(span, at(self, decl)),
                 Mention::Value(expr) | Mention::Callee { expr, .. } => {
                     let value = at(self, expr);
+                    // Only read-only receivers and the assignment itself are safe.
+                    // Other bare uses include writes, argument passing and aliases.
+                    if !self.awaited.is_empty()
+                        && let Expr::Name { binding, .. } = self.checker.expr_node(value)
+                        && binding.local == NONE
+                    {
+                        if binding.name == WORDS.eval {
+                            self.awaited.clear();
+                        } else if let Some(&(target, _)) = self.awaited.get(&binding.name)
+                            && target != value
+                        {
+                            self.awaited.remove(&binding.name);
+                        }
+                    }
                     if matches!(mention.what, Mention::Value(_))
                         && let Expr::Name { binding, .. } = self.checker.expr_node(value)
                         && binding.local == NONE
@@ -175,6 +200,22 @@ impl Resolver<'_, '_, '_, '_> {
                             .or_insert_with(|| Some(FxHashSet::default()))
                     {
                         calls.insert(name);
+                    }
+                }
+                Mention::Exported(name) => {
+                    self.awaited.remove(&name);
+                }
+                Mention::Unknown if !self.awaited.is_empty() => {
+                    self.awaited.remove(&Name::of(&self.text[span]));
+                }
+                Mention::Receiver(expr) if !self.awaited.is_empty() => {
+                    // A namespace may fall back to the outer module. Do not miss
+                    // a sibling call we cannot group with the other receivers.
+                    if let Expr::Name { binding, .. } = self.checker.expr_node(at(self, expr))
+                        && binding.local == NONE
+                        && binding.within != NONE
+                    {
+                        self.awaited.remove(&binding.name);
                     }
                 }
                 Mention::Block(module) => {
@@ -236,16 +277,31 @@ impl Resolver<'_, '_, '_, '_> {
                 }
                 Mention::Callee { expr, on_call } => {
                     let callee = at(self, expr);
-                    let alias = self
-                        .called_property(callee, on_call)
-                        .and_then(|(receiver, name)| aliases.get(&receiver)?.get(&name));
-                    self.value(span.clone(), callee, alias.is_none());
+                    let alias =
+                        self.called_property(callee, on_call)
+                            .and_then(|(receiver, name)| {
+                                let returned = aliases.get(&receiver)?;
+                                Some((returned.bindings.get(&name)?, returned.hints_only))
+                            });
+                    self.value(
+                        span.clone(),
+                        callee,
+                        alias.is_none_or(|(_, hints_only)| hints_only),
+                    );
                     let key = self.named_local(callee).and_then(|local| {
                         picked_keys.get(&local.to(self.checker.decl(local).value))
                     });
-                    if let Some(&(property, binding)) = alias
+                    if let Some((&(property, binding), hints_only)) = alias
                         && !self.checker.is_cut()
                     {
+                        if hints_only {
+                            if property != binding
+                                && let Some(Target::Symbol(key)) = self.target(binding)
+                            {
+                                self.out.open_candidate(span.start, key);
+                            }
+                            continue;
+                        }
                         // Member syntax already referred to the property. A bare call
                         // instead referred to its local binding, which stays distinct.
                         if property == binding {
@@ -275,6 +331,9 @@ impl Resolver<'_, '_, '_, '_> {
                         if !method {
                             self.out.open_as(span, &self.text[key.range()]);
                         }
+                    } else if let Some(origin) = self.imported_alias(callee, mention.module) {
+                        // `value` already linked the call to its distinct local binding.
+                        self.decls(span, &[origin]);
                     }
                 }
                 Mention::Constructed(class) => self.constructor(span, at(self, class)),
@@ -751,7 +810,9 @@ impl Resolver<'_, '_, '_, '_> {
                     let decl = self.checker.decl(local);
                     (decl.parent == object.parent
                         && (decl.kind == DeclKind::Function
-                            || decl.name != name && decl.has(flags::CALLBACK_CANDIDATE)))
+                            || decl.has(flags::CALLBACK_CANDIDATE)
+                                && (decl.name != name
+                                    || self.checker.decl(at.to(object.parent)).has(flags::ASYNC))))
                     .then_some(local)
                 };
                 if unproven_call && let Some(local) = decls.iter().find_map(named_callback) {
@@ -771,7 +832,12 @@ impl Resolver<'_, '_, '_, '_> {
                         } else {
                             self.out.open(span.clone());
                         }
-                        self.out.open_candidate(span.start, key);
+                        // Awaited results require a proven assignment even for a hint.
+                        // Only the call pass has that evidence, not this type lookup.
+                        let owner = local.to(self.checker.decl(local).parent);
+                        if !self.checker.decl(owner).has(flags::ASYNC) {
+                            self.out.open_candidate(span.start, key);
+                        }
                     } else {
                         self.out.open(span.clone());
                     }
@@ -850,14 +916,97 @@ impl Resolver<'_, '_, '_, '_> {
         Some(at.to(some(binding.local)?))
     }
 
+    /// A setup closure can initialize an otherwise empty module binding. The
+    /// annotation must agree with the literal, but cannot establish its origin.
+    fn awaited_receivers(&mut self) {
+        let module = &self.file.modules[0];
+        for &(unit, target, value) in &self.file.awaited_assignments {
+            self.checker.doubt.set(Doubt::None);
+            let target = At {
+                unit: self.checker.own_unit(0, unit),
+                index: target,
+            };
+            let Expr::Name { binding, .. } = *self.checker.expr_node(target) else {
+                continue;
+            };
+            let [(_, Local::Decl { unit, decl })] = *module.names.locals_of(binding.name) else {
+                continue;
+            };
+            let receiver = At {
+                unit: self.checker.own_unit(0, unit),
+                index: decl,
+            };
+            let decl = self.checker.decl(receiver);
+            if binding.local != NONE
+                || binding.within != NONE
+                || decl.kind != DeclKind::Variable
+                || decl.value != NONE
+                || decl.ty == NONE
+                || decl.has(flags::EXPORTED | flags::CONST | flags::AMBIENT)
+            {
+                continue;
+            }
+            let value = target.to(value);
+            let actual = self.checker.type_of(value);
+            let declared = self.checker.type_of_decl(receiver);
+            if matches!(self.checker.types.data(actual), Data::Members(..))
+                && self.checker.expand(declared) == actual
+                && !self.checker.is_cut()
+            {
+                self.awaited.insert(binding.name, (target, value));
+            }
+        }
+    }
+
     fn call_result(&self, at: At) -> Option<At> {
+        if !self.awaited.is_empty()
+            && let Expr::Name { binding, .. } = self.checker.expr_node(at)
+            && binding.local == NONE
+            && binding.within == NONE
+            && let Some(&(target, value)) = self.awaited.get(&binding.name)
+            && self.checker.has_order(at, target)
+        {
+            return Some(value);
+        }
+        let value = self.direct_initializer(at)?;
+        matches!(
+            self.checker.expr_node(value),
+            Expr::Call { .. } | Expr::Picked { .. }
+        )
+        .then_some(value)
+    }
+
+    fn direct_initializer(&self, at: At) -> Option<At> {
         let local = self.named_local(at)?;
         let decl = self.checker.decl(local);
-        (decl.has(flags::CALL_RESULT)
+        (decl.has(flags::DIRECT_INIT)
             && !decl.has(flags::REASSIGNED)
             && decl.first == NONE
             && decl.next == NONE)
             .then_some(local.to(decl.value))
+    }
+
+    /// One hop from `let alias = imported` to a unique project implementation.
+    /// Resolve the initializer's binding, not its spelling in the call's scope.
+    fn imported_alias(&mut self, callee: At, module: u32) -> Option<At> {
+        let value = self.direct_initializer(callee)?;
+        let Expr::Name { binding, .. } = self.checker.expr_node(value) else {
+            return None;
+        };
+        if binding.local != NONE
+            || binding.within != NONE
+            || !matches!(
+                self.file.modules[module as usize]
+                    .names
+                    .locals_of(binding.name),
+                [(_, Local::Import { .. })]
+            )
+        {
+            return None;
+        }
+        let origin = self.single_name(value)?;
+        (!self.checker.is_library(origin) && self.checker.decl(origin).is_stable_function())
+            .then_some(origin)
     }
 
     /// `make().f()`, `r.f()`, `r.inner.f()` and `const { f: run } = make(); run()`.
@@ -940,7 +1089,7 @@ impl Resolver<'_, '_, '_, '_> {
         };
         let origin = self
             .returned_bindings(at.to(source), &FxHashSet::from_iter([name]))
-            .and_then(|bindings| bindings.get(&name).copied())
+            .and_then(|returned| returned.bindings.get(&name).copied())
             .filter(|&(_, binding)| self.is_direct_callback(binding));
         if self.checker.is_cut() {
             return None;
@@ -949,17 +1098,17 @@ impl Resolver<'_, '_, '_, '_> {
         origin
     }
 
-    /// No invoked sibling can replace a property via `this`.
+    /// Only trace a precise call if no invoked sibling can replace a property via `this`.
     fn returned_callbacks(
         &mut self,
         (call, inner): Receiver,
         calls: &FxHashSet<Name>,
-    ) -> Option<FxHashMap<Name, (At, At)>> {
+    ) -> Option<Returned> {
         let call = if let Some(name) = inner {
-            let bindings = self.returned_bindings(call, &FxHashSet::from_iter([name]))?;
-            let &(_, binding) = bindings.get(&name)?;
+            let returned = self.returned_bindings(call, &FxHashSet::from_iter([name]))?;
+            let &(_, binding) = returned.bindings.get(&name)?;
             let decl = self.checker.decl(binding);
-            if !decl.has(flags::RETURNED) || !decl.has(flags::CALL_RESULT) {
+            if !decl.has(flags::RETURNED) || !decl.has(flags::DIRECT_INIT) {
                 return None;
             }
             binding.to(decl.value)
@@ -968,6 +1117,7 @@ impl Resolver<'_, '_, '_, '_> {
         };
         let callbacks = self.returned_bindings(call, calls)?;
         callbacks
+            .bindings
             .values()
             .all(|&(property, binding)| property == binding || self.is_returned_callback(binding))
             .then_some(callbacks)
@@ -975,12 +1125,12 @@ impl Resolver<'_, '_, '_, '_> {
 
     /// Follow only the single, freshly returned literal of this exact factory.
     /// A matching structural type is not provenance.
-    fn returned_bindings(
-        &mut self,
-        call: At,
-        calls: &FxHashSet<Name>,
-    ) -> Option<FxHashMap<Name, (At, At)>> {
-        let make = self.single_callee(call)?;
+    fn returned_bindings(&mut self, call: At, calls: &FxHashSet<Name>) -> Option<Returned> {
+        let awaited = match *self.checker.expr_node(call) {
+            Expr::Await(inner) => Some(call.to(inner)),
+            _ => None,
+        };
+        let make = self.single_callee(awaited.unwrap_or(call))?;
         let factory = self.checker.decl(make);
         let function_at = if factory.is_stable_function() {
             make
@@ -1002,9 +1152,10 @@ impl Resolver<'_, '_, '_, '_> {
         };
         let object = make.to(object);
         let literal = self.checker.decl(object);
-        if function.has(
-            flags::BROKEN | flags::ENDS | flags::ASYNC | flags::GENERATOR | flags::DYNAMIC_FUNCTION,
-        ) || literal.kind != DeclKind::Object
+        if function.has(flags::BROKEN | flags::ENDS | flags::GENERATOR | flags::DYNAMIC_FUNCTION)
+            || function.has(flags::ASYNC) != awaited.is_some()
+            || awaited.is_some() && function.ty != NONE
+            || literal.kind != DeclKind::Object
             || literal.parent != function_at.index
             || !literal.has(flags::RETURNED)
             || literal.has(flags::BROKEN)
@@ -1022,11 +1173,13 @@ impl Resolver<'_, '_, '_, '_> {
         }
         // Reject spreads, accessors and computed keys, including uncalled siblings.
         let mut seen = FxHashSet::default();
-        let mut bindings = FxHashMap::default();
+        let mut returned = Returned::default();
         for &index in &literal.members {
             let property = self.checker.decl(object.to(index));
             if !matches!(property.kind, DeclKind::Property | DeclKind::Method)
                 || property.has(flags::COMPUTED)
+                // Promise resolution can call an own or inherited `then`.
+                || awaited.is_some() && (property.name == WORDS.then || property.name == WORDS.proto)
             {
                 return None;
             }
@@ -1057,7 +1210,17 @@ impl Resolver<'_, '_, '_, '_> {
                 && !arrow.has(flags::BROKEN)
             {
                 let key = object.to(index);
-                bindings.insert(property.name, (key, key));
+                returned.bindings.insert(property.name, (key, key));
+                continue;
+            }
+            if awaited.is_some()
+                && matches!(
+                    self.checker.expr_node(object.to(property.value)),
+                    Expr::Member { .. }
+                )
+            {
+                // `close: listener.close` has no proven receiver-independent body.
+                returned.hints_only = true;
                 continue;
             }
             if !property.has(flags::BINDING_PROPERTY) {
@@ -1085,9 +1248,9 @@ impl Resolver<'_, '_, '_, '_> {
             } else {
                 return None;
             };
-            bindings.insert(property.name, (key, binding));
+            returned.bindings.insert(property.name, (key, binding));
         }
-        (seen.len() == calls.len()).then_some(bindings)
+        (seen.len() == calls.len()).then_some(returned)
     }
 
     /// Record a constructor reference alongside the class reference.

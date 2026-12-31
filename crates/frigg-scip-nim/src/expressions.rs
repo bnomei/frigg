@@ -1857,7 +1857,7 @@ impl<'p> Engine<'_, 'p> {
         let name = self.name_in(right);
         if let Some(module) = self.module_of(left) {
             let Some(module) = module else {
-                self.mention(left, Mention::Outside);
+                self.mention_external_module(left);
                 self.mention(right, Mention::Outside);
                 return self.call_value(UNKNOWN, given.unwrap_or_default());
             };
@@ -2230,6 +2230,54 @@ impl<'p> Engine<'_, 'p> {
             has_receiver: true,
         };
         self.invoke(callee, given, expected, is_loop)
+    }
+
+    /// Only a whole `parameter is Object` condition proves an arm. Keep the
+    /// original binding and return its union for restoration after the body.
+    pub(crate) fn narrow_parameter(&mut self, condition: Node<'_>) -> Option<(Id, Ty)> {
+        if self.union_parameters.is_empty()
+            || self.macros != 0
+            || self.again == Again::Dotted
+            || condition.k() != Kind::Infix
+            || condition.has_error()
+        {
+            return None;
+        }
+        let sign = condition.field("operator")?;
+        let left = condition.field("left")?;
+        let right = condition.field("right")?;
+        if sign.text(self.text) != "is"
+            || left.k() != Kind::Identifier
+            || right.k() != Kind::Identifier
+        {
+            return None;
+        }
+        let mut only = |node: Node<'_>, all| {
+            let found = self.candidates(self.name_in(node), all);
+            match found.all.as_slice() {
+                [(_, decl)] if !found.is_late && !found.is_behind && found.maybe.is_empty() => {
+                    Some(decl.clone())
+                }
+                _ => None,
+            }
+        };
+        let parameter = only(left, false)?;
+        let object = only(right, false)?;
+        if object.is_generic
+            || object.is_maybe
+            || !matches!(object.meaning, Meaning::Type(Nominal::Object { .. }))
+            || !only(sign, true)?.is_library
+        {
+            return None;
+        }
+        let arm = type_from(&object, Vec::new());
+        let budget = self.budget();
+        let ty = self.union_parameters.get_mut(&parameter.id)?;
+        let Ty::Or(types) = ty else { return None };
+        if !budget.spend(types.len()) || !types.contains(&arm) {
+            return None;
+        }
+        Some((parameter.id, std::mem::replace(ty, arm)))
     }
 
     fn infix(&mut self, node: Node<'_>, expected: &Ty, is_loop: bool) -> Ty {

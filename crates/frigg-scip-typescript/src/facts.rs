@@ -541,7 +541,11 @@ impl<'u> Pruner<'u> {
 
     fn add_names(&mut self, budget: &Budget) {
         let named = self.unit.decls.iter().enumerate().filter(|(_, decl)| {
-            decl.has(flags::NAMED) && !decl.has(flags::LOCAL) && has_symbol(decl)
+            // Open call hints need a target key even for a private async factory.
+            // Keep the callback spelling, not the factory body or its local properties.
+            let callback = decl.has(flags::RETURNED_FUNCTION)
+                && self.unit.decls[decl.parent as usize].has(flags::ASYNC);
+            decl.has(flags::NAMED) && (!decl.has(flags::LOCAL) || callback) && has_symbol(decl)
         });
         for (old, decl) in named.take(MAX_NAMES) {
             if budget.spend(1) {

@@ -30,6 +30,8 @@ stored! {
         Module { file: Name, name: Name },
         /// Module lookup by import path.
         Import { file: Name, path: Name },
+        /// A single, unconditional package import binds this name in this file.
+        PackageAlias { file: Name, name: Name, path: Name },
         Type(Key),
         /// Field or enum value of a specific type.
         Member { of: Key, name: Name },
@@ -1493,6 +1495,33 @@ impl Project {
             Question::Import { file, path } => {
                 let (_, file) = self.file(*file)?;
                 Answer::Module(self.module(*file.targets.get(path)?, file.root))
+            }
+            Question::PackageAlias { file, name, path } => {
+                // Module(None) also covers ambiguous paths and colliding imports.
+                // An include may introduce another module name in the same scope.
+                let (number, file) = self.file(*file)?;
+                if file.root != number
+                    || !file.includes.is_empty()
+                    || !file.friends.is_empty()
+                    || *name == file.name()
+                    || *name == name_of("system")
+                    || !budget.spend(file.imports.len())
+                {
+                    return None;
+                }
+                let imports = file.facts.imports.iter().zip(&file.imports);
+                let mut named = imports.filter(|(import, _)| import.name == *name);
+                let (import, Found::Package) = named.next()? else {
+                    return None;
+                };
+                if import.is_maybe
+                    || named.next().is_some()
+                    || !budget.spend(import.path.len() / 16)
+                    || Name::of(&import.path) != *path
+                {
+                    return None;
+                }
+                Answer::Yes
             }
             Question::Type(key) => {
                 let (file, position) = self.by_key.get(key)?;

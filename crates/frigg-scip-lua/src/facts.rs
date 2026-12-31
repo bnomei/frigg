@@ -100,8 +100,6 @@ stored! {
         pub values: List,
         pub ty: TypeId,
         pub entity: EntityId,
-        /// A same-named field can expose this local to other files.
-        pub is_shared: bool,
         /// Includes writes of scalars such as `nil`, which `values` omits.
         pub is_reassigned: bool,
         /// A conditional initializer writes this local back to its source field.

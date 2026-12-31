@@ -153,6 +153,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub cut: Vec<At>,
     /// Parse-error cutoffs from [`cuts`].
     broken: Vec<(u32, u32)>,
+    /// Bare value spans keyed by the surviving `then` or assignment body.
+    pub legacy_calls: FxHashMap<usize, Vec<At>>,
     /// Symbol by declaration byte offset.
     pub idents: FxHashMap<u32, Id>,
     pub local_types: FxHashMap<u32, LocalType>,
@@ -204,6 +206,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             unclear: Vec::new(),
             cut: Vec::new(),
             broken: Vec::new(),
+            legacy_calls: FxHashMap::default(),
             idents: FxHashMap::default(),
             local_types: FxHashMap::default(),
             rigids: Vec::new(),
@@ -271,7 +274,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
             self.define(&package.name, SymbolKind::Package);
         }
         self.define_items(&facts.items, false);
-        self.broken = cuts(self.text, root, self.budget);
+        self.broken = cuts(self.text, root, self.budget, &mut self.legacy_calls);
         let mut steps = Vec::new();
         self.collect(root, [].into(), &mut steps);
         let mut imports = 0;
@@ -316,6 +319,28 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     self.place.besides = None;
                 }
                 Kind::WhereAlias => self.scoped(|reader| reader.where_alias(node)),
+                Kind::Error => {
+                    self.alone(node);
+                    if let Some((binding, values)) =
+                        crate::lower::lost_branch(self.text, node, self.budget)
+                    {
+                        // Only this binding is proven. Never install it at file
+                        // scope or consult another branch for the other names.
+                        let local = binding.map(|at| {
+                            let id = Id::Local(self.symbol());
+                            self.define_at(at, id, SymbolKind::Variable, None);
+                            (&self.text[crate::range(at)], id)
+                        });
+                        for at in values {
+                            let word = &self.text[crate::range(at)];
+                            let target = local.filter(|(name, _)| *name == word);
+                            self.say(
+                                at,
+                                target.map_or(Mention::Open, |(_, id)| Mention::Refer(id)),
+                            );
+                        }
+                    }
+                }
                 _ => self.alone(node),
             }
         }

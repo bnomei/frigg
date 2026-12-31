@@ -72,7 +72,7 @@ impl Engine<'_, '_> {
                         }
                     }
                     Some(None) => {
-                        self.mention(left, Mention::Outside);
+                        self.mention_external_module(left);
                         self.mention(right, Mention::Outside);
                     }
                     None => _ = self.value(node, UNKNOWN),

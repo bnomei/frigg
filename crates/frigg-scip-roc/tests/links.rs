@@ -777,6 +777,98 @@ inspect_binding = |val| val
 }
 
 #[test]
+fn legacy_then_arguments_use_their_own_when_branch() {
+    let code = r#"view =
+    when elem.op is
+        Insertion ->
+            diffLine = "+"
+            if colorize then
+                colorizeText GreenFg diffLine
+            else
+                diffLine
+        Deletion ->
+            diffLine = "-"
+            if colorize then
+                colorizeText RedFg diffLine
+            else
+                diffLine
+colorizeText = |_, line| line
+"#;
+    let run = resolve(&[("View.roc", code)]);
+    // The parser keeps the last word of the first call, but only the first
+    // word of the second. Neither error introduces a binding.
+    assert_eq!(
+        names(&run, "View.roc", 6..=8),
+        "6: View/colorizeText(). 4:12\n8: 4:12"
+    );
+    assert_eq!(
+        names(&run, "View.roc", 12..=14),
+        "12: View/colorizeText(). 10:12\n14: 10:12"
+    );
+
+    let missing = code.replace("diffLine = \"-\"", "otherLine = \"-\"");
+    let run = resolve(&[("View.roc", &missing)]);
+    assert_eq!(
+        names(&run, "View.roc", 12..=14),
+        "12: View/colorizeText(). ?diffLine\n14: ?diffLine"
+    );
+
+    // An error that could introduce a binding must still cut off the scope.
+    let broken = code.replace("RedFg diffLine", "RedFg err = diffLine");
+    let run = resolve(&[("View.roc", &broken)]);
+    assert_eq!(names(&run, "View.roc", 14..=14), "14: ?diffLine");
+}
+
+#[test]
+fn legacy_when_bindings_survive_a_disjunction_and_a_split_application() {
+    let code = r#"when prev is
+    Ok Match ->
+        when elem.op is
+            _ ->
+                prevRange = (latestSeqStart, idx - 1)
+                matchingRange = maybeTrimRange prevRange idx contextSize
+                rangesUpdated = List.concat ranges matchingRange
+                rangesUpdated
+    Ok Insertion | Ok Deletion ->
+        when elem.op is
+            Match ->
+                prevRange = (latestSeqStart, idx - 1)
+                rangesUpdated = List.append ranges prevRange
+                if flag then 1 else 2
+"#;
+    let run = resolve(&[("Ranges.roc", code)]);
+    assert!(names(&run, "Ranges.roc", 6..=6).contains(" 5:16"));
+    assert!(names(&run, "Ranges.roc", 7..=7).ends_with(" 6:16"));
+    assert!(names(&run, "Ranges.roc", 13..=13).ends_with(" 12:16"));
+
+    // Missing, repeated or misaligned bindings cannot borrow the other arm's local.
+    for changed in [
+        code.replace(
+            "Match ->\n                prevRange",
+            "Match ->\n                otherRange",
+        ),
+        code.replace("rangesUpdated = List.append", "prevRange = List.append"),
+        code.replace(
+            "    rangesUpdated = List.append",
+            "rangesUpdated = List.append",
+        ),
+    ] {
+        let run = resolve(&[("Ranges.roc", &changed)]);
+        assert!(names(&run, "Ranges.roc", 6..=6).contains(" 5:16"));
+        assert!(names(&run, "Ranges.roc", 13..=13).ends_with(" ?prevRange"));
+    }
+    for argument in ["item.prevRange", "\"prevRange\""] {
+        let changed = code.replace(
+            "append ranges prevRange",
+            &format!("append ranges {argument}"),
+        );
+        let run = resolve(&[("Ranges.roc", &changed)]);
+        let refs = names(&run, "Ranges.roc", 13..=13);
+        assert!(!refs.contains(" 12:16") && !refs.contains(" 5:16"));
+    }
+}
+
+#[test]
 fn a_legacy_conditional_binding_keeps_the_following_record_in_scope() {
     let run = resolve(&[
         ("main.roc", "package [Client] {}\n"),

@@ -119,6 +119,61 @@ pub fn has_compose_resource_import(source: &str, offset: usize, name: &str, scri
     imports_generated_class(source, offset, name, script, &lexer::lex(script), ".Res")
 }
 
+/// Only literal Android DSL settings in the module itself corroborate a binding import.
+/// Groovy also allows `namespace 'app.ui'` and `viewBinding true` without `=`.
+pub fn view_binding_namespace(script: &str) -> Option<&str> {
+    use lexer::Token;
+
+    // Kotlin tokenization doesn't recognize Groovy's multiline single-quoted strings.
+    if script.contains("'''") {
+        return None;
+    }
+    let tokens = lexer::lex(script);
+    let word = |i: usize| &script[tokens[i].start as usize..tokens[i].end as usize];
+    let starts = |i: usize| i == 0 || tokens[i].is_first || matches!(word(i - 1), "{" | ";");
+    let mut blocks = Vec::new();
+    let mut namespace = None;
+    let mut enabled = false;
+    for (i, token) in tokens.iter().enumerate() {
+        match (token.token, word(i)) {
+            (Token::Broken, _) => return None,
+            (Token::Sign, "{") => blocks.push(if i > 0 && starts(i - 1) {
+                word(i - 1)
+            } else {
+                ""
+            }),
+            (Token::Sign, "}") => {
+                blocks.pop()?;
+            }
+            (Token::Word, key @ ("namespace" | "viewBinding")) => {
+                let value = i + 1 + usize::from(word(i + 1) == "=");
+                let next = tokens.get(value + 1)?;
+                if !starts(i) || !(next.is_first || matches!(word(value + 1), ";" | "}")) {
+                    return None;
+                }
+                match (blocks.as_slice(), key) {
+                    (["android"], "namespace") if namespace.is_none() => {
+                        let quote = match tokens[value].token {
+                            Token::Text => '"',
+                            Token::Char => '\'',
+                            _ => return None,
+                        };
+                        namespace = Some(word(value).strip_prefix(quote)?.strip_suffix(quote)?);
+                    }
+                    (["android", "buildFeatures"], "viewBinding")
+                        if !enabled && word(value) == "true" =>
+                    {
+                        enabled = true;
+                    }
+                    _ => return None,
+                }
+            }
+            _ => {}
+        }
+    }
+    (enabled && blocks.is_empty()).then_some(namespace?)
+}
+
 fn imports_generated_class(
     source: &str,
     offset: usize,

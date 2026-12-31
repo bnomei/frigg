@@ -525,6 +525,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             .field("parameters")
             .into_iter()
             .flat_map(NodeExt::parts);
+        let mut unions = Vec::new();
         let mut bound = 0;
         for part in parameters.filter(|part| part.k() == Kind::Parameter) {
             let written = part.field("type").map(|ty| self.item_type(ty));
@@ -566,6 +567,14 @@ impl<'a, 'p> Engine<'a, 'p> {
                     } => Ty::Unknown,
                     ty => ty,
                 };
+                if matches!(ty, Ty::Or(_))
+                    && !routine.is_meta()
+                    && !part.has_error()
+                    && written.as_ref() == Some(&ty)
+                {
+                    unions.push(parameter.id);
+                    self.union_parameters.insert(parameter.id, ty.clone());
+                }
                 self.bind_parameter(parameter, ty);
             }
             bound += count;
@@ -596,6 +605,9 @@ impl<'a, 'p> Engine<'a, 'p> {
                 _ => self.awaited(node, routine.result.with(&[], self.budget())),
             };
             self.body(body, kind, result);
+        }
+        for id in unions {
+            self.union_parameters.remove(&id);
         }
         self.close_scope();
         self.placeholders.truncate(around);
@@ -854,7 +866,13 @@ impl<'a, 'p> Engine<'a, 'p> {
                         };
                         engine.branches = around.iter().copied().chain([own]).collect();
                         alternative += 1;
+                        let saved = node
+                            .field("condition")
+                            .and_then(|test| engine.narrow_parameter(test));
                         let ty = engine.value(part, expected);
+                        if let Some((id, union)) = saved {
+                            engine.union_parameters.insert(id, union);
+                        }
                         engine.branches = around.clone();
                         if found == Ty::Unknown && ty != Ty::Void {
                             found = ty;
@@ -1001,7 +1019,11 @@ impl<'a, 'p> Engine<'a, 'p> {
                     let mut paths = Vec::new();
                     let lower = Lower::new(text, self.budget());
                     lower.paths(left, before, &mut |path, _, _| paths.push(path.to_owned()));
-                    if let [path] = paths.as_slice() {
+                    if let [path] = paths.as_slice()
+                        && (node.has_error()
+                            || right.k() != Kind::Identifier
+                            || !self.bind_package_alias(right, path))
+                    {
                         self.module_name(right, path);
                     }
                     return;
@@ -1095,7 +1117,8 @@ impl<'a, 'p> Engine<'a, 'p> {
                 Some(Some(module)) if !module.is_library => {
                     self.mention(part, Mention::Refer(Id::Key(module.key)));
                 }
-                Some(_) => self.mention(part, Mention::Outside),
+                Some(Some(_)) => self.mention(part, Mention::Outside),
+                Some(None) => self.mention_external_module(part),
                 None => {
                     let found = self.candidates(name, false);
                     self.mention_any(part, &found);

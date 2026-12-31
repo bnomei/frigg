@@ -41,6 +41,21 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     }
 
     fn read_expression(&mut self, node: Node<'t>, ty: &Ty) {
+        if matches!(node.k(), Kind::Then | Kind::Body)
+            && let Some(values) = self.legacy_calls.remove(&node.id())
+        {
+            // Resolve in the current arm, but don't give the result type of
+            // the application to the one word the parser kept as its body.
+            for at in values {
+                let name = Name::of(self.text.get(crate::range(at)).unwrap_or(""));
+                let before = self.said.len();
+                self.single_value(name, at);
+                if self.said.len() == before {
+                    self.say(at, Mention::Open);
+                }
+            }
+            return;
+        }
         match node.k() {
             Kind::Body | Kind::Parenthesized | Kind::Then | Kind::Else | Kind::Guard => {
                 self.inner(node, ty);
@@ -295,7 +310,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let mut path = self.path(node);
         let (name, at) = path.pop()?;
         if path.is_empty() {
-            return self.single_value(name, at, node);
+            return self.single_value(name, at);
         }
         let before = self.said.len();
         let (named, answer) = self.type_before(&path, name);
@@ -394,7 +409,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    fn single_value(&mut self, name: Name, at: At, node: Node<'t>) -> Option<Ty> {
+    fn single_value(&mut self, name: Name, at: At) -> Option<Ty> {
         let local = self.place.names.get(&name).and_then(|all| all.last());
         let before = self.broken_before(at);
         let Some(local) = local.cloned() else {
@@ -409,7 +424,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
             return None;
         };
         // `$` variables cannot cross function boundaries.
-        if node.text(self.text).starts_with('$')
+        if self.text.as_bytes().get(at.0 as usize) == Some(&b'$')
             && local.functions != self.place.returns.len() as u32
         {
             self.say(at, Mention::Open);
@@ -902,7 +917,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
                 },
                 // `{ name }` takes the value with this name.
                 (None, Some(name)) if field.parts().count() == 1 => {
-                    let found = self.single_value(self.name(name), at(name), name);
+                    let found = self.single_value(self.name(name), at(name));
                     self.unify(&ty, &found.unwrap_or(Ty::Unknown));
                 }
                 _ => {}
@@ -952,7 +967,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
     /// In `{ name }`, one token denotes both a value and a record field.
     fn record_of_one(&mut self, name: Node<'t>, ty: &Ty) {
         let (word, place) = (self.name(name), at(name));
-        let found = self.single_value(word, place, name);
+        let found = self.single_value(word, place);
         let what = Use::Record {
             fields: vec![(word, found.unwrap_or(Ty::Unknown), self.site(place))],
             is_whole: true,
@@ -1022,7 +1037,7 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         let word = self.name(name);
         // `$name = value` reassigns an existing variable.
         if node.k() == Kind::Value && name.text(self.text).starts_with('$') {
-            let ty = self.single_value(word, at(name), name);
+            let ty = self.single_value(word, at(name));
             let ty = ty.unwrap_or(Ty::Unknown);
             if let Some(body) = body {
                 self.expression(body, &ty);

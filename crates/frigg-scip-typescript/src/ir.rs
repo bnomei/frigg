@@ -240,9 +240,9 @@ pub(crate) mod flags {
     pub(crate) const RETURNED: u32 = 1 << 25;
     /// A const arrow or receiver-independent function declaration in a returned property.
     pub(crate) const RETURNED_FUNCTION: u32 = 1 << 26;
-    /// Local `const` or `let` binding initialized by a direct call, including patterns.
-    /// Consumers must also rule out reassignment.
-    pub(crate) const CALL_RESULT: u32 = 1 << 27;
+    /// Local untyped `const` or `let` initialized directly by a call (including
+    /// patterns) or a bare name. Consumers must also rule out reassignment.
+    pub(crate) const DIRECT_INIT: u32 = 1 << 27;
     /// A returned binding wrapping an arrow. The wrapper still needs resolution.
     pub(crate) const RETURNED_WRAPPER: u32 = 1 << 28;
     /// A returned binding picked directly from another call, without a default.
@@ -782,6 +782,8 @@ pub(crate) struct Module<'a> {
 pub(crate) struct FileIr<'a> {
     pub modules: Vec<Module<'a>>,
     pub mentions: Vec<Mentioned>,
+    /// Standalone `x = await make()` statements in the main module: unit, target, RHS.
+    pub awaited_assignments: Vec<(u32, u32, u32)>,
     /// Externally visible names, including property names.
     pub declared: Vec<Name>,
     /// Names that omitted code could declare.

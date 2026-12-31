@@ -2,12 +2,13 @@
 
 use frigg_scip::{Budget, Name};
 use frigg_syntax::{Node, Tree};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
     Annotation, Facts, FieldCode, Header, HeaderKind, Ident, Import, Item, Mark, Package,
     Requirement, Rest, Root, TagCode, TypeCode, TypeItem, TypeKind, Value, WhereCode, WhereItem,
 };
+use crate::read::At;
 use crate::syntax::{Kind, NodeExt, parse, words};
 
 /// Returns `None` if parsing fails or extraction exhausts the work budget.
@@ -927,10 +928,193 @@ pub(crate) fn declarations<'t>(
     })
 }
 
+/// In `if flag then f Tag x else ...`, the grammar can keep either `f` or `x`
+/// as the entire `then`, leaving the other words in a single sibling error.
+/// Reparse the complete arm as a sequence of expressions. Only bare names and
+/// tags can be recovered this way: no declarations, nested scopes or selectors.
+fn then_call(text: &str, error: Node<'_>, budget: &Budget) -> Option<(usize, Vec<At>)> {
+    let node = error.parent().filter(|node| node.k() == Kind::If)?;
+    let mut parts = node.children();
+    let guard = parts.nth(1)?;
+    let keyword = parts.next()?;
+    let (first, last) = (parts.next()?, parts.next()?);
+    let otherwise = parts.next()?;
+    let then = match (first.k(), last.k()) {
+        (Kind::Then, Kind::Error) => first,
+        (Kind::Error, Kind::Then) => last,
+        _ => return None,
+    };
+    if guard.field_name() != Some("guard")
+        || guard.has_error()
+        || keyword.k() != Kind::Token
+        || keyword.text(text) != "then"
+        || then.has_error()
+        || otherwise.k() != Kind::Else
+        || otherwise.has_error()
+        || parts.next().is_some()
+        || first.start_position().row != last.end_position().row
+    {
+        return None;
+    }
+    let start = first.start_byte();
+    let arm = text.get(start..last.end_byte())?;
+    if !budget.spend(1 + arm.len()) {
+        return None;
+    }
+    let tree = parse(arm)?;
+    let root = tree.root_node();
+    if root.has_error() || root.k() != Kind::File {
+        return None;
+    }
+    let mut values = Vec::new();
+    let mut end = 0;
+    for body in root.children() {
+        if body.k() != Kind::Body || (end != 0 && body.start_byte() == end) {
+            return None;
+        }
+        end = body.end_byte();
+        let value = body.parts().next()?;
+        match value.k() {
+            Kind::Variable if value.part(Kind::Identifier)?.byte_range() == value.byte_range() => {
+                let from = start + value.start_byte();
+                let to = start + value.end_byte();
+                values.push((from as u32, to as u32));
+            }
+            Kind::TagValue if !values.is_empty() => {}
+            _ => return None,
+        }
+    }
+    // Require a callee and at least one value argument.
+    (values.len() >= 2).then_some((then.id(), values))
+}
+
+/// The file grammar reads `result = List.append xs x` as a declaration
+/// followed by expressions. Accept only a complete, single-line assignment
+/// with a variable callee and bare arguments, never `obj.x` or a nested scope.
+fn binding_call(text: &str, start: usize, end: usize, budget: &Budget) -> Option<Vec<At>> {
+    let line = text.get(start..end)?;
+    let rest = text.get(end..)?.trim_start_matches([' ', '\t', '\r']);
+    if !budget.spend(1 + line.len())
+        || line.contains('\n')
+        || !(rest.is_empty() || rest.starts_with('\n'))
+    {
+        return None;
+    }
+    let tree = parse(line)?;
+    let root = tree.root_node();
+    if root.has_error() || root.k() != Kind::File {
+        return None;
+    }
+    let mut parts = root.children();
+    let binding = parts.next()?;
+    if binding.k() != Kind::Value || single_name(binding)?.text(line).starts_with('$') {
+        return None;
+    }
+    let caller = binding.field("body")?.part(Kind::Variable)?;
+    let span = |node: Node<'_>| {
+        (
+            (start + node.start_byte()) as u32,
+            (start + node.end_byte()) as u32,
+        )
+    };
+    let mut values = Vec::new();
+    let mut previous = caller.end_byte();
+    for part in parts {
+        let arg = part.part(Kind::Variable)?;
+        if part.k() != Kind::Body
+            || arg.start_byte() <= previous
+            || arg.part(Kind::Identifier)?.byte_range() != arg.byte_range()
+        {
+            return None;
+        }
+        values.push(span(arg));
+        previous = arg.end_byte();
+    }
+    if values.is_empty() {
+        return None;
+    }
+    // A module-qualified callee is not a lexical reference to its last segment.
+    if caller.part(Kind::Identifier)?.byte_range() == caller.byte_range() {
+        values.push(span(caller));
+    }
+    Some(values)
+}
+
+/// A legacy `Tag A | Tag B ->` can swallow the following `when` into a
+/// file-level error. Reparse two overlapping slices at the last `=`: the
+/// `when` must end in a block returning the next binding's name, and the
+/// assignment starting at that name must independently parse as a call.
+pub(crate) fn lost_branch(
+    text: &str,
+    error: Node<'_>,
+    budget: &Budget,
+) -> Option<(Option<At>, Vec<At>)> {
+    if error.parent()?.k() != Kind::File
+        || error.children().next()?.text(text) != "|"
+        || !budget.spend(1 + error.byte_range().len())
+    {
+        return None;
+    }
+    let mut parts = error.part(Kind::Error)?.children();
+    let arrow = parts.find(|part| part.k() == Kind::Token && part.text(text) == "->")?;
+    let when = parts.next()?;
+    if arrow.start_position().row != error.start_position().row
+        || when.k() != Kind::NamePattern
+        || when.text(text) != "when"
+        || when.start_position().row <= arrow.start_position().row
+    {
+        return None;
+    }
+    let equal = parts
+        .filter(|part| part.k() == Kind::Token && part.text(text) == "=")
+        .last()?;
+    let start = when.start_byte();
+    let prefix = text.get(start..equal.start_byte())?;
+    let tree = parse(prefix)?;
+    let root = tree.root_node();
+    if root.has_error() || root.children().count() != 1 {
+        return None;
+    }
+    let matched = root.part(Kind::Body)?.part(Kind::Match)?;
+    let branch = matched.part(Kind::MatchBranch)?;
+    let block = branch.field("expr")?;
+    let mut statements = block.children();
+    let first = statements.next()?;
+    let next = statements.next()?;
+    if block.k() != Kind::Block
+        || first.k() != Kind::Value
+        || next.k() != Kind::Variable
+        || next.part(Kind::Identifier)?.byte_range() != next.byte_range()
+        || statements.next().is_some()
+        || next.end_byte() != matched.end_byte()
+    {
+        return None;
+    }
+    let name = single_name(first)?;
+    let values = binding_call(text, start + next.start_byte(), error.end_byte(), budget)?;
+    let local = !is_lambda(first)
+        && !name.text(prefix).starts_with('$')
+        && name.text(prefix) != next.text(prefix)
+        && branch.start_position().row > 0
+        && branch.start_position().column > when.start_position().column
+        && name.start_position().column > branch.start_position().column
+        && name.start_position().column == next.start_position().column;
+    let at = (
+        (start + name.start_byte()) as u32,
+        (start + name.end_byte()) as u32,
+    );
+    Some((local.then_some(at), values))
+}
+
 /// A missing delimiter can merge unrelated scopes into one statement. After a parse
 /// error, earlier declarations are unreliable until that statement ends. Each pair
 /// records a byte offset and the active cutoff there (zero for no cutoff).
-pub(crate) fn cuts(text: &str, root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
+pub(crate) fn cuts(
+    text: &str,
+    root: Node<'_>,
+    budget: &Budget,
+    calls: &mut FxHashMap<usize, Vec<At>>,
+) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     if !root.has_error() {
         return found;
@@ -956,6 +1140,24 @@ pub(crate) fn cuts(text: &str, root: Node<'_>, budget: &Budget) -> Vec<(u32, u32
         if node.is_error()
             && let Some((_, before)) = around.last_mut()
         {
+            if let Some((then, values)) = then_call(text, node, budget) {
+                calls.insert(then, values);
+                continue;
+            }
+            if let Some(binding) = node.parent().filter(|part| part.k() == Kind::Value)
+                && let Some(block) = binding.parent().filter(|part| part.k() == Kind::Block)
+                && let Some(branch) = block.parent().filter(|part| part.k() == Kind::MatchBranch)
+                && let Some(matched) = branch.parent()
+                && matched
+                    .part(Kind::MatchWord)
+                    .is_some_and(|word| word.text(text) == "when")
+                && let Some(body) = binding.field("body")
+                && let Some(values) =
+                    binding_call(text, binding.start_byte(), binding.end_byte(), budget)
+            {
+                calls.insert(body.id(), values);
+                continue;
+            }
             // The grammar recovers `@` (sometimes with leading indentation)
             // separately in legacy `@Wrapper`. Keep the enclosing scope only
             // for a lone marker adjacent to an unqualified constructor name.

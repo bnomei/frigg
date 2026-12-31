@@ -1087,7 +1087,10 @@ impl FriggMcpServer {
                     if file.ends_with(".gradle.kts") {
                         line.contains("libs.")
                     } else {
-                        line.contains("BuildConfig.") || line.contains("Res.")
+                        line.contains("BuildConfig.")
+                            || line.contains("Res.")
+                            || line.contains("binding")
+                            || selection.symbol_query.ends_with("Binding")
                     }
                 })
                 && let Some(input) = Self::gradle_accessor_source(
@@ -1130,6 +1133,39 @@ impl FriggMcpServer {
                             regex::escape(&src)
                         ),
                     ),
+                    GradleInput::ViewBinding {
+                        layout,
+                        id: Some(id),
+                    } => (
+                        "search-view-binding-id",
+                        format!(
+                            "Android View Binding may generate `{name}` from `{id}` in `{layout}`. The XML is not a Kotlin definition."
+                        ),
+                        "inspect the view ID in this module's layout",
+                        id,
+                        format!("^{}$", regex::escape(&layout)),
+                    ),
+                    GradleInput::ViewBinding { layout, id: None } => {
+                        *recovery = RecoveryFields::unresolved_name(name);
+                        recovery.message = Some(format!(
+                            "Android View Binding may generate `{name}` from `{layout}`. The XML is not a Kotlin definition."
+                        ));
+                        recovery.correction_hint =
+                            Some("Inspect the source layout with `list_files`.".into());
+                        recovery.related_tools = vec!["list_files".into()];
+                        recovery.set_next_actions([canonical_next_action(
+                            "list-view-binding-layout",
+                            NextActionRole::Inspect,
+                            0,
+                            NextActionTarget::ListFiles(ListFilesParams {
+                                repository_id: Some(corpus.repository_id.clone()),
+                                path_regex: Some(format!("^{}$", regex::escape(&layout))),
+                                ..Default::default()
+                            }),
+                            "locate the input layout for this generated binding class",
+                        )]);
+                        return;
+                    }
                 };
                 *recovery = RecoveryFields::unresolved_name(&selection.symbol_query);
                 recovery.message = Some(message);

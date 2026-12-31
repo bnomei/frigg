@@ -155,6 +155,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub ids: FxHashMap<usize, Id>,
     generics: Vec<Name>,
     scopes: FxHashMap<Name, Vec<Entry<'p>>>,
+    /// Explicit package aliases are module qualifiers, not values or overloads.
+    package_aliases: FxHashMap<Name, Id>,
     /// Includes names from closed scopes and possible macro-generated bindings.
     pub words: FxHashSet<Name>,
     /// Names to unbind when each scope closes.
@@ -168,6 +170,8 @@ pub(crate) struct Engine<'a, 'p> {
     pub locals: u32,
     /// Type refinements not present in the project index.
     inferred: FxHashMap<Id, Ty>,
+    /// Explicit union parameters in scope, temporarily narrowed by a positive `when`.
+    pub union_parameters: FxHashMap<Id, Ty>,
     pub branches: Rc<[Branch]>,
     pub frames: Vec<Frame>,
     pub mentions: Vec<(u32, u32, Mention)>,
@@ -247,6 +251,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             ids: FxHashMap::default(),
             generics: Vec::new(),
             scopes: FxHashMap::default(),
+            package_aliases: FxHashMap::default(),
             words: FxHashSet::default(),
             opened: vec![Vec::new()],
             own: None,
@@ -258,6 +263,7 @@ impl<'a, 'p> Engine<'a, 'p> {
             fixed_locals: FxHashMap::default(),
             read_items: FxHashSet::default(),
             inferred: FxHashMap::default(),
+            union_parameters: FxHashMap::default(),
             branches: Rc::default(),
             frames: Vec::new(),
             mentions: Vec::new(),
@@ -632,6 +638,41 @@ impl<'a, 'p> Engine<'a, 'p> {
         found
     }
 
+    pub(crate) fn bind_package_alias(&mut self, node: Node<'_>, path: &str) -> bool {
+        if self.is_silent || self.opened.len() != 1 || !self.branches.is_empty() {
+            return false;
+        }
+        let name = self.name_in(node);
+        let question = Question::PackageAlias {
+            file: self.path,
+            name,
+            path: Name::of(path),
+        };
+        if !matches!(self.ask(question), Some(Answer::Yes)) {
+            return false;
+        }
+        let id = self.new_local();
+        self.define(node, id, SymbolKind::Namespace, &Ty::Unknown);
+        self.package_aliases.insert(name, id);
+        true
+    }
+
+    /// Only the qualifier can be local; the path and its members stay outside.
+    pub(crate) fn mention_external_module(&mut self, node: Node<'_>) {
+        let name = self.name_in(node);
+        let mention = match self.package_aliases.get(&name) {
+            Some(&id)
+                if self.macros == 0
+                    && self.again != Again::Dotted
+                    && self.scopes.get(&name).is_none_or(Vec::is_empty) =>
+            {
+                Mention::Refer(id)
+            }
+            _ => Mention::Outside,
+        };
+        self.mention(node, mention);
+    }
+
     /// `Some(None)` distinguishes an external module from a missing binding.
     pub(crate) fn module(&self, name: Name) -> Option<Option<ModuleAnswer>> {
         match self.ask(Question::Module {
@@ -687,6 +728,7 @@ impl<'a, 'p> Engine<'a, 'p> {
         };
         let ty = match ty {
             Ty::Unknown => self.inferred.get(&decl.id).unwrap_or(ty),
+            Ty::Or(_) => self.union_parameters.get(&decl.id).unwrap_or(ty),
             ty => ty,
         };
         match is_var {

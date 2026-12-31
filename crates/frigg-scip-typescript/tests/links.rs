@@ -470,6 +470,106 @@ fn overwriting_an_assigned_function_invalidates_imported_callers() {
 }
 
 #[test]
+fn calls_through_a_local_alias_keep_both_the_binding_and_the_imported_function() {
+    let path = "link.ts";
+    let mut files = texts(&[
+        (
+            "renderer.ts",
+            "export function relative() { return '.'; }\n",
+        ),
+        (
+            path,
+            "\
+import { relative } from './renderer';
+interface Path { relative(): string }
+declare const path: Path;
+export function link() {
+  let relativePath = relative;
+  void relativePath;
+  {
+    `${relativePath()} ${relativePath()}`;
+    let relative = path.relative();
+    relative += '/';
+  }
+}
+",
+        ),
+    ]);
+    let first = check::run(&TypeScript, &files, None);
+    assert_eq!(first.summary.unfinished, 0);
+    let local = BTreeSet::from(["local 0".into()]);
+    assert_eq!(said(&first, path, 4, 6), local);
+    assert_eq!(
+        said(&first, path, 4, 21),
+        BTreeSet::from(["relative().".into()])
+    );
+    assert_eq!(said(&first, path, 5, 7), local);
+    for column in [7, 25] {
+        assert_eq!(
+            said(&first, path, 7, column),
+            BTreeSet::from(["local 0".into(), "relative().".into()])
+        );
+    }
+    assert_eq!(
+        said(&first, path, 8, 24),
+        BTreeSet::from(["Path#relative().".into()])
+    );
+    assert_eq!(said(&first, path, 9, 4), BTreeSet::from(["local 1".into()]));
+
+    files
+        .get_mut("renderer.ts")
+        .expect("renderer")
+        .push_str("relative = () => '/';\n");
+    let changed = check::run(&TypeScript, &files, Some(&first));
+    assert_eq!(changed.summary.unfinished, 0);
+    for column in [7, 25] {
+        assert_eq!(said(&changed, path, 7, column), local);
+    }
+}
+
+#[test]
+fn alias_calls_do_not_follow_writes_shadowed_names_or_matching_signatures() {
+    links(&[
+        (
+            "renderer.ts",
+            "export function relative() { return '.'; }\n",
+        ),
+        (
+            "use.ts",
+            "\
+import { relative, relative as render } from './renderer';
+export function run() {
+  const alias = render;
+  alias(); // alias = local 0 & relative().
+  {
+    const alias = () => '/';
+    alias(); // alias = local 1
+  }
+  let changed = relative;
+  changed = () => '/';
+  changed(); // changed = local 2
+  function reset() { captured = () => '/'; }
+  let captured = relative;
+  reset();
+  captured(); // captured = local 4
+  const choice = Math.random() ? relative : alias;
+  choice(); // choice = local 5
+}
+export function shadow(relative: typeof render) {
+  let copy = relative;
+  copy(); // copy = local 7
+}
+export function dynamic() {
+  let indirect = relative;
+  eval('indirect = other');
+  indirect(); // indirect = local 8
+}
+",
+        ),
+    ]);
+}
+
+#[test]
 fn conditions_say_which_type_is_left() {
     links(&[(
         "a.ts",
@@ -672,6 +772,117 @@ either[0] = it => it.of; // of = ?
 Object.values({ a: {} as Text, b: {} as Digits }).map(it => it.of); // of = Text#of. & Digits#of.
 ",
     )]);
+}
+
+#[test]
+fn awaited_setup_calls_follow_only_the_assigned_literal_and_stable_callbacks() {
+    links(&[(
+        "setup.ts",
+        "\
+export async function make() {
+  async function draw() {}
+  return { render: draw, async close() {} };
+}
+type Server = Awaited<ReturnType<typeof make>>;
+let server: Server;
+async function setup() { server = await make(); }
+function run() {
+  const read = server.render; // render = make().render.
+  server.render(); // render = make().render. & make().draw().
+  server.close(); // close = make().close().
+}
+function shadow(server: Server) {
+  server.render(); // render = make().render. & ?
+}
+interface Other { render(): void }
+let other: Other;
+async function reset() { other = await make(); }
+other.render(); // render = Other#render().
+export async function unstable() {
+  async function render() {}
+  return { render, close() { this.render = async () => {}; } };
+}
+let unsafe: Awaited<ReturnType<typeof unstable>>;
+async function init() { unsafe = await unstable(); }
+unsafe.close();
+unsafe.render(); // render = unstable().render. & ?
+export async function thenable() {
+  function render() {}
+  return { render, then() {} };
+}
+let chained: Awaited<ReturnType<typeof thenable>>;
+async function start() { chained = await thenable(); }
+chained.render(); // render = thenable().render. & ?
+",
+    )]);
+}
+
+#[test]
+fn private_awaited_factory_recovers_only_its_calls_when_a_sibling_may_mutate_this() {
+    let path = "ui.spec.ts";
+    let source = "\
+import { test } from 'runner';
+let server: Awaited<ReturnType<typeof createServer>>;
+test.beforeAll(async () => { server = await createServer(); });
+test.afterAll(async () => { await server.close(); });
+test('one', async () => { await server.render(); });
+test('two', async () => { await server.render(); });
+const read = server.render;
+function shadow(server: Awaited<ReturnType<typeof createServer>>) { server.render(); }
+async function createServer() {
+  async function render() { visit(server.url); }
+  const listener = await listen();
+  return { render, url: listener.url, close: listener.close };
+}
+";
+    let files = texts(&[(path, source)]);
+    let run = check::run(&TypeScript, &files, None);
+    assert_eq!(run.summary.unfinished, 0);
+    let doc = &run.documents[path];
+    let target = doc
+        .symbols
+        .iter()
+        .find(|s| s.ends_with("/createServer().render()."))
+        .expect("private callback key");
+    let marker = frigg_scip::open_candidate_symbol(TypeScript::NAME, target);
+    let property = doc
+        .occurrences
+        .iter()
+        .find(|o| o.is_definition && o.place.start_line == 11 && o.place.start_column == 11)
+        .expect("shorthand property");
+    let property = &doc.symbols[property.symbol as usize];
+    assert_ne!(property, target);
+    let hints = doc
+        .occurrences
+        .iter()
+        .filter(|o| doc.symbols[o.symbol as usize] == marker)
+        .map(|o| (o.place.start_line, o.place.start_column, o.place.end_column));
+    assert_eq!(hints.collect::<Vec<_>>(), [(4, 39, 39), (5, 39, 39)]);
+    for line in [4, 5] {
+        assert_eq!(
+            said(&run, path, line, 39),
+            BTreeSet::from([property.clone(), "?".into()])
+        );
+    }
+    assert_eq!(said(&run, path, 6, 20), BTreeSet::from([property.clone()]));
+
+    for change in [
+        "server.render = async () => {};",
+        "async function reset() { server = await createServer(); }",
+        "const alias = server;",
+        "export { server };",
+        "eval('server = other');",
+    ] {
+        let changed = texts(&[(path, &format!("{source}{change}\n"))]);
+        let edited = check::run(&TypeScript, &changed, Some(&run));
+        assert_eq!(edited.summary.unfinished, 0);
+        let doc = &edited.documents[path];
+        assert!(!doc.symbols.contains(&marker), "{change}");
+        // Exporting the receiver can promote the property from local to a project key.
+        let mut expected = said(&edited, path, 6, 20);
+        expected.insert("?".into());
+        assert_eq!(said(&edited, path, 4, 39), expected, "{change}");
+    }
 }
 
 #[test]

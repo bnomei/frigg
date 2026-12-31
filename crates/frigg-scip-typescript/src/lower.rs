@@ -40,6 +40,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         functions: FxHashMap::default(),
         given: Vec::new(),
         function_assignments: Vec::new(),
+        awaited_assignments: Vec::new(),
         module_writes: FxHashSet::default(),
         constants: FxHashMap::default(),
         module: 0,
@@ -130,18 +131,20 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
             }
         }
     }
-    if is_module
-        && !lowerer.function_assignments.is_empty()
-        && lowerer.gaps.places.is_empty()
-        && lowerer.left_out.is_empty()
-    {
-        lowerer.function_properties();
+    if is_module && lowerer.gaps.places.is_empty() && lowerer.left_out.is_empty() {
+        if !lowerer.function_assignments.is_empty() {
+            lowerer.function_properties();
+        }
+    } else {
+        // A script global or omitted code can supply another assignment.
+        lowerer.awaited_assignments.clear();
     }
     let mut mentions = lowerer.mentions;
     mentions.sort_by_key(|mention| mention.span);
     Some(FileIr {
         modules: lowerer.modules,
         mentions,
+        awaited_assignments: lowerer.awaited_assignments,
         declared,
         lost,
     })
@@ -327,6 +330,7 @@ struct Lowerer<'a> {
     given: Vec<(Name, Name)>,
     /// Receiver mention, owner and property of a standalone `f.key = function ...`.
     function_assignments: Vec<(usize, Name, Name)>,
+    awaited_assignments: Vec<(u32, u32, u32)>,
     module_writes: FxHashSet<Name>,
     /// Name mask per constant initializer, used for aliased conditions.
     constants: FxHashMap<Name, u64>,
@@ -666,7 +670,7 @@ impl<'a> Lowerer<'a> {
             };
             match what {
                 Pending::Expr(number) => {
-                    if self.unit.decls[local as usize].has(flags::CALL_RESULT) {
+                    if self.unit.decls[local as usize].has(flags::DIRECT_INIT) {
                         *uses.entry(local).or_default() += 1;
                     }
                     if let Expr::Name { binding, .. } = &mut self.unit.exprs[number as usize] {
@@ -701,7 +705,7 @@ impl<'a> Lowerer<'a> {
                 if binding.local == NONE {
                     self.module_writes.insert(binding.name);
                 } else if let decl = &mut self.unit.decls[binding.local as usize]
-                    && (decl.kind == DeclKind::Function || decl.has(flags::CALL_RESULT))
+                    && (decl.kind == DeclKind::Function || decl.has(flags::DIRECT_INIT))
                 {
                     decl.flags |= flags::REASSIGNED;
                 }
@@ -740,7 +744,7 @@ impl<'a> Lowerer<'a> {
                         && value.first == NONE
                         && value.next == NONE))
             {
-                let (candidate, flag) = if value.has(flags::CALL_RESULT)
+                let (candidate, flag) = if value.has(flags::DIRECT_INIT)
                     && let Expr::Call {
                         callee, arguments, ..
                     } = &self.unit.exprs[value.value as usize]
@@ -757,7 +761,7 @@ impl<'a> Lowerer<'a> {
                         if self.unit.decls[function as usize].has(flags::ARROW))
                 {
                     self.decl(local).flags |= flag;
-                } else if value.has(flags::CALL_RESULT)
+                } else if value.has(flags::DIRECT_INIT)
                     && let Expr::Picked {
                         source,
                         default: NONE,
@@ -2156,9 +2160,12 @@ impl<'a> Lowerer<'a> {
             if self.walk.is_local
                 && matches!(kind, "const" | "let")
                 && ty.is_none()
-                && value.is_some_and(|value| self.k(value) == Kind::Call)
+                && value.is_some_and(|value| {
+                    self.k(value) == Kind::Call
+                        || self.k(value) == Kind::Identifier && self.k(name) == Kind::Identifier
+                })
             {
-                flags |= flags::CALL_RESULT;
+                flags |= flags::DIRECT_INIT;
             }
             if self.k(name) != Kind::Identifier {
                 let ty = ty.map_or(NONE, |ty| self.annotation(ty));
@@ -3090,7 +3097,7 @@ impl<'a> Lowerer<'a> {
                 if let Some(inner) = inner {
                     let target = match target {
                         Target::Declare(flags, scope) if self.k(key) == Kind::ComputedName => {
-                            Target::Declare(flags & !flags::CALL_RESULT, scope)
+                            Target::Declare(flags & !flags::DIRECT_INIT, scope)
                         }
                         _ => target,
                     };
@@ -3968,6 +3975,22 @@ impl<'a> Lowerer<'a> {
                         let target = self.expr(left, NONE);
                         let context = self.add_context(Context::Target(target));
                         let value = right.map_or(NONE, |right| self.expr(right, context));
+                        // A nested assignment can leak either the promise or its result.
+                        if self.module == 0
+                            && self.k(left) == Kind::Identifier
+                            && let Some(rhs) = right
+                            && self.k(rhs) == Kind::Await
+                            && self
+                                .parts(rhs)
+                                .next()
+                                .is_some_and(|call| self.k(call) == Kind::Call)
+                            && node
+                                .parent()
+                                .is_some_and(|p| self.k(p) == Kind::ExpressionStatement)
+                        {
+                            self.awaited_assignments
+                                .push((self.unit_number(), target, value));
+                        }
                         if self.module == 0
                             && self.direct_function(right, value)
                             && self.k(left) == Kind::Member

@@ -109,6 +109,69 @@ fn imports_lead_to_their_modules() {
 }
 
 #[test]
+fn only_the_explicit_package_alias_is_local() {
+    let code = "\
+import zippy/tarballs as zippy_tarballs
+import zippy/ziparchives as zippy_zips
+type Box = object
+  extractAll: int
+proc extractAll() = discard
+proc unpack() =
+  zippy_zips.extractAll()
+  zippy_tarballs.extractAll()
+  block:
+    let zippyZips = Box()
+    discard zippy_zips.extractAll
+  zippyZips.extractAll()
+var archive: zippy_zips.Archive
+export zippy_tarballs
+";
+    let collisions = "\
+import zippy/ziparchives as unpack
+import zippy/tarballs as un_pack
+unpack.extractAll()
+when defined(feature):
+  import zippy/ziparchives as optional
+optional.extractAll()
+";
+    let mut files = texts(&[("app.nim", code), ("other.nim", collisions)]);
+    let before = run(&Nim, &files, None);
+    assert_eq!(before.summary.unfinished, 0);
+    assert_eq!(
+        names(&before, "app.nim", ..).replace("app.nim/", ""),
+        "\
+7: 2:28
+8: 1:25
+10: Box#
+11: 10:8 Box#extractAll.
+12: 2:28
+13: 2:28
+14: 1:25"
+    );
+    assert_eq!(names(&before, "other.nim", ..), "");
+    let doc = &before.documents["app.nim"];
+    for (line, column) in [(1, 7), (1, 13), (2, 7), (2, 13), (7, 13), (8, 17)] {
+        assert!(doc.occurrences.iter().any(|occ| {
+            occ.place.start_line + 1 == line
+                && occ.place.start_column == column
+                && doc.symbols[occ.symbol as usize].starts_with(OUTSIDE_PREFIX)
+        }));
+    }
+
+    // Once the module is in the repository, the alias leads to that file instead.
+    files.insert(
+        "zippy/ziparchives.nim".into(),
+        "type Archive* = object\nproc extractAll*() = discard\n".into(),
+    );
+    let after = run(&Nim, &files, Some(&before));
+    assert_eq!(after.summary.unfinished, 0);
+    assert_eq!(
+        names(&after, "app.nim", 2..=7).replace("zippy/ziparchives.nim/", "z/"),
+        "2: z/ z/\n7: z/ z/extractAll()."
+    );
+}
+
+#[test]
 fn a_concept_can_use_a_private_type_predicate_without_exporting_it() {
     let rules = "\
 type Sample = object
@@ -745,6 +808,96 @@ proc useIt() =
 ";
     let run = resolve(&[("app.nim", code)]);
     assert!(names(&run, "app.nim", 13..=13).ends_with(" ?value"));
+}
+
+#[test]
+fn when_is_narrows_only_the_tested_union_parameter_in_each_arm() {
+    let code = "\
+import pkg/analytics
+type Event = object
+  category, action, label, value: int
+type Timing = object
+  category, name, time, label: int
+proc report(obj: Event | Timing | ref Exception, other: Event | Timing)
+proc report(obj: Event | Timing | ref Exception, other: Event | Timing) =
+  try:
+    when obj is Event:
+      discard ($obj.category, obj.action, obj.label, obj.value)
+      discard other.label
+      block:
+        let o_bj = Timing()
+        discard obj.category
+      when other is Timing:
+        discard (obj.label, other.label)
+      discard other.label
+    elif obj is Timing:
+      discard ($obj.category, obj.name, obj.time, obj.label)
+    else:
+      discard obj.category
+  except:
+    discard obj.label
+  discard obj.category
+";
+    let run = resolve(&[("app.nim", code)]);
+    assert_eq!(
+        names(&run, "app.nim", 9..).replace("app.nim/", ""),
+        "\
+9: report().(obj) Event#
+10: report().(obj) Event#category. report().(obj) Event#action. report().(obj) Event#label. report().(obj) Event#value.
+11: report().(other) ?label
+13: Timing#
+14: 13:12 Timing#category.
+15: report().(other) Timing#
+16: report().(obj) Event#label. report().(other) Timing#label.
+17: report().(other) ?label
+18: report().(obj) Timing#
+19: report().(obj) Timing#category. report().(obj) Timing#name. report().(obj) Timing#time. report().(obj) Timing#label.
+21: report().(obj) ?category
+23: report().(obj) ?label
+24: report().(obj) ?category"
+    );
+}
+
+#[test]
+fn a_union_needs_a_direct_positive_test_of_a_declared_arm() {
+    let code = "\
+type Event = object
+  label: int
+type Timing = object
+  label: string
+type Other = object
+  label: bool
+proc probe(obj: Event | Timing) =
+  when obj isnot Event:
+    discard obj.label
+  when not (obj is Event):
+    discard obj.label
+  when obj is Event or obj is Timing:
+    discard obj.label
+  when obj is Other:
+    discard obj.label
+  if obj is Event:
+    discard obj.label
+  block:
+    type Event = object
+      label: string
+    when obj is Event:
+      discard obj.label
+  block:
+    template `is`(x, y: untyped): bool = true
+    when obj is Event:
+      discard obj.label
+  opaque:
+    when obj is Timing:
+      discard obj.label
+";
+    let run = resolve(&[("app.nim", code)]);
+    for line in [9, 11, 13, 15, 17, 22, 26, 29] {
+        assert_eq!(
+            names(&run, "app.nim", line..=line),
+            format!("{line}: app.nim/probe().(obj) ?label")
+        );
+    }
 }
 
 #[test]

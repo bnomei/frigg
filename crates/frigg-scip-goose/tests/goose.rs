@@ -609,6 +609,59 @@ fn main() {
     ]);
 }
 
+#[test]
+fn forwarded_callbacks_use_the_local_visible_at_each_call() {
+    check(&[
+        (
+            "form.goose",
+            "namespace form;
+enum Part { Head‹=head› { fields‹=fields›: i64 }, Data‹=data› { bytes‹=bytes›: i64 }, End }
+enum Other { Head { fields: i64 }, Data { bytes: i64 }, End }
+fn each_part‹=each›<F>(flag: bool) {
+    if flag { read_parts‹read›(flag) { part => F(part); }; }
+    read_parts‹read›(false) { part => let part = part; F(part); };
+}
+fn read_parts‹=read›<F>(flag: bool) {
+    if flag { let p: Part = Part.Head { fields: 1 }; F(p); }
+    if !flag { let p: Part = Part.Data { bytes: 2 }; F(p); }
+    let end: Part = Part.End;
+    { var p = 0; let end = p; print(end); }
+    F(end);
+}
+fn mixed<F>() {
+    let p: Part = Part.End;
+    { let p: Other = Other.End; F(p); }
+    F(p);
+}
+fn shadowed<F>() {
+    fn read_parts<G>(flag: bool) { let p: Other = Other.End; G(p); }
+    read_parts(true) { part => F(part); };
+}
+",
+        ),
+        (
+            "main.goose",
+            "import form;
+fn main() {
+    form::each_part‹each›(true) { part =>
+        match part {
+            Head‹head› h => print(h.fields‹fields›),
+            Data‹data› d => print(d.bytes‹bytes›),
+            End => print(0),
+        }
+    };
+    form::mixed() { part =>
+        match part { Head‹?› h => print(h.fields‹?›), _ => print(0) }
+    };
+    form::shadowed() { part =>
+        match part { Data‹?› d => print(d.bytes‹?›), _ => print(0) }
+    };
+}
+",
+        ),
+    ]);
+}
+
 /// Only one program has the exact match for `send(1)`; the other converts to a float.
 #[test]
 fn a_callback_cannot_inherit_a_type_from_just_one_program() {
@@ -650,6 +703,52 @@ fn main() {
 }
 ",
     )]);
+}
+
+#[test]
+fn matches_on_generic_fields_use_enum_constraints_on_the_same_binding() {
+    check(&[
+        (
+            "message.goose",
+            "enum BodyReader { Length‹=length› { left‹=body›: i64 }, ChunkData‹=data› { left‹=chunk›: i64 }, Discard }
+enum Framing { Length‹=frame› { left‹=framing›: i64 }, Close }
+struct Input { body: BodyReader }
+struct Output { body: Framing }
+struct Client { x: Input }
+struct Server { x: Output }
+fn read_body‹=read›(n: i64, r: BodyReader&) {}
+",
+        ),
+        (
+            "main.goose",
+            "import message;
+fn answer<C, U>(c: C&, other: U&, drop: bool) {
+    let x .= c.x;
+    fn settle() -> i64 {
+        if drop { x.body = BodyReader.Discard; }
+        match x.body { Length‹length› l => l.left‹body›, _ => 0 }
+    }
+    print(settle());
+    read_body‹read›(0, x.body);
+    { let x .= other.x; print(match x.body { Length‹?› l => l.left‹?›, _ => 0 }); }
+    print(match x.body { ChunkData‹data› d => d.left‹chunk›, _ => 0 });
+    let y .= other.x;
+    y.body = Framing.Close;
+    print(match y.body { Length‹frame› l => l.left‹framing›, _ => 0 });
+}
+fn conflicting<T>(x: T&) {
+    read_body(0, x.body);
+    x.body = Framing.Close;
+    print(match x.body { Length‹?› l => l.left‹?›, _ => 0 });
+}
+fn main() {
+    var c = Client { x: Input { body: BodyReader.Discard } };
+    var other = Server { x: Output { body: Framing.Close } };
+    answer(c, other, false);
+}
+",
+        ),
+    ]);
 }
 
 #[test]

@@ -595,11 +595,14 @@ end
         names(&run, "main.lua"),
         "\
 1: @class/Document#
-3: =main.lua/changed().diagnostic. @class/Document#diagnostic.
-4: main.lua/changed().diagnostic.
-5: main.lua/changed().diagnostic.
-6: @class/Document#diagnostic. main.lua/changed().diagnostic.
-8: main.lua/changed().diagnostic. @class/Diagnostic.File#refreshAfter()."
+3: @class/Document#diagnostic.
+6: @class/Document#diagnostic.
+8: @class/Diagnostic.File#refreshAfter()."
+    );
+    let path = "main.lua";
+    assert_eq!(
+        field_references(&run, path, 3),
+        [(path, 4, 10), (path, 5, 5), (path, 6, 27), (path, 8, 3)]
     );
     // Neither a matching constructor string nor the first read suffices.
     for changed in &[
@@ -675,11 +678,14 @@ end
 5: @class/Feature.Diagnostic.Scope#
 9: @class/Feature.Diagnostic.Scope#scope.
 11: @class/Scope#getDocument().
-13: =main.lua/refreshWorkspace()._().diagnostic. @class/Document#diagnostic.
-14: main.lua/refreshWorkspace()._().diagnostic.
-15: main.lua/refreshWorkspace()._().diagnostic.
-16: @class/Document#diagnostic. main.lua/refreshWorkspace()._().diagnostic.
-18: main.lua/refreshWorkspace()._().diagnostic. @class/Feature.Diagnostic.File#isCurrent()."
+13: @class/Document#diagnostic.
+16: @class/Document#diagnostic.
+18: @class/Feature.Diagnostic.File#isCurrent()."
+    );
+    let path = "main.lua";
+    assert_eq!(
+        field_references(&run, path, 13),
+        [(path, 14, 14), (path, 15, 9), (path, 16, 31), (path, 18, 7)]
     );
     let renamed = main.replace("fun(self:", "fun(owner:");
     assert_eq!(
@@ -865,15 +871,20 @@ end
 1: =@class/Diagnostic.Param#
 2: =@class/Diagnostic.Param#converter. @class/Converter#
 4: @class/Document#
-6: =main.lua/diagnose().converter. @class/Document#converter.
+6: @class/Document#converter.
 7: @class/Diagnostic.Param#
-8: @class/Diagnostic.Param#converter. main.lua/diagnose().converter.
+8: @class/Diagnostic.Param#converter.
 9: @class/Diagnostic.Param#converter.
 10: @class/Diagnostic.Param# @class/Document#
-11: =main.lua/diagnose().either#converter. main.lua/diagnose().converter.
+11: =main.lua/diagnose().either#converter.
 12: @class/Diagnostic.Param#
 13: @class/Document#converter. @class/Document#converter.
-14: @class/Document#converter. main.lua/diagnose().converter."
+14: @class/Document#converter."
+    );
+    let path = "main.lua";
+    assert_eq!(
+        field_references(&run, path, 6),
+        [(path, 8, 31), (path, 11, 32), (path, 14, 24)]
     );
 }
 
@@ -932,11 +943,14 @@ fn field_references<'a>(run: &'a Run, path: &str, line: u32) -> Vec<(&'a str, u3
         .expect("field definition");
     let symbol = &document.symbols[field.symbol as usize];
     let mut references = Vec::new();
-    for (path, document) in &run.documents {
+    for (source, document) in &run.documents {
+        if source != path && symbol.starts_with("local ") {
+            continue;
+        }
         for o in &document.occurrences {
             if !o.is_definition && &document.symbols[o.symbol as usize] == symbol {
                 references.push((
-                    path.as_str(),
+                    source.as_str(),
                     o.place.start_line + 1,
                     o.place.start_column + 1,
                 ));

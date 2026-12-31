@@ -241,7 +241,7 @@ struct Variables<'a> {
     can_use_globals: bool,
     /// Ambiguous names require full scope resolution.
     known: FxHashMap<&'a str, Known<'a>>,
-    /// Repeated block parameter names require call sites in source order.
+    /// Block parameters and locals in source order. The last visible binding wins.
     of_blocks: FxHashMap<&'a str, Vec<(Range<usize>, Known<'a>)>>,
 }
 
@@ -456,6 +456,14 @@ impl<'a> Reader<'a> {
                     let mut values = all(node, "value");
                     let value = values.next().filter(|_| values.next().is_none());
                     let is_alone = all(node, "name").count() == 1;
+                    // A single local shadows earlier bindings only after its initializer
+                    // and only for the remainder of this block. Paired initializers can
+                    // already see earlier names in their declaration.
+                    let block = node.parent().filter(|block| {
+                        is_alone
+                            && !function.has_error()
+                            && matches!(block.kind(), "block" | "function_value")
+                    });
                     for (position, name) in all(node, "name").enumerate() {
                         let known = match value {
                             Some(value) if is_alone => Known::Value(value),
@@ -464,7 +472,13 @@ impl<'a> Reader<'a> {
                             }
                             _ => Known::Unclear,
                         };
-                        add(name, ty.unwrap_or(known));
+                        let known = ty.unwrap_or(known);
+                        if let Some(block) = block {
+                            let blocks = variables.of_blocks.entry(self.text(name)).or_default();
+                            blocks.push((node.end_byte()..block.end_byte(), known));
+                        } else {
+                            add(name, known);
+                        }
                     }
                 }
                 "for_expression" => {
@@ -513,9 +527,11 @@ impl<'a> Reader<'a> {
         }
         let is_name = function.kind().ends_with("identifier");
         let function = is_name.then(|| self.path(function))?;
-        // A type parameter can stand for a function.
-        let is_parameter = self.type_parameters.contains(&&*function.name);
-        if is_parameter && function.namespace.is_none() {
+        // A type parameter or nested function can hide the project function.
+        if function.namespace.is_none()
+            && (self.type_parameters.contains(&&*function.name)
+                || matches!(variables.known.get(&*function.name), Some(Known::Unclear)))
+        {
             return None;
         }
         let types = entries(call, "type_arguments").map(|ty| self.written(Some(ty)));

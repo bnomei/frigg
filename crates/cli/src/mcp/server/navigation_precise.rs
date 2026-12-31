@@ -23,6 +23,7 @@ pub(super) enum GradleInput {
     Catalog { path: &'static str, key: String },
     BuildConfig { script: String },
     ComposeValues { src: String },
+    ViewBinding { layout: String, id: Option<String> },
 }
 
 /// A candidate SCIP definition for a name query.
@@ -723,19 +724,36 @@ impl FriggMcpServer {
             return None;
         }
         if kotlin {
-            let receiver = chain.rsplit_once('.')?.0;
-            if !matches!(
-                receiver,
-                "BuildConfig" | "Res.string" | "Res.plurals" | "Res.array"
-            ) {
+            let receiver = chain.rsplit_once('.').map_or("", |(receiver, _)| receiver);
+            let binding = (chain == name && name.ends_with("Binding"))
+                || ["binding.", "binding!!.", "binding?."]
+                    .iter()
+                    .any(|prefix| source[..end - name.len()].ends_with(prefix));
+            if !binding
+                && !matches!(
+                    receiver,
+                    "BuildConfig" | "Res.string" | "Res.plurals" | "Res.array"
+                )
+            {
                 return None;
             }
             // Only the module owning src/<set>/{java,kotlin} can corroborate this import.
             let path = Path::new(path);
             let src = path.ancestors().find(|dir| dir.ends_with("src"))?;
-            let language = path.strip_prefix(src).ok()?.iter().nth(1)?.to_str()?;
+            let mut parts = path.strip_prefix(src).ok()?.iter();
+            let set = parts.next()?;
+            let language = parts.next()?.to_str()?;
             if !matches!(language, "java" | "kotlin") {
                 return None;
+            }
+            if binding {
+                if set != "main"
+                    || source.len() > crate::settings::DEFAULT_MAX_FILE_BYTES
+                    || !source.contains(".databinding.")
+                {
+                    return None;
+                }
+                return Self::view_binding_source(root, src, path, source, offset, name);
             }
             let script = src.with_file_name("build.gradle.kts");
             let script = Self::relative_display_path(root, &script);
@@ -791,6 +809,59 @@ impl FriggMcpServer {
             }
         }
         None
+    }
+
+    /// Only consult the owning module's script and the one default layout implied by the import.
+    fn view_binding_source(
+        root: &Path,
+        src: &Path,
+        path: &Path,
+        source: &str,
+        offset: usize,
+        name: &str,
+    ) -> Option<GradleInput> {
+        let groovy = src.with_file_name("build.gradle");
+        let kotlin = src.with_file_name("build.gradle.kts");
+        let script = match (
+            root.join(&groovy).try_exists().ok()?,
+            root.join(&kotlin).try_exists().ok()?,
+        ) {
+            (true, false) => groovy,
+            (false, true) => kotlin,
+            _ => return None,
+        };
+        // Don't follow module-local symlinks to a different module's script or layout.
+        let canonical = root.canonicalize().ok()?;
+        let input = |file: &Path| {
+            let expected = canonical.join(file.strip_prefix(root).unwrap_or(file));
+            if expected.canonicalize().ok()? != expected {
+                return None;
+            }
+            Self::generated_name_input(root, file)
+        };
+        let build = input(&script)?;
+        let namespace = frigg_scip_jvm::view_binding_namespace(&build)?;
+        let mut parser = crate::languages::parser_for_path(SymbolLanguage::Kotlin, path).ok()?;
+        let tree = parser.parse(source)?;
+        let class = kotlin_view_binding(tree.root_node(), source, offset, name, namespace)?;
+        let stem = class.strip_suffix("Binding")?;
+        if !stem.starts_with(|c: char| c.is_ascii_uppercase())
+            || [stem, name]
+                .iter()
+                .any(|s| s.len() > 255 || !s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return None;
+        }
+        let layout = src.join(format!(
+            "main/res/layout/{}.xml",
+            Self::camel_to_snake_case(stem)
+        ));
+        let xml = input(&layout)?;
+        let id = (name != class).then(|| Self::camel_to_snake_case(name));
+        layout_has_binding(&xml, id.as_deref()).then(|| GradleInput::ViewBinding {
+            layout: Self::relative_display_path(root, &layout),
+            id,
+        })
     }
 
     /// A resolver can rule out a written declaration without identifying a unique symbol.
@@ -1124,6 +1195,16 @@ impl FriggMcpServer {
                                 && part.byte_range().contains(&offset)
                         });
                     }
+                    // Expression keywords aren't references to the enclosing function.
+                    // Headers, punctuation and named identifiers keep their own targets.
+                    if language == SymbolLanguage::Blood && !node.is_named() {
+                        return matches!(node.kind(), "move" | "mut" | "view")
+                            || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
+                                && node.parent().is_some_and(|parent| {
+                                    parent.kind().ends_with("_expr")
+                                        || parent.kind().ends_with("_statement")
+                                });
+                    }
                     // Interpolated strings also contain code. Only match the literal fragments.
                     matches!(
                         (language, node.kind()),
@@ -1164,7 +1245,9 @@ impl FriggMcpServer {
                             | (SymbolLanguage::Rattle, "contract_clause" | "proof_block")
                             | (
                                 SymbolLanguage::Blood,
-                                "number"
+                                "line_comment"
+                                    | "doc_comment"
+                                    | "number"
                                     | "boolean"
                                     | "char"
                                     | "escape_sequence"
@@ -3050,6 +3133,155 @@ fn collect_lua_callees<'a>(
             }
         }
     }
+}
+
+/// An imported type alone says nothing about `binding` in another class. For inherited
+/// receivers require the binding to be the enclosing superclass's sole type argument.
+fn kotlin_view_binding<'s>(
+    root: frigg_syntax::Node<'_>,
+    source: &'s str,
+    offset: usize,
+    name: &str,
+    namespace: &str,
+) -> Option<&'s str> {
+    if root.has_error() {
+        return None;
+    }
+    let text = |n: frigg_syntax::Node<'_>| &source[n.byte_range()];
+    let site = root.descendants().find(|n| {
+        n.kind() == "simple_identifier" && n.byte_range().contains(&offset) && text(*n) == name
+    })?;
+    let parent = site.parent()?;
+    let class = match parent.kind() {
+        "navigation_expression"
+            if parent.parent()?.kind() == "call_expression"
+                && parent.named_children().next()? == site
+                && matches!(text(parent.named_children().last()?), ".inflate" | ".bind") =>
+        {
+            text(site)
+        }
+        "navigation_suffix" if name.starts_with(|c: char| c.is_ascii_lowercase()) => {
+            let access = parent.parent()?;
+            // Assignment chains are flat, reads are nested. Check the entire prefix in both.
+            let receiver = &source[access.start_byte()..parent.start_byte()];
+            if !matches!(receiver, "binding" | "binding!!")
+                || access.parent()?.kind() == "call_expression"
+            {
+                return None;
+            }
+            let owner = std::iter::successors(Some(access), |n| n.parent())
+                .find(|n| n.kind() == "class_body")?
+                .parent()?;
+            if owner.kind() != "class_declaration" {
+                return None;
+            }
+            let base = owner
+                .named_children()
+                .find(|n| n.kind() == "delegation_specifier")?
+                .named_children()
+                .find(|n| n.kind() == "constructor_invocation")?
+                .named_children()
+                .find(|n| n.kind() == "user_type")?;
+            text(base)
+                .split_once('<')?
+                .1
+                .strip_suffix('>')?
+                .trim_end_matches('?')
+        }
+        _ => return None,
+    };
+    let expected = format!("{namespace}.databinding.{class}");
+    let mut imported = false;
+    for node in root.descendants() {
+        if node.kind() == "import_header" {
+            let mut parts = node.named_children();
+            let path = text(parts.next()?);
+            let imported_name = path.rsplit('.').next()?;
+            if name != class && imported_name == "binding" {
+                return None;
+            }
+            if imported_name == class {
+                if imported || path != expected || parts.next().is_some() {
+                    return None;
+                }
+                imported = true;
+            }
+        }
+        if !matches!(node.kind(), "simple_identifier" | "type_identifier") {
+            continue;
+        }
+        let ident = text(node).trim_matches('`');
+        if ident != class && (name == class || ident != "binding") {
+            continue;
+        }
+        // A local, parameter, import alias or member can hide either the class or the receiver.
+        let declaration = node.parent()?;
+        let kind = declaration.kind();
+        if (kind.ends_with("_declaration")
+            || kind.ends_with("parameter")
+            || matches!(kind, "type_alias" | "import_alias" | "catch_block"))
+            && std::iter::successors(declaration.parent(), |n| n.parent())
+                .find(|n| {
+                    matches!(
+                        n.kind(),
+                        "function_declaration"
+                            | "lambda_literal"
+                            | "statements"
+                            | "class_body"
+                            | "class_declaration"
+                    )
+                })
+                .is_none_or(|scope| scope.byte_range().contains(&offset))
+        {
+            return None;
+        }
+    }
+    imported.then_some(class)
+}
+
+/// Inspect literal attributes on start tags, not commented views or references in other values.
+fn layout_has_binding(mut xml: &str, id: Option<&str>) -> bool {
+    use std::sync::LazyLock;
+
+    static ATTRIBUTE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).expect("XML attribute")
+    });
+    let mut found = false;
+    while let Some((_, tag)) = xml.split_once('<') {
+        if let Some(comment) = tag.strip_prefix("!--") {
+            let Some((_, rest)) = comment.split_once("-->") else {
+                return false;
+            };
+            xml = rest;
+            continue;
+        }
+        let Some((tag, rest)) = tag.split_once('>') else {
+            return false;
+        };
+        xml = rest;
+        if tag.starts_with('/') || tag.starts_with("?xml ") {
+            continue;
+        }
+        if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) || tag.contains('<') {
+            return false;
+        }
+        found |= id.is_none();
+        for attr in ATTRIBUTE.captures_iter(tag) {
+            let (_, [key, value]) = attr.extract();
+            if key == "tools:viewBindingIgnore" && value == "true" {
+                return false;
+            }
+            if key == "android:id"
+                && let Some(id) = id
+            {
+                found |= value
+                    .strip_prefix("@+id/")
+                    .or_else(|| value.strip_prefix("@id/"))
+                    == Some(id);
+            }
+        }
+    }
+    found
 }
 
 /// Inspect only the selected overload. Overrides of Kotlin's standard delegates

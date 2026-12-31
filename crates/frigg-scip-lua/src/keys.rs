@@ -46,16 +46,8 @@ impl Keys {
                 let add = || symbols.add(classes, Suffix::Type, project.text(name));
                 out.classes.entry(name).or_insert_with(add);
             }
-            for (local, known) in (0..).zip(&facts.locals) {
-                if known.is_shared || facts.function_export == Some(local) {
-                    let suffix = match facts.assigned_function(local).is_some() {
-                        true => Suffix::Method,
-                        false => Suffix::Term,
-                    };
-                    let around = out.around(id, known.entity, project);
-                    let key = symbols.add(around, suffix, project.text(known.name));
-                    out.locals.insert((id, local), key);
-                }
+            if let Some(local) = facts.function_export {
+                out.share_local(id, local, project, symbols);
             }
         }
         for results in &project.world.files {
@@ -67,8 +59,13 @@ impl Keys {
                 if out.fields.contains_key(&field) {
                     continue;
                 }
+                // A write like `cache.result = result` need not export the local.
+                // Only a proven alias can give it references outside its scope.
+                let known = project.world.fields.get(&field);
+                if let Some(Target::Local(file, local)) = known.and_then(|field| field.alias) {
+                    out.share_local(file, local, project, symbols);
+                }
                 if let Some(around) = out.table(field.0, project, symbols) {
-                    let known = project.world.fields.get(&field);
                     let suffix = match known.is_some_and(|known| known.is_function) {
                         true => Suffix::Method,
                         false => Suffix::Term,
@@ -79,6 +76,19 @@ impl Keys {
             }
         }
         out
+    }
+
+    fn share_local(&mut self, file: u32, local: LocalId, project: &Project, symbols: &mut Symbols) {
+        let facts = &project.files[file as usize].facts;
+        let binding = facts.locals[local as usize];
+        let around = self.around(file, binding.entity, project);
+        self.locals.entry((file, local)).or_insert_with(|| {
+            let suffix = match facts.assigned_function(local).is_some() {
+                true => Suffix::Method,
+                false => Suffix::Term,
+            };
+            symbols.add(around, suffix, project.text(binding.name))
+        });
     }
 
     fn add_entities(&mut self, project: &Project, file: Key, symbols: &mut Symbols) {

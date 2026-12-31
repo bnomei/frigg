@@ -380,7 +380,6 @@ impl<'a> Lower<'a> {
             values: List::default(),
             ty,
             entity,
-            is_shared: false,
             is_reassigned: false,
             writes_back: false,
         });
@@ -432,13 +431,6 @@ impl<'a> Lower<'a> {
             ty,
         });
         self.places.sets.push(span);
-        // `{ name = name }` and `table.name = name` can export a local by its own name.
-        if let Expr::Local(id) = self.facts.exprs[value as usize] {
-            let local = &mut self.facts.locals[id as usize];
-            if local.name == name && local.kind == LocalKind::Variable {
-                local.is_shared = true;
-            }
-        }
     }
 
     // Statements

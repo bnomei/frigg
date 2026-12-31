@@ -4949,6 +4949,12 @@ fn atiende() -> str {
 fn etiqueta() -> str { return "atiende" }
 fn option() -> str { return "--atiende" }
 fn limit(ch: u8) -> bool { return ch == '\\' || ch == 64 }
+fn report() {
+    // codigo appears in an error
+    /// atiende reports errors
+    if ready() { atiende() } else { return }
+    for item in move items { consume(move item) }
+}
 "#;
     with_indexed_files(&[("main.blood", source)], |server| {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -5008,6 +5014,12 @@ fn limit(ch: u8) -> bool { return ch == '\\' || ch == 64 }
             ("--atiende", "atiende"),
             ("64", "64"),
             (r"\\", r"'\\'"),
+            ("codigo appears", "codigo"),
+            ("atiende reports", "atiende"),
+            ("else", "else"),
+            ("return }", "return"),
+            ("move items", "move"),
+            ("move item)", "move"),
         ] {
             let quoted = runtime
                 .block_on(server.search_text(Parameters(SearchTextParams {
@@ -5456,6 +5468,27 @@ fn rust_impl_definition_keeps_the_same_identity_when_followed() {
             );
             assert_eq!(direct.matches[0].stable_symbol_id.as_ref(), Some(&id));
         }
+    });
+}
+
+#[test]
+fn lua_cache_fields_are_not_references_to_a_same_named_local() {
+    let path = "cache.lua";
+    let source = "local function get(cache, make)
+    if cache.result then return cache.result end
+    local result = make()
+    cache.result = result
+    return result
+end";
+    with_indexed_files(&[(path, source)], |server| {
+        let answers = navigation_answers(server, &json!({"path":path,"line":3,"column":11}));
+        let refs = answers[2].1["matches"].as_array().expect("references");
+        let uses: Vec<_> = refs
+            .iter()
+            .filter(|row| row["match_kind"] != "definition")
+            .map(|row| (&row["line"], &row["column"]))
+            .collect();
+        assert_eq!(json!(uses), json!([[4, 20], [5, 12]]));
     });
 }
 
@@ -8839,6 +8872,146 @@ fun value() = BuildConfig.VALUE_ONLY";
         assert_eq!(local["mode"], "precise");
         assert_eq!(local["matches"][0]["path"], path);
         assert_eq!(local["matches"][0]["line"], 4);
+    });
+}
+
+#[test]
+fn kotlin_view_binding_offers_only_the_owning_layout_and_direct_view_ids() {
+    use crate::mcp::types::SearchTextParams;
+
+    let path = "app/src/main/kotlin/ui/Orders.kt";
+    let source = r#"package sample.ui
+import sample.databinding.FragmentOrdersBinding
+open class Base<T> { var binding: T? = null }
+class Orders : Base<FragmentOrdersBinding?>() {
+    fun create() = FragmentOrdersBinding.inflate(null)
+    fun init() = binding!!.xsbHours.setDefaultValue(1)
+    fun read() = binding!!.xsbHours.selectedNumber
+    fun check() { binding!!.scbProcessing.isChecked = true }
+    fun shadow(binding: String) = binding!!.xsbHours
+    fun local() { val binding = ""; binding!!.scbProcessing }
+    fun missing() = binding!!.removedView
+    // binding!!.xsbHours
+    fun text() = "FragmentOrdersBinding.inflate(null)"
+    fun checked() = binding!!.scbProcessing.isChecked
+}
+class Other : Base<String>() { fun read() = binding!!.xsbHours }
+"#;
+    let layout = "app/src/main/res/layout/fragment_orders.xml";
+    let xml = r#"<LinearLayout>
+    <View android:id="@+id/xsb_hours" />
+    <View android:id="@+id/scb_processing" />
+    <View android:id="@+id/selected_number" />
+    <!-- <View android:id="@+id/removed_view" /> -->
+    <View android:tag="@+id/removed_view" />
+</LinearLayout>"#;
+    let build = "android { buildFeatures { viewBinding true }\n namespace 'sample' }";
+    let files = [
+        (path, source),
+        ("app/build.gradle", build),
+        (layout, xml),
+        ("other/build.gradle", build),
+        ("other/src/main/res/layout/fragment_orders.xml", xml),
+        ("app/src/main/res/layout/another.xml", xml),
+        ("missing/build.gradle", build),
+        ("disabled/src/main/res/layout/fragment_orders.xml", xml),
+        (
+            "disabled/build.gradle.kts",
+            r#"android { namespace = "sample"; buildFeatures { /* viewBinding = true */ viewBinding = false } }"#,
+        ),
+    ];
+    with_indexed_files(&files, |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let workspace = server.known_workspaces().remove(0);
+        let definition = |line, name| {
+            let params = GoToDefinitionParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column_of(source, line, name) + 1),
+                ..Default::default()
+            };
+            json!(
+                runtime
+                    .block_on(server.go_to_definition(Parameters(params)))
+                    .expect("definition")
+                    .0
+            )
+        };
+        for (line, name, id) in [
+            (5, "FragmentOrdersBinding", None),
+            (6, "xsbHours", Some("xsb_hours")),
+            (7, "xsbHours", Some("xsb_hours")),
+            (8, "scbProcessing", Some("scb_processing")),
+            (14, "scbProcessing", Some("scb_processing")),
+        ] {
+            let answer = definition(line, name);
+            assert_eq!(answer["matches"], json!([]));
+            assert_eq!(answer["target_selection"]["status"], "unresolved");
+            assert_eq!(answer["error_code"], "UNRESOLVED_NAME");
+            assert_eq!(answer["completeness"]["complete"], false);
+            let action = &answer["next_actions"][0];
+            let args = &action["arguments"];
+            assert_eq!(args["repository_id"], workspace.repository_id);
+            if let Some(id) = id {
+                assert_eq!(action["tool"], "search_text");
+                let params: SearchTextParams =
+                    serde_json::from_value(args.clone()).expect("search");
+                assert_eq!(params.query, id);
+                let hits = runtime
+                    .block_on(server.search_text(Parameters(params)))
+                    .expect("ID search")
+                    .0;
+                assert_eq!(hits.matches.len(), 1);
+                assert_eq!(hits.matches[0].path, layout);
+            } else {
+                assert_eq!(action["tool"], "list_files");
+                let params = serde_json::from_value(args.clone()).expect("list");
+                let list = runtime
+                    .block_on(server.list_files(Parameters(params)))
+                    .expect("layout")
+                    .0;
+                assert_eq!(list.files.len(), 1);
+                assert_eq!(list.files[0].path, layout);
+            }
+        }
+        assert_eq!(
+            definition(7, "selectedNumber")["error_code"],
+            "OUTSIDE_REPOSITORY"
+        );
+        for (file, text) in [
+            (path, source.replace("import sample.", "import vendor.")),
+            (path, source.replace("import sample.", "// import sample.")),
+            ("missing/src/main/kotlin/Orders.kt", source.to_owned()),
+            ("disabled/src/main/kotlin/Orders.kt", source.to_owned()),
+        ] {
+            let cursor = (6, column_of(&text, 6, "xsbHours"));
+            assert!(
+                FriggMcpServer::gradle_accessor_source(
+                    &workspace.root,
+                    file,
+                    &text,
+                    cursor,
+                    "xsbHours"
+                )
+                .is_none(),
+                "{file}"
+            );
+        }
+        for (line, name) in [
+            (9, "xsbHours"),
+            (10, "scbProcessing"),
+            (11, "removedView"),
+            (12, "xsbHours"),
+            (13, "FragmentOrdersBinding"),
+            (16, "xsbHours"),
+        ] {
+            let cursor = (line, column_of(source, line, name));
+            assert!(
+                FriggMcpServer::gradle_accessor_source(&workspace.root, path, source, cursor, name)
+                    .is_none(),
+                "line {line}"
+            );
+        }
     });
 }
 

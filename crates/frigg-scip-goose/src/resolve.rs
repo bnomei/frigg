@@ -45,6 +45,7 @@ pub fn resolve(path: &str, source: &str, view: &View<'_, Goose>, out: &mut Write
         said: FxHashSet::default(),
         locals: Vec::new(),
         tags: FxHashMap::default(),
+        enum_fields: FxHashMap::default(),
         body: None,
         blocks: 0,
         level: 0,
@@ -92,6 +93,8 @@ struct Code<'a, 'v, 'w> {
     locals: Vec<usize>,
     /// Runtime tags of unaliased enum locals, separate from their declared types.
     tags: FxHashMap<u32, Tag<'a>>,
+    /// Static enum constraints by function, receiver binding and direct field.
+    enum_fields: FxHashMap<(usize, u32, &'a str), Type>,
     /// Direct statement block, absent in deferred or repeated expressions.
     body: Option<Node<'a>>,
     /// Next block ID and current function depth.
@@ -240,6 +243,7 @@ impl<'a, 'v> Code<'a, 'v, '_> {
             around.end = end;
             self.scopes.close(0);
             self.tags.clear();
+            self.enum_fields.clear();
             self.damaged = FxHashSet::default();
             self.broken_variables = FxHashMap::default();
             self.end = usize::MAX;
@@ -670,6 +674,20 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 };
                 if let Some(Answer::Member(member)) = self.view.ask(question) {
                     self.link(name, member.key, member.is_outside);
+                    // Only a resolved constructor directly assigned to the field is evidence.
+                    if let Some(value) = name.parent().filter(|n| n.field_name() == Some("right"))
+                        && let Some(write) = value
+                            .parent()
+                            .filter(|n| n.kind() == "assignment_statement")
+                        && write
+                            .child_by_field_name("operator")
+                            .is_some_and(|op| op.kind() == "=")
+                    {
+                        let mut left = all(write, "left");
+                        if let (Some(field), None) = (left.next(), left.next()) {
+                            self.constrain_field(field, of);
+                        }
+                    }
                     return Type::variant(named.clone(), member.key);
                 }
                 self.open(name);
@@ -1321,8 +1339,61 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         ty.unwrap_or(Type::Unknown)
     }
 
+    /// An unresolved `x.field` can still have a fixed type in a generic function.
+    /// Do not share evidence between specializations, closures or shadowing locals.
+    fn local_field(&self, node: Node<'a>) -> Option<(usize, u32, &'a str)> {
+        if node.kind() != "field_expression" {
+            return None;
+        }
+        let receiver = node.child_by_field_name("value")?;
+        let field = node.child_by_field_name("field")?;
+        if receiver.kind() != "identifier"
+            || self
+                .expression_local(field)
+                .is_some_and(|local| matches!(local.kind, Kind::Field(_)))
+        {
+            return None;
+        }
+        let local = self.local(receiver)?;
+        if local.kind != Kind::Variable || local.ty != Type::Unknown {
+            return None;
+        }
+        let mut parent = node.parent()?;
+        while self.view.budget().spend(1) {
+            match parent.kind() {
+                "function_declaration" | "function_value" => {
+                    return (!parent.has_error())
+                        .then(|| (parent.start_byte(), local.number, self.text(field)));
+                }
+                kind if kind.starts_with("const_") => return None,
+                _ => parent = parent.parent()?,
+            }
+        }
+        None
+    }
+
+    /// Runtime branches can change the tag but not the enum. Disagreement stays unknown.
+    fn constrain_field(&mut self, field: Node<'a>, ty: &Type) {
+        if matches!(ty, Type::Named(named) if named.is_enum && named.arguments.is_empty())
+            && let Some(key) = self.local_field(field)
+        {
+            let known = self.enum_fields.entry(key).or_insert_with(|| ty.clone());
+            if *known != *ty {
+                *known = Type::Unknown;
+            }
+        }
+    }
+
     fn selection(&mut self, node: Node<'a>) -> Type {
-        let value = self.field(node, "value");
+        let mut value = self.field(node, "value");
+        if value == Type::Unknown
+            && let Some(field) = node
+                .child_by_field_name("value")
+                .and_then(|field| self.local_field(field))
+            && let Some(ty) = self.enum_fields.get(&field)
+        {
+            value = ty.clone();
+        }
         let mut ty = None;
         for arm in node
             .named_children()
@@ -1770,6 +1841,18 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                         let all = one.signature.results.iter();
                         results = all.map(|ty| ty.with(&types)).collect();
                         if one.is_everywhere {
+                            // A concrete enum reference fixes its argument's owner, not its tag.
+                            let receiver = function.child_by_field_name("value");
+                            let args = receiver.into_iter().chain(entries(node, "arguments"));
+                            for ((arg, ty), parameter) in
+                                args.zip(&call.arguments).zip(&one.signature.parameters)
+                            {
+                                if *ty == Type::Unknown
+                                    && let Some(Type::Reference(of)) = &parameter.ty
+                                {
+                                    self.constrain_field(arg, of);
+                                }
+                            }
                             receives = passed(&one.signature, &types);
                             self.say(name, one.target);
                         } else {
