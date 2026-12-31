@@ -1924,6 +1924,52 @@ right = 1
 }
 
 #[test]
+fn a_legacy_continuation_binds_its_argument_after_the_qualified_task() {
+    let code = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task, pf.Clock] provides [run] to pf
+run = \dest, value ->
+    path = Path.fromStr "output"
+    Task.await Clock.next \next ->
+        stamp = Clock.toInt next
+        send path stamp
+outside = next
+next = 1
+"#;
+    let sugar = code.replace(
+        "Task.await Clock.next \\next ->\n        stamp",
+        "next <- Clock.next |> Task.await\n    stamp",
+    );
+    let path = "main.roc";
+    for (source, column) in [(code, 27), (sugar.as_str(), 4)] {
+        let run = resolve(&[(path, source)]);
+        assert_eq!(names(&run, path, 5..=5), format!("5: 4:{column}"));
+        assert_eq!(names(&run, path, 7..=7), "7: main/next.");
+        let doc = &run.documents[path];
+        let occurrences = doc.occurrences.iter().filter(|o| {
+            o.place.start_line == 3
+                && o.place.start_column >= column
+                && o.place.start_column < column + 4
+        });
+        let sites: Vec<_> = occurrences
+            .map(|o| (o.place.start_column, o.is_definition))
+            .collect();
+        assert_eq!(sites, [(column, true)]);
+        assert!(!names(&run, path, 4..=4).contains(&format!(" 4:{column}")));
+        for changed in [
+            source.replace("toInt next", "toInt clock.next"),
+            source.replace("toInt next", "toInt \"next\""),
+            source.replace("stamp =", "next ="),
+            source.replace("    stamp =", "stamp ="),
+        ] {
+            let run = resolve(&[(path, &changed)]);
+            assert!(
+                !names(&run, path, 5..=5).contains(&format!(" 4:{column}")),
+                "{changed}"
+            );
+        }
+    }
+}
+
+#[test]
 fn legacy_continuation_keeps_the_following_declarations_and_passed_handler() {
     let code = r#"app "demo" packages { pf: "https://example.org/task" } imports [pf.Task] provides [main] to pf
 log = \msg, val -> combine "x" msg

@@ -65,7 +65,7 @@ pub struct Roc;
 
 impl Language for Roc {
     const NAME: &'static str = "roc";
-    const VERSION: u64 = 71;
+    const VERSION: u64 = 72;
 
     type Facts = Facts;
     type Project = Project;
@@ -315,7 +315,7 @@ fn write(root: Node<'_>, mut reader: Reader<'_, '_, '_>, out: &mut Writer<'_, Ro
         while let Some((_, end)) = cut.next_if(|(start, _)| *start <= at.0) {
             cut_end = cut_end.max(end);
         }
-        if is_said.binary_search(&at.0).is_ok() {
+        if is_said.binary_search(&at.0).is_ok() || reader.legacy_locals.contains(&at) {
             return;
         }
         let exists = |sort| {

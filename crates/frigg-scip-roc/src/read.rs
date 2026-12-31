@@ -425,6 +425,14 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
                     let id = Id::Local(self.symbol());
                     self.define_at(site, id, kind, None);
                     self.legacy_locals.insert(site);
+                    // The legacy lexer can consume `\n` in `\next ->` as an
+                    // escape. The remaining `ext` belongs to the same binding.
+                    if kind == SymbolKind::Parameter
+                        && site.0 + 1 < site.1
+                        && self.text[..site.0 as usize].ends_with('\\')
+                    {
+                        self.legacy_locals.insert((site.0 + 1, site.1));
+                    }
                     ids.insert(&self.text[crate::range(site)], id);
                 }
                 for site in local.uses {

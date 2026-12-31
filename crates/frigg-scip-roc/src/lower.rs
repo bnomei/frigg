@@ -2278,36 +2278,66 @@ fn split_continuation(
         (name, spaces(next), task, bind, spaces(body) == indent)
     } else {
         let (call, name) = line.strip_suffix(" ->")?.split_once(" \\")?;
-        let (bind, task) = call.strip_suffix(')')?.split_once(" (")?;
+        let (bind, task) = if let Some(group) = call.strip_suffix(')') {
+            group.split_once(" (")?
+        } else {
+            let (bind, task) = call.trim_start().split_once(' ')?;
+            if task.contains(char::is_whitespace) {
+                return None;
+            }
+            (bind, task)
+        };
         (name, call.len() + 2, task, bind, spaces(body) > indent)
     };
-    if !simple_name(name)
+    if !legacy_operand(name)
         || !simple_name(local.text(text))
         || !flat_arguments(bind, 0, Kind::Variable)?.is_empty()
-        || flat_arguments(task, 0, Kind::Variable)?.is_empty()
     {
         return None;
     }
     let position = next_start + offset;
     let parameter = (position as u32, (position + name.len()) as u32);
-    let (prefix, nested) = body.trim_end().strip_suffix(')')?.split_once(" (")?;
-    // Validate the enclosing call before treating ` (` as syntax. It might
-    // instead occur in a comment, a literal, or a different declaration.
-    flat_arguments(prefix, body_start, Kind::Variable)?;
-    let mut uses =
-        flat_arguments(nested, body_start + prefix.len() + 2, Kind::Variable).unwrap_or_default();
     let mut seen = FxHashSet::default();
     let unique = args
         .split(',')
         .map(str::trim)
         .chain([local.text(text), name])
         .all(|name| simple_name(name) && seen.insert(name));
+    let aligned = aligned && spaces(next) == indent;
+    if flat_arguments(task, 0, Kind::Variable)?.is_empty() {
+        // `bind M.value \arg ->` binds only the continuation, never the
+        // identical name on the task side. Require a complete first assignment.
+        let (module, value) = task.split_once('.')?;
+        let (result, _) = body.trim_start().split_once('=')?;
+        if !unique
+            || !aligned
+            || !capital_name(module)
+            || !legacy_operand(value)
+            || !legacy_operand(result.trim_end())
+            || result.trim_end() == name
+        {
+            return None;
+        }
+        let mut uses = binding_call(
+            text,
+            body_start + spaces(body),
+            body_start + body.len(),
+            budget,
+        )?;
+        uses.retain(|&site| &text[crate::range(site)] == name);
+        return (!uses.is_empty()).then(|| SplitLambda {
+            bindings: vec![(parameter, SymbolKind::Parameter)],
+            uses,
+        });
+    }
+    let (prefix, nested) = body.trim_end().strip_suffix(')')?.split_once(" (")?;
+    // Validate the enclosing call before treating ` (` as syntax. It might
+    // instead occur in a comment, a literal, or a different declaration.
+    flat_arguments(prefix, body_start, Kind::Variable)?;
+    let mut uses =
+        flat_arguments(nested, body_start + prefix.len() + 2, Kind::Variable).unwrap_or_default();
     let mut bindings = Vec::new();
-    if unique
-        && aligned
-        && spaces(next) == indent
-        && binding_call(text, start, start + binding.len(), budget).is_some()
-    {
+    if unique && aligned && binding_call(text, start, start + binding.len(), budget).is_some() {
         bindings.push((at(local), SymbolKind::Variable));
         bindings.push((parameter, SymbolKind::Parameter));
     } else {
