@@ -2629,6 +2629,53 @@ outside = (first, second)
 }
 
 #[test]
+fn split_when_payloads_feed_only_their_own_first_assignment() {
+    let path = "Case.roc";
+    let code = r#"interface Case exposes [take] imports []
+take = \state ->
+    (key, more) = split state check
+    if key == "" then
+        Err (Empty state)
+    else
+        first = skip more
+        when read first 'x' is
+            Hit next ->
+                second = skip next
+                when read second 'y' is
+                    Hit start ->
+                        (value, rest) = parse start \c -> c != ' '
+                        Ok (value, rest)
+                    Miss _ ->
+                        Err start
+            Miss _ ->
+                Err next
+outside = (next, start)
+"#;
+    let run = resolve(&[(path, code)]);
+    assert_eq!(
+        names(&run, path, 9..=13),
+        "10: ?skip 9:16\n11: 10:16\n13: 12:24"
+    );
+
+    let globals = format!("{code}next = 0\nstart = 0\n");
+    let run = resolve(&[(path, &globals)]);
+    assert_eq!(names(&run, path, 13..=13), "13: 12:24");
+    assert_eq!(
+        names(&run, path, 14..),
+        "14: 13:25 13:32\n16: ?Err Case/start.\n18: ?Err Case/next.\n19: Case/next. Case/start."
+    );
+    for changed in [
+        code.replace("parse start", "parse obj.start"),
+        code.replace("parse start \\c", "parse input \\start"),
+        code.replace("(value, rest) =", "(start, rest) ="),
+        code.replace("Hit start", "Hit start other"),
+    ] {
+        let run = resolve(&[(path, &changed)]);
+        assert!(!names(&run, path, 13..).contains(" 12:24"));
+    }
+}
+
+#[test]
 fn legacy_split_tuple_bindings_belong_to_their_own_arm() {
     let path = "Steps.roc";
     let code = r#"interface Steps exposes [take] imports []
@@ -2656,13 +2703,21 @@ parse = |_, _| (0, 1)
     // file-level pattern. Neither introduces module values or scopes its RHS.
     assert_eq!(
         names(&run, path, 5..=9),
-        "5: Steps/parse().\n7: Steps/symbol(). 5:20\n9: 5:13"
+        "5: Steps/parse().\n7: Steps/symbol(). 5:20\n9: 5:13 8:27"
     );
     assert_eq!(
         names(&run, path, 12..=14),
         "12: Steps/parse(). Steps/value.\n14: 12:13 12:20"
     );
     assert_eq!(names(&run, path, 16..), "16: Steps/value.");
+
+    let global = format!("{code}end = 1\nout = end\n");
+    let run = resolve(&[(path, &global)]);
+    assert_eq!(names(&run, path, 8..=9), "9: 5:13 8:27");
+    assert_eq!(names(&run, path, 21..), "21: Steps/end.");
+    let pattern = code.replace("((state, value), end)", "(end, next) = split state");
+    let run = resolve(&[(path, &pattern)]);
+    assert!(!names(&run, path, 9..=9).contains(" 8:27"));
 
     let shadow = code.replace("\\end ->", "\\value ->");
     let run = resolve(&[(path, &shadow)]);

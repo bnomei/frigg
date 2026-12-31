@@ -2393,6 +2393,7 @@ fn split_when_local<'t>(
     mut rest: frigg_syntax::Children<'t>,
     budget: &Budget,
     open: &mut Vec<At>,
+    locals: &mut Vec<BranchLocal>,
 ) -> Option<(BranchLocal, bool)> {
     let (name, when, lost) = if let Some(branch) = part.part(Kind::If) {
         let arm = branch.part(Kind::Else)?;
@@ -2479,7 +2480,7 @@ fn split_when_local<'t>(
     }
     // Only the first expression of an aligned, unshadowed arm. Reparse
     // through the last argument before a callback, never its parameters.
-    for tag in rest {
+    while let Some(tag) = rest.next() {
         if tag.start_position().column > first.column {
             continue;
         }
@@ -2509,7 +2510,7 @@ fn split_when_local<'t>(
             || call.contains(['|', '\\'])
             || call.contains("->")
             || call.contains("<-")
-            || !words(call).any(|(_, name)| name == word)
+            || !call.contains('=') && !words(call).any(|(_, name)| name == word)
         {
             continue;
         }
@@ -2519,12 +2520,41 @@ fn split_when_local<'t>(
             continue;
         }
         let start = tag.start_byte() + head.len() + depth;
+        let span = |node: Node<'_>| {
+            (
+                (start + node.start_byte()) as u32,
+                (start + node.end_byte()) as u32,
+            )
+        };
         let shadow = words(head).any(|(_, name)| name == word);
         let mut items = root.children().peekable();
-        if let Some(binding) = items.next_if(|node| node.k() == Kind::Value)
-            && binding.field("body")?.part(Kind::Variable).is_none()
-        {
-            continue;
+        if let Some(binding) = items.next_if(|node| node.k() == Kind::Value) {
+            if binding.field("body")?.part(Kind::Variable).is_none() {
+                continue;
+            }
+            // In `Tag x ->` followed by `lhs = f x`, the split arrow owns
+            // both `x` and `lhs`. Require the same LHS on reparse and a bare
+            // first argument before any callback.
+            if !tag.has_error()
+                && let Some((arg, lhs)) = rest.peek().and_then(|&node| split_arrow(node, text))
+                && arg.k() == Kind::Variable
+                && matches!(lhs.k(), Kind::Variable | Kind::Tuple)
+                && let Some(pattern) = binding.part(Kind::DeclaredPattern)
+                && at(lhs) == span(pattern)
+                && text[tag.end_byte()..arg.start_byte()].trim().is_empty()
+                && simple_name(arg.text(text))
+                && !words(lhs.text(text)).any(|(_, name)| name == arg.text(text))
+                && let Some(&site) = items.peek()
+                && site.k() == Kind::Body
+                && site.part(Kind::Variable).is_some()
+                && site.text(call) == arg.text(text)
+            {
+                locals.push(BranchLocal {
+                    name: at(arg),
+                    kind: SymbolKind::Variable,
+                    uses: vec![span(site)],
+                });
+            }
         }
         for item in items.take_while(|node| node.k() == Kind::Body) {
             let value = item.parts().next()?;
@@ -2533,14 +2563,10 @@ fn split_when_local<'t>(
             }
             for arg in std::iter::once(value).chain(value.fields("expr")) {
                 if arg.k() == Kind::Variable && arg.text(call) == word {
-                    let site = (
-                        (start + arg.start_byte()) as u32,
-                        (start + arg.end_byte()) as u32,
-                    );
                     if shadow {
-                        open.push(site);
+                        open.push(span(arg));
                     } else {
-                        uses.push(site);
+                        uses.push(span(arg));
                     }
                 }
             }
@@ -3178,7 +3204,8 @@ fn branch_locals(
                 locals.extend(bindings);
             }
         } else if part.k() == Kind::Body
-            && let Some((local, lost)) = split_when_local(text, part, parts.clone(), budget, open)
+            && let Some((local, lost)) =
+                split_when_local(text, part, parts.clone(), budget, open, &mut locals)
         {
             if lost {
                 locals.push(local);
@@ -4215,7 +4242,8 @@ fn branch_tuple<'t>(
             break;
         }
         initializing = false;
-        // A split `\arg -> ...` can capture the tuple, except where shadowed.
+        // A split `\arg -> ...` can capture the tuple or shadow one of its names.
+        // A following `=` makes the apparent result a pattern instead.
         let lambda = body.is_error() && body.text(text) == "\\";
         if lambda {
             let Some((arg, result)) = rest.next().and_then(|node| split_arrow(node, text)) else {
@@ -4223,12 +4251,16 @@ fn branch_tuple<'t>(
             };
             if arg.k() != Kind::Variable
                 || arg.start_byte() != body.end_byte()
+                || !simple_name(arg.text(text))
                 || result.start_position().column <= pos.column
+                || rest.next().is_some_and(|next| {
+                    next.start_position().row == result.end_position().row && next.text(text) == "="
+                })
             {
                 break;
             }
-            if let Some(index) = names.get_mut(arg.text(text)) {
-                *index = locals.len();
+            if result.k() == Kind::Tuple || names.contains_key(arg.text(text)) {
+                names.insert(arg.text(text), locals.len());
                 locals.push(BranchLocal {
                     name: at(arg),
                     kind: SymbolKind::Parameter,
