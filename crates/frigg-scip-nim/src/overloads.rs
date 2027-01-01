@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 
 use frigg_scip::{Key, Name};
 use rustc_hash::FxHashSet;
+use smallvec::{SmallVec, smallvec};
 
 use crate::engine::{Again, Candidates, DeclRef, Engine};
 use crate::expressions::numbers;
@@ -77,12 +78,12 @@ pub(crate) struct Argument {
     pub is_bare_literal: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Chosen<'p> {
     pub decl: DeclRef<'p>,
     /// Parameter index for each argument in call order.
-    pub places: Vec<usize>,
-    pub fits: Vec<Fit>,
+    pub places: SmallVec<[usize; 2]>,
+    pub fits: SmallVec<[Fit; 8]>,
     /// Type arguments by parameter index.
     pub bound: Vec<Ty>,
 }
@@ -120,7 +121,10 @@ pub(crate) fn cost(routine: &RoutineDecl, arguments: &[Argument]) -> usize {
 }
 
 /// Map arguments to parameters before type checking, accounting for defaults and `varargs`.
-pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Vec<usize>> {
+pub(crate) fn places(
+    routine: &RoutineDecl,
+    arguments: &[Argument],
+) -> Option<SmallVec<[usize; 2]>> {
     let parameters = &routine.parameters;
     let is_list = |ty: &Ty| {
         matches!(
@@ -136,8 +140,8 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
         .filter(|argument| argument.is_block)
         .count();
     let first_block = parameters.len().checked_sub(blocks)?;
-    let mut places = Vec::with_capacity(arguments.len());
-    let mut is_given = vec![false; parameters.len()];
+    let mut places = SmallVec::with_capacity(arguments.len());
+    let mut is_given: SmallVec<[_; 16]> = smallvec![false; parameters.len()];
     let (mut next, mut block) = (0, first_block);
     for (number, argument) in arguments.iter().enumerate() {
         let place = if let Some(name) = argument.name {
@@ -1183,18 +1187,18 @@ impl<'p> Engine<'_, 'p> {
     /// Compare match counts, then specificity. `None` means unknown types or
     /// conflicting argument preferences prevent a definite ordering.
     fn better(&self, one: &Chosen<'p>, other: &Chosen<'p>, is_outer: bool) -> Option<Ordering> {
-        let (first, second) = (one.decl.routine()?, other.decl.routine()?);
-        let parameter = |routine: &RoutineDecl, chosen: &Chosen<'p>, number: usize| {
+        fn parameter<'a>(routine: &'a RoutineDecl, chosen: &Chosen<'_>, number: usize) -> &'a Ty {
             let ty = &routine.parameters[chosen.places[number]].ty;
             match chosen.fits[number] {
-                Fit::List | Fit::Generic | Fit::Exact => ty.clone(),
+                Fit::List | Fit::Generic | Fit::Exact => ty,
                 // Keep the converter in ``varargs[string, `$`]`` when the match is unknown.
-                Fit::Unknown if ty.arguments().len() > 1 => ty.clone(),
-                _ => wanted(ty).clone(),
+                Fit::Unknown if ty.arguments().len() > 1 => ty,
+                _ => wanted(ty),
             }
-        };
+        }
+        let (first, second) = (one.decl.routine()?, other.decl.routine()?);
         let mut counts = [0i32; Fit::Exact as usize + 1];
-        let mut pairs = Vec::new();
+        let mut pairs = SmallVec::<[_; 2]>::new();
         let (mut is_guess, mut is_other_guess) = (false, false);
         for number in 0..one.places.len() {
             let types = (
@@ -1205,12 +1209,12 @@ impl<'p> Engine<'_, 'p> {
             if !self.budget().spend(4 * types.0.size()) {
                 return None;
             }
-            if types.0 == types.1 && fit == against && !has_parameter(&types.0) {
+            if types.0 == types.1 && fit == against && !has_parameter(types.0) {
                 continue;
             }
             // Another opaque parameter may alias the very same imported type.
             let opaque = |ty: &Ty| matches!(ty, Ty::Outside(_) | Ty::Unknown);
-            if fit != against && opaque(&types.0) && opaque(&types.1) {
+            if fit != against && opaque(types.0) && opaque(types.1) {
                 return None;
             }
             // Score unknown matches at their upper bound, but track which scores are guesses.
@@ -1224,8 +1228,7 @@ impl<'p> Engine<'_, 'p> {
             }
             // Inheritance distance is not comparable across union and non-union types.
             let is_or = |ty: &Ty| matches!(ty, Ty::Or(_));
-            if (fit, against) == (Fit::Subtype, Fit::Subtype) && is_or(&types.0) != is_or(&types.1)
-            {
+            if (fit, against) == (Fit::Subtype, Fit::Subtype) && is_or(types.0) != is_or(types.1) {
                 return None;
             }
             pairs.push(types);
@@ -1237,7 +1240,7 @@ impl<'p> Engine<'_, 'p> {
         }
         for (ty, against) in pairs {
             let this =
-                self.compare_types((&ty, &first.constraints), (&against, &second.constraints))?;
+                self.compare_types((ty, &first.constraints), (against, &second.constraints))?;
             match (order, this) {
                 (Ordering::Equal, _) => order = this,
                 (_, Ordering::Equal) => {}
@@ -1270,15 +1273,16 @@ impl<'p> Engine<'_, 'p> {
             decl.routine()
                 .is_some_and(|routine| routine.kind == RoutineKind::Iterator)
         };
-        let mut fitting = Vec::new();
+        let mut fitting = SmallVec::<[_; 1]>::new();
         let mut count = 0;
         let mut only = None;
         for (depth, decl) in routines {
             count += 1;
             if let Some(chosen) = self.try_routine(decl, arguments, explicit) {
-                only = Some(chosen.clone());
                 if !chosen.fits.contains(&Fit::No) {
                     fitting.push((*depth, chosen));
+                } else if count == 1 {
+                    only = Some(chosen);
                 }
             }
         }

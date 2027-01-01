@@ -974,6 +974,7 @@ dependencies = [
  "frigg-scip",
  "frigg-syntax",
  "rustc-hash",
+ "smallvec",
 ]
 
 [[package]]
