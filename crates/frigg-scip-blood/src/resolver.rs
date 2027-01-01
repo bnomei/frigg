@@ -2,6 +2,7 @@
 //! When [`Type::Unknown`] prevents a reliable lookup, potential project references
 //! remain in [`ResolvedNames::unsettled`] rather than linking to a guessed declaration.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -198,7 +199,7 @@ impl<'b> Bindings<'b> {
 
 #[derive(Default)]
 struct Arguments<'t> {
-    written: Vec<Node<'t>>,
+    written: SmallVec<[Node<'t>; 4]>,
     trailing_closure: Option<Node<'t>>,
 }
 
@@ -260,6 +261,8 @@ struct Resolver<'a> {
     /// See [`Scope::owner`].
     owner: &'a str,
     standard: StandardTypes,
+    /// Unit values and non-generic items share one immutable empty slice per file.
+    empty_types: Rc<[Type]>,
     type_parameters: Vec<ScopedParameter<'a>>,
     self_type: Type,
     /// Enclosing trait supplying methods for `Self`.
@@ -309,6 +312,7 @@ pub(super) fn resolve_file(
             result: standard("std.Result"),
             iter: standard("std.Iter"),
         },
+        empty_types: Rc::new([]),
         type_parameters: Vec::new(),
         self_type: Type::Unknown,
         self_trait: None,
@@ -352,9 +356,11 @@ fn parts(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     node.named_children().filter(|child| !child.is_extra())
 }
 
-fn is_long_path(names: &[Node<'_>]) -> bool {
-    let lengths = names.iter().map(|name| name.byte_range().len() + 1);
-    lengths.sum::<usize>() > MAX_NAME_BYTES
+/// Prefixes share the normalized spelling. Raw identifiers and recovery nodes can
+/// make segment ends differ from the dot positions in the original source.
+struct PathPrefixes<'a> {
+    text: Cow<'a, str>,
+    ends: SmallVec<[usize; 4]>,
 }
 
 /// Potential locals occur without a following member dot, as in `let total = 1`.
@@ -447,8 +453,8 @@ impl<'a> Resolver<'a> {
                 self.declare_type_parameters(node, self.project.type_parameters_of(item));
             }
             self.owner = &item.owner;
-            let names = node.children_by_field_name("name");
-            self.settle_declared_name(&names.filter(is_name).collect::<Vec<_>>(), id);
+            let names = node.children_by_field_name("name").filter(is_name);
+            self.settle_declared_name(&names.collect::<SmallVec<[_; 4]>>(), id);
         }
         let outer_is_broken = self.is_broken;
         // Only layer members inherit parameters that a malformed outer declaration could hide.
@@ -750,11 +756,8 @@ impl<'a> Resolver<'a> {
     /// Require the expected declaration kind. Unqualified lowercase attributes like
     /// `inline` default to compiler directives when no matching trait resolves.
     fn attribute_name(&mut self, names: &[Node<'_>], kind: ItemKind) -> Option<ItemId> {
-        if is_long_path(names) {
-            return None;
-        }
-        let starts = self.starts_of(names);
-        let path = starts.last()?;
+        let starts = self.starts_of(names)?;
+        let path = &starts.text;
         let is_word = kind == ItemKind::Trait && names.len() == 1 && !starts_uppercase(path);
         match self.project.resolve(self.scope(), path) {
             Found::One(id) if self.project.item(id).kind == kind => {
@@ -865,20 +868,17 @@ impl<'a> Resolver<'a> {
     }
 
     fn type_names(&mut self, node: Node<'a>) {
-        let mut pending = vec![node];
+        let mut pending = SmallVec::<[_; 4]>::new();
+        pending.push(node);
         while let Some(node) = pending.pop() {
             match node.kind() {
                 "type_path" => {
-                    let segments = parts(node).collect::<Vec<_>>();
-                    let names = segments
-                        .iter()
-                        .filter_map(|segment| segment.children().next());
-                    self.type_path(&names.collect::<Vec<_>>());
-                    pending.extend(
-                        segments
-                            .iter()
-                            .filter_map(|segment| child_of_kind(*segment, "type_arguments")),
-                    );
+                    let mut names = SmallVec::<[_; 4]>::new();
+                    for segment in parts(node) {
+                        names.extend(segment.children().next());
+                        pending.extend(child_of_kind(segment, "type_arguments"));
+                    }
+                    self.type_path(&names);
                 }
                 "closure_type_parameter" => {
                     self.settle_field(node, "name");
@@ -1001,17 +1001,18 @@ impl<'a> Resolver<'a> {
     /// Resolves the longest item prefix and returns its segment count. Ambiguity
     /// stops lookup rather than falling back to a shorter prefix.
     fn resolve_names(&mut self, names: &[Node<'_>], place: Place) -> Option<(ItemId, usize)> {
-        if is_long_path(names) || self.is_spent() {
+        if self.is_spent() {
             return None;
         }
-        let starts = self.starts_of(names);
-        for used in (1..=names.len()).rev() {
-            match self.project.resolve(self.scope(), &starts[used - 1]) {
+        let starts = self.starts_of(names)?;
+        for (index, &end) in starts.ends.iter().enumerate().rev() {
+            match self.project.resolve(self.scope(), &starts.text[..end]) {
                 // Recovery after `let total: ` may consume a value from the next line as a type.
                 Found::One(id) if place == Place::Type && !self.project.item(id).kind.is_type() => {
                     return None;
                 }
                 Found::One(id) => {
+                    let used = index + 1;
                     self.record_path(&names[..used], id);
                     return Some((id, used));
                 }
@@ -1042,22 +1043,41 @@ impl<'a> Resolver<'a> {
         members.any(|name| starts_uppercase(name_text(*name, self.source)))
     }
 
-    /// `a`, `a.b` and `a.b.c` for the path `a.b.c`.
-    fn starts_of(&self, names: &[Node<'_>]) -> SmallVec<[String; 4]> {
-        let mut path = String::new();
-        let starts = names.iter().map(|name| {
-            if !path.is_empty() {
-                path.push('.');
+    /// Charge the written bytes plus one separator per segment, before stripping `r#`.
+    fn starts_of(&self, names: &[Node<'_>]) -> Option<PathPrefixes<'a>> {
+        let bytes = names
+            .iter()
+            .map(|name| name.byte_range().len() + 1)
+            .sum::<usize>();
+        if bytes > MAX_NAME_BYTES {
+            return None;
+        }
+        let (first, rest) = names.split_first()?;
+        let first = name_text(*first, self.source);
+        let mut ends = SmallVec::with_capacity(names.len());
+        ends.push(first.len());
+        let text = if rest.is_empty() {
+            Cow::Borrowed(first)
+        } else {
+            let mut text = String::with_capacity(bytes);
+            text.push_str(first);
+            for name in rest {
+                if !text.is_empty() {
+                    text.push('.');
+                }
+                text.push_str(name_text(*name, self.source));
+                ends.push(text.len());
             }
-            path.push_str(name_text(*name, self.source));
-            path.clone()
-        });
-        starts.collect()
+            Cow::Owned(text)
+        };
+        Some(PathPrefixes { text, ends })
     }
 
-    fn is_declared(&self, starts: &[String]) -> bool {
-        let mut starts = starts.iter();
-        starts.any(|start| self.project.has_path(self.scope(), start))
+    fn is_declared(&self, starts: &PathPrefixes<'_>) -> bool {
+        starts
+            .ends
+            .iter()
+            .any(|&end| self.project.has_path(self.scope(), &starts.text[..end]))
     }
 
     fn define_local(&mut self, node: Node<'_>, kind: ScipSymbolKind) -> Option<u32> {
@@ -1241,6 +1261,9 @@ impl<'a> Resolver<'a> {
     fn lower_part(&self, written: &TypeExpr, bindings: &Bindings<'_>) -> Type {
         self.spend(1);
         let all = |parts: &[TypeExpr]| -> Rc<[Type]> {
+            if parts.is_empty() {
+                return self.empty_types.clone();
+            }
             parts
                 .iter()
                 .map(|part| self.lower_part(part, bindings))
@@ -1336,6 +1359,9 @@ impl<'a> Resolver<'a> {
     /// Initializes unknown type arguments for a struct, enum or alias.
     fn type_of_item(&self, id: ItemId) -> Type {
         let parameters = self.project.type_parameters_of(self.project.item(id));
+        if parameters.clone().next().is_none() {
+            return Type::Item(id, self.empty_types.clone());
+        }
         Type::Item(id, parameters.map(|_| Type::Unknown).collect())
     }
 
@@ -1455,7 +1481,7 @@ impl<'a> Resolver<'a> {
             return Found::Unclear;
         }
         let in_namespace = |namespace: &str| {
-            let found = self.project.find(&format!("{namespace}.{name}"));
+            let found = self.project.find_member(namespace, name);
             match found.item() {
                 Some(id) if self.project.item(id).kind != ItemKind::Function => Found::Nothing,
                 _ => found,
@@ -1502,7 +1528,7 @@ impl<'a> Resolver<'a> {
                 return;
             };
             self.spend(STEPS_PER_TRAIT);
-            let function = project.find(&format!("{}.{name}", project.item(*id).name));
+            let function = project.find_member(&project.item(*id).name, name);
             if found == Found::Nothing {
                 found = function;
             } else if function != Found::Nothing && function != found {
@@ -1665,7 +1691,7 @@ impl<'a> Resolver<'a> {
         if is_called && written == "clone" && value.is_known() {
             self.settle(name);
             self.add_outside(Position::of(name), written);
-            return Subject::Value(Type::Function(Rc::new([]), Rc::new(value)));
+            return Subject::Value(Type::Function(self.empty_types.clone(), Rc::new(value)));
         }
         self.unresolved_members(&[name])
     }
@@ -1752,7 +1778,7 @@ impl<'a> Resolver<'a> {
             }
             "bytes_string" => Type::List(Rc::new(Type::Scalar("u8"))),
             "boolean" => Type::Scalar("bool"),
-            "unit" => Type::Tuple(Rc::new([])),
+            "unit" => Type::Tuple(self.empty_types.clone()),
             "number" | "char" => self.literal(node, expected),
             "list_expr" | "repeat_expr" => self.list(node, expected),
             "tuple_expr" => self.tuple(node, expected),
@@ -1779,7 +1805,7 @@ impl<'a> Resolver<'a> {
                 }
                 self.loop_body(node);
                 self.locals.truncate(own_locals);
-                Type::Tuple(Rc::new([]))
+                Type::Tuple(self.empty_types.clone())
             }
             "for_expr" => {
                 let own_locals = self.locals.len();
@@ -2019,7 +2045,7 @@ impl<'a> Resolver<'a> {
         }
         let wanted = match self.expand(expected) {
             Type::Tuple(wanted) => wanted,
-            _ => Rc::new([]),
+            _ => self.empty_types.clone(),
         };
         let found = children.into_iter().enumerate().map(|(index, child)| {
             let wanted = wanted.get(index).unwrap_or(&Type::Unknown);
@@ -2029,8 +2055,8 @@ impl<'a> Resolver<'a> {
     }
 
     /// Flattens member expressions that the grammar splits from a dotted path.
-    fn path_names(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
-        let mut members = Vec::new();
+    fn path_names(&self, node: Node<'a>) -> Option<SmallVec<[Node<'a>; 4]>> {
+        let mut members = SmallVec::<[_; 4]>::new();
         let mut node = node;
         loop {
             match node.kind() {
@@ -2475,10 +2501,8 @@ impl<'a> Resolver<'a> {
     fn index(&mut self, node: Node<'a>) -> Type {
         let object = node.child_by_field_name("object");
         let object = object.map_or(Type::Unknown, |object| self.value(object, &Type::Unknown));
-        let index = node.children_by_field_name("index");
-        let index = index.collect::<Vec<_>>();
         let mut is_range = false;
-        for part in index {
+        for part in node.children_by_field_name("index") {
             is_range |= matches!(part.kind(), ".." | "spread");
             if part.is_named() {
                 let found = self.value(part, &Type::Unknown);
@@ -2615,7 +2639,7 @@ impl<'a> Resolver<'a> {
         {
             self.locals[local].ty = found;
         }
-        Type::Tuple(Rc::new([]))
+        Type::Tuple(self.empty_types.clone())
     }
 
     /// `value catch { Bad => .. }` and `try { .. } catch { .. }`.
@@ -2625,7 +2649,7 @@ impl<'a> Resolver<'a> {
             _ => "value",
         });
         // `?` consumes the failure channel before a block yields its success type.
-        let outer = self.propagated.replace(Rc::new([]));
+        let outer = self.propagated.replace(self.empty_types.clone());
         let guarded = guarded.map_or(Type::Unknown, |value| self.expression(value, expected));
         if let Type::Fallible(_, failures) = &guarded {
             self.propagate(failures);
@@ -2680,7 +2704,7 @@ impl<'a> Resolver<'a> {
                     other.or(&wanted)
                 }
             }
-            None => Type::Tuple(Rc::new([])),
+            None => Type::Tuple(self.empty_types.clone()),
         }
     }
 
@@ -2768,7 +2792,7 @@ impl<'a> Resolver<'a> {
     fn closure(&mut self, node: Node<'a>, expected: &Type) -> Type {
         let (wanted, wanted_result) = match expected {
             Type::Function(parameters, result) => (parameters.clone(), (**result).clone()),
-            _ => (Rc::new([]) as Rc<[Type]>, Type::Unknown),
+            _ => (self.empty_types.clone(), Type::Unknown),
         };
         let own_locals = self.locals.len();
         let mut parameters = Vec::new();
@@ -2833,7 +2857,7 @@ impl<'a> Resolver<'a> {
         let mut statements = parts(node)
             .filter(|child| child.kind() == "statement")
             .peekable();
-        let mut result = Type::Tuple(Rc::new([]));
+        let mut result = Type::Tuple(self.empty_types.clone());
         while let Some(statement) = statements.next() {
             let Some(inner) = statement.children().next() else {
                 continue;
@@ -2841,7 +2865,7 @@ impl<'a> Resolver<'a> {
             result = match inner.kind() {
                 "let_statement" => {
                     self.let_binding(inner);
-                    Type::Tuple(Rc::new([]))
+                    Type::Tuple(self.empty_types.clone())
                 }
                 _ if statements.peek().is_none() => self.value(inner, expected),
                 _ => self.value(inner, &Type::Unknown),
@@ -2872,8 +2896,7 @@ impl<'a> Resolver<'a> {
             self.value(otherwise, &Type::Unknown);
         }
         let bound = written.or(&found);
-        let patterns = node.children_by_field_name("pattern");
-        for pattern in patterns.collect::<Vec<_>>() {
+        for pattern in node.children_by_field_name("pattern") {
             let binds = match self.path_names(pattern) {
                 Some(_) => Binds::All,
                 None => Binds::Destructure,
@@ -2964,7 +2987,7 @@ impl<'a> Resolver<'a> {
                 }
                 let wanted = match self.expand(matched) {
                     Type::Tuple(wanted) => wanted,
-                    _ => Rc::new([]),
+                    _ => self.empty_types.clone(),
                 };
                 for (index, child) in children.into_iter().enumerate() {
                     let field = wanted.get(index).unwrap_or(&Type::Unknown);

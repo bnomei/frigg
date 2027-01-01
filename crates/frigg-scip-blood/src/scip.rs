@@ -474,7 +474,8 @@ fn resolve_source<'e>(
     // name needs its file path. Finalize the fingerprint only after emission.
     let document = document(project, &view, &names, text.len());
     let is_unfinished = names.is_unfinished || document.is_none();
-    let document = document.unwrap_or_else(|| encoded(&project.file(file).path, &[], &[]));
+    let document =
+        document.unwrap_or_else(|| encoded(&project.file(file).path, Vec::new(), Vec::new()));
     let (questions, answers) = view.into_questions();
     Ok(Names::Resolved(Resolved {
         document,
@@ -520,10 +521,11 @@ fn document(
     let symbols = SymbolStrings::new(project, view, most_bytes);
     let mut definitions = symbols.definitions();
     let project_definitions = definitions.len();
+    definitions.reserve(names.locals.len());
     for (number, local) in (0..).zip(&names.locals) {
         definitions.push(Definition {
             symbol: symbols.target(Target::Local(number)),
-            display_name: local.name.to_string(),
+            display_name: &local.name,
             kind: local.kind,
             position: local.position,
             implements: Vec::new(),
@@ -537,7 +539,14 @@ fn document(
         }
         references
             .entry(site.target)
-            .or_insert_with(|| symbols.target(site.target));
+            .or_insert_with(|| match site.target {
+                Target::Local(number) => {
+                    // Charge the first reference even though it shares the definition's spelling.
+                    let local = &definitions[project_definitions + number as usize];
+                    Cow::Borrowed(symbols.count(local.symbol.as_str()))
+                }
+                target => Cow::Owned(symbols.target(target)),
+            });
     }
     let unsettled = names.unsettled.iter();
     let unsettled = unsettled.map(|(position, name)| (*position, Blood.open_symbol(name)));
@@ -558,7 +567,7 @@ fn document(
         .iter()
         .map(|definition| occurrence(definition.symbol.as_str(), definition.position, roles));
     let mut occurrences = Vec::with_capacity(
-        definitions.len() + names.alternatives.len() + names.sites.len() + undeclared.len(),
+        1 + definitions.len() + names.alternatives.len() + names.sites.len() + undeclared.len(),
     );
     occurrences.extend(declared.by_ref().take(project_definitions));
     let sites = names.sites.iter();
@@ -605,39 +614,54 @@ fn document(
             related.chain(typed).collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let described = definitions
-        .iter()
-        .zip(&relationships)
-        .map(|(definition, relationships)| ScipSymbol {
-            symbol: &definition.symbol,
-            display_name: &definition.display_name,
-            kind: definition.kind,
-            relationships,
-        })
-        .collect::<Vec<_>>();
+    let mut described = Vec::with_capacity(1 + definitions.len());
+    described.extend(
+        definitions
+            .iter()
+            .zip(&relationships)
+            .map(|(definition, relationships)| ScipSymbol {
+                symbol: &definition.symbol,
+                display_name: definition.display_name,
+                kind: definition.kind,
+                relationships,
+            }),
+    );
     let path = &project.file(view.file).path;
-    Some(encoded(path, &occurrences, &described))
+    Some(encoded(path, occurrences, described))
 }
 
 /// Always emit the file definition first, even when no other symbols fit.
-fn encoded(path: &str, occurrences: &[ScipOccurrence<'_>], symbols: &[ScipSymbol<'_>]) -> Vec<u8> {
+fn encoded(
+    path: &str,
+    occurrences: Vec<ScipOccurrence<'_>>,
+    symbols: Vec<ScipSymbol<'_>>,
+) -> Vec<u8> {
     let file = format!("{SYMBOL_PREFIX}blood . . {}", quoted(path));
-    let start = ScipOccurrence {
-        symbol: &file,
-        range: ScipRange::on_line(0, 0, 0),
-        symbol_roles: SCIP_SYMBOL_ROLE_DEFINITION,
-    };
-    let described = ScipSymbol {
-        symbol: &file,
-        display_name: path.rsplit('/').next().unwrap_or_default(),
-        kind: ScipSymbolKind::File,
-        relationships: &[],
-    };
+    // The file marker must not participate in recovery deduplication at (0, 0).
+    let mut occurrences = occurrences;
+    occurrences.insert(
+        0,
+        ScipOccurrence {
+            symbol: &file,
+            range: ScipRange::on_line(0, 0, 0),
+            symbol_roles: SCIP_SYMBOL_ROLE_DEFINITION,
+        },
+    );
+    let mut symbols = symbols;
+    symbols.insert(
+        0,
+        ScipSymbol {
+            symbol: &file,
+            display_name: path.rsplit('/').next().unwrap_or_default(),
+            kind: ScipSymbolKind::File,
+            relationships: &[],
+        },
+    );
     let document = ScipDocument {
         language: "blood",
         relative_path: path,
-        occurrences: &[&[start], occurrences].concat(),
-        symbols: &[&[described], symbols].concat(),
+        occurrences: &occurrences,
+        symbols: &symbols,
     };
     let mut encoded = Vec::new();
     put_document(&mut encoded, &document);
@@ -649,9 +673,9 @@ fn quoted(path: &str) -> String {
     format!("`{}`/", path.replace('`', "``"))
 }
 
-struct Definition {
+struct Definition<'a> {
     symbol: String,
-    display_name: String,
+    display_name: &'a str,
     kind: ScipSymbolKind,
     position: Position,
     implements: Vec<String>,
@@ -684,17 +708,18 @@ impl<'a> SymbolStrings<'a> {
         self.bytes_left.get() == 0
     }
 
-    fn count(&self, symbol: String) -> String {
-        let bytes_left = self.bytes_left.get().saturating_sub(symbol.len());
+    fn count<T: AsRef<str>>(&self, symbol: T) -> T {
+        let bytes_left = self.bytes_left.get().saturating_sub(symbol.as_ref().len());
         self.bytes_left.set(bytes_left);
         symbol
     }
 
-    fn package(&self, file: u32) -> String {
+    fn package(&self, file: u32) -> Cow<'_, str> {
         match &*self.project.file(file).package {
-            "" => ".".to_owned(),
+            "" => Cow::Borrowed("."),
             // SCIP doubles spaces within a package name to distinguish them from separators.
-            directory => directory.replace(' ', "  "),
+            directory if directory.contains(' ') => Cow::Owned(directory.replace(' ', "  ")),
+            directory => Cow::Borrowed(directory),
         }
     }
 
@@ -713,11 +738,17 @@ impl<'a> SymbolStrings<'a> {
             }
             known_by = path_prefix(&item.name);
         }
-        let mut symbol = format!("{SYMBOL_PREFIX}blood {} . ", self.package(item.file));
         // File paths disambiguate repeated names across independent programs.
-        if self.view.is_repeated(known_by) {
-            symbol.push_str(&self.file(item.file));
-        }
+        let file = self
+            .view
+            .is_repeated(known_by)
+            .then(|| self.file(item.file));
+        let file = file.as_deref().unwrap_or_default();
+        let package = self.package(item.file);
+        let prefix = [SYMBOL_PREFIX, "blood ", &package, " . ", file];
+        let prefix_bytes = prefix.iter().map(|part| part.len()).sum::<usize>();
+        let mut symbol = String::with_capacity(prefix_bytes + item.name.len() + "().".len());
+        symbol.extend(prefix);
         let mut segments = item.name.split('.').peekable();
         while let Some(segment) = segments.next() {
             symbol.push_str(segment);
@@ -768,9 +799,10 @@ impl<'a> SymbolStrings<'a> {
         }
     }
 
-    fn definitions(&self) -> Vec<Definition> {
-        let mut definitions = Vec::new();
-        for id in self.view.items_in_file() {
+    fn definitions(&self) -> Vec<Definition<'a>> {
+        let items = self.view.items_in_file();
+        let mut definitions = Vec::with_capacity(items.len());
+        for id in items {
             if self.are_too_long() {
                 break;
             }
@@ -786,7 +818,7 @@ impl<'a> SymbolStrings<'a> {
             };
             definitions.push(Definition {
                 symbol: self.implementation(declared),
-                display_name: declared.written.to_string(),
+                display_name: &declared.written,
                 kind: ScipSymbolKind::Instance,
                 position: declared.keyword,
                 implements: self.implemented(std::slice::from_ref(&declared.implemented)),
@@ -796,7 +828,7 @@ impl<'a> SymbolStrings<'a> {
         definitions
     }
 
-    fn add_item(&self, id: ItemId, item: &Item, definitions: &mut Vec<Definition>) {
+    fn add_item(&self, id: ItemId, item: &'a Item, definitions: &mut Vec<Definition<'a>>) {
         let kind = match item.kind {
             ItemKind::Implementation => ScipSymbolKind::Method,
             ItemKind::Function => match item.name.rsplit('.').nth(1) {
@@ -811,10 +843,10 @@ impl<'a> SymbolStrings<'a> {
             ItemKind::Service => ScipSymbolKind::Interface,
             ItemKind::Layer => ScipSymbolKind::Class,
         };
-        let mut define = |target, name: &str, kind, position, implements| {
+        let mut define = |target, name: &'a str, kind, position, implements| {
             definitions.push(Definition {
                 symbol: self.target(target),
-                display_name: name.to_owned(),
+                display_name: name,
                 kind,
                 position,
                 implements,
@@ -894,8 +926,8 @@ impl<'a> SymbolStrings<'a> {
         let TypeExpr::Item(id, _) = owner else {
             return None;
         };
-        let path = format!("{}.{name}", self.view.item(*id).name);
-        self.in_project(self.view.find(&path).item()?)
+        let found = self.view.find_member(&self.view.item(*id).name, name);
+        self.in_project(found.item()?)
     }
 }
 

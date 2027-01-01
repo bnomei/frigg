@@ -473,6 +473,7 @@ struct FileNames<'a> {
     names: &'a Names,
     file: u32,
     found: RefCell<HashMap<Box<str>, Found>>,
+    qualified: RefCell<String>,
 }
 
 impl<'a> FileNames<'a> {
@@ -481,7 +482,18 @@ impl<'a> FileNames<'a> {
             names,
             file,
             found: RefCell::default(),
+            qualified: RefCell::default(),
         }
+    }
+
+    /// The lookup must consume the spelling before another qualified lookup starts.
+    fn with_qualified<T>(&self, owner: &str, name: &str, lookup: impl FnOnce(&str) -> T) -> T {
+        let mut text = self.qualified.borrow_mut();
+        text.clear();
+        text.push_str(owner);
+        text.push('.');
+        text.push_str(name);
+        lookup(&text)
     }
 
     /// Records the dependency on a cache miss, even when no declaration exists.
@@ -500,16 +512,22 @@ impl<'a> FileNames<'a> {
 
 /// Blood compiler lookup order (`compiler/resolve/names.blood`): namespace, owner,
 /// full path, then prelude. Explicit `std.` paths skip implicit qualifiers.
-fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found {
+fn resolve(
+    names: &FileNames<'_>,
+    scope: Scope<'_>,
+    path: &str,
+    find: impl Fn(&str) -> Found,
+) -> Found {
     if path.len().max(scope.namespace.len()) > MAX_NAME_BYTES {
         return Found::Unclear;
     }
+    let qualified = |owner: &str, name: &str| names.with_qualified(owner, name, &find);
     let find_declared = |path: &str| {
         let mut found = Found::Nothing;
         if !path.starts_with("std.") {
             for around in [scope.namespace, scope.owner] {
                 if !around.is_empty() {
-                    found = found.or_else(|| find(&format!("{around}.{path}")));
+                    found = found.or_else(|| qualified(around, path));
                 }
             }
         }
@@ -523,10 +541,10 @@ fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found 
     // `u64.MAX` is `std.u64.MAX`, and `str.len` is `std.text.len`.
     if SCALARS.contains(&first) && !member.is_empty() {
         let of_text = match first {
-            "str" => find(&format!("std.text.{member}")),
+            "str" => qualified("std.text", member),
             _ => Found::Nothing,
         };
-        return of_text.or_else(|| find(&format!("std.{path}")));
+        return of_text.or_else(|| qualified("std", path));
     }
     if !starts_uppercase(path) {
         return Found::Nothing;
@@ -535,7 +553,7 @@ fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found 
     if first != path && find_declared(first) != Found::Nothing {
         return Found::Nothing;
     }
-    find(&format!("std.{path}")).or_else(|| {
+    qualified("std", path).or_else(|| {
         let mut nested = NESTED_PRELUDE.iter();
         match nested.find(|declared| last_segment(declared) == first) {
             Some(declared) => find(&format!("{declared}{}", &path[first.len()..])),
@@ -917,6 +935,11 @@ impl<'a> ProjectView<'a> {
         self.names.find(name, || self.ask(Topic::Name, name))
     }
 
+    pub(super) fn find_member(&self, owner: &str, name: &str) -> Found {
+        self.names
+            .with_qualified(owner, name, |path| self.find(path))
+    }
+
     /// Requires a unique exact match below a package-relative directory.
     pub(super) fn find_below(&self, directory: &str, name: &str) -> Option<ItemId> {
         self.ask(Topic::Name, name);
@@ -934,7 +957,7 @@ impl<'a> ProjectView<'a> {
 
     /// Applies namespace, owner and prelude fallback in compiler order.
     pub(super) fn resolve(&self, scope: Scope<'_>, path: &str) -> Found {
-        resolve(scope, path, |name| self.find(name))
+        resolve(&self.names, scope, path, |name| self.find(name))
     }
 
     /// Whether the project declares this dotted name more than once.
@@ -956,7 +979,8 @@ impl<'a> ProjectView<'a> {
         };
         let around = [scope.namespace, scope.owner].into_iter();
         let mut around = around.filter(|around| !around.is_empty());
-        is_declared(path) || around.any(|around| is_declared(&format!("{around}.{path}")))
+        is_declared(path)
+            || around.any(|around| self.names.with_qualified(around, path, is_declared))
     }
 
     /// Whether any project file could declare this unqualified name, even in an
@@ -1064,7 +1088,7 @@ fn find_type(
     if parameters.any(|parameter| *parameter.name == *path) {
         None
     } else {
-        resolve(scope, path, |name| names.find(name, || ())).item()
+        resolve(names, scope, path, |name| names.find(name, || ())).item()
     }
 }
 
