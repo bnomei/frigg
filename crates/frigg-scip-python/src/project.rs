@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use frigg_scip::{Budget, Key, Source, Suffix, Symbols};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use self::changes::Changes;
 use crate::code::{Const, FileCode, NONE, Scope, ScopeKind, VariableKind};
@@ -267,7 +268,7 @@ impl Naming<'_> {
         // Distinguish repeated anonymous or unsymbolized scopes.
         let mut seen = FxHashMap::<(u32, ScopeKind, Name), u64>::default();
         // Ordinals distinguish scopes sharing a definition.
-        let mut parts = FxHashMap::<u32, u64>::default();
+        let mut parts = vec![0_u64; file.code.scopes.len()];
         for (local, scope) in file.code.scopes.iter().enumerate() {
             let around = (scope.parent != NONE).then(|| (file.first + scope.parent) as usize);
             let around_key = around.map_or(key, |around| self.scopes[around].key.or(key));
@@ -287,7 +288,7 @@ impl Naming<'_> {
                     self.symbols.add(around, suffix, name)
                 }),
             };
-            let part = parts.entry(scope.head).or_default();
+            let part = &mut parts[scope.head as usize];
             let mut mixer = match own_key {
                 Some(key) => {
                     let mut mixer = Mixer::new(hash_key(key));
@@ -441,7 +442,7 @@ impl Project {
                 let parts = import.parts.iter();
                 let parts = parts.map(|(name, _)| file.names.get(*name as usize).copied());
                 let parts = parts.map(|name| name.unwrap_or(Name::none()));
-                let parts = parts.collect::<Vec<_>>();
+                let parts = parts.collect::<SmallVec<[_; 4]>>();
                 let module = ModuleId(number as u32);
                 let mut found = match budget.spend(parts.len()) {
                     true => modules.resolve(module, import.level, &parts, budget),

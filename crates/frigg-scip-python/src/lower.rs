@@ -4,6 +4,7 @@
 use frigg_scip::Budget;
 use frigg_syntax::{Node, Tree};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::{SmallVec, smallvec};
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -2244,7 +2245,7 @@ impl<'t> Lower<'t, '_> {
 
     fn expression_inside(&mut self, node: Node<'_>) {
         // Traverse unbounded chains of calls and attributes iteratively.
-        let mut around = Vec::new();
+        let mut around = SmallVec::<[_; 4]>::new();
         let mut first = node;
         loop {
             let left = match first.k() {
@@ -2437,7 +2438,7 @@ impl<'t> Lower<'t, '_> {
             "TypeVar" => 1..usize::MAX,
             _ => 0..0,
         };
-        let mut arguments = Vec::new();
+        let mut arguments = SmallVec::<[_; 4]>::new();
         if let Some(list) = node.field("arguments") {
             if list.k() == Kind::GeneratorExpression {
                 self.expression(list);
@@ -2893,23 +2894,24 @@ impl<'t> Lower<'t, '_> {
 
     /// Collapse adjacent identical element programs. Source positions distinguish
     /// name occurrences that need separate links.
-    fn element(&mut self, last: &mut Vec<Op>, write: impl FnOnce(&mut Self)) -> bool {
+    fn element(&mut self, last: &mut usize, write: impl FnOnce(&mut Self)) -> bool {
         let start = self.ops.len();
         write(self);
-        if self.ops[start..] == last[..] && !last.is_empty() {
+        let length = self.ops.len() - start;
+        if length == *last
+            && (1..=64).contains(&length)
+            && self.ops[start..] == self.ops[start - length..start]
+        {
             self.ops.truncate(start);
             return false;
         }
-        last.clear();
-        if self.ops.len() - start <= 64 {
-            last.extend(&self.ops[start..]);
-        }
+        *last = length;
         true
     }
 
     fn display(&mut self, node: Node<'_>, mut kind: DisplayKind) {
         let mut count = 0;
-        let mut last = Vec::new();
+        let mut last = 0;
         for part in node.parts() {
             if kind == DisplayKind::Tuple {
                 if matches!(
@@ -2933,7 +2935,7 @@ impl<'t> Lower<'t, '_> {
 
     fn dictionary(&mut self, node: Node<'_>) {
         let mut count = 0;
-        let mut last = Vec::new();
+        let mut last = 0;
         for part in node.parts() {
             let is_new = self.element(&mut last, |this| {
                 if part.k() == Kind::Pair {
@@ -3305,7 +3307,7 @@ impl<'t> Lower<'t, '_> {
         if self.part != Part::Body {
             return None;
         }
-        let mut attributes = Vec::new();
+        let mut attributes = SmallVec::<[_; 4]>::new();
         let mut first = node;
         while first.k() == Kind::Attribute && self.budget.spend(1) {
             attributes.push(first.field("attribute")?);
@@ -3315,8 +3317,8 @@ impl<'t> Lower<'t, '_> {
             return None;
         }
         let mut place = self.place_of(first);
-        let mut above = vec![place];
-        let mut names = Vec::new();
+        let mut above: SmallVec<[_; 4]> = smallvec![place];
+        let mut names = SmallVec::<[_; 4]>::new();
         for attribute in attributes.into_iter().rev() {
             let attribute = self.name_of(attribute);
             names.push(attribute);
@@ -3412,6 +3414,7 @@ impl<'t> Lower<'t, '_> {
         }
         self.out.set_names = self.set_names.into_iter().collect();
         self.out.has_open_exports = self.mentions.0 != self.mentions.1;
+        self.out.scopes.reserve(self.scopes.len());
         let mut statements = Vec::with_capacity(self.scopes.len());
         for building in self.scopes {
             let mut scope = building.scope;

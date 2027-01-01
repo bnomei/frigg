@@ -102,7 +102,7 @@ fn range_of(text: &str, at: At) -> Range<usize> {
 impl Resolver<'_, '_, '_> {
     fn run(&mut self) {
         let mut links = Vec::new();
-        let mut bases = Vec::new();
+        let mut bases = Vec::with_capacity(self.code.scopes.len());
         let mut implementations = FxHashMap::default();
         for (scope, number) in self.code.scopes.iter().zip(0..) {
             // Keep the head for symbol identity and inference. Only an overload
@@ -119,8 +119,8 @@ impl Resolver<'_, '_, '_> {
                 let file = &self.project.files[self.module.0 as usize];
                 let code = (self.code, &self.names[..]);
                 let machine = Machine::for_code(&self.view, file, code, id, scope);
-                let found = machine.links(is_header);
-                links.extend(found.links);
+                let found = machine.links(is_header, links);
+                links = found.links;
                 if is_header {
                     bases.push(found.bases);
                 }

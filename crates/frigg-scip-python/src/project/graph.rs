@@ -96,12 +96,16 @@ impl Graph {
                 if back[node] < seen[node] {
                     continue;
                 }
-                let first = open.iter().rposition(|other| *other == node as u32);
-                let members = open.split_off(first.unwrap_or(open.len()));
-                for member in &members {
+                let first = open
+                    .iter()
+                    .rposition(|other| *other == node as u32)
+                    .unwrap_or(open.len());
+                let members = &open[first..];
+                for member in members {
                     is_open[*member as usize] = false;
                 }
-                each(&members);
+                each(members);
+                open.truncate(first);
             }
         }
     }

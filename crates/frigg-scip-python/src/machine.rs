@@ -132,7 +132,7 @@ pub(crate) struct Machine<'v, 'p, 'c> {
     scope: &'c Scope,
     class: Option<ScopeId>,
 
-    stack: Vec<Ty>,
+    stack: SmallVec<[Ty; 8]>,
     values: Vec<Value>,
     /// Previous bindings for rollback to branch entry.
     log: Vec<(u32, Value)>,
@@ -182,7 +182,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             id,
             scope,
             class: None,
-            stack: Vec::new(),
+            stack: SmallVec::new(),
             values: Vec::new(),
             log: Vec::new(),
             history: Vec::new(),
@@ -216,7 +216,9 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
     }
 
-    pub(crate) fn links(mut self, is_header: bool) -> Links {
+    /// Append this program's final links to the file in scope order.
+    pub(crate) fn links(mut self, is_header: bool, previous: Vec<Link>) -> Links {
+        self.links = previous;
         self.go(is_header);
         Links {
             links: self.links,
@@ -230,7 +232,10 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             true => &self.scope.header,
             false => &self.scope.body,
         };
+        let first_link = self.links.len();
         for pass in 1..=MAX_PASSES {
+            // A convergence retry replaces only this program's provisional links.
+            self.links.truncate(first_link);
             // Charge scope setup on every loop pass.
             let size = 8 * self.scope.parameters.len() + self.scope.variables.len() / 4;
             _ = self.infer.spend(size);
@@ -277,7 +282,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         self.metaclass = Ty::NEVER;
         self.defined = None;
         self.writes.clear();
-        self.links.clear();
         if is_header {
             return;
         }

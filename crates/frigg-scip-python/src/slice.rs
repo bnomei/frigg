@@ -2,6 +2,7 @@
 //! Omitting positions and unrelated operations keeps moves and local edits out of stored facts.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::code::{
     Argument, At, Chain, FileCode, Flags, ImportPath, NONE, Op, Patch, Place, Scope, ScopeKind,
@@ -10,10 +11,9 @@ use crate::code::{
 use crate::lower::Lowered;
 
 /// Assign compact name and argument indices in order of first use.
-#[derive(Default)]
 struct Renumber<'a> {
-    from: Option<&'a FileCode>,
-    names: FxHashMap<u32, u32>,
+    from: &'a FileCode,
+    names: Vec<u32>,
     /// Receivers of tracked attributes in this scope.
     places: FxHashSet<Place>,
     out: FileCode,
@@ -21,14 +21,14 @@ struct Renumber<'a> {
 
 impl Renumber<'_> {
     fn name(&mut self, name: u32) -> u32 {
-        let Some(text) = self.from.and_then(|from| from.names.get(name as usize)) else {
+        let Some(number) = self.names.get_mut(name as usize) else {
             return NONE;
         };
-        let names = &mut self.out.names;
-        *self.names.entry(name).or_insert_with(|| {
-            names.push(text.clone());
-            names.len() as u32 - 1
-        })
+        if *number == NONE {
+            *number = self.out.names.len() as u32;
+            self.out.names.push(self.from.names[name as usize].clone());
+        }
+        *number
     }
 
     fn place(&mut self, place: Option<Place>) -> Option<Place> {
@@ -66,8 +66,7 @@ impl Renumber<'_> {
                 count,
                 place,
             } => {
-                let from = self.from.map_or(&[][..], |from| &from.arguments);
-                let all = from.get(first as usize..).unwrap_or(&[]);
+                let all = self.from.arguments.get(first as usize..).unwrap_or(&[]);
                 let first = self.out.arguments.len() as u32;
                 for argument in all.iter().take(count as usize) {
                     let name = argument.name.map(|name| self.name(name));
@@ -211,9 +210,9 @@ fn kept_statements(code: &FileCode, scope: &Scope, statements: &[(u32, u32)]) ->
         around
     };
     let ops = |range: &(u32, u32)| &scope.body[range.0 as usize..range.1 as usize];
-    let mut binding = FxHashMap::<u32, Vec<u32>>::default();
+    let mut binding = FxHashMap::<u32, SmallVec<[u32; 2]>>::default();
     let mut kept = vec![false; statements.len()];
-    let mut waiting = Vec::new();
+    let mut waiting = SmallVec::<[_; 8]>::new();
     for (number, range) in statements.iter().enumerate() {
         let mut has_effect = false;
         for op in ops(range) {
@@ -355,23 +354,32 @@ fn steps(
 pub(crate) fn outline(lowered: &Lowered) -> FileCode {
     let code = &lowered.code;
     let mut to = Renumber {
-        from: Some(code),
-        ..Renumber::default()
+        from: code,
+        names: vec![NONE; code.names.len()],
+        places: FxHashSet::default(),
+        out: FileCode::default(),
     };
+    to.out.scopes.reserve(code.scopes.len());
+    let mut used = Vec::new();
     for (scope, statements) in code.scopes.iter().zip(&lowered.statements) {
         let body = body(code, scope, statements);
-        let used = scope.header.iter().chain(&body);
-        let used = used.filter_map(|op| bound_variable(*op).or(read_variable(*op)));
-        let used = used.filter(|variable| *variable != NONE);
-        let used = used.collect::<FxHashSet<_>>();
-        let chains = scope.chains.iter();
-        let chains = chains.filter(|chain| used.contains(&chain.variable));
-        let chains = chains.copied().collect::<Vec<_>>();
-        to.places = chains.iter().map(|chain| chain.place).collect();
-        let used = used.into_iter().max();
+        used.clear();
+        used.resize(scope.variables.len(), false);
+        let ops = scope.header.iter().chain(&body);
+        for variable in ops.filter_map(|op| bound_variable(*op).or(read_variable(*op))) {
+            if let Some(slot) = used.get_mut(variable as usize) {
+                *slot = true;
+            }
+        }
+        let chains = scope
+            .chains
+            .iter()
+            .filter(|chain| used[chain.variable as usize]);
+        to.places.clear();
+        to.places.extend(chains.clone().map(|chain| chain.place));
         let header = scope.header.iter().map(|op| to.op(*op)).collect::<Vec<_>>();
         let body = body.into_iter().map(|op| to.op(op)).collect::<Vec<_>>();
-        let chains = chains.into_iter().map(|chain| Chain {
+        let chains = chains.map(|chain| Chain {
             variable: chain.variable,
             place: to.place(Some(chain.place)).unwrap_or(chain.place),
             name: to.name(chain.name),
@@ -379,8 +387,14 @@ pub(crate) fn outline(lowered: &Lowered) -> FileCode {
         let chains = chains.collect();
         let writes = scope.writes.iter().map(|name| to.name(*name)).collect();
         let calls = scope.calls.iter().map(|name| to.name(*name)).collect();
-        let mut variables = scope.variables.clone();
         let is_public = |kind: VariableKind, is_shared| !kind.is_private() || is_shared;
+        // Only trim the tail: the full program shares these variable numbers.
+        let last = scope
+            .variables
+            .iter()
+            .zip(&used)
+            .rposition(|(variable, used)| *used || is_public(variable.kind, variable.is_shared));
+        let mut variables = scope.variables[..last.map_or(0, |last| last + 1)].to_vec();
         for variable in &mut variables {
             variable.at = At::NONE;
             variable.name = match is_public(variable.kind, variable.is_shared) {
@@ -391,13 +405,6 @@ pub(crate) fn outline(lowered: &Lowered) -> FileCode {
                 variable.is_assigned = false;
             }
         }
-        let public = variables
-            .iter()
-            .rposition(|variable| is_public(variable.kind, variable.is_shared));
-        // Only trim the tail: the full program uses the same variable numbers
-        // to query bindings inferred from this outline.
-        let length = public.map_or(0, |last| last + 1);
-        variables.truncate(length.max(used.map_or(0, |last| last as usize + 1)));
         let name = to.name(scope.name);
         to.out.scopes.push(Scope {
             at: At::NONE,
