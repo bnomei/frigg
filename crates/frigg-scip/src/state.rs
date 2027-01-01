@@ -650,6 +650,8 @@ where
         let from = &mut In::new(record.asked?);
         let mut position = 0usize;
         let mut asked = Vec::new();
+        let mut packed = Packed::default();
+        let mut buffer = Vec::new();
         while !from.bytes.is_empty() {
             position = position.checked_add(usize::try_from(from.number()?).ok()?)?;
             let (question, print, cost) = earlier.questions.get(position)?;
@@ -657,9 +659,10 @@ where
             let known = match known.get() {
                 Some(known) => *known,
                 None => {
+                    packed.pack(question);
                     let now = match self.is_same_project {
-                        true => self.ground.asked.add(&Packed::new(question), *print, *cost),
-                        false => self.ground.print(question, &budget)?,
+                        true => self.ground.asked.add(&packed, *print, *cost),
+                        false => self.ground.print(question, &packed, &budget, &mut buffer)?,
                     };
                     *known.get_or_init(|| now)
                 }

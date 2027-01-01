@@ -4,9 +4,9 @@ use std::io;
 
 use frigg_scip::{Document, Guess, Language, Role, Summary, SymbolKind};
 
+use crate::writer::{put_document_with, put_symbol};
 use crate::{
-    SCIP_SYMBOL_ROLE_DEFINITION, ScipDocument, ScipOccurrence, ScipRange, ScipRelationship,
-    ScipSymbol, ScipSymbolKind, put_document,
+    SCIP_SYMBOL_ROLE_DEFINITION, ScipOccurrence, ScipRange, ScipRelationship, ScipSymbolKind,
 };
 
 /// Reads a repository-relative path, returning `None` for unavailable text.
@@ -114,41 +114,30 @@ fn encode(language: &str, document: &Document) -> Vec<u8> {
             false => 0,
         },
     });
-    let occurrences = occurrences.collect::<Vec<_>>();
-    let relationships = document.declarations.iter().map(|declaration| {
-        let implements = declaration.implements.iter();
-        let implements = implements.map(|implemented| ScipRelationship {
-            symbol: symbol(*implemented),
-            is_implementation: true,
-            ..ScipRelationship::default()
-        });
-        let of_type = declaration.of_type.map(|of_type| ScipRelationship {
-            symbol: symbol(of_type),
-            is_type_definition: true,
-            ..ScipRelationship::default()
-        });
-        implements.chain(of_type).collect::<Vec<_>>()
-    });
-    let relationships = relationships.collect::<Vec<_>>();
-    // The document's string table also contains reference targets. Only declarations
-    // belong in SCIP's SymbolInformation records.
-    let symbols = document.declarations.iter().zip(&relationships);
-    let symbols = symbols.map(|(declaration, relationships)| ScipSymbol {
-        symbol: symbol(declaration.symbol),
-        display_name: &declaration.name,
-        kind: kind(declaration.kind),
-        relationships,
-    });
     let mut out = Vec::new();
-    put_document(
-        &mut out,
-        &ScipDocument {
-            language,
-            relative_path: &document.path,
-            occurrences: &occurrences,
-            symbols: &symbols.collect::<Vec<_>>(),
-        },
-    );
+    put_document_with(&mut out, language, &document.path, occurrences, |out| {
+        // Only declarations belong in SymbolInformation, not every reference target.
+        for declaration in &document.declarations {
+            let implements = declaration.implements.iter();
+            let implements = implements.map(|implemented| ScipRelationship {
+                symbol: symbol(*implemented),
+                is_implementation: true,
+                ..ScipRelationship::default()
+            });
+            let of_type = declaration.of_type.map(|of_type| ScipRelationship {
+                symbol: symbol(of_type),
+                is_type_definition: true,
+                ..ScipRelationship::default()
+            });
+            put_symbol(
+                out,
+                symbol(declaration.symbol),
+                &declaration.name,
+                kind(declaration.kind),
+                implements.chain(of_type),
+            );
+        }
+    });
     out
 }
 

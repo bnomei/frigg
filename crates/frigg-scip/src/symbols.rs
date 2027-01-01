@@ -69,11 +69,8 @@ pub enum Suffix {
 struct Entry {
     /// `None` for a package.
     around: Option<Key>,
-    is_outside: bool,
-    suffix: Suffix,
-    /// Zero-based ordinal among duplicates in the same scope.
-    position: u32,
-    name: Box<str>,
+    /// One escaped component, or the complete prefix for a package.
+    descriptor: Box<str>,
 }
 
 /// Project symbol table. Omit package versions from names to avoid invalidating
@@ -133,8 +130,13 @@ pub(crate) fn symbol_in_package(language: &str, package: &str, name: Option<&str
 }
 
 fn undeclared_symbol<L: crate::Language>(prefix: &str, language: &L, name: &str) -> String {
-    let mut symbol = format!("{prefix}{} . ", L::NAME);
-    write_name(&mut symbol, shortened(&language.open_name(name)), 0);
+    let normalized = language.open_name(name);
+    let name = shortened(&normalized);
+    let mut symbol = String::with_capacity(prefix.len() + L::NAME.len() + 4 + name.len());
+    symbol.push_str(prefix);
+    symbol.push_str(L::NAME);
+    symbol.push_str(" . ");
+    write_name(&mut symbol, name, 0);
     symbol.push('.');
     symbol
 }
@@ -158,40 +160,38 @@ fn write_name(out: &mut String, name: &str, position: u32) {
         return out.push_str(name);
     }
     out.push('`');
-    out.push_str(&name.replace('`', "``"));
+    for part in name.split_inclusive('`') {
+        out.push_str(part);
+        if part.ends_with('`') {
+            out.push('`');
+        }
+    }
     if position > 0 {
         let _ = write!(out, "[{position}]");
     }
     out.push('`');
 }
 
-impl Entry {
-    fn key(&self) -> Key {
-        let mut mixer = Mixer::new(self.around.map_or(0, |around| around.0));
-        mixer.number(self.around.map_or(0, |_| self.suffix as u64 + 1));
-        mixer.number(u64::from(self.is_outside));
-        mixer.number(u64::from(self.position));
-        mixer.bytes(self.name.as_bytes());
-        Key(mixer.finish())
-    }
-
-    fn descriptor(&self) -> String {
-        let mut out = String::new();
-        let mut name = |before: &str, position: u32, after: &str| {
-            out.push_str(before);
-            write_name(&mut out, &self.name, position);
-            out.push_str(after);
+impl Suffix {
+    fn descriptor(self, name: &str, position: u32) -> String {
+        let (before, after) = match self {
+            Self::Namespace => ("", "/"),
+            Self::Type => ("", "#"),
+            Self::Term => ("", "."),
+            Self::Method => ("", "()."),
+            Self::Macro => ("", "!"),
+            Self::TypeParameter => ("[", "]"),
+            Self::Parameter => ("(", ")"),
+            Self::Meta => ("", ":"),
         };
-        match self.suffix {
-            Suffix::Namespace => name("", self.position, "/"),
-            Suffix::Type => name("", self.position, "#"),
-            Suffix::Term => name("", self.position, "."),
-            Suffix::Method if self.position == 0 => name("", 0, "()."),
-            Suffix::Method => name("", 0, &format!("(+{}).", self.position)),
-            Suffix::Macro => name("", self.position, "!"),
-            Suffix::TypeParameter => name("[", self.position, "]"),
-            Suffix::Parameter => name("(", self.position, ")"),
-            Suffix::Meta => name("", self.position, ":"),
+        let mut out = String::with_capacity(before.len() + name.len() + after.len());
+        if self == Self::Method && position != 0 {
+            write_name(&mut out, name, 0);
+            let _ = write!(out, "(+{position}).");
+        } else {
+            out.push_str(before);
+            write_name(&mut out, name, position);
+            out.push_str(after);
         }
         out
     }
@@ -208,20 +208,13 @@ impl Symbols {
 
     /// Root scope for project symbols. Use an empty name for the anonymous package.
     pub fn package(&mut self, name: &str) -> Key {
-        self.insert(None, Suffix::Namespace, name, 0)
+        self.insert(None, Suffix::Namespace, name, 0, false)
     }
 
     /// Root scope for external declarations, including bundled libraries. References
     /// to its members retain their identity without implying a project definition.
     pub fn outside_package(&mut self, name: &str) -> Key {
-        let entry = Entry {
-            around: None,
-            is_outside: true,
-            suffix: Suffix::Namespace,
-            position: 0,
-            name: shortened(name).into(),
-        };
-        self.add_entry(entry)
+        self.insert(None, Suffix::Namespace, name, 0, true)
     }
 
     /// Allocates a distinct key for each duplicate. Insert in path and source order
@@ -235,28 +228,48 @@ impl Symbols {
         let repeated = self.repeated.entry(first).or_default();
         *repeated += 1;
         let position = *repeated;
-        self.insert(Some(around), suffix, name, position)
+        self.insert(Some(around), suffix, name, position, false)
     }
 
     /// Reuses the first key for a scope, suffix and name, e.g. a split namespace.
     pub fn share(&mut self, around: Key, suffix: Suffix, name: &str) -> Key {
         debug_assert!(self.entries.contains_key(&around), "{name} is in nothing");
-        self.insert(Some(around), suffix, name, 0)
+        self.insert(Some(around), suffix, name, 0, false)
     }
 
-    fn insert(&mut self, around: Option<Key>, suffix: Suffix, name: &str, position: u32) -> Key {
-        self.add_entry(Entry {
-            around,
-            is_outside: false,
-            suffix,
-            position,
-            name: shortened(name).into(),
-        })
-    }
-
-    fn add_entry(&mut self, entry: Entry) -> Key {
-        let key = entry.key();
-        self.entries.entry(key).or_insert(entry);
+    fn insert(
+        &mut self,
+        around: Option<Key>,
+        suffix: Suffix,
+        name: &str,
+        position: u32,
+        outside: bool,
+    ) -> Key {
+        let name = shortened(name);
+        let mut mixer = Mixer::new(around.map_or(0, Key::number));
+        mixer.number(around.map_or(0, |_| suffix as u64 + 1));
+        mixer.number(u64::from(outside));
+        mixer.number(u64::from(position));
+        mixer.bytes(name.as_bytes());
+        let key = Key(mixer.finish());
+        self.entries.entry(key).or_insert_with(|| {
+            let descriptor = if around.is_some() {
+                suffix.descriptor(name, position)
+            } else if outside {
+                symbol_in_package(self.language, name, None)
+            } else {
+                let name = if name.is_empty() { "." } else { name };
+                format!(
+                    "{SYMBOL_PREFIX}{} {} . ",
+                    self.language,
+                    name.replace(' ', "  ")
+                )
+            };
+            Entry {
+                around,
+                descriptor: descriptor.into_boxed_str(),
+            }
+        });
         key
     }
 
@@ -267,25 +280,19 @@ impl Symbols {
         let mut text = loop {
             let entry = self.entries.get(&at)?;
             let Some(around) = entry.around else {
-                if entry.is_outside {
-                    break symbol_in_package(self.language, &entry.name, None);
-                }
-                let name = match &*entry.name {
-                    "" => ".",
-                    name => &name.replace(' ', "  "),
-                };
-                break format!("{SYMBOL_PREFIX}{} {name} . ", self.language);
+                let mut text = String::with_capacity(entry.descriptor.len() + length);
+                text.push_str(&entry.descriptor);
+                break text;
             };
             if length > MAX_SYMBOL {
                 // Keep the omitted scope's key to distinguish identical inner descriptors.
                 break format!("{SYMBOL_PREFIX}{} . . `...{:x}`/", self.language, at.0);
             }
-            let part = entry.descriptor();
-            length += part.len();
-            parts.push(part);
+            length += entry.descriptor.len();
+            parts.push(entry.descriptor.as_ref());
             at = around;
         };
-        parts.iter().rev().for_each(|part| text.push_str(part));
+        text.extend(parts.into_iter().rev());
         Some(text)
     }
 }

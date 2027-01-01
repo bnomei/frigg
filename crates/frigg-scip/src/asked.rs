@@ -20,6 +20,7 @@ pub(crate) struct Known {
     pub cost: u64,
 }
 
+#[derive(Default)]
 pub(crate) struct Packed {
     bytes: Vec<u8>,
     hash: u64,
@@ -48,14 +49,14 @@ struct Entry {
 }
 
 impl Packed {
-    pub(crate) fn new(question: &impl Written) -> Self {
+    pub(crate) fn pack(&mut self, question: &impl Written) {
         let mut out = Out::new(usize::MAX);
+        out.bytes = std::mem::take(&mut self.bytes);
+        out.bytes.clear();
         out.bytes.reserve(64);
         question.write(&mut out);
-        Self {
-            hash: hash_bytes(&out.bytes),
-            bytes: out.bytes,
-        }
+        self.hash = hash_bytes(&out.bytes);
+        self.bytes = out.bytes;
     }
 }
 
@@ -157,13 +158,16 @@ mod tests {
     fn a_question_is_kept_once() {
         let asked = Asked::new(0);
         let questions = 0..20_000u64;
-        let question = |number: u64| Packed::new(&(number, "x".repeat(number as usize % 40)));
+        let question = |number: u64| (number, "x".repeat(number as usize % 40));
+        let mut packed = Packed::default();
         for number in questions.clone() {
-            assert!(asked.get(&question(number)).is_none());
-            asked.add(&question(number), number + 1, number + 2);
+            packed.pack(&question(number));
+            assert!(asked.get(&packed).is_none());
+            asked.add(&packed, number + 1, number + 2);
         }
         for number in questions.clone() {
-            let again = asked.add(&question(number), 0, 0);
+            packed.pack(&question(number));
+            let again = asked.add(&packed, 0, 0);
             let known = (u64::from(again.number), again.print, again.cost);
             assert_eq!(known, (number, number + 1, number + 2));
         }
@@ -172,7 +176,11 @@ mod tests {
         let all = all.map(|(question, known)| (known.number, question.to_vec()));
         let mut all = all.collect::<Vec<_>>();
         all.sort_unstable();
-        let expected = questions.map(|number| (number as u32, question(number).bytes));
+        let expected = questions.map(|number| {
+            let mut out = Out::new(usize::MAX);
+            question(number).write(&mut out);
+            (number as u32, out.bytes)
+        });
         assert_eq!(all, expected.collect::<Vec<_>>());
     }
 }

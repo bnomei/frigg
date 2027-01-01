@@ -170,17 +170,42 @@ impl<W: io::Write> ScipWriter<W> {
 /// The bytes can be copied directly into an index after its metadata. The same input
 /// requirements as for [`ScipWriter`] apply.
 pub fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
+    put_document_with(
+        out,
+        document.language,
+        document.relative_path,
+        document.occurrences.iter().copied(),
+        |out| {
+            for symbol in document.symbols {
+                put_symbol(
+                    out,
+                    symbol.symbol,
+                    symbol.display_name,
+                    symbol.kind,
+                    symbol.relationships.iter().copied(),
+                );
+            }
+        },
+    );
+}
+
+/// The resolver can translate document-local IDs as it writes each field.
+pub(super) fn put_document_with<'a>(
+    out: &mut Vec<u8>,
+    language: &str,
+    path: &str,
+    occurrences: impl Iterator<Item = ScipOccurrence<'a>>,
+    write_symbols: impl FnOnce(&mut Vec<u8>),
+) {
     put_message(out, field::index::DOCUMENTS, |out| {
-        put_text(out, field::document::RELATIVE_PATH, document.relative_path);
-        for occurrence in document.occurrences {
+        put_text(out, field::document::RELATIVE_PATH, path);
+        for occurrence in occurrences {
             put_message(out, field::document::OCCURRENCES, |out| {
-                put_occurrence(out, occurrence);
+                put_occurrence(out, &occurrence);
             });
         }
-        for symbol in document.symbols {
-            put_message(out, field::document::SYMBOLS, |out| put_symbol(out, symbol));
-        }
-        put_text(out, field::document::LANGUAGE, document.language);
+        write_symbols(out);
+        put_text(out, field::document::LANGUAGE, language);
         put_number(
             out,
             field::document::POSITION_ENCODING,
@@ -208,34 +233,38 @@ fn put_occurrence(out: &mut Vec<u8>, occurrence: &ScipOccurrence<'_>) {
     );
 }
 
-fn put_symbol(out: &mut Vec<u8>, symbol: &ScipSymbol<'_>) {
-    put_text(out, field::symbol_information::SYMBOL, symbol.symbol);
-    for relationship in symbol.relationships {
-        put_message(out, field::symbol_information::RELATIONSHIPS, |out| {
-            put_text(out, field::relationship::SYMBOL, relationship.symbol);
-            for (field, flag) in [
-                (field::relationship::IS_REFERENCE, relationship.is_reference),
-                (
-                    field::relationship::IS_IMPLEMENTATION,
-                    relationship.is_implementation,
-                ),
-                (
-                    field::relationship::IS_TYPE_DEFINITION,
-                    relationship.is_type_definition,
-                ),
-                (
-                    field::relationship::IS_DEFINITION,
-                    relationship.is_definition,
-                ),
-            ] {
-                put_number(out, field, flag.into());
-            }
-        });
-    }
-    put_number(out, field::symbol_information::KIND, symbol.kind as u64);
-    put_text(
-        out,
-        field::symbol_information::DISPLAY_NAME,
-        symbol.display_name,
-    );
+pub(super) fn put_symbol<'a>(
+    out: &mut Vec<u8>,
+    symbol: &str,
+    display_name: &str,
+    kind: ScipSymbolKind,
+    relationships: impl Iterator<Item = ScipRelationship<'a>>,
+) {
+    put_message(out, field::document::SYMBOLS, |out| {
+        put_text(out, field::symbol_information::SYMBOL, symbol);
+        for relationship in relationships {
+            put_message(out, field::symbol_information::RELATIONSHIPS, |out| {
+                put_text(out, field::relationship::SYMBOL, relationship.symbol);
+                for (field, flag) in [
+                    (field::relationship::IS_REFERENCE, relationship.is_reference),
+                    (
+                        field::relationship::IS_IMPLEMENTATION,
+                        relationship.is_implementation,
+                    ),
+                    (
+                        field::relationship::IS_TYPE_DEFINITION,
+                        relationship.is_type_definition,
+                    ),
+                    (
+                        field::relationship::IS_DEFINITION,
+                        relationship.is_definition,
+                    ),
+                ] {
+                    put_number(out, field, flag.into());
+                }
+            });
+        }
+        put_number(out, field::symbol_information::KIND, kind as u64);
+        put_text(out, field::symbol_information::DISPLAY_NAME, display_name);
+    });
 }

@@ -28,6 +28,8 @@ pub struct View<'p, L: Language> {
     ground: &'p Ground<'p, L>,
     budget: &'p Budget,
     answers: RefCell<FxHashMap<L::Question, Answered<'p, L>>>,
+    /// Temporary encodings live only until this file finishes resolving.
+    scratch: RefCell<(Packed, Vec<u8>)>,
 }
 
 impl<'p, L: Language> Ground<'p, L> {
@@ -38,6 +40,7 @@ impl<'p, L: Language> Ground<'p, L> {
         question: &L::Question,
         packed: &Packed,
         budget: &Budget,
+        buffer: &mut Vec<u8>,
     ) -> Option<(Known, Option<L::Answer<'p>>)> {
         let before = budget.left();
         let known = self.asked.get(packed);
@@ -56,14 +59,17 @@ impl<'p, L: Language> Ground<'p, L> {
                 let work = (before - budget.left() + 1).next_power_of_two();
                 let limit = (budget.left() as usize).saturating_mul(16);
                 let mut out = Out::new(limit.min(MAX_ANSWER));
+                out.bytes = std::mem::take(buffer);
+                out.bytes.clear();
                 work.write(&mut out);
                 answer.write(&mut out);
                 let Some(bytes) = out.finish() else {
                     budget.exhaust();
                     return None;
                 };
-                let cost = work + bytes.len() as u64 / 16;
-                self.asked.add(packed, hash_bytes(&bytes), cost)
+                *buffer = bytes;
+                let cost = work + buffer.len() as u64 / 16;
+                self.asked.add(packed, hash_bytes(buffer), cost)
             }
         };
         // Untrusted stored costs cannot discount actual work.
@@ -71,10 +77,15 @@ impl<'p, L: Language> Ground<'p, L> {
         (!budget.is_spent()).then_some((known, answer))
     }
 
-    pub(crate) fn print(&self, question: &L::Question, budget: &Budget) -> Option<Known> {
-        let packed = Packed::new(question);
-        self.asked.get(&packed).or_else(|| {
-            let (known, _) = self.answer(question, &packed, budget)?;
+    pub(crate) fn print(
+        &self,
+        question: &L::Question,
+        packed: &Packed,
+        budget: &Budget,
+        buffer: &mut Vec<u8>,
+    ) -> Option<Known> {
+        self.asked.get(packed).or_else(|| {
+            let (known, _) = self.answer(question, packed, budget, buffer)?;
             Some(known)
         })
     }
@@ -86,6 +97,7 @@ impl<'p, L: Language> View<'p, L> {
             ground,
             budget,
             answers: RefCell::default(),
+            scratch: RefCell::default(),
         }
     }
 
@@ -101,9 +113,9 @@ impl<'p, L: Language> View<'p, L> {
         if let Some((_, answer)) = self.answers.borrow().get(&question) {
             return answer.clone();
         }
-        let (known, answer) =
-            self.ground
-                .answer(&question, &Packed::new(&question), self.budget)?;
+        let (packed, buffer) = &mut *self.scratch.borrow_mut();
+        packed.pack(&question);
+        let (known, answer) = self.ground.answer(&question, packed, self.budget, buffer)?;
         let entry = (known.number, answer.clone());
         self.answers.borrow_mut().insert(question, entry);
         answer
@@ -215,8 +227,11 @@ pub(crate) mod tests {
     #[test]
     fn work_counts_whatever_the_state_says() {
         with_view(10_000, |ground, view| {
-            ground.asked.add(&Packed::new(&Question::Work(6_000)), 0, 0);
-            ground.asked.add(&Packed::new(&Question::Work(5_000)), 0, 0);
+            let mut packed = Packed::default();
+            for work in [6_000, 5_000] {
+                packed.pack(&Question::Work(work));
+                ground.asked.add(&packed, 0, 0);
+            }
             assert_eq!(view.ask(Question::Work(6_000)), Some(vec![true]));
             assert_eq!(view.ask(Question::Work(5_000)), None);
             assert!(view.budget().is_spent());
