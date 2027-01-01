@@ -2,13 +2,18 @@
 //! Names that parse errors might hide can block a link without introducing a
 //! definition, as when an unmatched brace makes a local look global.
 
+use std::cell::RefCell;
+
 use frigg_scip::Budget;
 use frigg_syntax::{Node, Parser, Tree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The syntax tree of a file, or `None` if the parser gave up.
 pub fn parse(text: &str) -> Option<Tree> {
-    let tree = Parser::new(frigg_grammar_goose::LANGUAGE.into()).parse(text)?;
+    thread_local! {
+        static PARSER: RefCell<Parser> = RefCell::new(Parser::new(frigg_grammar_goose::LANGUAGE.into()));
+    }
+    let tree = PARSER.with_borrow_mut(|parser| parser.parse(text))?;
     (!tree.parser_gave_up()).then_some(tree)
 }
 

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, stored, written};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use smallvec::{SmallVec, smallvec};
 
 use crate::builtins;
 use crate::calls::{Call, Choice, Rival, callbacks, choose, passed};
@@ -196,7 +197,7 @@ struct Entry {
 /// Lookup results across the programs containing one source file.
 struct Seen {
     /// Entry index and whether it occurs in every program with a match.
-    all: Vec<(u32, bool)>,
+    all: SmallVec<[(u32, bool); 2]>,
     /// Every program containing the caller has at least one match.
     covers_all: bool,
     /// All matches came from the highest-priority namespace group.
@@ -1141,7 +1142,7 @@ impl Project {
         budget: &Budget,
     ) -> Seen {
         let mut seen = Seen {
-            all: Vec::new(),
+            all: SmallVec::new(),
             covers_all: false,
             is_first: true,
             is_elsewhere: false,
@@ -1161,12 +1162,12 @@ impl Project {
             false => self.programs.of(file),
         };
         // Clear each program's bit after its first matching namespace.
-        let mut left = vec![u64::MAX; programs.len().div_ceil(64)];
-        let mut found = Vec::new();
-        let mut elsewhere = Vec::new();
+        let mut left: SmallVec<[_; 1]> = smallvec![u64::MAX; programs.len().div_ceil(64)];
+        let mut found = SmallVec::<[_; 2]>::new();
+        let mut elsewhere = SmallVec::<[_; 2]>::new();
         let global = within.is_global.then(|| Name::of(""));
         let namespaces = [within.receiver, within.own, global];
-        let mut groups = Vec::new();
+        let mut groups = SmallVec::<[_; 3]>::new();
         if within.anywhere {
             let all = self.namespaces_of.get(&name);
             groups.push(all.map_or(&[][..], Vec::as_slice));
@@ -1178,17 +1179,15 @@ impl Project {
             for namespace in namespaces {
                 let entries = self.entries.get(&(space, *namespace, name));
                 for entry in entries.into_iter().flatten() {
-                    let mut programs_with = vec![0; left.len()];
+                    let mut programs_with: SmallVec<[_; 1]> = smallvec![0; left.len()];
                     if !self.mark(*entry, file, programs, &mut programs_with, budget) {
                         return seen;
                     }
-                    let new = programs_with
-                        .iter()
-                        .zip(&left)
-                        .map(|(one, left)| one & left);
-                    let new = new.collect::<Vec<_>>();
-                    if new.iter().any(|word| *word != 0) {
-                        found.push((entry.number, new));
+                    for (word, left) in programs_with.iter_mut().zip(&left) {
+                        *word &= left;
+                    }
+                    if programs_with.iter().any(|word| *word != 0) {
+                        found.push((entry.number, programs_with));
                         seen.is_first &= position == 0;
                     } else {
                         seen.is_in_library |= self.programs.is_in_library(entry.file);
@@ -1219,28 +1218,27 @@ impl Project {
         ) {
             return seen;
         }
-        let mut any = vec![0; left.len()];
-        for (_, programs) in &found {
-            any.iter_mut()
-                .zip(programs)
-                .for_each(|(any, own)| *any |= own);
+        // Cleared bits are exactly the union of all matches, including in a partial word.
+        for word in &mut left {
+            *word = !*word;
         }
         seen.all = found
             .iter()
-            .map(|(number, own)| (*number, *own == any))
+            .map(|(number, own)| (*number, *own == left))
             .collect();
+        if elsewhere.is_empty() || found.is_empty() {
+            seen.is_elsewhere = !elsewhere.is_empty();
+            return seen;
+        }
         // Only distinct overloads can coexist. Duplicate signatures, types and variables
         // in other programs cannot add alternatives to a valid program.
-        let written = |number: &u32| self.written[*number as usize];
-        let known = match space {
-            Space::Functions => found.iter().map(|(number, _)| written(number)).collect(),
-            _ => FxHashSet::default(),
-        };
-        let is_other = |other: &u32| space == Space::Functions && !known.contains(&written(other));
-        seen.is_elsewhere = match found.is_empty() {
-            true => !elsewhere.is_empty(),
-            false => elsewhere.iter().any(is_other),
-        };
+        if space == Space::Functions {
+            let written = |number: &u32| self.written[*number as usize];
+            let known: FxHashSet<_> = found.iter().map(|(number, _)| written(number)).collect();
+            seen.is_elsewhere = elsewhere
+                .iter()
+                .any(|other| !known.contains(&written(other)));
+        }
         seen
     }
 

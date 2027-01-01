@@ -18,3 +18,4 @@ frigg-grammar-goose.workspace = true
 frigg-scip.workspace = true
 frigg-syntax.workspace = true
 rustc-hash.workspace = true
+smallvec.workspace = true
