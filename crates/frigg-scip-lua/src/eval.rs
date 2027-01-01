@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::{SmallVec, smallvec};
 
 use crate::facts::{
     Call, Expr, ExprId, Facts, FunctionId, GLOBALS, List, LocalId, LocalKind, NONE, Name, SetKind,
@@ -86,14 +87,14 @@ impl Results {
 
     fn join(&mut self, other: &Self) {
         let length = self.first.len().max(other.first.len());
-        let joined = (0..length).map(|position| {
-            let mut value = self.get(position);
+        self.first.reserve_exact(length - self.first.len());
+        for position in self.first.len()..length {
+            self.first.push(self.get(position));
+        }
+        for (position, value) in self.first.iter_mut().enumerate() {
             value.join(other.get(position));
-            value
-        });
-        let joined = joined.collect();
+        }
         self.rest.join(other.rest);
-        self.first = joined;
     }
 }
 
@@ -121,7 +122,8 @@ pub(crate) struct Eval<'p> {
     pub facts: &'p Facts,
     exprs: Vec<Slot>,
     locals: Vec<Slot>,
-    /// Additional return values beyond each call's first result.
+    /// Only calls with an explicit second result or a nonempty tail need an entry.
+    /// The expression slot holds the first value and distinguishes incomplete calls.
     results: FxHashMap<ExprId, Results>,
     returns: Vec<Option<Box<[Vals]>>>,
     receivers: Vec<Slot>,
@@ -351,14 +353,18 @@ impl<'p> Eval<'p> {
             Expr::Call(call) => {
                 let results = self.call(id, call);
                 let first = results.get(0);
-                self.results.insert(id, results);
+                if results.first.len() > 1 || results.rest != Vals::NOTHING {
+                    self.results.insert(id, results);
+                }
                 first
             }
             Expr::Result { call, position } => {
                 self.eval(call);
-                match self.results.get(&call) {
-                    Some(results) => results.get(position as usize),
-                    None => Vals::UNKNOWN,
+                match (self.results.get(&call), self.exprs[call as usize]) {
+                    (Some(results), _) => results.get(position as usize),
+                    (None, Slot::Done(first)) if position == 0 => first,
+                    (None, Slot::Done(_)) if (position as usize) < MAX_RESULTS => Vals::NOTHING,
+                    _ => Vals::UNKNOWN,
                 }
             }
             Expr::Step { iterator, position } => self.step(iterator, position as usize),
@@ -703,8 +709,8 @@ impl<'p> Eval<'p> {
 
     /// Searches all plausible parents, not just the first match. Returns the visited
     /// tables for the child lookup fallback.
-    fn find_above(&mut self, table: Val, name: Name) -> (FoundField, Vec<Val>) {
-        let mut tables = vec![table];
+    fn find_above(&mut self, table: Val, name: Name) -> (FoundField, SmallVec<[Val; 4]>) {
+        let mut tables: SmallVec<[_; 4]> = smallvec![table];
         let mut root = table;
         let mut bases: &[Val] = &[];
         let mut owners = Vals::NOTHING;
@@ -727,7 +733,7 @@ impl<'p> Eval<'p> {
                         if index == 1 {
                             root = receiver.single().unwrap_or(table);
                         }
-                        tables.extend(receiver.list());
+                        tables.extend_from_slice(receiver.list());
                         is_open |= receiver.is_open;
                         if !receiver.is_empty() {
                             continue;
@@ -1046,8 +1052,8 @@ impl<'p> Eval<'p> {
             Expr::Unknown => (&[], Vals::UNKNOWN),
             Expr::Call(_) => match (self.results.get(&value), self.exprs[value as usize]) {
                 (Some(results), _) => (results.first.get(1..).unwrap_or(&[]), results.rest),
-                (None, Slot::Busy(_)) => (&[], Vals::NOTHING),
-                (None, _) => (&[], Vals::UNKNOWN),
+                (None, Slot::New) => (&[], Vals::UNKNOWN),
+                (None, Slot::Busy(_) | Slot::Done(_)) => (&[], Vals::NOTHING),
             },
             _ => (&[], Vals::NOTHING),
         }
@@ -1195,7 +1201,7 @@ impl<'p> Eval<'p> {
 
     fn call(&mut self, id: ExprId, call: Call) -> Results {
         let callee = self.eval(call.callee);
-        let mut values = Vec::new();
+        let mut values = SmallVec::<[_; 2]>::new();
         let mut receiver = Vals::NOTHING;
         if let Expr::Field { base, .. } = self.facts.exprs[call.callee as usize] {
             receiver = self.eval(base);
@@ -1210,7 +1216,7 @@ impl<'p> Eval<'p> {
         let mut rest = Vals::NOTHING;
         if let Some(last) = exprs.last() {
             let (more, others) = self.more(*last);
-            values.extend(more);
+            values.extend_from_slice(more);
             rest = others;
         }
         let arguments = Arguments {
@@ -1505,12 +1511,12 @@ impl<'p> Eval<'p> {
         if function.types.length > 0 {
             return self.annotated_results(file, id, arguments);
         }
-        let returns = self.returns_of(file, id);
-        let returns = returns
-            .iter()
-            .map(|value| self.substitute(*value, file, id, call_id, call.entity, arguments));
+        let mut returns = self.returns_of(file, id).into_vec();
+        for value in &mut returns {
+            *value = self.substitute(*value, file, id, call_id, call.entity, arguments);
+        }
         Results {
-            first: returns.collect(),
+            first: returns,
             rest: Vals::NOTHING,
         }
     }
